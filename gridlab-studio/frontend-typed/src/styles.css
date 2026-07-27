@@ -242,6 +242,35 @@ h2 { margin: 0; }
   line-height: 1.6;
 }
 
+.workflow-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0 0 22px;
+  padding: 0;
+  list-style: none;
+}
+
+.workflow-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  background: rgba(24, 26, 32, 0.72);
+}
+
+.workflow-steps li.active { border-color: rgba(240, 185, 11, 0.52); background: rgba(240, 185, 11, 0.1); }
+.workflow-steps li.complete { border-color: rgba(2, 192, 118, 0.32); }
+.workflow-steps li > span { display: grid; place-items: center; flex: 0 0 24px; width: 24px; height: 24px; border-radius: 999px; color: #181a20; background: var(--soft); font-size: 11px; font-weight: 900; }
+.workflow-steps li.active > span { background: var(--brand); }
+.workflow-steps li.complete > span { color: #081c14; background: var(--good); }
+.workflow-steps div { display: grid; gap: 2px; min-width: 0; }
+.workflow-steps strong { font-size: 13px; }
+.workflow-steps small { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+
 .hero-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -278,7 +307,8 @@ h2 { margin: 0; }
 
 .focus-card,
 .insight-card,
-.production-data {
+.production-data,
+.result-workspace {
   margin-bottom: 22px;
   padding: 24px;
   border: 1px solid var(--border);
@@ -967,6 +997,7 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   .nav-groups { display: none; }
   .authority { position: static; }
   .workspace { width: calc(100% - 28px); margin-top: 24px; margin-bottom: 40px; }
+  .workflow-steps { grid-template-columns: 1fr; }
   .page-title,
   .review,
   .result-heading { align-items: stretch; flex-direction: column; }

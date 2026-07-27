@@ -17,6 +17,7 @@ import type {
 
 type Workspace = "research" | "operations";
 type ResearchMode = "production" | "synthetic";
+type ResearchStage = "setup" | "results";
 
 type Draft = {
   symbol: string;
@@ -285,6 +286,22 @@ function ModeSelector({
   );
 }
 
+function WorkflowSteps({ stage }: { stage: ResearchStage }) {
+  return (
+    <ol className="workflow-steps" aria-label="Experiment workflow">
+      <li className={stage === "setup" ? "active" : "complete"}>
+        <span>1</span><div><strong>Set up</strong><small>Choose data and strategy inputs</small></div>
+      </li>
+      <li className={stage === "results" ? "active" : "next"}>
+        <span>2</span><div><strong>Review result</strong><small>Understand outcome and evidence</small></div>
+      </li>
+      <li className="next">
+        <span>3</span><div><strong>Continue research</strong><small>Compare runs or inspect jobs</small></div>
+      </li>
+    </ol>
+  );
+}
+
 function StrategyFields({
   configuration,
   draft,
@@ -498,10 +515,10 @@ function Navigation({ workspace }: { workspace: Workspace }) {
     <nav aria-label="Studio" className="nav-groups">
       <section aria-labelledby="research-nav">
         <h2 id="research-nav">Research</h2>
-        {["Overview", "Experiments", "Candidates", "Data", "Learn"].map((item) => (
+        {["Experiments", "Runs", "Compare", "Data", "Research jobs", "Evidence & audit"].map((item) => (
           <a
             className={workspace === "research" && item === "Experiments" ? "active" : ""}
-            href={`#/research/${item.toLowerCase()}`}
+            href={`#/research/${item.toLowerCase().replaceAll(" ", "-")}`}
             key={item}
           >
             {item}
@@ -1096,6 +1113,7 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
   const [draft, setDraft] = useState<Draft>();
   const [run, setRun] = useState<StudioBacktestRun>();
   const [mode, setMode] = useState<ResearchMode>("production");
+  const [stage, setStage] = useState<ResearchStage>("setup");
   const [error, setError] = useState<string>();
   const [running, setRunning] = useState(false);
   const [catalog, setCatalog] = useState<BinanceEurResearchCatalog>();
@@ -1185,7 +1203,11 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
     const runId = window.location.hash.match(/experiments\/([^/]+)$/)?.[1];
     if (runId) {
       research.getBacktest(runId)
-        .then((value) => current && setRun(value))
+        .then((value) => {
+          if (!current) return;
+          setRun(value);
+          setStage("results");
+        })
         .catch(() => undefined);
     }
     research.getResearchJobs?.().then((value) => current && setResearchJobs(value)).catch(() => undefined);
@@ -1253,7 +1275,9 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
     try {
       const completed = await research.executeBacktest(requestFrom(draft));
       setRun(completed);
+      setStage("results");
       window.history.replaceState(null, "", `#/research/experiments/${completed.id}`);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Backtest failed");
     } finally {
@@ -1320,7 +1344,9 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
       };
       const completed = await research.executeProductionArchiveBacktest(request);
       setRun(completed);
+      setStage("results");
       window.history.replaceState(null, "", `#/research/experiments/${completed.id}`);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Production backtest failed");
     } finally {
@@ -1368,6 +1394,14 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
   }
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft({ ...draft, [key]: value });
+  const changeMode = (nextMode: ResearchMode) => {
+    setMode(nextMode);
+    setStage("setup");
+  };
+  const editSetup = () => {
+    setStage("setup");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   return (
     <main className="workspace">
@@ -1382,13 +1416,33 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
         <span className="scope">{mode === "production" ? "Production replay" : "Synthetic sandbox"}</span>
       </div>
 
-      <ModeSelector mode={mode} onChange={setMode} />
+      <ModeSelector mode={mode} onChange={changeMode} />
+      <WorkflowSteps stage={stage} />
 
       {error && <p className="error" role="alert">{error}</p>}
 
+      {run && stage === "results" && (
+        <section className="result-workspace" aria-labelledby="completed-experiment-heading">
+          <div className="result-heading">
+            <div>
+              <p className="eyebrow">Completed experiment</p>
+              <h2 id="completed-experiment-heading">Understand what this run means</h2>
+              <p className="section-copy">Start with the verdict and headline metrics, then open the chart, explanation, and evidence that support them.</p>
+            </div>
+            <button type="button" onClick={editSetup}>Edit setup and run again</button>
+          </div>
+          <Results run={run} />
+          {canonicalAdaptive && (
+            <ExpandableInfo title="Show the starting-grid decision evidence" defaultOpen>
+              <CanonicalAdaptiveCard presentation={canonicalAdaptive} />
+            </ExpandableInfo>
+          )}
+        </section>
+      )}
+
       {mode === "production" ? (
         <>
-        <section className="focus-card" aria-labelledby="production-history-heading">
+        {stage === "setup" && <section className="focus-card" aria-labelledby="production-history-heading">
           <div className="result-heading">
             <div>
               <p className="eyebrow">Verified production replay</p>
@@ -1513,8 +1567,6 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
             </div>
           </section>
 
-          {run && <Results run={run} />}
-
           {canonicalAdaptive && (
             <ExpandableInfo title="See why the system suggests a certain starting grid">
               <CanonicalAdaptiveCard presentation={canonicalAdaptive} />
@@ -1580,7 +1632,7 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
               </ExpandableInfo>
             </>
           )}
-        </section>
+        </section>}
         <section className="production-data" aria-labelledby="adaptive-research-heading">
           <div className="result-heading"><div><p className="eyebrow">Ticket 15 · resumable execution</p><h2 id="adaptive-research-heading">Run adaptive research outside the browser</h2><p>The local service owns execution and SQLite checkpoints. Close this browser, reopen Studio, and reconnect to the same job identity and sealed evidence.</p></div><span className="scope">NO TRADING AUTHORITY</span></div>
           <p className="job-note">This inventory grid is net-long base exposure. The 250 USDT Azure MVP is a validation/learning vehicle, not infrastructure-net-profitable operation.</p>
@@ -1589,7 +1641,7 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
         </section>
         </>
       ) : (
-        <form onSubmit={submit} className="focus-card" aria-labelledby="synthetic-heading">
+        stage === "setup" ? <form onSubmit={submit} className="focus-card" aria-labelledby="synthetic-heading">
           <div className="result-heading">
             <div>
               <p className="eyebrow">Quick synthetic sandbox</p>
@@ -1625,8 +1677,7 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
             <button disabled={running} type="submit">{running ? "Running…" : "Run synthetic backtest"}</button>
           </div>
 
-          {run && <Results run={run} />}
-        </form>
+        </form> : null
       )}
     </main>
   );

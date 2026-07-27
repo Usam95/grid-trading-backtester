@@ -168,6 +168,8 @@ test("operator completes and reloads the migrated typed backtest while legacy st
   await expect(
     page.getByRole("heading", { name: "ETHUSDT result" }),
   ).toBeVisible();
+  await expect(page.getByRole("list", { name: "Experiment workflow" })).toContainText("Review result");
+  await expect(page.getByRole("button", { name: "Edit setup and run again" })).toBeVisible();
   await expect(page.getByText("Authoritative local record")).toBeVisible();
   const runId = await page.locator(".record code").innerText();
   await expect(page).toHaveURL(new RegExp(`/experiments/${runId}$`));
