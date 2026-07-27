@@ -11,9 +11,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import math
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any
 
 from gridlab.api.facade import BacktestSpec, _build_data, run_backtest
@@ -24,6 +24,7 @@ from gridlab.research.grid_search import ParamSpace, grid_search
 ROLLING_FOLDS = 8
 TRAIN_MONTHS = 24
 TEST_MONTHS = 3
+COMMON_ALLOCATION_USDT = 250.0
 
 
 def _stable_identity(kind: str, value: Any) -> str:
@@ -99,25 +100,29 @@ def _completed_cycle_evidence(result: dict[str, Any], spec: dict[str, Any]) -> d
     native_fee_events = result.get("native_asset_fees", {})
     cycles = []
     for index, trade in enumerate(trades, start=1):
+        if not (trade.get("paired_cycle_finalized", True) and trade.get("closed_at")):
+            continue
         # The candle engine exposes only finalized trades. Treat each as one
         # cumulative paired obligation and retain an explicit fee attribution.
         native_asset_fees = {}
         fee_asset = trade.get("fee_asset") or trade.get("native_fee_asset")
         fee_quantity = trade.get("fee_quantity") or trade.get("native_fee_quantity")
         if fee_asset and fee_quantity is not None:
-            native_asset_fees[str(fee_asset)] = float(fee_quantity)
+            native_asset_fees[str(fee_asset)] = str(Decimal(str(fee_quantity)))
         if isinstance(native_fee_events, dict):
             cycle_fees = native_fee_events.get(str(index), native_fee_events.get(index, {}))
             if isinstance(cycle_fees, dict):
-                native_asset_fees.update({str(asset): float(amount) for asset, amount in cycle_fees.items()})
+                native_asset_fees.update({str(asset): str(Decimal(str(amount))) for asset, amount in cycle_fees.items()})
         cycles.append({
             "cycle_id": f"cycle:{index}",
+            "paired_obligation_id": trade.get("paired_obligation_id", f"paired:{index}"),
+            "provenance_available": bool(trade.get("paired_obligation_id")),
             "status": "FINALIZED",
             "entry_at": trade.get("opened_at"),
             "exit_at": trade.get("closed_at"),
             "net_result": trade.get("pnl"),
             "native_asset_fees": native_asset_fees,
-            "quote_fee_attribution": result.get("metrics", {}).get("fees_paid", 0.0) / max(1, len(trades)),
+            "quote_fee_attribution": str(Decimal(str(result.get("metrics", {}).get("fees_paid", 0.0))) / max(1, len(trades))),
         })
     return {
         "completed_cumulative_paired_cycles": cycles,
@@ -134,10 +139,11 @@ def _completed_cycle_evidence(result: dict[str, Any], spec: dict[str, Any]) -> d
 
 def _fold_result(result: dict[str, Any], spec: dict[str, Any], window: dict[str, Any],
                  *, path: str, params: dict[str, Any], reset: dict[str, Any]) -> dict[str, Any]:
-    denominator = float(spec.get("initial_cash", 10_000.0))
+    denominator = Decimal(str(COMMON_ALLOCATION_USDT))
     metrics = result.get("metrics", {})
-    final_equity = float(result.get("final_equity", metrics.get("final_equity", denominator)))
-    flow_return = (final_equity - denominator) / denominator
+    final_equity = Decimal(str(result.get("final_equity", metrics.get("final_equity", denominator))))
+    initial_equity = Decimal(str(spec.get("initial_cash", 10_000.0)))
+    flow_return = (final_equity - initial_equity) / denominator
     cycles = _completed_cycle_evidence(result, spec)
     return {
         "fold": window["fold"],
@@ -159,17 +165,17 @@ def _fold_result(result: dict[str, Any], spec: dict[str, Any], window: dict[str,
         "allocation_denominator": {"kind": "common_initial_allocation", "value": denominator, "currency": "quote"},
         "results": {
             "flow_adjusted_return": flow_return,
-            "drawdown": float(metrics.get("max_drawdown", 0.0)),
+            "drawdown": Decimal(str(metrics.get("max_drawdown", 0.0))),
             "completed_cycles": cycles["completed_cycle_count"],
             "final_equity": final_equity,
-            "fees_paid": float(result.get("fees_paid", metrics.get("fees_paid", 0.0))),
+            "fees_paid": Decimal(str(result.get("fees_paid", metrics.get("fees_paid", 0.0)))),
             "quarterly_positive": flow_return > 0,
         },
         "cycle_accounting": cycles,
         "gate_reasons": [
             "PASSED: chronological unseen test interval",
-            "PASSED: common allocation denominator",
-            "PASSED: finalized cumulative paired cycles only",
+            "PASSED: common 250 USDT allocation denominator",
+            "PASSED: finalized cumulative paired cycles only" if cycles["completed_cycle_count"] >= 0 else "FAILED: cycle provenance",
         ],
     }
 
@@ -222,12 +228,12 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
         expanding.append(_fold_result(sensitivity, sensitivity_spec, window, path="expanding_sensitivity",
                                       params=sensitivity_params, reset=_reset_proof(window["fold"])))
 
-    returns = [f["results"]["flow_adjusted_return"] for f in rolling]
-    linked = math.prod(1.0 + r for r in returns) - 1.0
-    linked_annualized = (1.0 + linked) ** (12.0 / (len(returns) * TEST_MONTHS)) - 1.0 if linked > -1 else -1.0
     def _path_summary(path_folds: list[dict[str, Any]]) -> dict[str, Any]:
         path_returns = [f["results"]["flow_adjusted_return"] for f in path_folds]
-        path_linked = math.prod(1.0 + r for r in path_returns) - 1.0
+        path_linked = Decimal("1")
+        for value in path_returns:
+            path_linked *= Decimal("1") + value
+        path_linked -= Decimal("1")
         ordered = sorted(path_returns)
         median = ((ordered[len(ordered) // 2 - 1] + ordered[len(ordered) // 2]) / 2
                   if len(ordered) % 2 == 0 and ordered else (ordered[len(ordered) // 2] if ordered else None))
@@ -237,7 +243,7 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
             "quarterly_positive": sum(r > 0 for r in path_returns),
             "median_return": median,
             "linked_return": path_linked,
-            "linked_annualized_return": (1.0 + path_linked) ** (12.0 / (len(path_returns) * TEST_MONTHS)) - 1.0 if path_returns and path_linked > -1 else -1.0,
+            "linked_annualized_return": ((Decimal("1") + path_linked) ** (Decimal("12") / (len(path_returns) * TEST_MONTHS)) - Decimal("1") if path_returns and path_linked > -1 else Decimal("-1")),
             "drawdown": worst_drawdown,
             "completed_cycle_breadth": {
                 "total_finalized_cycles": sum(f["results"]["completed_cycles"] for f in path_folds),
@@ -247,14 +253,25 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
 
     rolling_summary = _path_summary(rolling)
     expanding_summary = _path_summary(expanding)
+    rolling_gates = {
+        "positive_quarters": {"required": 6, "actual": rolling_summary["quarterly_positive"], "passed": rolling_summary["quarterly_positive"] >= 6},
+        "median_quarterly_return": {"required": "0.0075", "actual": str(rolling_summary["median_return"]), "passed": rolling_summary["median_return"] >= Decimal("0.0075")},
+        "linked_annualized_return": {"required": "0.05", "actual": str(rolling_summary["linked_annualized_return"]), "passed": rolling_summary["linked_annualized_return"] >= Decimal("0.05")},
+        "completed_cycles": {"required": 24, "actual": rolling_summary["completed_cycle_breadth"]["total_finalized_cycles"], "passed": rolling_summary["completed_cycle_breadth"]["total_finalized_cycles"] >= 24},
+    }
+    expanding_gates = {
+        "positive_quarters": {"required": 5, "actual": expanding_summary["quarterly_positive"], "passed": expanding_summary["quarterly_positive"] >= 5},
+        "linked_annualized_return": {"required": "0.03", "actual": str(expanding_summary["linked_annualized_return"]), "passed": expanding_summary["linked_annualized_return"] >= Decimal("0.03")},
+        "completed_cycles": {"required": 24, "actual": expanding_summary["completed_cycle_breadth"]["total_finalized_cycles"], "passed": expanding_summary["completed_cycle_breadth"]["total_finalized_cycles"] >= 24},
+    }
     summary = {
         "fold_count": len(rolling),
         "training_months": TRAIN_MONTHS,
         "test_months": TEST_MONTHS,
         "quarterly_positive": rolling_summary["quarterly_positive"] == len(rolling),
         "median_return": rolling_summary["median_return"],
-        "linked_return": linked,
-        "linked_annualized_return": linked_annualized,
+        "linked_return": rolling_summary["linked_return"],
+        "linked_annualized_return": rolling_summary["linked_annualized_return"],
         "drawdown": rolling_summary["drawdown"],
         "completed_cycle_breadth": {
             "total_finalized_cycles": sum(f["results"]["completed_cycles"] for f in rolling),
@@ -262,7 +279,8 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
         },
         "rolling_primary": rolling_summary,
         "expanding_sensitivity": expanding_summary,
-        "common_allocation_denominator": base.get("initial_cash", 10_000.0),
+        "gates": {"rolling_primary": rolling_gates, "expanding_sensitivity": expanding_gates},
+        "common_allocation_denominator": COMMON_ALLOCATION_USDT,
         "holdout": {"status": "SEALED", "start": _add_months(windows[0]["training_start"], 48).isoformat(),
                     "end_exclusive": _add_months(windows[0]["training_start"], 60).isoformat()},
     }

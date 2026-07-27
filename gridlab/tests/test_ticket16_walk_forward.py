@@ -53,4 +53,4 @@ def test_ticket16_separates_primary_and_expanding_paths() -> None:
     for fold in evidence["folds"]:
         assert fold["reset_proof"]["cross_fold_state_carried"] is False
         assert fold["cycle_accounting"]["open_or_unfinalized_excluded"] is True
-        assert fold["allocation_denominator"]["value"] == 10_000.0
+        assert fold["allocation_denominator"]["value"] == 250

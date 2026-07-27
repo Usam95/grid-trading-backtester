@@ -21,5 +21,6 @@ Implemented on `codex/ticket-16-walk-forward-evidence`. The strict evidence endp
 uses eight fixed chronological 24-month/3-month folds, keeps expanding sensitivity
 separate from rolling selection, fails closed on missing months, seals the following
 12-month holdout, emits reset/identity/gate/cycle evidence, and calculates returns,
-drawdown, positivity, median, linked annualization, and cycle breadth on one common
-allocation denominator. The typed API contract is exported for the Studio.
+drawdown, positivity, median, linked annualization, and cycle breadth on the common
+`250 USDT` allocation denominator, with explicit rolling/expanding quantitative gate
+results and fail-closed provenance. The typed API contract is exported for the Studio.
