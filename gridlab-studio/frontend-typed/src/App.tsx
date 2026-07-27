@@ -26,6 +26,7 @@ type Draft = {
   bars: number;
   seed: number;
   initialCash: number;
+  bootstrapBasePercent: number;
   lower: number;
   upper: number;
   levels: number;
@@ -48,6 +49,7 @@ function draftFrom(configuration: StudioConfiguration): Draft {
     bars: number(spec.data?.n, 300),
     seed: number(spec.data?.seed, 7),
     initialCash: number(spec.initial_cash, 10_000),
+    bootstrapBasePercent: number(spec.bootstrap?.base_fraction, 0) * 100,
     lower: number(spec.grid?.lower, 92),
     upper: number(spec.grid?.upper, 108),
     levels: number(spec.grid?.levels, 12),
@@ -66,6 +68,10 @@ function requestFrom(draft: Draft): RunBacktestBody {
       symbol: draft.symbol,
       market_type: "spot",
       initial_cash: draft.initialCash,
+      bootstrap: {
+        base_fraction: draft.bootstrapBasePercent / 100,
+        side: "LONG",
+      },
       grid: {
         levels: draft.levels,
         lower: draft.lower,
@@ -211,12 +217,14 @@ function NumberField({
   value,
   onChange,
   min,
+  max,
   step = 1,
 }: {
   label: string;
   value: number;
   onChange(value: number): void;
   min?: number;
+  max?: number;
   step?: number;
 }) {
   return (
@@ -226,6 +234,7 @@ function NumberField({
         type="number"
         value={value}
         min={min}
+        max={max}
         step={step}
         onChange={(event) => onChange(event.currentTarget.valueAsNumber)}
       />
@@ -329,11 +338,13 @@ function StrategyFields({
       <fieldset>
         <legend><b>02</b> Grid setup</legend>
         <NumberField label="Initial quote capital" min={1} value={draft.initialCash} onChange={(v) => update("initialCash", v)} />
+        <NumberField label="Seed base inventory (%)" min={0} max={100} step={5} value={draft.bootstrapBasePercent} onChange={(v) => update("bootstrapBasePercent", v)} />
         <NumberField label="Lower bound" min={0.01} step={0.01} value={draft.lower} onChange={(v) => update("lower", v)} />
         <NumberField label="Upper bound" min={0.01} step={0.01} value={draft.upper} onChange={(v) => update("upper", v)} />
         <NumberField label="Configured rung prices" min={2} value={draft.levels} onChange={(v) => update("levels", v)} />
         <label>Spacing<select value={draft.spacing} onChange={(e) => update("spacing", e.currentTarget.value as Draft["spacing"])}>{configuration.spacing.map((item) => <option key={item}>{item}</option>)}</select></label>
         <NumberField label="Fixed quote per order" min={0.01} step={0.01} value={draft.quoteSize} onChange={(v) => update("quoteSize", v)} />
+        <p className="note">Seed a share of starting capital into base inventory before placing the ladder. 0% starts flat; a positive value backs sell rungs from the first bar.</p>
       </fieldset>
       <fieldset>
         <legend><b>03</b> Costs</legend>

@@ -927,6 +927,9 @@ describe("typed Studio shell", () => {
     fireEvent.change(screen.getByLabelText("EUR production symbol"), {
       target: { value: "ETHEUR" },
     });
+    fireEvent.change(screen.getByLabelText("Seed base inventory (%)"), {
+      target: { value: "50" },
+    });
     expect(screen.getByText("Stable local dataset · EUR quote asset · verified Spot production replay only.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Verified local range"), {
       target: { value: "1" },
@@ -951,6 +954,7 @@ describe("typed Studio shell", () => {
       end: "2026-07-22T00:00:00Z",
       spec: expect.objectContaining({
         symbol: "ETHEUR",
+        bootstrap: { base_fraction: 0.5, side: "LONG" },
         data: { kind: "manifested_parquet", dataset_id: panel.datasets[1].dataset_id },
       }),
       options: {
