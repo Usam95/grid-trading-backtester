@@ -58,6 +58,7 @@ from backend.schemas import (
     StudioPrimaryResult,
     WalkForwardBody,
     WalkForwardEvidenceBody,
+    PanelRobustnessEvidenceBody,
 )
 from backend.studio_catalogs import StudioCatalogRepository, studio_catalog_repository
 from backend.studio_datasets import StudioDatasetRepository, studio_dataset_repository
@@ -646,6 +647,12 @@ def research_walk_forward_evidence(body: WalkForwardEvidenceBody) -> dict:
         body.space,
         objective=body.objective,
     )
+
+
+@app.post("/api/research/panel-robustness-evidence")
+def research_panel_robustness_evidence(body: PanelRobustnessEvidenceBody) -> dict:
+    """Return stable Ticket 17 panel/regime/adverse-execution evidence."""
+    return _guard(service.run_panel_robustness_evidence, body.base.to_spec())
 
 
 @app.post("/api/research/monte-carlo")

@@ -110,6 +110,7 @@ from gridlab.engine.engine import BacktestEngine, EngineResult
 from gridlab.indicators.indicators import atr as atr_ind, ema as ema_ind
 from gridlab.research.grid_search import ParamSpace, grid_search
 from gridlab.research.walk_forward import walk_forward, walk_forward_evidence
+from gridlab.research.panel_robustness import panel_regime_adverse_evidence
 from gridlab.research.monte_carlo import monte_carlo
 from gridlab.research.manifested import (
     run_manifested_backtest as _fingerprint_manifested_backtest,
@@ -1954,6 +1955,11 @@ def run_walk_forward(
 def run_walk_forward_evidence(base: dict, space: dict, *, objective: str) -> dict:
     """Run the strict Ticket 16 chronological evidence contract."""
     return walk_forward_evidence(base, ParamSpace(space), objective=objective)
+
+
+def run_panel_robustness_evidence(base: dict) -> dict:
+    """Run the bounded, reproducible Ticket 17 evidence contract."""
+    return panel_regime_adverse_evidence(base)
 
 
 def _mc_histogram(samples: np.ndarray, bins: int = 40) -> dict:

@@ -1260,6 +1260,12 @@ class WalkForwardEvidenceBody(_Block):
     objective: str = "deflated_sharpe"
 
 
+class PanelRobustnessEvidenceBody(_Block):
+    """Typed Ticket 17 panel/regime/adverse-execution evidence request."""
+
+    base: BacktestRequest = Field(default_factory=BacktestRequest)
+
+
 class MonteCarloBody(_Block):
     base: BacktestRequest = Field(default_factory=BacktestRequest)
     method: Literal["trades", "returns"] = "trades"

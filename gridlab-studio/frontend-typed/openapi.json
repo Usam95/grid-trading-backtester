@@ -3960,6 +3960,16 @@
         "title": "OperatorProjectionPresentation",
         "type": "object"
       },
+      "PanelRobustnessEvidenceBody": {
+        "description": "Typed Ticket 17 panel/regime/adverse-execution evidence request.",
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/BacktestRequest"
+          }
+        },
+        "title": "PanelRobustnessEvidenceBody",
+        "type": "object"
+      },
       "ParquetField": {
         "properties": {
           "name": {
@@ -6112,6 +6122,47 @@
           }
         },
         "summary": "Research Monte Carlo"
+      }
+    },
+    "/api/research/panel-robustness-evidence": {
+      "post": {
+        "description": "Return stable Ticket 17 panel/regime/adverse-execution evidence.",
+        "operationId": "research_panel_robustness_evidence_api_research_panel_robustness_evidence_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PanelRobustnessEvidenceBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Research Panel Robustness Evidence Api Research Panel Robustness Evidence Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Research Panel Robustness Evidence"
       }
     },
     "/api/research/robustness": {
