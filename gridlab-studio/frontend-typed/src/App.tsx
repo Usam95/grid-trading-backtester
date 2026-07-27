@@ -18,6 +18,7 @@ import type {
 type Workspace = "research" | "operations";
 type ResearchMode = "production" | "synthetic";
 type ResearchStage = "setup" | "results";
+type ResearchView = "experiments" | "runs" | "compare" | "data" | "research-jobs" | "evidence-audit";
 
 type Draft = {
   symbol: string;
@@ -306,19 +307,24 @@ function StrategyFields({
   configuration,
   draft,
   update,
+  mode,
 }: {
   configuration: StudioConfiguration;
   draft: Draft;
   update: <K extends keyof Draft>(key: K, value: Draft[K]) => void;
+  mode: ResearchMode;
 }) {
   return (
     <div className="sections cleaner">
       <fieldset>
-        <legend><b>01</b> Market & scenario</legend>
+        <legend><b>01</b> Market {mode === "synthetic" ? "& scenario" : "& data"}</legend>
         <label>Symbol<input aria-label="Symbol" value={draft.symbol} onChange={(e) => update("symbol", e.currentTarget.value.toUpperCase())} /></label>
-        <label>Scenario<select value={draft.regime} onChange={(e) => update("regime", e.currentTarget.value as Draft["regime"])}>{configuration.data_regimes.map((item) => <option key={item}>{item}</option>)}</select></label>
-        <NumberField label="Synthetic bars" min={50} value={draft.bars} onChange={(v) => update("bars", v)} />
-        <NumberField label="Deterministic seed" value={draft.seed} onChange={(v) => update("seed", v)} />
+        {mode === "synthetic" && <>
+          <label>Scenario<select value={draft.regime} onChange={(e) => update("regime", e.currentTarget.value as Draft["regime"])}>{configuration.data_regimes.map((item) => <option key={item}>{item}</option>)}</select></label>
+          <NumberField label="Synthetic bars" min={50} value={draft.bars} onChange={(v) => update("bars", v)} />
+          <NumberField label="Deterministic seed" value={draft.seed} onChange={(v) => update("seed", v)} />
+        </>}
+        {mode === "production" && <p className="note">The verified symbol and replay window are selected above from the local EUR archive.</p>}
       </fieldset>
       <fieldset>
         <legend><b>02</b> Grid setup</legend>
@@ -510,15 +516,16 @@ function ProductionSetupGuidance({
   );
 }
 
-function Navigation({ workspace }: { workspace: Workspace }) {
+function Navigation({ workspace, researchView }: { workspace: Workspace; researchView: ResearchView }) {
+  const links: Array<[string, ResearchView]> = [["Experiments", "experiments"], ["Runs", "runs"], ["Compare", "compare"], ["Data", "data"], ["Research jobs", "research-jobs"], ["Evidence & audit", "evidence-audit"]];
   return (
     <nav aria-label="Studio" className="nav-groups">
       <section aria-labelledby="research-nav">
         <h2 id="research-nav">Research</h2>
-        {["Experiments", "Runs", "Compare", "Data", "Research jobs", "Evidence & audit"].map((item) => (
+        {links.map(([item, view]) => (
           <a
-            className={workspace === "research" && item === "Experiments" ? "active" : ""}
-            href={`#/research/${item.toLowerCase().replaceAll(" ", "-")}`}
+            className={workspace === "research" && researchView === view ? "active" : ""}
+            href={`#/research/${view}`}
             key={item}
           >
             {item}
@@ -539,6 +546,42 @@ function Navigation({ workspace }: { workspace: Workspace }) {
       </section>
       <a className="legacy-link" href="/">Open legacy Studio</a>
     </nav>
+  );
+}
+
+function ResearchViewPanel({
+  view,
+  run,
+  panel,
+  researchJobs,
+  researchJobBusy,
+  onStartResearch,
+  onCancelResearch,
+}: {
+  view: Exclude<ResearchView, "experiments">;
+  run?: StudioBacktestRun;
+  panel?: FrozenProductionPanel;
+  researchJobs: ResearchJob[];
+  researchJobBusy: boolean;
+  onStartResearch(): void;
+  onCancelResearch(jobId: string): void;
+}) {
+  const titles: Record<Exclude<ResearchView, "experiments">, string> = {
+    runs: "Runs",
+    compare: "Compare experiments",
+    data: "Verified market data",
+    "research-jobs": "Research jobs",
+    "evidence-audit": "Evidence & audit",
+  };
+  return (
+    <main className="workspace">
+      <div className="page-title"><div><p className="eyebrow">Research · {titles[view]}</p><h1>{titles[view]}</h1><p>Move through the research record without mixing setup controls, result interpretation, and long-running jobs.</p></div><a className="scope" href="#/research/experiments">Back to experiments</a></div>
+      {view === "runs" && (run ? <section className="result-workspace"><h2>Latest completed run</h2><Results run={run} /></section> : <section className="focus-card"><h2>No completed runs yet</h2><p>Run an experiment first, then return here for its result record.</p></section>)}
+      {view === "compare" && <section className="focus-card"><h2>Compare completed experiments</h2><p>Comparison belongs after individual runs are complete. Select two or more sealed run records here when they are available.</p><div className="summary-grid"><article><span>Runs available</span><strong>{run ? 1 : 0}</strong></article><article><span>Comparison status</span><strong>{run ? "Needs another run" : "No runs yet"}</strong></article></div></section>}
+      {view === "data" && <section className="focus-card"><h2>Verified market data</h2><p>Data provenance is kept separate from strategy configuration so a customer can confirm what is locally available before running.</p><div className="summary-grid"><article><span>Local datasets</span><strong>{panel?.datasets.length ?? "—"}</strong></article><article><span>Archive status</span><strong>{panel?.status?.toUpperCase() ?? "PENDING"}</strong></article></div></section>}
+      {view === "research-jobs" && <section className="production-data"><h2>Adaptive research jobs</h2><p>Long-running adaptive research is separate from one-off experiments. Reconnect to a job identity and sealed evidence here.</p><button type="button" disabled={researchJobBusy} onClick={onStartResearch}>{researchJobBusy ? "Research running…" : "Start adaptive research job"}</button>{researchJobs.length === 0 ? <p>No research jobs have been started.</p> : researchJobs.map((job) => <ResearchJobCard key={job.id} job={job} onCancel={() => onCancelResearch(job.id)} />)}</section>}
+      {view === "evidence-audit" && <section className="focus-card"><h2>Evidence and audit</h2><p>Review the provenance, configuration identity, and limitations attached to a completed run.</p>{run ? <ExpandableInfo title="Show latest run evidence" defaultOpen><Results run={run} /></ExpandableInfo> : <p>No run evidence is available yet.</p>}</section>}
+    </main>
   );
 }
 
@@ -1108,7 +1151,7 @@ function CanonicalAdaptiveCard({
   );
 }
 
-function ResearchWorkspace({ research }: { research: ResearchPort }) {
+function ResearchWorkspace({ research, view }: { research: ResearchPort; view: ResearchView }) {
   const [configuration, setConfiguration] = useState<StudioConfiguration>();
   const [draft, setDraft] = useState<Draft>();
   const [run, setRun] = useState<StudioBacktestRun>();
@@ -1206,6 +1249,7 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
         .then((value) => {
           if (!current) return;
           setRun(value);
+          setMode(value.provenance?.history_environment === "production" ? "production" : "synthetic");
           setStage("results");
         })
         .catch(() => undefined);
@@ -1267,22 +1311,29 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
     }
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  function completeRun(completed: StudioBacktestRun) {
+    setRun(completed);
+    setStage("results");
+    window.history.replaceState(null, "", `#/research/experiments/${completed.id}`);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function runSynthetic() {
     if (!draft) return;
     setRunning(true);
     setError(undefined);
     try {
-      const completed = await research.executeBacktest(requestFrom(draft));
-      setRun(completed);
-      setStage("results");
-      window.history.replaceState(null, "", `#/research/experiments/${completed.id}`);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      completeRun(await research.executeBacktest(requestFrom(draft)));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Backtest failed");
     } finally {
       setRunning(false);
     }
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    await runSynthetic();
   }
 
   async function startAdaptiveResearch() {
@@ -1342,11 +1393,7 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
         },
         options: existing.options,
       };
-      const completed = await research.executeProductionArchiveBacktest(request);
-      setRun(completed);
-      setStage("results");
-      window.history.replaceState(null, "", `#/research/experiments/${completed.id}`);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      completeRun(await research.executeProductionArchiveBacktest(request));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Production backtest failed");
     } finally {
@@ -1393,6 +1440,10 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
     return <main className="workspace"><p>{error ?? "Loading canonical configuration…"}</p></main>;
   }
 
+  if (view !== "experiments") {
+    return <ResearchViewPanel view={view} run={run} panel={panel} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} />;
+  }
+
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft({ ...draft, [key]: value });
   const changeMode = (nextMode: ResearchMode) => {
     setMode(nextMode);
@@ -1418,6 +1469,11 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
 
       <ModeSelector mode={mode} onChange={changeMode} />
       <WorkflowSteps stage={stage} />
+
+      {stage === "setup" && <section className="run-dock" aria-label="Run summary">
+        <div><span className="eyebrow">Ready to run</span><strong>{mode === "production" ? `${selected?.symbol ?? draft.symbol} · ${selectedRangeDays || "—"} day verified replay` : `${draft.symbol} · ${draft.levels} rungs · seed ${draft.seed}`}</strong><small>{mode === "production" ? "Production data and strategy settings are selected below." : "Synthetic sandbox configuration is ready for a deterministic run."}</small></div>
+        <button className="primary-cta" type="button" disabled={mode === "production" ? productionBusy || !selectedRange : running} onClick={() => void (mode === "production" ? runProduction() : runSynthetic())}>{mode === "production" ? (productionBusy ? "Running…" : "Run production replay now") : (running ? "Running…" : "Run synthetic backtest now")}</button>
+      </section>}
 
       {error && <p className="error" role="alert">{error}</p>}
 
@@ -1550,7 +1606,7 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
               selectedRange={selectedRange}
               catalogRetrievedAt={catalog?.retrieved_at}
             />
-            <StrategyFields configuration={configuration} draft={draft} update={update} />
+            <StrategyFields configuration={configuration} draft={draft} update={update} mode="production" />
             <div className="review">
               <div>
                 <strong>Production replay summary</strong>
@@ -1633,12 +1689,12 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
             </>
           )}
         </section>}
-        <section className="production-data" aria-labelledby="adaptive-research-heading">
+        {false && <section className="production-data" aria-labelledby="adaptive-research-heading">
           <div className="result-heading"><div><p className="eyebrow">Ticket 15 · resumable execution</p><h2 id="adaptive-research-heading">Run adaptive research outside the browser</h2><p>The local service owns execution and SQLite checkpoints. Close this browser, reopen Studio, and reconnect to the same job identity and sealed evidence.</p></div><span className="scope">NO TRADING AUTHORITY</span></div>
           <p className="job-note">This inventory grid is net-long base exposure. The 250 USDT Azure MVP is a validation/learning vehicle, not infrastructure-net-profitable operation.</p>
           <button type="button" disabled={researchJobBusy} onClick={startAdaptiveResearch}>{researchJobBusy ? "Research running…" : "Start adaptive research job"}</button>
           {researchJobs.map((job) => <ResearchJobCard key={job.id} job={job} onCancel={() => cancelAdaptiveResearch(job.id)} />)}
-        </section>
+        </section>}
         </>
       ) : (
         stage === "setup" ? <form onSubmit={submit} className="focus-card" aria-labelledby="synthetic-heading">
@@ -1661,7 +1717,7 @@ function ResearchWorkspace({ research }: { research: ResearchPort }) {
             </div>
           </ExpandableInfo>
 
-          <StrategyFields configuration={configuration} draft={draft} update={update} />
+          <StrategyFields configuration={configuration} draft={draft} update={update} mode="synthetic" />
 
           {canonicalAdaptive && (
             <ExpandableInfo title="See why the system suggests a certain starting grid">
@@ -1755,5 +1811,17 @@ function OperationsWorkspace({ research }: { research: ResearchPort }) {
 
 export function App({ research }: { research: ResearchPort }) {
   const [workspace, setWorkspace] = useState<Workspace>("research");
-  return <div className="shell"><aside><div className="brand"><span>GRIDLAB</span><strong>Operator Studio</strong></div><div className="workspace-switch"><button aria-label="Research workspace" className={workspace === "research" ? "selected" : ""} onClick={() => setWorkspace("research")}>Research</button><button aria-label="Operations workspace" className={workspace === "operations" ? "selected" : ""} onClick={() => setWorkspace("operations")}>Operations</button></div><Navigation workspace={workspace} /></aside><div className="main"><AuthorityHeader workspace={workspace} />{workspace === "research" ? <ResearchWorkspace research={research} /> : <OperationsWorkspace research={research} />}</div></div>;
+  const [researchView, setResearchView] = useState<ResearchView>(() => {
+    const value = window.location.hash.match(/^#\/research\/([^/]+)/)?.[1];
+    return value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" ? value : "experiments";
+  });
+  useEffect(() => {
+    const onHashChange = () => {
+      const value = window.location.hash.match(/^#\/research\/([^/]+)/)?.[1];
+      if (value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" || value === "experiments") setResearchView(value);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+  return <div className="shell"><aside><div className="brand"><span>GRIDLAB</span><strong>Operator Studio</strong></div><div className="workspace-switch"><button aria-label="Research workspace" className={workspace === "research" ? "selected" : ""} onClick={() => setWorkspace("research")}>Research</button><button aria-label="Operations workspace" className={workspace === "operations" ? "selected" : ""} onClick={() => setWorkspace("operations")}>Operations</button></div><Navigation workspace={workspace} researchView={researchView} /></aside><div className="main"><AuthorityHeader workspace={workspace} />{workspace === "research" ? <ResearchWorkspace research={research} view={researchView} /> : <OperationsWorkspace research={research} />}</div></div>;
 }

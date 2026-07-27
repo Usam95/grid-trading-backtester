@@ -136,6 +136,14 @@ test("operator completes and reloads the migrated typed backtest while legacy st
   await page.goto("/studio/");
   await expect(page.getByText("NO ONLINE TRADING AUTHORITY")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Choose how you want to test the strategy" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Runs" })).toHaveAttribute("href", "#/research/runs");
+  await page.getByRole("link", { name: "Runs" }).click();
+  await expect(page.getByRole("heading", { name: "Runs", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Experiments", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Choose how you want to test the strategy" })).toBeVisible();
+  await page.setViewportSize({ width: 640, height: 900 });
+  await expect(page.getByRole("link", { name: "Research jobs" })).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByText("See why the system suggests a certain starting grid").click();
   await expect(page.getByRole("heading", { name: "Why this starting grid was suggested" })).toBeVisible();
   await expect(page.locator(".scope", { hasText: "BOOTSTRAPPING" })).toBeVisible();
