@@ -239,6 +239,7 @@ test("operator sees manifested production-history provenance in the real browser
 
   await page.goto("/studio/");
   await expect(page.getByRole("heading", { name: "Run over local EUR market history" })).toBeVisible();
+  await expect(page.getByText("Configure before running")).toBeVisible();
   await expect(page.getByText("Eligible EUR symbols")).toBeVisible();
   await expect(page.getByText("Local datasets ready")).toBeVisible();
   await page.getByLabel("EUR production symbol").selectOption("ETHEUR");

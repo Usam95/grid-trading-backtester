@@ -1470,9 +1470,8 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       <ModeSelector mode={mode} onChange={changeMode} />
       <WorkflowSteps stage={stage} />
 
-      {stage === "setup" && <section className="run-dock" aria-label="Run summary">
-        <div><span className="eyebrow">Ready to run</span><strong>{mode === "production" ? `${selected?.symbol ?? draft.symbol} · ${selectedRangeDays || "—"} day verified replay` : `${draft.symbol} · ${draft.levels} rungs · seed ${draft.seed}`}</strong><small>{mode === "production" ? "Production data and strategy settings are selected below." : "Synthetic sandbox configuration is ready for a deterministic run."}</small></div>
-        <button className="primary-cta" type="button" disabled={mode === "production" ? productionBusy || !selectedRange : running} onClick={() => void (mode === "production" ? runProduction() : runSynthetic())}>{mode === "production" ? (productionBusy ? "Running…" : "Run production replay now") : (running ? "Running…" : "Run synthetic backtest now")}</button>
+      {stage === "setup" && <section className="run-dock setup-dock" aria-label="Setup guidance">
+        <div><span className="eyebrow">Configure before running</span><strong>{mode === "production" ? `${selected?.symbol ?? draft.symbol} · ${selectedRangeDays || "—"} day verified replay` : `${draft.symbol} · ${draft.levels} rungs · seed ${draft.seed}`}</strong><small>{mode === "production" ? "Confirm the market, grid, costs, and safety settings below. The run action is at the end of the configuration." : "Adjust the synthetic scenario, grid, costs, and safety settings below. Submit only after reviewing the configuration."}</small></div>
       </section>}
 
       {error && <p className="error" role="alert">{error}</p>}
@@ -1589,7 +1588,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
             </>
           )}
 
-          <section className="nested-panel" aria-labelledby="production-grid-settings-heading">
+          <section id="strategy-settings" className="nested-panel" aria-labelledby="production-grid-settings-heading">
             <div className="result-heading">
               <div>
                 <p className="eyebrow">Strategy settings</p>
