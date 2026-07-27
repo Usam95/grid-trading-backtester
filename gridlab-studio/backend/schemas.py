@@ -1252,6 +1252,14 @@ class WalkForwardBody(_Block):
     objective: str = "deflated_sharpe"
 
 
+class WalkForwardEvidenceBody(_Block):
+    """Strict Ticket 16 calendar walk-forward evidence request."""
+
+    base: BacktestRequest = Field(default_factory=BacktestRequest)
+    space: dict[str, list[Any]] = Field(default_factory=dict)
+    objective: str = "deflated_sharpe"
+
+
 class MonteCarloBody(_Block):
     base: BacktestRequest = Field(default_factory=BacktestRequest)
     method: Literal["trades", "returns"] = "trades"

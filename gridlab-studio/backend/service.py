@@ -109,7 +109,7 @@ from gridlab.data.binance_panel import (
 from gridlab.engine.engine import BacktestEngine, EngineResult
 from gridlab.indicators.indicators import atr as atr_ind, ema as ema_ind
 from gridlab.research.grid_search import ParamSpace, grid_search
-from gridlab.research.walk_forward import walk_forward
+from gridlab.research.walk_forward import walk_forward, walk_forward_evidence
 from gridlab.research.monte_carlo import monte_carlo
 from gridlab.research.manifested import (
     run_manifested_backtest as _fingerprint_manifested_backtest,
@@ -1949,6 +1949,11 @@ def run_walk_forward(
         if k in s:
             s[k] = _f(s[k])
     return res
+
+
+def run_walk_forward_evidence(base: dict, space: dict, *, objective: str) -> dict:
+    """Run the strict Ticket 16 chronological evidence contract."""
+    return walk_forward_evidence(base, ParamSpace(space), objective=objective)
 
 
 def _mc_histogram(samples: np.ndarray, bins: int = 40) -> dict:

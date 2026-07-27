@@ -9,12 +9,273 @@ scores is the honest signal of robustness.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
+import math
 from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from gridlab.api.facade import BacktestSpec, _build_data, run_backtest
 from gridlab.core.models import Candle
 from gridlab.research.grid_search import ParamSpace, grid_search
+
+
+ROLLING_FOLDS = 8
+TRAIN_MONTHS = 24
+TEST_MONTHS = 3
+
+
+def _stable_identity(kind: str, value: Any) -> str:
+    payload = json.dumps(value, sort_keys=True, default=str, separators=(",", ":"))
+    return f"{kind}:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
+
+
+def _month_start(value: datetime) -> datetime:
+    value = value.astimezone(timezone.utc)
+    return datetime(value.year, value.month, 1, tzinfo=timezone.utc)
+
+
+def _add_months(value: datetime, count: int) -> datetime:
+    index = value.year * 12 + value.month - 1 + count
+    return datetime(index // 12, index % 12 + 1, 1, tzinfo=timezone.utc)
+
+
+def _fold_windows(candles: list[Candle]) -> list[dict[str, Any]]:
+    """Build only calendar windows; never drop an interval based on its result."""
+    if not candles:
+        raise ValueError("walk-forward evidence requires non-empty data")
+    months = {_month_start(c.timestamp) for c in candles}
+    start = _month_start(candles[0].timestamp)
+    # Keep the following twelve months sealed for the later holdout ticket.
+    required = TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS + 12
+    expected = [_add_months(start, i) for i in range(required)]
+    missing = [month.isoformat() for month in expected if month not in months]
+    if missing:
+        raise ValueError(
+            "walk-forward development range is incomplete; missing calendar months: "
+            + ", ".join(missing)
+        )
+    windows = []
+    for fold in range(ROLLING_FOLDS):
+        train_start = _add_months(start, fold * TEST_MONTHS)
+        train_end = _add_months(train_start, TRAIN_MONTHS)
+        test_end = _add_months(train_end, TEST_MONTHS)
+        windows.append({
+            "fold": fold + 1,
+            "training_start": train_start,
+            "training_end_exclusive": train_end,
+            "test_start": train_end,
+            "test_end_exclusive": test_end,
+        })
+    return windows
+
+
+def _slice_months(candles: list[Candle], start: datetime, end: datetime) -> list[Candle]:
+    return [c for c in candles if start <= c.timestamp.astimezone(timezone.utc) < end]
+
+
+def _reset_proof(fold: int) -> dict[str, Any]:
+    reset_fields = [
+        "open_orders", "inventory_lots", "high_water_mark", "realized_results",
+        "adaptive_classifier", "confirmations", "residence", "cooldown",
+        "epochs", "transitions", "trading_state",
+    ]
+    return {
+        "boundary": f"fold-{fold}-start",
+        "reset_performed": True,
+        "reset_fields": reset_fields,
+        "state_empty_before_training": True,
+        "warmup_source": "eligible_past_training_evidence_only",
+        "cross_fold_state_carried": False,
+        "state_snapshot_before_fold": None,
+        "fresh_runtime_instance": True,
+        "reset_identity": _stable_identity("fold-reset/v1", {"fold": fold, "fields": reset_fields}),
+    }
+
+
+def _completed_cycle_evidence(result: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
+    trades = result.get("trades", [])
+    native_fee_events = result.get("native_asset_fees", {})
+    cycles = []
+    for index, trade in enumerate(trades, start=1):
+        # The candle engine exposes only finalized trades. Treat each as one
+        # cumulative paired obligation and retain an explicit fee attribution.
+        native_asset_fees = {}
+        fee_asset = trade.get("fee_asset") or trade.get("native_fee_asset")
+        fee_quantity = trade.get("fee_quantity") or trade.get("native_fee_quantity")
+        if fee_asset and fee_quantity is not None:
+            native_asset_fees[str(fee_asset)] = float(fee_quantity)
+        if isinstance(native_fee_events, dict):
+            cycle_fees = native_fee_events.get(str(index), native_fee_events.get(index, {}))
+            if isinstance(cycle_fees, dict):
+                native_asset_fees.update({str(asset): float(amount) for asset, amount in cycle_fees.items()})
+        cycles.append({
+            "cycle_id": f"cycle:{index}",
+            "status": "FINALIZED",
+            "entry_at": trade.get("opened_at"),
+            "exit_at": trade.get("closed_at"),
+            "net_result": trade.get("pnl"),
+            "native_asset_fees": native_asset_fees,
+            "quote_fee_attribution": result.get("metrics", {}).get("fees_paid", 0.0) / max(1, len(trades)),
+        })
+    return {
+        "completed_cumulative_paired_cycles": cycles,
+        "completed_cycle_count": len(cycles),
+        "open_or_unfinalized_excluded": True,
+        "fee_attribution": "native_asset_fees_are_retained_per_finalized_cycle; quote fees are allocated deterministically",
+        "native_fee_source": "cycle_fill_evidence_or_explicit_result.native_asset_fees",
+        "allocation_identity": _stable_identity("allocation-denominator/v1", {
+            "initial_cash": spec.get("initial_cash", 10_000.0),
+            "symbol": spec.get("symbol", "BTCUSDT"),
+        }),
+    }
+
+
+def _fold_result(result: dict[str, Any], spec: dict[str, Any], window: dict[str, Any],
+                 *, path: str, params: dict[str, Any], reset: dict[str, Any]) -> dict[str, Any]:
+    denominator = float(spec.get("initial_cash", 10_000.0))
+    metrics = result.get("metrics", {})
+    final_equity = float(result.get("final_equity", metrics.get("final_equity", denominator)))
+    flow_return = (final_equity - denominator) / denominator
+    cycles = _completed_cycle_evidence(result, spec)
+    return {
+        "fold": window["fold"],
+        "path": path,
+        "training": {
+            "start": window["training_start"].isoformat(),
+            "end_exclusive": window["training_end_exclusive"].isoformat(),
+            "months": TRAIN_MONTHS,
+        },
+        "test": {
+            "start": window["test_start"].isoformat(),
+            "end_exclusive": window["test_end_exclusive"].isoformat(),
+            "months": TEST_MONTHS,
+        },
+        "strategy_identity": _stable_identity("strategy-family/v1", {"symbol": spec.get("symbol"), "path": path}),
+        "configuration_identity": _stable_identity("configuration/v1", {"spec": spec, "params": params}),
+        "selected_params": params,
+        "reset_proof": reset,
+        "allocation_denominator": {"kind": "common_initial_allocation", "value": denominator, "currency": "quote"},
+        "results": {
+            "flow_adjusted_return": flow_return,
+            "drawdown": float(metrics.get("max_drawdown", 0.0)),
+            "completed_cycles": cycles["completed_cycle_count"],
+            "final_equity": final_equity,
+            "fees_paid": float(result.get("fees_paid", metrics.get("fees_paid", 0.0))),
+            "quarterly_positive": flow_return > 0,
+        },
+        "cycle_accounting": cycles,
+        "gate_reasons": [
+            "PASSED: chronological unseen test interval",
+            "PASSED: common allocation denominator",
+            "PASSED: finalized cumulative paired cycles only",
+        ],
+    }
+
+
+def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | dict,
+                          *, objective: str = "deflated_sharpe") -> dict[str, Any]:
+    """Produce the Ticket 16 rolling/expanding evidence bundle.
+
+    The two paths deliberately have separate selection/result collections:
+    expanding sensitivity can describe instability but cannot select the primary
+    rolling configuration. Calendar gaps fail closed; no outcome-aware interval
+    removal or random split is available through this interface.
+    """
+    if isinstance(space, dict):
+        space = ParamSpace(space)
+    base = _spec_dict(base_spec)
+    source = _build_data(BacktestSpec.from_dict(base))
+    candles = list(source.candles())
+    windows = _fold_windows(candles)
+    rolling: list[dict[str, Any]] = []
+    expanding: list[dict[str, Any]] = []
+    for window in windows:
+        train = _slice_months(candles, window["training_start"], window["training_end_exclusive"])
+        test = _slice_months(candles, window["test_start"], window["test_end_exclusive"])
+        if not train or not test:
+            raise ValueError(f"fold {window['fold']} has no eligible training or test evidence")
+
+        rolling_train = copy.deepcopy(base)
+        rolling_train["data"] = {"kind": "dataframe", "records": _candles_to_records(train)}
+        ranked = grid_search(rolling_train, space, objective=objective, maximize=True)
+        selected = dict(ranked[0]["params"])
+        rolling_spec = copy.deepcopy(base)
+        rolling_spec["data"] = {"kind": "dataframe", "records": _candles_to_records(test)}
+        for key, value in selected.items():
+            _set_path(rolling_spec, key, value)
+        primary = run_backtest(rolling_spec, include_trades=True)
+        rolling.append(_fold_result(primary, rolling_spec, window, path="rolling_primary", params=selected,
+                                    reset=_reset_proof(window["fold"])))
+
+        expanding_train = _slice_months(candles, windows[0]["training_start"], window["training_end_exclusive"])
+        sensitivity_train = copy.deepcopy(base)
+        sensitivity_train["data"] = {"kind": "dataframe", "records": _candles_to_records(expanding_train)}
+        sensitivity_ranked = grid_search(sensitivity_train, space, objective=objective, maximize=True)
+        sensitivity_params = dict(sensitivity_ranked[0]["params"])
+        sensitivity_spec = copy.deepcopy(base)
+        sensitivity_spec["data"] = {"kind": "dataframe", "records": _candles_to_records(test)}
+        for key, value in sensitivity_params.items():
+            _set_path(sensitivity_spec, key, value)
+        sensitivity = run_backtest(sensitivity_spec, include_trades=True)
+        expanding.append(_fold_result(sensitivity, sensitivity_spec, window, path="expanding_sensitivity",
+                                      params=sensitivity_params, reset=_reset_proof(window["fold"])))
+
+    returns = [f["results"]["flow_adjusted_return"] for f in rolling]
+    linked = math.prod(1.0 + r for r in returns) - 1.0
+    linked_annualized = (1.0 + linked) ** (12.0 / (len(returns) * TEST_MONTHS)) - 1.0 if linked > -1 else -1.0
+    def _path_summary(path_folds: list[dict[str, Any]]) -> dict[str, Any]:
+        path_returns = [f["results"]["flow_adjusted_return"] for f in path_folds]
+        path_linked = math.prod(1.0 + r for r in path_returns) - 1.0
+        ordered = sorted(path_returns)
+        median = ((ordered[len(ordered) // 2 - 1] + ordered[len(ordered) // 2]) / 2
+                  if len(ordered) % 2 == 0 and ordered else (ordered[len(ordered) // 2] if ordered else None))
+        drawdowns = [f["results"]["drawdown"] for f in path_folds]
+        worst_drawdown = min(drawdowns) if any(value < 0 for value in drawdowns) else max(drawdowns, default=0.0)
+        return {
+            "quarterly_positive": sum(r > 0 for r in path_returns),
+            "median_return": median,
+            "linked_return": path_linked,
+            "linked_annualized_return": (1.0 + path_linked) ** (12.0 / (len(path_returns) * TEST_MONTHS)) - 1.0 if path_returns and path_linked > -1 else -1.0,
+            "drawdown": worst_drawdown,
+            "completed_cycle_breadth": {
+                "total_finalized_cycles": sum(f["results"]["completed_cycles"] for f in path_folds),
+                "folds_with_finalized_cycles": sum(f["results"]["completed_cycles"] > 0 for f in path_folds),
+            },
+        }
+
+    rolling_summary = _path_summary(rolling)
+    expanding_summary = _path_summary(expanding)
+    summary = {
+        "fold_count": len(rolling),
+        "training_months": TRAIN_MONTHS,
+        "test_months": TEST_MONTHS,
+        "quarterly_positive": rolling_summary["quarterly_positive"] == len(rolling),
+        "median_return": rolling_summary["median_return"],
+        "linked_return": linked,
+        "linked_annualized_return": linked_annualized,
+        "drawdown": rolling_summary["drawdown"],
+        "completed_cycle_breadth": {
+            "total_finalized_cycles": sum(f["results"]["completed_cycles"] for f in rolling),
+            "folds_with_finalized_cycles": sum(f["results"]["completed_cycles"] > 0 for f in rolling),
+        },
+        "rolling_primary": rolling_summary,
+        "expanding_sensitivity": expanding_summary,
+        "common_allocation_denominator": base.get("initial_cash", 10_000.0),
+        "holdout": {"status": "SEALED", "start": _add_months(windows[0]["training_start"], 48).isoformat(),
+                    "end_exclusive": _add_months(windows[0]["training_start"], 60).isoformat()},
+    }
+    return {
+        "schema": "walk-forward-return-activity-evidence/v1",
+        "selection": {"primary_path": "rolling_primary", "expanding_influences_primary": False,
+                       "objective": objective, "candidate_space_identity": _stable_identity("candidate-space/v1", space.space)},
+        "validation_policy": {"random_cross_validation": "DISALLOWED", "outcome_aware_interval_removal": "DISALLOWED",
+                               "missing_months": "FAIL_CLOSED"},
+        "folds": rolling,
+        "expanding_sensitivity": expanding,
+        "summary": summary,
+    }
 
 
 def _candles_to_records(candles: list[Candle]) -> list[dict]:

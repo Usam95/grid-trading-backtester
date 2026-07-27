@@ -5793,15 +5793,25 @@
             "title": "End",
             "type": "string"
           },
+          "end_close_price": {
+            "title": "End Close Price",
+            "type": "string"
+          },
           "start": {
             "format": "date-time",
             "title": "Start",
+            "type": "string"
+          },
+          "start_open_price": {
+            "title": "Start Open Price",
             "type": "string"
           }
         },
         "required": [
           "start",
-          "end"
+          "end",
+          "start_open_price",
+          "end_close_price"
         ],
         "title": "VerifiedRangeEvidence",
         "type": "object"
@@ -5833,6 +5843,29 @@
           }
         },
         "title": "WalkForwardBody",
+        "type": "object"
+      },
+      "WalkForwardEvidenceBody": {
+        "description": "Strict Ticket 16 calendar walk-forward evidence request.",
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/BacktestRequest"
+          },
+          "objective": {
+            "default": "deflated_sharpe",
+            "title": "Objective",
+            "type": "string"
+          },
+          "space": {
+            "additionalProperties": {
+              "items": {},
+              "type": "array"
+            },
+            "title": "Space",
+            "type": "object"
+          }
+        },
+        "title": "WalkForwardEvidenceBody",
         "type": "object"
       }
     }
@@ -6159,6 +6192,47 @@
           }
         },
         "summary": "Research Walk Forward"
+      }
+    },
+    "/api/research/walk-forward-evidence": {
+      "post": {
+        "description": "Return strict eight-fold Ticket 16 return/activity evidence.",
+        "operationId": "research_walk_forward_evidence_api_research_walk_forward_evidence_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WalkForwardEvidenceBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Research Walk Forward Evidence Api Research Walk Forward Evidence Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Research Walk Forward Evidence"
       }
     },
     "/api/studio/archives/binance/eur": {

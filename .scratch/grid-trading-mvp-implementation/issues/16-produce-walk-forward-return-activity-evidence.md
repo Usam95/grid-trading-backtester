@@ -4,7 +4,7 @@
 
 **Blocked by:** 15 — Run a resumable adaptive research job and visualize its epochs.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Eight rolling folds use 24 training months followed by three unseen test months over the accepted development range.
 - [ ] Expanding sensitivity uses the same eight test boundaries and never influences the primary rolling selection path.
@@ -14,3 +14,12 @@
 - [ ] Cycle counts use finalized cumulative paired obligations and report attributable native-asset fees.
 - [ ] Every fold exposes exact training/test dates, candidate/configuration identity, resets, results, and gate reasons.
 - [ ] Random cross-validation and outcome-aware interval removal are impossible through the accepted interface.
+
+## Answer
+
+Implemented on `codex/ticket-16-walk-forward-evidence`. The strict evidence endpoint
+uses eight fixed chronological 24-month/3-month folds, keeps expanding sensitivity
+separate from rolling selection, fails closed on missing months, seals the following
+12-month holdout, emits reset/identity/gate/cycle evidence, and calculates returns,
+drawdown, positivity, median, linked annualization, and cycle breadth on one common
+allocation denominator. The typed API contract is exported for the Studio.

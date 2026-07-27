@@ -57,6 +57,7 @@ from backend.schemas import (
     StudioConfiguration,
     StudioPrimaryResult,
     WalkForwardBody,
+    WalkForwardEvidenceBody,
 )
 from backend.studio_catalogs import StudioCatalogRepository, studio_catalog_repository
 from backend.studio_datasets import StudioDatasetRepository, studio_dataset_repository
@@ -632,6 +633,17 @@ def research_walk_forward(body: WalkForwardBody) -> dict:
         base,
         body.space,
         n_splits=body.n_splits,
+        objective=body.objective,
+    )
+
+
+@app.post("/api/research/walk-forward-evidence")
+def research_walk_forward_evidence(body: WalkForwardEvidenceBody) -> dict:
+    """Return strict eight-fold Ticket 16 return/activity evidence."""
+    return _guard(
+        service.run_walk_forward_evidence,
+        body.base.to_spec(),
+        body.space,
         objective=body.objective,
     )
 
