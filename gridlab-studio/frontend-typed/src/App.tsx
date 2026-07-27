@@ -720,7 +720,10 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
     { length: boundedViewport.endIndex - boundedViewport.startIndex + 1 },
     (_, offset) => boundedViewport.startIndex + offset,
   );
-  const visibleX = visibleIndices.map((index) => xValues[index]);
+  // `series.x` contains raw candle indices, while trade entry_x/exit_x are
+  // positions in this downsampled series. Plot both against the ordinal
+  // downsample index so markers cannot collapse at the left edge.
+  const visibleX = visibleIndices;
   const visiblePrices = visibleIndices.map((index) => prices[index]);
   const visibleTimestamps = visibleIndices.map((index) => timestamps[index]);
   const visibleXMin = visibleX[0];
@@ -757,8 +760,10 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
     return padding.top + ((domainYMax - value) / (domainYMax - domainYMin)) * plotHeight;
   };
   const pricePath = visiblePrices.map((value, index) => `${index === 0 ? "M" : "L"} ${xAt(visibleX[index]).toFixed(2)} ${yAt(value).toFixed(2)}`).join(" ");
-  const firstTimestamp = visibleTimestamps[0];
-  const lastTimestamp = visibleTimestamps[visibleTimestamps.length - 1];
+  const timeTicks = Array.from({ length: Math.min(6, visibleIndices.length) }, (_, tick) => {
+    const localIndex = Math.round(tick * (visibleIndices.length - 1) / Math.max(1, Math.min(6, visibleIndices.length) - 1));
+    return { x: visibleX[localIndex], timestamp: visibleTimestamps[localIndex] };
+  });
   const canZoomIn = boundedViewport.visibleCount > minVisiblePoints;
   const canZoomOut = boundedViewport.visibleCount < prices.length;
   const centerLevel = grid?.center ?? (gridLevels.length > 0 ? gridLevels[Math.floor(gridLevels.length / 2)] : undefined);
@@ -956,8 +961,10 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
           ];
         })}
 
-        {firstTimestamp && <text x={padding.left} y={height - 10} className="chart-time-label">{formatUtcDateTime(firstTimestamp)}</text>}
-        {lastTimestamp && <text x={width - padding.right} y={height - 10} textAnchor="end" className="chart-time-label">{formatUtcDateTime(lastTimestamp)}</text>}
+        {timeTicks.map((tick, index) => <g key={`time-tick-${index}`}>
+          <line x1={xAt(tick.x)} x2={xAt(tick.x)} y1={padding.top} y2={height - padding.bottom} className="chart-time-line" />
+          <text x={xAt(tick.x)} y={height - 10} textAnchor={index === 0 ? "start" : index === timeTicks.length - 1 ? "end" : "middle"} className="chart-time-label">{formatUtcDateTime(tick.timestamp)}</text>
+        </g>)}
       </svg>
 
       <div className="summary-grid">

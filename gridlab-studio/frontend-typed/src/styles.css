@@ -929,6 +929,12 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   stroke-linecap: round;
 }
 
+.chart-time-line {
+  stroke: rgba(255, 255, 255, 0.055);
+  stroke-width: 1;
+  stroke-dasharray: 2 6;
+}
+
 .chart-trade-link {
   stroke: rgba(240, 185, 11, 0.48);
   stroke-width: 1.5;
