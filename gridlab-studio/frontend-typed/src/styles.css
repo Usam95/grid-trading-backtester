@@ -41,7 +41,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   outline-offset: 2px;
 }
 
-.shell { min-height: 100vh; display: grid; grid-template-columns: 248px 1fr; }
+.shell { min-height: 100vh; display: grid; grid-template-columns: 248px minmax(0, 1fr); }
 
 aside {
   position: sticky;
@@ -95,7 +95,7 @@ aside {
 .nav-groups a.active { color: var(--text); background: rgba(240, 185, 11, 0.12); box-shadow: inset 2px 0 var(--brand); }
 .nav-groups .legacy-link { margin-top: auto; color: var(--brand-soft); border: 1px solid var(--border); text-align: center; }
 
-.main { min-width: 0; }
+.main { min-width: 0; display: flex; flex-direction: column; }
 
 .authority {
   position: sticky;
@@ -114,7 +114,15 @@ aside {
 .authority strong { color: var(--brand-soft); }
 .authority.operations strong { color: var(--warn); }
 
-.workspace { width: min(1240px, calc(100% - 48px)); margin: 38px auto 70px; }
+.workspace {
+  width: min(1180px, calc(100% - clamp(32px, 6vw, 80px)));
+  margin: 38px auto 70px;
+}
+
+.workspace > * {
+  min-width: 0;
+  max-width: 100%;
+}
 
 .page-title {
   display: flex;
@@ -934,8 +942,16 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   .symbol-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+@media (min-width: 1440px) {
+  .workspace { width: min(1180px, calc(100% - 96px)); }
+  .authority { padding-inline: 40px; }
+}
+
 @media (max-width: 980px) {
-  .shell { grid-template-columns: 205px 1fr; }
+  .shell { grid-template-columns: 184px minmax(0, 1fr); }
+  aside { padding-inline: 14px; }
+  .brand { padding-inline: 6px; }
+  .nav-groups a { font-size: 13px; }
   .mode-selector,
   .hero-strip,
   .sections.cleaner,
@@ -950,7 +966,7 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   aside { position: static; width: 100%; height: auto; }
   .nav-groups { display: none; }
   .authority { position: static; }
-  .workspace { width: calc(100% - 28px); margin-top: 24px; }
+  .workspace { width: calc(100% - 28px); margin-top: 24px; margin-bottom: 40px; }
   .page-title,
   .review,
   .result-heading { align-items: stretch; flex-direction: column; }
