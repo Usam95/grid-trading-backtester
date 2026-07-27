@@ -634,6 +634,7 @@ type ReplaySeries = {
 
 type ReplayTrade = {
   side?: string;
+  qty?: number;
   entry_price?: number;
   exit_price?: number;
   opened_at?: string;
@@ -641,6 +642,8 @@ type ReplayTrade = {
   entry_x?: number;
   exit_x?: number;
   pnl?: number;
+  bars_held?: number;
+  exit_reason?: string;
 };
 
 type ReplayGrid = {
@@ -669,6 +672,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
     return null;
   }
 
+  const [expanded, setExpanded] = useState(false);
   const minVisiblePoints = Math.min(prices.length, Math.max(2, Math.min(24, Math.ceil(prices.length * 0.5))));
   const [viewport, setViewport] = useState(() => ({
     startIndex: 0,
@@ -682,6 +686,15 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
       endIndex: prices.length - 1,
     });
   }, [run.id, prices.length]);
+
+  useEffect(() => {
+    if (!expanded) return undefined;
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setExpanded(false);
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [expanded]);
 
   const boundedViewport = useMemo(() => {
     const fullStartIndex = 0;
@@ -723,7 +736,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
   );
 
   const width = 920;
-  const height = 320;
+  const height = expanded ? 480 : 320;
   const padding = { top: 18, right: 18, bottom: 34, left: 56 };
   const domainXMin = visibleX[0];
   const domainXMax = visibleX[visibleX.length - 1];
@@ -748,6 +761,20 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
   const lastTimestamp = visibleTimestamps[visibleTimestamps.length - 1];
   const canZoomIn = boundedViewport.visibleCount > minVisiblePoints;
   const canZoomOut = boundedViewport.visibleCount < prices.length;
+  const centerLevel = grid?.center ?? (gridLevels.length > 0 ? gridLevels[Math.floor(gridLevels.length / 2)] : undefined);
+  const nearestRung = (price: number | undefined) => {
+    if (price === undefined || gridLevels.length === 0) return undefined;
+    return gridLevels.reduce((nearest, level, index) => {
+      if (!nearest || Math.abs(level - price) < Math.abs(nearest.level - price)) return { level, index };
+      return nearest;
+    }, undefined as { level: number; index: number } | undefined);
+  };
+  const rungRows = gridLevels.map((level, index) => {
+    const entries = trades.filter((trade) => nearestRung(trade.entry_price)?.index === index).length;
+    const exits = trades.filter((trade) => nearestRung(trade.exit_price)?.index === index).length;
+    const side = centerLevel !== undefined && level < centerLevel ? "BUY" : "SELL";
+    return { level, index, entries, exits, side };
+  });
 
   function setViewportByCenter(nextCount: number, centerIndex: number) {
     const visibleCount = Math.max(minVisiblePoints, Math.min(prices.length, Math.round(nextCount)));
@@ -821,15 +848,18 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
   }
 
   return (
-    <section className="replay-visualization" aria-labelledby="replay-visualization-heading">
+    <section className={`replay-visualization${expanded ? " expanded" : ""}`} aria-labelledby="replay-visualization-heading" role={expanded ? "dialog" : undefined} aria-modal={expanded || undefined}>
       <div className="result-heading">
         <div>
           <p className="eyebrow">Replay visualization</p>
           <h3 id="replay-visualization-heading">Price path, grid, and executed trades</h3>
           <p className="section-copy">
-            The yellow line shows the replayed market price, horizontal lines show the configured grid ladder, and trade markers show where the backtest actually entered and exited.
+            The yellow line is market price. Green markers are buys, red markers are sells, and the numbered trade links connect each completed buy to its sell. The table below gives the exact timestamps and rung mapping.
           </p>
         </div>
+        <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} aria-label={expanded ? "Close expanded replay chart" : "Open expanded replay chart"}>
+          {expanded ? "Close analysis" : "Open analysis"}
+        </button>
       </div>
 
       <div className="chart-legend">
@@ -844,6 +874,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
           <button type="button" onClick={() => zoom(0.8)} disabled={!canZoomIn} aria-label="Zoom in replay chart">Zoom in</button>
           <button type="button" onClick={() => zoom(1.25)} disabled={!canZoomOut} aria-label="Zoom out replay chart">Zoom out</button>
           <button type="button" onClick={resetViewport} disabled={!canZoomOut} aria-label="Reset replay chart zoom">Reset</button>
+          {expanded && <span className="chart-key-hint">Esc closes</span>}
         </div>
         <span className="chart-viewport-label">
           Visible points: {visiblePrices.length.toLocaleString("en-US")} / {prices.length.toLocaleString("en-US")} · Drag to pan · Wheel to zoom
@@ -892,6 +923,16 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
 
         <path d={pricePath} className="chart-price-path" />
 
+        {visibleTrades.map((trade, index) => {
+          const entryX = typeof trade.entry_x === "number" ? xAt(trade.entry_x) : null;
+          const entryY = typeof trade.entry_price === "number" ? yAt(trade.entry_price) : null;
+          const exitX = typeof trade.exit_x === "number" ? xAt(trade.exit_x) : null;
+          const exitY = typeof trade.exit_price === "number" ? yAt(trade.exit_price) : null;
+          return entryX !== null && entryY !== null && exitX !== null && exitY !== null
+            ? <line key={`trade-link-${index}`} x1={entryX} y1={entryY} x2={exitX} y2={exitY} className="chart-trade-link" />
+            : null;
+        })}
+
         {visibleTrades.flatMap((trade, index) => {
           const entryX = typeof trade.entry_x === "number" ? xAt(trade.entry_x) : null;
           const entryY = typeof trade.entry_price === "number" ? yAt(trade.entry_price) : null;
@@ -901,13 +942,15 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
             entryX !== null && entryY !== null
               ? <g key={`entry-${index}`}>
                 <circle cx={entryX} cy={entryY} r="5" className="chart-trade-entry" />
-                <title>{`Buy ${trade.entry_price?.toFixed(5)} ${quoteAsset} · ${trade.opened_at ?? "unknown time"}`}</title>
+                <text x={entryX + 8} y={entryY - 8 - (index % 3) * 12} className="chart-marker-label buy">B{index + 1}</text>
+                <title>{`Buy B${index + 1} · ${trade.entry_price?.toFixed(5)} ${quoteAsset} · ${trade.opened_at ?? "unknown time"}`}</title>
               </g>
               : null,
             exitX !== null && exitY !== null
               ? <g key={`exit-${index}`}>
                 <rect x={exitX - 4.5} y={exitY - 4.5} width="9" height="9" rx="2" className="chart-trade-exit" />
-                <title>{`Sell ${trade.exit_price?.toFixed(5)} ${quoteAsset} · ${trade.closed_at ?? "unknown time"}`}</title>
+                <text x={exitX + 8} y={exitY + 14 + (index % 3) * 12} className="chart-marker-label sell">S{index + 1}</text>
+                <title>{`Sell S${index + 1} · ${trade.exit_price?.toFixed(5)} ${quoteAsset} · ${trade.closed_at ?? "unknown time"}`}</title>
               </g>
               : null,
           ];
@@ -922,6 +965,35 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
         <article><span>Replay points drawn</span><strong>{prices.length.toLocaleString("en-US")}</strong></article>
         <article><span>Trades marked</span><strong>{visibleTrades.length.toLocaleString("en-US")}</strong></article>
         <article><span>Current replay verdict</span><strong>{run.primary_result.verdict}</strong></article>
+      </div>
+
+      <div className="chart-analysis-grid">
+        <div className="chart-analysis-panel">
+          <p className="eyebrow">Executed trade timeline</p>
+          <h4>When each buy became a sell</h4>
+          {trades.length === 0 ? <p className="note">No completed trades are present in this run record.</p> : <div className="chart-table-wrap">
+            <table className="chart-table">
+              <thead><tr><th>Trade</th><th>Buy rung / time</th><th>Sell rung / time</th><th>Quantity</th><th>P&amp;L</th></tr></thead>
+              <tbody>{trades.map((trade, index) => {
+                const buyRung = nearestRung(trade.entry_price);
+                const sellRung = nearestRung(trade.exit_price);
+                return <tr key={`trade-row-${index}`}>
+                  <th scope="row">B{index + 1} → S{index + 1}</th>
+                  <td><strong>{buyRung ? `${buyRung.index + 1} · ${formatChartPrice(buyRung.level, quoteAsset)}` : "Unknown rung"}</strong><span>{trade.opened_at ? formatUtcDateTime(trade.opened_at) : "Time unavailable"}</span></td>
+                  <td><strong>{sellRung ? `${sellRung.index + 1} · ${formatChartPrice(sellRung.level, quoteAsset)}` : "Unknown rung"}</strong><span>{trade.closed_at ? formatUtcDateTime(trade.closed_at) : "Time unavailable"}</span></td>
+                  <td>{trade.qty?.toFixed(6) ?? "—"}</td>
+                  <td className={typeof trade.pnl === "number" && trade.pnl >= 0 ? "positive" : "negative"}>{typeof trade.pnl === "number" ? formatChartPrice(trade.pnl, quoteAsset) : "—"}</td>
+                </tr>;
+              })}</tbody>
+            </table>
+          </div>}
+        </div>
+        <div className="chart-analysis-panel">
+          <p className="eyebrow">Configured ladder</p>
+          <h4>Which rungs show observed activity</h4>
+          <p className="note">This run record exposes configured levels and completed trades. It does not expose every rejected or still-resting order, so “no observed fill” is not the same as “order was never submitted.”</p>
+          <div className="rung-list">{rungRows.map((row) => <div className="rung-row" key={`rung-${row.index}`}><span className={`rung-side ${row.side.toLowerCase()}`}>{row.side}</span><strong>{row.index + 1}</strong><span>{formatChartPrice(row.level, quoteAsset)}</span><span className="rung-status">{row.entries > 0 ? `${row.entries} buy fill${row.entries === 1 ? "" : "s"}` : row.exits > 0 ? `${row.exits} sell fill${row.exits === 1 ? "" : "s"}` : "No observed fill"}</span></div>)}</div>
+        </div>
       </div>
     </section>
   );

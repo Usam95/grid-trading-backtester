@@ -944,6 +944,13 @@ describe("typed Studio shell", () => {
     expect(screen.getByLabelText("Replay price path with grid levels and executed trades")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Zoom in replay chart" })).toBeTruthy();
     expect(screen.getByText("Visible points: 6 / 6 · Drag to pan · Wheel to zoom")).toBeTruthy();
+    expect(screen.getByText("B1 → S1")).toBeTruthy();
+    expect(screen.getByText(/3 · 111\.00 EUR/)).toBeTruthy();
+    expect(screen.getByText(/4 · 115\.44 EUR/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open expanded replay chart" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close expanded replay chart" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close expanded replay chart" }));
     fireEvent.click(screen.getByRole("button", { name: "Zoom in replay chart" }));
     expect(screen.getByText("Visible points: 4 / 6 · Drag to pan · Wheel to zoom")).toBeTruthy();
     expect(research.executeProductionArchiveBacktest).toHaveBeenCalledOnce();
