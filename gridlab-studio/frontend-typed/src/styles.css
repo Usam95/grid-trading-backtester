@@ -837,6 +837,8 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 }
 
 .workflow-guide span { flex: 1; color: var(--soft); line-height: 1.5; }
+.quarantine-list { display: grid; gap: 8px; max-height: min(420px, 42vh); overflow: auto; margin-top: 12px; padding-inline-end: 8px; overscroll-behavior: contain; }
+.quarantine-list p { margin: 0; overflow-wrap: anywhere; }
 .workflow-guide button { flex: 0 0 auto; }
 .validation-warning { padding: 14px 16px; border: 1px solid rgba(241, 96, 129, 0.42); border-radius: 12px; background: rgba(94, 24, 46, 0.38); color: #ffd9e1; }
 .validation-warning summary { cursor: pointer; font-weight: 800; }
@@ -899,6 +901,26 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 
 @media (max-width: 700px) {
   .download-fields { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 700px) {
+  .focus-card, .insight-card, .production-data, .result-workspace { padding: 16px; border-radius: 16px; }
+  .section-heading, .result-heading { flex-direction: column; }
+  .section-heading > .scope, .result-heading > .scope { align-self: flex-start; white-space: normal; }
+  .action-row { display: grid; grid-template-columns: 1fr; }
+  .action-row > button { width: 100%; }
+  .workflow-guide { align-items: stretch; flex-direction: column; }
+  .workflow-guide button { width: 100%; }
+}
+
+@media (max-width: 480px) {
+  .workspace { width: calc(100% - 24px); margin-top: 24px; }
+  .authority { padding-inline: 14px; }
+  .page-title { flex-direction: column; gap: 12px; }
+  .summary-grid, .dataset-facts, .validation-grid, .check-list { grid-template-columns: 1fr; }
+  .analysis-controls { grid-template-columns: 1fr; }
+  .analysis-controls > div { grid-column: auto; }
+  .acquisition-plan { overflow-wrap: anywhere; }
 }
 
 .replay-visualization.expanded {

@@ -738,6 +738,10 @@ function toUtcInput(value: Date): string {
   return value.toISOString().slice(0, 16);
 }
 
+function toUtcDayStart(value: Date): Date {
+  return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
+}
+
 function toUtcIso(value: string): string {
   return `${value}:00Z`;
 }
@@ -769,7 +773,7 @@ function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { resea
   useEffect(() => {
     const range = selected?.verified_ranges[selectedRange];
     if (!range) return;
-    const start = new Date(range.start);
+    const start = toUtcDayStart(new Date(range.start));
     const rangeEnd = new Date(range.end);
     const downloadEndValue = new Date(Math.min(rangeEnd.getTime(), start.getTime() + 7 * 24 * 60 * 60 * 1000));
     setAnalysisStart(toUtcInput(start));
@@ -780,6 +784,14 @@ function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { resea
     setDownloadManifest(undefined);
     setDownloadError(undefined);
   }, [selected?.dataset_id, selectedRange]);
+  const latestArchiveJobUpdate = archiveJobs.reduce((latest, job) => job.updated_at > latest ? job.updated_at : latest, "");
+  useEffect(() => {
+    if (!latestArchiveJobUpdate || !archiveJobs.some((job) => ["COMPLETED", "FAILED"].includes(job.status))) return;
+    Promise.all([research.getDatasetBrowser(), research.getProductionArchive(true)]).then(([nextBrowser, nextArchive]) => {
+      setBrowser(nextBrowser);
+      setArchive(nextArchive);
+    }).catch((reason) => setError(reason instanceof Error ? reason.message : "Archive inventory refresh failed"));
+  }, [latestArchiveJobUpdate, research]);
   async function refreshInventory() {
     try {
       const [nextBrowser, nextArchive] = await Promise.all([research.getDatasetBrowser(), research.getProductionArchive(true)]);
@@ -794,6 +806,13 @@ function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { resea
   }
   async function previewDownload() {
     if (!selected || !downloadStart || !downloadEnd) return;
+    const start = new Date(toUtcIso(downloadStart));
+    const end = new Date(toUtcIso(downloadEnd));
+    const days = Math.round((end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000));
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start.getUTCHours() !== 0 || start.getUTCMinutes() !== 0 || end.getUTCHours() !== 0 || end.getUTCMinutes() !== 0 || days < 1 || days > 7) {
+      setDownloadError("Choose whole UTC days with a range between 1 and 7 days.");
+      return;
+    }
     setDownloadBusy(true); setDownloadError(undefined); setDownloadManifest(undefined);
     try {
       setDownloadPreview(await research.previewProductionDataset({
@@ -810,11 +829,12 @@ function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { resea
     finally { setDownloadBusy(false); }
   }
   const series = analysis?.analysis.series ?? [];
+  const archiveHealth = browser?.status === "blocked" && browser.datasets.some((item) => item.readiness === "ready") ? "PARTIAL" : browser?.status.toUpperCase();
   return <section className="focus-card" aria-labelledby="dataset-analysis-heading">
     <h2 id="dataset-analysis-heading">Dataset analysis workspace</h2>
     <p>Follow the data record in order: inventory → synchronize full history → validate → choose an interval → analyze. The source is always Binance spot production at 1-minute resolution; only the chart payload is downsampled.</p>
-    {browser && <div className="summary-grid"><article><span>Archive health</span><strong>{browser.status.toUpperCase()}</strong></article><article><span>Symbols with local data</span><strong>{browser.datasets.length}</strong></article><article><span>Pending partitions</span><strong>{archive?.preview.pending_partitions.toLocaleString("en-US") ?? "—"}</strong></article><article><span>Full-history plan</span><strong>{archive ? formatBytes(archive.preview.estimated_download_bytes) : "—"}</strong></article></div>}
-    {browser?.blocking_reasons.length ? <details className="validation-warning"><summary>Archive quarantine: {browser.blocking_reasons.length} partition(s) need repair</summary>{browser.blocking_reasons.map((reason) => <p key={reason}>{reason}</p>)}</details> : null}
+    {browser && <div className="summary-grid"><article><span>Archive health</span><strong>{archiveHealth}</strong></article><article><span>Symbols with local data</span><strong>{browser.datasets.length}</strong></article><article><span>Pending partitions</span><strong>{archive?.preview.pending_partitions.toLocaleString("en-US") ?? "—"}</strong></article><article><span>Full-history plan</span><strong>{archive ? formatBytes(archive.preview.estimated_download_bytes) : "—"}</strong></article></div>}
+    {browser?.blocking_reasons.length ? <details className="validation-warning"><summary>Archive quarantine: {browser.blocking_reasons.length} partition(s) need repair</summary><div className="quarantine-list">{browser.blocking_reasons.map((reason) => <p key={reason}>{reason}</p>)}</div><p className="field-help">These partitions remain excluded from verified windows until their source continuity is repaired. Other verified windows remain usable.</p></details> : null}
     <div className="workflow-guide"><strong>How this page works</strong><span>1. Select a symbol. 2. Synchronize the full official history. 3. Review backend validation. 4. Pick any interval inside a verified local window. 5. Inspect the charts and evidence.</span><button type="button" onClick={() => void refreshInventory()}>Refresh inventory</button></div>
     <label>Symbol<select value={selected?.dataset_id ?? ""} onChange={(event) => { setSelectedId(event.currentTarget.value); setSelectedRange(0); setAnalysis(undefined); }}>{datasets.map((item) => <option key={item.dataset_id} value={item.dataset_id}>{item.symbol} · {item.readiness ?? "reported"}</option>)}</select></label>
     <label>Verified local windows<select disabled={ranges.length === 0} value={selectedRange} onChange={(event) => { setSelectedRange(Number(event.currentTarget.value)); setAnalysis(undefined); }}>{ranges.map((range, index) => <option key={`${range.start}-${range.end}`} value={index}>{range.start} → {range.end}</option>)}</select></label>
@@ -835,7 +855,7 @@ function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { resea
       <summary>Targeted acquisition / repair (optional 1–7 day request)</summary>
       <h3>Targeted acquisition / repair</h3>
       <p>Use this bounded 1–7 day flow only when you need a small targeted request. For the complete history, use “Synchronize full available history” above.</p>
-      <div className="download-fields"><label>Start<input type="datetime-local" value={downloadStart} onChange={(event) => setDownloadStart(event.currentTarget.value)} /></label><label>End<input type="datetime-local" value={downloadEnd} onChange={(event) => setDownloadEnd(event.currentTarget.value)} /></label></div>
+      <div className="download-fields"><label>Start<input type="datetime-local" step="86400" value={downloadStart} onChange={(event) => { setDownloadStart(event.currentTarget.value); setDownloadError(undefined); }} /></label><label>End<input type="datetime-local" step="86400" value={downloadEnd} onChange={(event) => { setDownloadEnd(event.currentTarget.value); setDownloadError(undefined); }} /></label></div>
       <div className="action-row"><button type="button" disabled={!selected || !downloadStart || !downloadEnd || downloadBusy} onClick={() => void previewDownload()}>Preview production download</button><button className="primary-cta" type="button" disabled={!downloadPreview || downloadBusy} onClick={() => void importDownload()}>{downloadBusy ? "Processing…" : "Download, verify and admit"}</button></div>
       {downloadPreview && <div className="production-provenance"><div><strong>Preview identity</strong><code>{downloadPreview.preview_id}</code></div><div><strong>Sources</strong><span>{downloadPreview.sources.length} official archive object(s)</span></div><div><strong>Estimated download</strong><span>{formatBytes(downloadPreview.estimated_bytes)}</span></div></div>}
       {downloadManifest && <div className="production-provenance"><div><strong>Admitted dataset</strong><code>{downloadManifest.dataset_id}</code></div><div><strong>Manifest SHA-256</strong><code>{downloadManifest.manifest_sha256}</code></div><div><strong>History</strong><span>{downloadManifest.history_environment} production · verified</span></div></div>}

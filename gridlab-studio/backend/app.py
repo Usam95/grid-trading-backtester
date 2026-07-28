@@ -314,7 +314,19 @@ def _execute_archive_sync_job(job_id: str, database: Path) -> None:
             symbols=[job.symbol] if job.scope == "symbol" and job.symbol else None,
             progress_callback=progress,
         )
-        _save_archive_job(database, job_id, status="COMPLETED", progress=100, phase="COMPLETED")
+        with SqliteStudioRunStore(database) as store:
+            completed_job = store.get_archive_job(job_id)
+        if completed_job is not None and completed_job.failed_partitions:
+            _save_archive_job(
+                database,
+                job_id,
+                status="FAILED",
+                progress=100,
+                phase="COMPLETED_WITH_ERRORS",
+                error=f"{completed_job.failed_partitions} partition(s) were quarantined during validation",
+            )
+        else:
+            _save_archive_job(database, job_id, status="COMPLETED", progress=100, phase="COMPLETED")
     except Exception as exc:  # noqa: BLE001
         _save_archive_job(database, job_id, status="FAILED", phase="FAILED", error=f"{type(exc).__name__}: {exc}")
 
