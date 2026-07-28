@@ -23,7 +23,7 @@ def test_dataset_browser_reports_backend_symbols_and_verified_ranges() -> None:
     assert response["blocking_reasons"]
 
 
-def test_blocked_archive_returns_exact_reasons_without_analysis() -> None:
+def test_verified_dataset_remains_analyzable_when_unrelated_archive_partitions_are_blocked() -> None:
     browser = DatasetAnalysisService(ARCHIVE).datasets()
     dataset = next(item for item in browser["datasets"] if item["symbol"] == "BTCEUR")
     verified = dataset["verified_ranges"][0]
@@ -32,9 +32,10 @@ def test_blocked_archive_returns_exact_reasons_without_analysis() -> None:
         datetime.fromisoformat(verified["start"]),
         datetime.fromisoformat(verified["end"]),
     )
-    assert result["status"] == "blocked"
-    assert result["artifact_id"] is None
-    assert "archive status is blocked" in result["failure_reasons"]
+    assert dataset["readiness"] == "ready"
+    assert result["status"] == "ready"
+    assert result["artifact_id"]
+    assert result["failure_reasons"] == []
 
 
 def test_ready_fixture_analysis_is_deterministic_and_bounded(

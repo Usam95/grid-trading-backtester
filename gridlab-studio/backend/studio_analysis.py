@@ -49,9 +49,8 @@ class DatasetAnalysisService:
         dataset = next((item for item in index["datasets"] if item["dataset_id"] == dataset_id), None)
         if dataset is None:
             raise ValueError(f"dataset not found: {dataset_id}")
-        reasons = list(index["blocking_reasons"])
-        if index["status"] != "ready":
-            reasons.insert(0, f"archive status is {index['status']}")
+        dataset_view = self._dataset(dataset, index)
+        reasons = list(dataset_view["blocking_reasons"])
         if start >= end:
             reasons.append("requested range start must be before end")
         verified = next((r for r in dataset.get("verified_ranges", [])
@@ -103,10 +102,18 @@ class DatasetAnalysisService:
         return hashlib.sha256(f"{dataset_id}:{range_item['start']}:{range_item['end']}".encode()).hexdigest()
 
     def _dataset(self, item: dict[str, Any], index: dict[str, Any]) -> dict[str, Any]:
-        status = "ready" if index["status"] == "ready" and item.get("verified_ranges") else "blocked"
-        reasons = [] if status == "ready" else list(index["blocking_reasons"])
+        reasons: list[str] = []
         if not item.get("verified_ranges"):
             reasons.append(f"{item['symbol']} has no verified historical range")
+        for partition in item.get("partitions", []):
+            quality = partition.get("quality", {})
+            failures = {key: value for key, value in quality.items() if key != "rows" and value}
+            if failures:
+                detail = ", ".join(f"{key}={value}" for key, value in failures.items())
+                reasons.append(f"{item['symbol']} {partition.get('month', 'unknown')} failed quality admission: {detail}")
+            if partition.get("active") and partition.get("verification_status") != "verified":
+                reasons.append(f"{item['symbol']} {partition.get('month', 'unknown')} is not verified")
+        status = "ready" if item.get("verified_ranges") and not reasons else "blocked"
         quality_findings = [finding for partition in item.get("partitions", []) for finding in (*partition.get("gap_findings", []), *partition.get("correction_findings", []))]
         ranges = [{**range_item, "identity": self._range_identity(item["dataset_id"], range_item)} for range_item in item.get("verified_ranges", [])]
         return {"symbol": item["symbol"], "dataset_id": item["dataset_id"], "quote_asset": item["quote_asset"], "interval": item["partitions"][0]["interval"] if item.get("partitions") else "1m", "coverage": item["coverage"], "total_rows": item.get("total_rows", 0), "partition_count": len(item.get("partitions", [])), "verified_ranges": ranges, "quality_findings": quality_findings, "readiness": status, "blocking_reasons": reasons, "archive_id": index["archive_id"], "freshness": index["retrieved_at"]}

@@ -771,7 +771,7 @@ function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
     <label>Verified range (analysis)<select disabled={ranges.length === 0} value={selectedRange} onChange={(event) => { setSelectedRange(Number(event.currentTarget.value)); setAnalysis(undefined); }}>{ranges.map((range, index) => <option key={`${range.start}-${range.end}`} value={index}>{range.start} → {range.end}</option>)}</select></label>
     <p className="field-help">This is a backend-verified 1-minute range already admitted to the local research archive. “Inspect selected range” analyzes this range; it does not download anything.</p>
     {selected && <div className="production-provenance"><div><strong>Dataset identity</strong><code>{selected.dataset_id}</code></div><div><strong>Coverage</strong><span>{selected.coverage.first_date} → {selected.coverage.last_date}</span></div><div><strong>Rows · partitions</strong><span>{selected.total_rows} · {selected.partition_count}</span></div><div><strong>Readiness</strong><span>{selected.readiness}</span></div>{selected.blocking_reasons.map((reason) => <div key={reason}><strong>Blocked</strong><span>{reason}</span></div>)}</div>}
-    <button type="button" disabled={!ranges[selectedRange] || browser?.status !== "ready"} onClick={() => void inspect()}>Inspect selected range</button>
+    <button type="button" disabled={!ranges[selectedRange] || selected?.readiness !== "ready"} onClick={() => void inspect()}>Inspect selected range</button>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="download-panel">
       <h3>Acquire Binance production history</h3>
