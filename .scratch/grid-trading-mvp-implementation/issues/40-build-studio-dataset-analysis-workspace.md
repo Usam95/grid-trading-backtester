@@ -1,0 +1,35 @@
+# 40 — Build the Studio dataset analysis workspace
+
+**What to build:** Extend the Research → Data destination from a provenance summary into a backend-owned dataset browser and analysis workspace. An operator must be able to choose an actually available historical symbol and verified range, inspect its data quality and coverage, visualize the price path and derived descriptive statistics, and receive exact readiness/blocking reasons. The design must prepare a stable seam for later past-only trend/volatility regime overlays without coupling analytical labels to grid adaptation or trading authority.
+
+**Blocked by:** 38, 39
+
+**Status:** ready-for-agent
+
+Current local-data fact to preserve: the production archive currently exposes seven symbols (`BNBEUR`, `BTCEUR`, `DOGEEUR`, `ETHEUR`, `PEPEEUR`, `SOLEUR`, `XRPEUR`). The frontend/test fixture count of ten is not authoritative. The current archive may be `BLOCKED`; the UI must show the backend status and exact blocking reasons rather than inventing availability.
+
+## Acceptance criteria
+
+- [ ] Replace the Data-page summary-only view with a typed symbol/dataset browser showing only backend-reported datasets, dataset identity, symbol, quote asset, interval, coverage, row/partition counts, verified ranges, quality findings, readiness status, and exact blocking reasons.
+- [ ] Allow the operator to select one symbol and one verified historical range, preserving the selected dataset identity and range identity in all subsequent analysis requests and reports.
+- [ ] Add a backend-owned dataset-analysis contract for the selected dataset/range. It MUST return stable serializable artifact/report identities, dataset/configuration identities, freshness/status, coverage, quality, and exact failure reasons.
+- [ ] Provide a deterministic analysis view with downsampled OHLC/price data, volume, normalized performance, returns, drawdown, rolling volatility, high/low range, and buy-and-hold/base-appreciation attribution. The browser MUST render backend results and MUST NOT recalculate financial metrics.
+- [ ] Keep one-minute source data and chart payload sizes bounded through backend-selected resampling/downsampling while preserving the exact source range and analysis profile identities.
+- [ ] Fail closed when the archive is pending, blocked, incomplete, gapped, stale, or lacks a verified range. The UI MUST explain what is unavailable and why.
+- [ ] Preserve a future-ready optional regime-overlay schema with timestamped segments, analytical regime label, trend/volatility measurements, confidence/uncertainty, and classifier identity. Regime overlays MUST be explicitly analytical and MUST NOT change grid orders, adaptation states, candidate selection, or promotion gates.
+- [ ] Keep the future analytical regime labels separate from the five trading grid adaptation states and from Ticket 16/17 evidence authority.
+- [ ] Add deterministic bounded fixtures and test-driven coverage for symbol listing, dataset selection, range validation, quality/blocking states, analysis artifact reproducibility, downsampling, attribution, API/report serialization, and browser visualization seams.
+- [ ] Regenerate and validate typed frontend contracts from the backend schema. Do not introduce hand-written duplicate backend result models.
+- [ ] Add a clear Studio `Data analysis` seam suitable for a later regime-overlay ticket; do not implement grid adaptation, candidate search, promotion, or live/Paper/Testnet controls in this ticket.
+
+## Suggested implementation shape
+
+Use a deep backend dataset-analysis module behind a small typed interface, for example a dataset listing/manifest read and a selected-range analysis request. Keep archive loading, quality checks, resampling, metric calculation, artifact identity, and optional regime segmentation in the backend. Keep the frontend responsible for selection state, rendering, loading/error states, and transparent provenance presentation.
+
+## Definition of done
+
+- [ ] The Data page can demonstrate selection and analysis of every currently admitted local symbol that has a verified range.
+- [ ] The page visibly distinguishes real admitted data, incomplete/blocked data, and bounded development fixtures.
+- [ ] Exact artifacts and report identities are visible and reproducible.
+- [ ] Full backend tests, focused frontend tests, frontend typecheck/build, browser contract tests, deterministic replay tests, and API/report artifact tests pass.
+- [ ] Standards and Spec reviews find no blocking issues; Ticket 41+ work is not started.
