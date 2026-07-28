@@ -27,6 +27,8 @@ Current local-data fact to preserve: the production archive currently exposes se
 
 The Data section is the operator entry point for research-data acquisition as well as analysis. It reuses the existing backend-owned Binance production preview/import path; the browser does not download, verify, normalize, or admit market data itself. Controls remain bounded by backend acquisition limits and surface exact failure reasons.
 
+The two range controls have distinct purposes: `Verified range (analysis)` is an already admitted, quality-checked 1-minute range used by `Inspect selected range`; the acquisition start/end fields are a separate bounded request for downloading Binance production 1-minute candles. They may initially mirror one another but are not the same control. After admission, the dataset is stored below `GRIDLAB_STUDIO_DATASETS` (default `.studio/datasets/<dataset_id>/`) and is referenced by its immutable dataset and manifest identities for later browser analysis and manifested backtests.
+
 ## Suggested implementation shape
 
 Use a deep backend dataset-analysis module behind a small typed interface, for example a dataset listing/manifest read and a selected-range analysis request. Keep archive loading, quality checks, resampling, metric calculation, artifact identity, and optional regime segmentation in the backend. Keep the frontend responsible for selection state, rendering, loading/error states, and transparent provenance presentation.

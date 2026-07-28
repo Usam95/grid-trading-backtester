@@ -2,10 +2,16 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
+import sys
 import webbrowser
 from threading import Timer
 
 import uvicorn
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "gridlab" / "src"), str(ROOT / "gridlab-studio")]
 
 
 def main() -> None:
