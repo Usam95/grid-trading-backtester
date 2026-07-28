@@ -905,6 +905,10 @@ describe("typed Studio shell", () => {
     expect(screen.getByText("NO ONLINE TRADING AUTHORITY")).toBeTruthy();
     expect(screen.getByRole("navigation", { name: "Studio" }).textContent).toContain("Experiments");
     expect(screen.getByRole("navigation", { name: "Studio" }).textContent).toContain("Command Center");
+    expect(screen.getByRole("link", { name: "Skip to content" }).getAttribute("href")).toBe("#main-content");
+    expect(screen.getByRole("link", { name: "Experiments" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "Research workspace" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Operations workspace" }).getAttribute("aria-pressed")).toBe("false");
   });
 
   it("runs Ticket 16 first and unlocks Ticket 17 evidence from Evidence & audit", async () => {
@@ -1046,8 +1050,16 @@ describe("typed Studio shell", () => {
     expect(screen.getByText(/4 · 115\.44 EUR/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open expanded replay chart" }));
     expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Close expanded replay chart" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Close expanded replay chart" }));
+    const closeExpandedButton = screen.getByRole("button", { name: "Close expanded replay chart" });
+    expect(closeExpandedButton).toBeTruthy();
+    expect(document.activeElement).toBe(closeExpandedButton);
+    expect(document.querySelector(".shell")?.parentElement?.hasAttribute("inert")).toBe(true);
+    fireEvent.keyDown(closeExpandedButton, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Open expanded replay chart" }));
+      expect(document.querySelector(".shell")?.parentElement?.hasAttribute("inert")).toBe(false);
+    });
     fireEvent.click(screen.getByRole("button", { name: "Zoom in replay chart" }));
     expect(screen.getByText("Visible points: 4 / 6 · Drag to pan · Wheel to zoom")).toBeTruthy();
     expect(research.executeProductionArchiveBacktest).toHaveBeenCalledOnce();

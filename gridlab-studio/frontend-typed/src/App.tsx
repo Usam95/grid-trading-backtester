@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import type {
   BinanceEurResearchCatalog,
@@ -541,6 +542,7 @@ function Navigation({ workspace, researchView }: { workspace: Workspace; researc
         {links.map(([item, view]) => (
           <a
             className={workspace === "research" && researchView === view ? "active" : ""}
+            aria-current={workspace === "research" && researchView === view ? "page" : undefined}
             href={`#/research/${view}`}
             key={item}
           >
@@ -553,6 +555,7 @@ function Navigation({ workspace, researchView }: { workspace: Workspace; researc
         {["Command Center", "Qualification", "Reconciliation", "Incidents", "Evidence & Audit"].map((item) => (
           <a
             className={workspace === "operations" && item === "Command Center" ? "active" : ""}
+            aria-current={workspace === "operations" && item === "Command Center" ? "page" : undefined}
             href={`#/operations/${item.toLowerCase().replaceAll(" ", "-")}`}
             key={item}
           >
@@ -939,6 +942,8 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
   }
 
   const [expanded, setExpanded] = useState(false);
+  const dialogRef = useRef<HTMLElement>(null);
+  const expandTriggerRef = useRef<HTMLButtonElement>(null);
   const minVisiblePoints = Math.min(prices.length, Math.max(2, Math.min(24, Math.ceil(prices.length * 0.5))));
   const [viewport, setViewport] = useState(() => ({
     startIndex: 0,
@@ -955,11 +960,54 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
 
   useEffect(() => {
     if (!expanded) return undefined;
+    const dialog = dialogRef.current;
+    const appRoot = document.getElementById("root") ?? document.querySelector(".shell")?.parentElement;
+    appRoot?.setAttribute("inert", "");
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusableSelector = [
+      "button:not([disabled])",
+      "[href]",
+      "input:not([disabled])",
+      "select:not([disabled])",
+      "textarea:not([disabled])",
+      "[tabindex]:not([tabindex=\"-1\"])",
+    ].join(",");
+
+    const focusables = () => Array.from(dialog?.querySelectorAll<HTMLElement>(focusableSelector) ?? []);
+    focusables()[0]?.focus();
+
     function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") setExpanded(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setExpanded(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const available = focusables();
+      if (available.length === 0) {
+        event.preventDefault();
+        dialog?.focus();
+        return;
+      }
+      const first = available[0];
+      const last = available[available.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     }
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
+    dialog?.addEventListener("keydown", closeOnEscape);
+    return () => {
+      dialog?.removeEventListener("keydown", closeOnEscape);
+      appRoot?.removeAttribute("inert");
+      window.setTimeout(() => {
+        const restoreTarget = expandTriggerRef.current ?? previouslyFocused;
+        if (restoreTarget && document.contains(restoreTarget)) restoreTarget.focus();
+      }, 0);
+    };
   }, [expanded]);
 
   const boundedViewport = useMemo(() => {
@@ -1118,8 +1166,8 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
     dragState.current = null;
   }
 
-  return (
-    <section className={`replay-visualization${expanded ? " expanded" : ""}`} aria-labelledby="replay-visualization-heading" role={expanded ? "dialog" : undefined} aria-modal={expanded || undefined}>
+  const visualization = (
+    <section ref={dialogRef} tabIndex={expanded ? -1 : undefined} className={`replay-visualization${expanded ? " expanded" : ""}`} aria-labelledby="replay-visualization-heading" role={expanded ? "dialog" : undefined} aria-modal={expanded || undefined}>
       <div className="result-heading">
         <div>
           <p className="eyebrow">Replay visualization</p>
@@ -1128,7 +1176,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
             The yellow line is market price. Green markers are buys, red markers are sells, and the numbered trade links connect each completed buy to its sell. The table below gives the exact timestamps and rung mapping.
           </p>
         </div>
-        <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} aria-label={expanded ? "Close expanded replay chart" : "Open expanded replay chart"}>
+        <button ref={expandTriggerRef} type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} aria-label={expanded ? "Close expanded replay chart" : "Open expanded replay chart"}>
           {expanded ? "Close analysis" : "Open analysis"}
         </button>
       </div>
@@ -1270,6 +1318,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
       </div>
     </section>
   );
+  return expanded ? createPortal(visualization, document.body) : visualization;
 }
 
 function Results({ run }: { run: StudioBacktestRun }) {
@@ -1288,7 +1337,10 @@ function Results({ run }: { run: StudioBacktestRun }) {
   const zeroTradeRun = result.completed_trades === 0;
 
   return (
-    <section className="results" aria-live="polite">
+    <section className="results">
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        Completed {run.result.symbol} research run. Verdict: {result.verdict}.
+      </div>
       <div className="result-heading">
         <div>
           <p className="eyebrow">Completed research run</p>
@@ -2178,5 +2230,5 @@ export function App({ research }: { research: ResearchPort }) {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
-  return <div className="shell"><aside><div className="brand"><span>GRIDLAB</span><strong>Operator Studio</strong></div><div className="workspace-switch"><button aria-label="Research workspace" className={workspace === "research" ? "selected" : ""} onClick={() => setWorkspace("research")}>Research</button><button aria-label="Operations workspace" className={workspace === "operations" ? "selected" : ""} onClick={() => setWorkspace("operations")}>Operations</button></div><Navigation workspace={workspace} researchView={researchView} /></aside><div className="main"><AuthorityHeader workspace={workspace} />{workspace === "research" ? <ResearchWorkspace research={research} view={researchView} /> : <OperationsWorkspace research={research} />}</div></div>;
+  return <div className="shell"><a className="skip-link" href="#main-content">Skip to content</a><aside><div className="brand"><span>GRIDLAB</span><strong>Operator Studio</strong></div><div className="workspace-switch"><button aria-label="Research workspace" aria-pressed={workspace === "research"} className={workspace === "research" ? "selected" : ""} onClick={() => setWorkspace("research")}>Research</button><button aria-label="Operations workspace" aria-pressed={workspace === "operations"} className={workspace === "operations" ? "selected" : ""} onClick={() => setWorkspace("operations")}>Operations</button></div><Navigation workspace={workspace} researchView={researchView} /></aside><div className="main" id="main-content" tabIndex={-1}><AuthorityHeader workspace={workspace} />{workspace === "research" ? <ResearchWorkspace research={research} view={researchView} /> : <OperationsWorkspace research={research} />}</div></div>;
 }
