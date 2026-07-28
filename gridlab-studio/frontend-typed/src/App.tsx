@@ -7,6 +7,7 @@ import type {
   DatasetManifest,
   CanonicalAdaptivePresentation,
   FrozenProductionPanel,
+  ArchiveSyncJob,
   DatasetBrowserResponse,
   DatasetAnalysisResponse,
   OperatorControlsPresentation,
@@ -697,6 +698,8 @@ function ResearchViewPanel({
   researchJobBusy,
   onStartResearch,
   onCancelResearch,
+  archiveJobs,
+  onStartArchive,
 }: {
   view: Exclude<ResearchView, "experiments">;
   run?: StudioBacktestRun;
@@ -707,6 +710,8 @@ function ResearchViewPanel({
   researchJobBusy: boolean;
   onStartResearch(): void;
   onCancelResearch(jobId: string): void;
+  archiveJobs: ArchiveSyncJob[];
+  onStartArchive(symbol?: string): void;
 }) {
   const titles: Record<Exclude<ResearchView, "experiments">, string> = {
     runs: "Runs",
@@ -721,8 +726,8 @@ function ResearchViewPanel({
       <div className="page-title"><div><p className="eyebrow">Research · {titles[view]}</p><h1>{titles[view]}</h1><p>Move through the research record without mixing setup controls, result interpretation, and long-running jobs.</p></div><a className="scope" href="#/research/experiments">Back to experiments</a></div>
       {view === "runs" && (run ? <section className="result-workspace"><h2>Latest completed run</h2><Results run={run} /></section> : <section className="focus-card"><h2>No completed runs yet</h2><p>Run an experiment first, then return here for its result record.</p></section>)}
       {view === "compare" && <section className="focus-card"><h2>Compare completed experiments</h2><p>Comparison belongs after individual runs are complete. Select two or more sealed run records here when they are available.</p><div className="summary-grid"><article><span>Runs available</span><strong>{run ? 1 : 0}</strong></article><article><span>Comparison status</span><strong>{run ? "Needs another run" : "No runs yet"}</strong></article></div></section>}
-      {view === "data" && <DatasetAnalysisPanel research={research} />}
-      {view === "research-jobs" && <section className="production-data"><h2>Adaptive research jobs</h2><p>Long-running adaptive research is separate from one-off experiments. Reconnect to a job identity and sealed evidence here.</p><button type="button" disabled={researchJobBusy} onClick={onStartResearch}>{researchJobBusy ? "Research running…" : "Start adaptive research job"}</button>{researchJobs.length === 0 ? <p>No research jobs have been started.</p> : researchJobs.map((job) => <ResearchJobCard key={job.id} job={job} onCancel={() => onCancelResearch(job.id)} />)}</section>}
+      {view === "data" && <DatasetAnalysisPanel research={research} archiveJobs={archiveJobs} onStartArchive={onStartArchive} />}
+      {view === "research-jobs" && <section className="production-data"><h2>Adaptive research jobs</h2><p>Long-running adaptive research is separate from one-off experiments. Reconnect to a job identity and sealed evidence here.</p>{archiveJobs.length > 0 && <div className="archive-job-list"><h3>Archive synchronization</h3>{archiveJobs.map((job) => <ArchiveSyncJobCard key={job.id} job={job} />)}</div>}<button type="button" disabled={researchJobBusy} onClick={onStartResearch}>{researchJobBusy ? "Research running…" : "Start adaptive research job"}</button>{researchJobs.length === 0 ? <p>No research jobs have been started.</p> : researchJobs.map((job) => <ResearchJobCard key={job.id} job={job} onCancel={() => onCancelResearch(job.id)} />)}</section>}
       {view === "evidence-audit" && <EvidenceAuditView research={research} configuration={configuration} draft={draft} />}
       {view === "candidate-selection" && <CandidateSelectionView research={research} configuration={configuration} draft={draft} />}
     </main>
@@ -737,7 +742,7 @@ function toUtcIso(value: string): string {
   return `${value}:00Z`;
 }
 
-function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
+function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { research: ResearchPort; archiveJobs: ArchiveSyncJob[]; onStartArchive(symbol?: string): void }) {
   const [browser, setBrowser] = useState<DatasetBrowserResponse>();
   const [archive, setArchive] = useState<FrozenProductionPanel>();
   const [analysis, setAnalysis] = useState<DatasetAnalysisResponse>();
@@ -753,7 +758,6 @@ function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
   const [analysisStart, setAnalysisStart] = useState("");
   const [analysisEnd, setAnalysisEnd] = useState("");
   const [maxPoints, setMaxPoints] = useState(2000);
-  const [syncBusy, setSyncBusy] = useState(false);
   useEffect(() => {
     Promise.all([research.getDatasetBrowser(), research.getProductionArchive()]).then(([nextBrowser, nextArchive]) => {
       setBrowser(nextBrowser); setArchive(nextArchive);
@@ -776,15 +780,6 @@ function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
     setDownloadManifest(undefined);
     setDownloadError(undefined);
   }, [selected?.dataset_id, selectedRange]);
-  async function synchronizeFullHistory() {
-    setSyncBusy(true); setError(undefined);
-    try {
-      const nextArchive = await research.synchronizeProductionArchive();
-      setArchive(nextArchive);
-      setBrowser(await research.getDatasetBrowser());
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Full-history synchronization failed"); }
-    finally { setSyncBusy(false); }
-  }
   async function refreshInventory() {
     try {
       const [nextBrowser, nextArchive] = await Promise.all([research.getDatasetBrowser(), research.getProductionArchive(true)]);
@@ -832,12 +827,8 @@ function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
     <div className="download-panel full-history-panel">
       <div className="section-heading"><div><span className="eyebrow">Full-history acquisition</span><h3>Synchronize all available 1-minute history</h3><p>This is the main acquisition action. It uses the existing official monthly/daily archive planner and is not limited to the currently visible one-month window.</p></div><span className="scope">{archive?.preview.pending_partitions ?? "—"} pending partitions</span></div>
       {selected && archive?.preview.symbols.find((item) => item.symbol === selected.symbol) && <p className="acquisition-plan"><strong>{selected.symbol}</strong> · {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.first_available_date} → {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.last_available_date} · {formatBytes(archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.estimated_download_bytes ?? 0)} estimated for this symbol</p>}
-      <button className="primary-cta" type="button" disabled={syncBusy || !archive || archive.preview.pending_partitions === 0} onClick={() => void synchronizeFullHistory()}>{syncBusy ? "Synchronizing full archive…" : "Synchronize full archive (all symbols)"}</button>
-      {syncBusy && <div className="archive-progress" aria-live="polite">
-        <div className="archive-progress-heading"><strong>Archive processing in progress</strong><span>Percentage unavailable</span></div>
-        <div className="archive-progress-track" role="progressbar" aria-label="Synchronizing the full archive" aria-valuetext="Processing pending partitions"> <div className="archive-progress-indicator" /></div>
-        <p className="field-help">Downloading, checking, validating, and publishing pending partitions. This request completes when the archive is synchronized.</p>
-      </div>}
+      <div className="action-row"><button className="primary-cta" type="button" disabled={!archive || archive.preview.pending_partitions === 0 || archiveJobs.some((job) => ["QUEUED", "RUNNING"].includes(job.status) && job.scope === "all")} onClick={() => onStartArchive()}>{archiveJobs.some((job) => ["QUEUED", "RUNNING"].includes(job.status) && job.scope === "all") ? "Full archive job running…" : "Synchronize full archive (all symbols)"}</button><button type="button" disabled={!selected || archiveJobs.some((job) => ["QUEUED", "RUNNING"].includes(job.status) && job.scope === "symbol" && job.symbol === selected.symbol)} onClick={() => onStartArchive(selected?.symbol)}>{selected ? `Synchronize ${selected.symbol}` : "Synchronize selected symbol"}</button></div>
+      {archiveJobs.filter((job) => ["QUEUED", "RUNNING"].includes(job.status)).map((job) => <ArchiveSyncJobCard key={job.id} job={job} />)}
       <p className="field-help">The backend downloads, checksums, validates, normalizes, and stores admitted Parquet partitions under <code>GRIDLAB_STUDIO_PRODUCTION_ARCHIVE</code> (default: <code>gridlab-studio/.studio/production-archive</code>). After it completes, refresh the inventory and the local coverage/windows will expand.</p>
     </div>
     <details className="download-panel">
@@ -1584,6 +1575,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     useState<CanonicalAdaptivePresentation>();
   const [researchJobs, setResearchJobs] = useState<ResearchJob[]>([]);
   const [researchJobBusy, setResearchJobBusy] = useState(false);
+  const [archiveJobs, setArchiveJobs] = useState<ArchiveSyncJob[]>([]);
 
   function syncSelectedDataset(
     nextPanel: FrozenProductionPanel,
@@ -1668,7 +1660,11 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
         .catch(() => undefined);
     }
     research.getResearchJobs?.().then((value) => current && setResearchJobs(value)).catch(() => undefined);
-    return () => { current = false; };
+    research.getArchiveSyncJobs?.().then((value) => current && setArchiveJobs(value)).catch(() => undefined);
+    const archiveTimer = window.setInterval(() => {
+      research.getArchiveSyncJobs?.().then((value) => current && setArchiveJobs(value)).catch(() => undefined);
+    }, 2000);
+    return () => { current = false; window.clearInterval(archiveTimer); };
   }, [research]);
 
   async function refreshCatalog() {
@@ -1711,16 +1707,17 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   }
 
   async function synchronizePanel() {
-    setProductionBusy(true);
     setError(undefined);
+    await startArchiveSync();
+  }
+
+  async function startArchiveSync(symbol?: string) {
+    if (!research.startArchiveSync) return;
     try {
-      const synchronized = await research.synchronizeProductionArchive();
-      setPanel(synchronized);
-      syncSelectedDataset(synchronized, selectedSymbol, selectedVerifiedRangeIndex);
+      const created = await research.startArchiveSync(symbol);
+      setArchiveJobs((current) => [created, ...current.filter((job) => job.id !== created.id)]);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Production archive synchronization failed");
-    } finally {
-      setProductionBusy(false);
+      setError(reason instanceof Error ? reason.message : "Archive synchronization could not be started");
     }
   }
 
@@ -1854,7 +1851,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   }
 
   if (view !== "experiments") {
-    return <ResearchViewPanel view={view} run={run} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} />;
+    return <ResearchViewPanel view={view} run={run} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} archiveJobs={archiveJobs} onStartArchive={(symbol) => void startArchiveSync(symbol)} />;
   }
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft({ ...draft, [key]: value });
@@ -2236,4 +2233,15 @@ export function App({ research }: { research: ResearchPort }) {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
   return <div className="shell"><a className="skip-link" href="#main-content">Skip to content</a><aside><div className="brand"><span>GRIDLAB</span><strong>Operator Studio</strong></div><div className="workspace-switch"><button aria-label="Research workspace" aria-pressed={workspace === "research"} className={workspace === "research" ? "selected" : ""} onClick={() => setWorkspace("research")}>Research</button><button aria-label="Operations workspace" aria-pressed={workspace === "operations"} className={workspace === "operations" ? "selected" : ""} onClick={() => setWorkspace("operations")}>Operations</button></div><Navigation workspace={workspace} researchView={researchView} /></aside><div className="main" id="main-content" tabIndex={-1}><AuthorityHeader workspace={workspace} />{workspace === "research" ? <ResearchWorkspace research={research} view={researchView} /> : <OperationsWorkspace research={research} />}</div></div>;
+}
+
+function ArchiveSyncJobCard({ job }: { job: ArchiveSyncJob }) {
+  const label = job.scope === "all" ? "All EUR symbols" : job.symbol ?? "Selected symbol";
+  return <article className="archive-job-card">
+    <div className="result-heading"><div><p className="eyebrow">Archive synchronization</p><h3>{label} · {job.status}</h3></div><span className="scope">{job.progress}%</span></div>
+    <div className="job-progress"><div style={{ width: `${job.progress}%` }} /></div>
+    <p>{job.completed_partitions.toLocaleString("en-US")} / {job.total_partitions.toLocaleString("en-US")} partitions · {job.phase.toLowerCase()}</p>
+    {job.failed_partitions > 0 && <p className="error" role="alert">{job.failed_partitions} partition(s) failed validation.</p>}
+    {job.error && <p className="error" role="alert">{job.error}</p>}
+  </article>;
 }

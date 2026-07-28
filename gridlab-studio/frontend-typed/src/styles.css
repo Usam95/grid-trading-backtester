@@ -861,6 +861,10 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 .archive-progress-track { height: 9px; overflow: hidden; border-radius: 999px; background: rgba(157, 174, 195, .2); }
 .archive-progress-indicator { width: 35%; height: 100%; border-radius: inherit; background: var(--accent); animation: archive-progress-slide 1.35s ease-in-out infinite; }
 @keyframes archive-progress-slide { 0% { transform: translateX(-120%); } 50% { transform: translateX(190%); } 100% { transform: translateX(300%); } }
+.archive-job-list { display: grid; gap: 12px; margin-top: 18px; }
+.archive-job-list h3 { margin: 0; }
+.archive-job-card { display: grid; gap: 8px; padding: 14px; border: 1px solid rgba(240, 185, 11, .28); border-radius: 10px; background: rgba(240, 185, 11, .06); }
+.archive-job-card p { color: var(--soft); }
 .analysis-controls { display: grid; grid-template-columns: 1.4fr repeat(3, minmax(150px, 1fr)); align-items: end; gap: 12px; margin: 20px 0 14px; }
 .analysis-result { display: grid; gap: 16px; }
 .analysis-result h3 { margin: 8px 0 0; }

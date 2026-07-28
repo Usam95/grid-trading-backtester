@@ -18,6 +18,20 @@ export type ProductionArchiveBacktestBody =
   components["schemas"]["ProductionArchiveBacktestBody"];
 export type BinanceEurResearchCatalog = components["schemas"]["BinanceEurResearchCatalog"];
 export type FrozenProductionPanel = components["schemas"]["FrozenProductionPanel"];
+export type ArchiveSyncJob = {
+  id: string;
+  status: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED";
+  scope: "all" | "symbol";
+  symbol?: string | null;
+  created_at: string;
+  updated_at: string;
+  total_partitions: number;
+  completed_partitions: number;
+  failed_partitions: number;
+  progress: number;
+  phase: string;
+  error?: string | null;
+};
 export type DatasetBrowserResponse = components["schemas"]["DatasetBrowserResponse"];
 export type DatasetAnalysisRequest = components["schemas"]["DatasetAnalysisRequest"];
 export type DatasetAnalysisResponse = components["schemas"]["DatasetAnalysisResponse"];
@@ -34,6 +48,8 @@ export interface ResearchPort {
   getEurCatalog(refresh?: boolean): Promise<BinanceEurResearchCatalog>;
   getProductionArchive(refresh?: boolean): Promise<FrozenProductionPanel>;
   synchronizeProductionArchive(): Promise<FrozenProductionPanel>;
+  startArchiveSync?(symbol?: string): Promise<ArchiveSyncJob>;
+  getArchiveSyncJobs?(): Promise<ArchiveSyncJob[]>;
   getDatasetBrowser(): Promise<DatasetBrowserResponse>;
   analyzeDataset(datasetId: string, request: DatasetAnalysisRequest): Promise<DatasetAnalysisResponse>;
   characterizeCanonicalAdaptive(

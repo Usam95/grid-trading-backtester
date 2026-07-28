@@ -11,12 +11,12 @@ import tempfile
 import time
 import zipfile
 from calendar import monthrange
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Protocol, Sequence, cast
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, cast
 
 import pyarrow as pa
 import pyarrow.dataset as ds
@@ -1232,6 +1232,8 @@ def synchronize_synchronized_production_archive(
     *,
     retrieved_at: datetime,
     max_workers: int = MAX_SYNC_WORKERS,
+    symbols: Sequence[str] | None = None,
+    progress_callback: Callable[[int, int, int], None] | None = None,
 ) -> dict[str, object]:
     preview_status = _read_latest_preview(root)
     if _read_index(root) is not None or preview_status is None:
@@ -1245,7 +1247,10 @@ def synchronize_synchronized_production_archive(
     preview = cast(dict[str, object], preview_status["preview"])
     dataset_lookup = {cast(str, item["symbol"]): item for item in datasets}
     plans: list[_PartitionPlan] = []
+    requested_symbols = {symbol.upper() for symbol in symbols} if symbols else None
     for symbol_preview in cast(list[dict[str, object]], preview["symbols"]):
+        if requested_symbols is not None and symbol_preview["symbol"] not in requested_symbols:
+            continue
         dataset = dataset_lookup[cast(str, symbol_preview["symbol"])]
         existing_partitions = {
             cast(str, item["month"]): cast(dict[str, object], item)
@@ -1286,6 +1291,10 @@ def synchronize_synchronized_production_archive(
                 )
             )
     blocking_reasons = list(cast(list[str], preview_status["blocking_reasons"]))
+    completed = 0
+    failed = 0
+    if progress_callback is not None:
+        progress_callback(completed, len(plans), failed)
     if plans:
         workers = max(1, min(max_workers, len(plans)))
         with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -1293,11 +1302,17 @@ def synchronize_synchronized_production_archive(
                 (executor.submit(_acquire_partition, root, plan, archive_client), plan)
                 for plan in plans
             ]
-            for future, plan in futures:
+            future_lookup = {future: plan for future, plan in futures}
+            for future in as_completed(future_lookup):
+                plan = future_lookup[future]
                 try:
                     manifest = future.result()
                 except Exception as exc:  # noqa: BLE001
                     blocking_reasons.append(f"{plan.symbol} {plan.month} blocked: {exc}")
+                    failed += 1
+                    completed += 1
+                    if progress_callback is not None:
+                        progress_callback(completed, len(plans), failed)
                     continue
                 dataset = dataset_lookup[plan.symbol]
                 partitions = cast(list[dict[str, object]], dataset["partitions"])
@@ -1316,6 +1331,9 @@ def synchronize_synchronized_production_archive(
                         blocking_reasons=sorted(set(blocking_reasons)),
                     ),
                 )
+                completed += 1
+                if progress_callback is not None:
+                    progress_callback(completed, len(plans), failed)
     final_status = preview_synchronized_production_archive(
         catalog_client,
         archive_client,

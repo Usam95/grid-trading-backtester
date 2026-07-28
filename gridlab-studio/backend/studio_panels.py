@@ -38,12 +38,19 @@ class StudioProductionPanelRepository:
             retrieved_at=datetime.now(timezone.utc),
         )
 
-    def synchronize(self) -> dict[str, object]:
+    def synchronize(
+        self,
+        *,
+        symbols: list[str] | None = None,
+        progress_callback=None,
+    ) -> dict[str, object]:
         return service.synchronize_synchronized_production_archive(
             self.catalog_client,
             self.archive_client,
             self.root,
             retrieved_at=datetime.now(timezone.utc),
+            symbols=symbols,
+            progress_callback=progress_callback,
         )
 
     def create_snapshot(

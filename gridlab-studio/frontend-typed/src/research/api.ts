@@ -13,6 +13,7 @@ import type {
   ProductionArchiveBacktestBody,
   OperatorControlsPresentation,
   ResearchPort,
+  ArchiveSyncJob,
   RunBacktestBody,
   SafetyPosturePresentation,
   StudioBacktestRun,
@@ -148,6 +149,15 @@ export class FastApiResearchClient implements ResearchPort {
 
   async cancelResearchJob(jobId: string): Promise<ResearchJob> {
     return jsonResponse(fetch(`/api/studio/research/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }));
+  }
+
+  async startArchiveSync(symbol?: string): Promise<ArchiveSyncJob> {
+    const query = symbol ? `?symbol=${encodeURIComponent(symbol)}` : "";
+    return jsonResponse(fetch(`/api/studio/archives/binance/eur/synchronize/jobs${query}`, { method: "POST" }));
+  }
+
+  async getArchiveSyncJobs(): Promise<ArchiveSyncJob[]> {
+    return jsonResponse(fetch("/api/studio/archives/binance/eur/synchronize/jobs"));
   }
 
   async getDatasetBrowser(): Promise<DatasetBrowserResponse> {

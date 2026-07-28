@@ -314,6 +314,23 @@ class ResearchJob(_Block):
     result: Optional[ResearchJobResult] = None
 
 
+class ArchiveSyncJob(_Block):
+    """A durable archive acquisition job independent of the browser page."""
+
+    id: str
+    status: Literal["QUEUED", "RUNNING", "COMPLETED", "FAILED"]
+    scope: Literal["all", "symbol"]
+    symbol: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+    total_partitions: int = Field(ge=0)
+    completed_partitions: int = Field(ge=0)
+    failed_partitions: int = Field(ge=0)
+    progress: int = Field(ge=0, le=100)
+    phase: str
+    error: Optional[str] = None
+
+
 class StudioConfiguration(_Block):
     default_spec: BacktestRequest
     spacing: list[Literal["geometric", "arithmetic"]]

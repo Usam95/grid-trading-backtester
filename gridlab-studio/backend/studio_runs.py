@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import TracebackType
 
-from backend.schemas import ResearchJob, StudioBacktestRun
+from backend.schemas import ArchiveSyncJob, ResearchJob, StudioBacktestRun
 
 
 DEFAULT_DATABASE = Path(__file__).resolve().parent.parent / ".studio" / "studio.sqlite3"
@@ -29,6 +29,15 @@ class SqliteStudioRunStore:
             CREATE TABLE IF NOT EXISTS studio_backtest_runs (
                 run_id TEXT PRIMARY KEY,
                 created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_archive_sync_jobs (
+                job_id TEXT PRIMARY KEY,
+                updated_at TEXT NOT NULL,
                 payload_json TEXT NOT NULL
             )
             """
@@ -76,6 +85,26 @@ class SqliteStudioRunStore:
     def list_jobs(self) -> list[ResearchJob]:
         rows = self._connection.execute("SELECT payload_json FROM studio_research_jobs ORDER BY updated_at DESC").fetchall()
         return [ResearchJob.model_validate(json.loads(row[0])) for row in rows]
+
+    def save_archive_job(self, job: ArchiveSyncJob) -> None:
+        self._connection.execute(
+            "INSERT OR REPLACE INTO studio_archive_sync_jobs VALUES (?, ?, ?)",
+            (job.id, job.updated_at.isoformat(), job.model_dump_json()),
+        )
+        self._connection.commit()
+
+    def get_archive_job(self, job_id: str) -> ArchiveSyncJob | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_archive_sync_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        return None if row is None else ArchiveSyncJob.model_validate(json.loads(row[0]))
+
+    def list_archive_jobs(self) -> list[ArchiveSyncJob]:
+        rows = self._connection.execute(
+            "SELECT payload_json FROM studio_archive_sync_jobs ORDER BY updated_at DESC"
+        ).fetchall()
+        return [ArchiveSyncJob.model_validate(json.loads(row[0])) for row in rows]
 
     def close(self) -> None:
         self._connection.close()

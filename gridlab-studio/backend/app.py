@@ -13,6 +13,7 @@ import threading
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -32,6 +33,7 @@ from backend.presets import (
     VENUES,
 )
 from backend.schemas import (
+    ArchiveSyncJob,
     BinanceEurResearchCatalog,
     BinanceDatasetPreview,
     BinanceDatasetRequest,
@@ -100,6 +102,10 @@ def resume_local_research_jobs() -> None:
         unfinished = [job for job in store.list_jobs() if job.status in {"QUEUED", "RUNNING", "RESUMABLE"}]
     for job in unfinished:
         threading.Thread(target=_execute_research_job, args=(job.id, job.request, database), daemon=True).start()
+    with SqliteStudioRunStore(database) as store:
+        archive_jobs = [job for job in store.list_archive_jobs() if job.status in {"QUEUED", "RUNNING"}]
+    for job in archive_jobs:
+        threading.Thread(target=_execute_archive_sync_job, args=(job.id, database), daemon=True).start()
 
 
 def _guard(fn, *args, **kwargs):
@@ -275,6 +281,81 @@ def synchronize_production_archive(
 ) -> FrozenProductionPanel:
     """Download, verify, and atomically publish missing EUR production partitions."""
     return FrozenProductionPanel.model_validate(_guard(repository.synchronize))
+
+
+def _save_archive_job(database: Path, job_id: str, **updates: object) -> None:
+    with SqliteStudioRunStore(database) as store:
+        current = store.get_archive_job(job_id)
+        if current is not None:
+            store.save_archive_job(current.model_copy(update={"updated_at": datetime.now(timezone.utc), **updates}))
+
+
+def _execute_archive_sync_job(job_id: str, database: Path) -> None:
+    try:
+        with SqliteStudioRunStore(database) as store:
+            job = store.get_archive_job(job_id)
+        if job is None:
+            return
+        _save_archive_job(database, job_id, status="RUNNING", phase="DOWNLOADING")
+        repository = studio_production_panel_repository()
+
+        def progress(completed: int, total: int, failed: int) -> None:
+            _save_archive_job(
+                database,
+                job_id,
+                completed_partitions=completed,
+                total_partitions=total,
+                failed_partitions=failed,
+                progress=100 if total == 0 else round(completed * 100 / total),
+                phase="VALIDATING" if failed else "DOWNLOADING",
+            )
+
+        repository.synchronize(
+            symbols=[job.symbol] if job.scope == "symbol" and job.symbol else None,
+            progress_callback=progress,
+        )
+        _save_archive_job(database, job_id, status="COMPLETED", progress=100, phase="COMPLETED")
+    except Exception as exc:  # noqa: BLE001
+        _save_archive_job(database, job_id, status="FAILED", phase="FAILED", error=f"{type(exc).__name__}: {exc}")
+
+
+@app.post("/api/studio/archives/binance/eur/synchronize/jobs", response_model=ArchiveSyncJob, status_code=202)
+def create_archive_sync_job(
+    symbol: str | None = None,
+    repository: StudioProductionPanelRepository = Depends(studio_production_panel_repository),
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ArchiveSyncJob:
+    normalized = symbol.upper() if symbol else None
+    if normalized and not normalized.endswith("EUR"):
+        raise HTTPException(status_code=400, detail="Archive synchronization only supports EUR symbols")
+    preview = _guard(repository.get)
+    symbols = cast(list[dict[str, object]], cast(dict[str, object], preview["preview"])["symbols"])
+    selected = [item for item in symbols if normalized is None or item["symbol"] == normalized]
+    if normalized and not selected:
+        raise HTTPException(status_code=404, detail=f"EUR symbol not found: {normalized}")
+    total = sum(int(item["pending_partitions"]) for item in selected)
+    now = datetime.now(timezone.utc)
+    job = ArchiveSyncJob(
+        id=str(uuid4()), status="QUEUED", scope="symbol" if normalized else "all", symbol=normalized,
+        created_at=now, updated_at=now, total_partitions=total, completed_partitions=0,
+        failed_partitions=0, progress=0, phase="QUEUED",
+    )
+    store.save_archive_job(job)
+    threading.Thread(target=_execute_archive_sync_job, args=(job.id, store.database), daemon=True).start()
+    return job
+
+
+@app.get("/api/studio/archives/binance/eur/synchronize/jobs", response_model=list[ArchiveSyncJob])
+def list_archive_sync_jobs(store: SqliteStudioRunStore = Depends(studio_run_store)) -> list[ArchiveSyncJob]:
+    return store.list_archive_jobs()
+
+
+@app.get("/api/studio/archives/binance/eur/synchronize/jobs/{job_id}", response_model=ArchiveSyncJob)
+def get_archive_sync_job(job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)) -> ArchiveSyncJob:
+    job = store.get_archive_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Archive synchronization job not found")
+    return job
 
 
 @app.post("/api/studio/datasets/binance/preview", response_model=BinanceDatasetPreview)
