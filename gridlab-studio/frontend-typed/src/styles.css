@@ -855,6 +855,12 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 .status-pill { padding: 6px 10px; border: 1px solid rgba(101, 213, 153, .38); border-radius: 999px; color: #a8f0c7; text-transform: uppercase; font-size: 11px; letter-spacing: .08em; }
 .status-pill.partial, .status-pill.blocked { border-color: rgba(241, 96, 129, .45); color: #ffd9e1; }
 .acquisition-plan { display: flex; justify-content: space-between; gap: 12px; margin: 0 0 16px; padding: 14px; border-radius: 10px; background: rgba(240, 185, 11, .08); color: var(--soft); }
+.archive-progress { display: grid; gap: 8px; padding: 14px; border: 1px solid rgba(240, 185, 11, .28); border-radius: 10px; background: rgba(240, 185, 11, .06); }
+.archive-progress-heading { display: flex; justify-content: space-between; gap: 12px; color: var(--text); }
+.archive-progress-heading span { color: var(--soft); font-size: 12px; }
+.archive-progress-track { height: 9px; overflow: hidden; border-radius: 999px; background: rgba(157, 174, 195, .2); }
+.archive-progress-indicator { width: 35%; height: 100%; border-radius: inherit; background: var(--accent); animation: archive-progress-slide 1.35s ease-in-out infinite; }
+@keyframes archive-progress-slide { 0% { transform: translateX(-120%); } 50% { transform: translateX(190%); } 100% { transform: translateX(300%); } }
 .analysis-controls { display: grid; grid-template-columns: 1.4fr repeat(3, minmax(150px, 1fr)); align-items: end; gap: 12px; margin: 20px 0 14px; }
 .analysis-result { display: grid; gap: 16px; }
 .analysis-result h3 { margin: 8px 0 0; }
@@ -876,6 +882,10 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 @media (max-width: 650px) {
   .workflow-guide, .section-heading, .acquisition-plan { display: grid; }
   .dataset-facts, .validation-grid, .check-list, .analysis-controls { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .archive-progress-indicator { animation: none; width: 100%; opacity: .7; }
 }
 
 .download-panel h3 { margin: 0; color: var(--text); }

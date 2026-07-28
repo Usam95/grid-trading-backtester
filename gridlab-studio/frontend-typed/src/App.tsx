@@ -833,6 +833,11 @@ function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
       <div className="section-heading"><div><span className="eyebrow">Full-history acquisition</span><h3>Synchronize all available 1-minute history</h3><p>This is the main acquisition action. It uses the existing official monthly/daily archive planner and is not limited to the currently visible one-month window.</p></div><span className="scope">{archive?.preview.pending_partitions ?? "—"} pending partitions</span></div>
       {selected && archive?.preview.symbols.find((item) => item.symbol === selected.symbol) && <p className="acquisition-plan"><strong>{selected.symbol}</strong> · {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.first_available_date} → {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.last_available_date} · {formatBytes(archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.estimated_download_bytes ?? 0)} estimated for this symbol</p>}
       <button className="primary-cta" type="button" disabled={syncBusy || !archive || archive.preview.pending_partitions === 0} onClick={() => void synchronizeFullHistory()}>{syncBusy ? "Synchronizing full archive…" : "Synchronize full archive (all symbols)"}</button>
+      {syncBusy && <div className="archive-progress" aria-live="polite">
+        <div className="archive-progress-heading"><strong>Archive processing in progress</strong><span>Percentage unavailable</span></div>
+        <div className="archive-progress-track" role="progressbar" aria-label="Synchronizing the full archive" aria-valuetext="Processing pending partitions"> <div className="archive-progress-indicator" /></div>
+        <p className="field-help">Downloading, checking, validating, and publishing pending partitions. This request completes when the archive is synchronized.</p>
+      </div>}
       <p className="field-help">The backend downloads, checksums, validates, normalizes, and stores admitted Parquet partitions under <code>GRIDLAB_STUDIO_PRODUCTION_ARCHIVE</code> (default: <code>gridlab-studio/.studio/production-archive</code>). After it completes, refresh the inventory and the local coverage/windows will expand.</p>
     </div>
     <details className="download-panel">
