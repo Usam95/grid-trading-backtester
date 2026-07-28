@@ -16,6 +16,9 @@ import type {
   StudioConfiguration,
   ResearchJob,
   ResearchJobRequest,
+  WalkForwardEvidenceBody,
+  PanelRobustnessEvidenceBody,
+  EvidenceArtifact,
 } from "./port";
 
 async function jsonResponse<T>(request: Promise<Response>): Promise<T> {
@@ -140,5 +143,17 @@ export class FastApiResearchClient implements ResearchPort {
 
   async cancelResearchJob(jobId: string): Promise<ResearchJob> {
     return jsonResponse(fetch(`/api/studio/research/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }));
+  }
+
+  async runWalkForwardEvidence(request: WalkForwardEvidenceBody): Promise<EvidenceArtifact> {
+    return jsonResponse(fetch("/api/research/walk-forward-evidence", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+    }));
+  }
+
+  async runPanelRobustnessEvidence(request: PanelRobustnessEvidenceBody): Promise<EvidenceArtifact> {
+    return jsonResponse(fetch("/api/research/panel-robustness-evidence", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+    }));
   }
 }

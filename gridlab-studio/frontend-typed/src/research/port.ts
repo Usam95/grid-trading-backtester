@@ -4,6 +4,9 @@ export type RunBacktestBody = components["schemas"]["RunBacktestBody"];
 export type StudioBacktestRun = components["schemas"]["StudioBacktestRun"];
 export type ResearchJob = components["schemas"]["ResearchJob"];
 export type ResearchJobRequest = components["schemas"]["ResearchJobRequest"];
+export type WalkForwardEvidenceBody = components["schemas"]["WalkForwardEvidenceBody"];
+export type PanelRobustnessEvidenceBody = components["schemas"]["PanelRobustnessEvidenceBody"];
+export type EvidenceArtifact = Record<string, unknown>;
 export type StudioConfiguration = components["schemas"]["StudioConfiguration"];
 export type BinanceDatasetRequest = components["schemas"]["BinanceDatasetRequest"];
 export type BinanceDatasetPreview = components["schemas"]["BinanceDatasetPreview"];
@@ -43,4 +46,6 @@ export interface ResearchPort {
   getResearchJobs?(): Promise<ResearchJob[]>;
   getResearchJob?(jobId: string): Promise<ResearchJob>;
   cancelResearchJob?(jobId: string): Promise<ResearchJob>;
+  runWalkForwardEvidence(request: WalkForwardEvidenceBody): Promise<EvidenceArtifact>;
+  runPanelRobustnessEvidence(request: PanelRobustnessEvidenceBody): Promise<EvidenceArtifact>;
 }

@@ -13,6 +13,7 @@ import type {
   StudioConfiguration,
   ResearchJob,
   ResearchJobRequest,
+  EvidenceArtifact,
 } from "./research/port";
 
 type Workspace = "research" | "operations";
@@ -560,10 +561,99 @@ function Navigation({ workspace, researchView }: { workspace: Workspace; researc
   );
 }
 
+function evidenceRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function evidenceText(value: unknown, fallback = "—"): string {
+  return value === undefined || value === null ? fallback : String(value);
+}
+
+function evidenceArray(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.map(evidenceRecord) : [];
+}
+
+function EvidenceAuditView({ research, configuration, draft }: { research: ResearchPort; configuration?: StudioConfiguration; draft?: Draft }) {
+  const [walkForward, setWalkForward] = useState<EvidenceArtifact>();
+  const [panelRobustness, setPanelRobustness] = useState<EvidenceArtifact>();
+  const [busy, setBusy] = useState<"walk-forward" | "panel" | undefined>();
+  const [error, setError] = useState<string>();
+
+  const base = configuration?.default_spec;
+  const runWalkForward = async () => {
+    if (!base) return;
+    setBusy("walk-forward"); setError(undefined);
+    try {
+      setWalkForward(await research.runWalkForwardEvidence({
+        base: { ...base, symbol: draft?.symbol ?? base.symbol },
+        space: { "grid.levels": [draft?.levels ?? 12] },
+        objective: "deflated_sharpe",
+      }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Ticket 16 evidence failed");
+    } finally { setBusy(undefined); }
+  };
+  const runPanel = async () => {
+    if (!walkForward || !base) return;
+    setBusy("panel"); setError(undefined);
+    try {
+      setPanelRobustness(await research.runPanelRobustnessEvidence({
+        base: { ...base, symbol: draft?.symbol ?? base.symbol },
+      }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Ticket 17 evidence failed");
+    } finally { setBusy(undefined); }
+  };
+
+  const walkSummary = evidenceRecord(evidenceRecord(walkForward).summary);
+  const walkSelection = evidenceRecord(evidenceRecord(walkForward).selection);
+  const robustness = evidenceRecord(panelRobustness);
+  const panel = evidenceRecord(robustness.panel);
+  const regimes = evidenceRecord(robustness.regimes);
+  const adaptation = evidenceRecord(robustness.adaptation);
+  const stress = evidenceRecord(robustness.stress);
+  const economics = evidenceRecord(robustness.economics);
+  const cells = evidenceArray(regimes.cells);
+  const stresses = evidenceArray(stress.settings);
+  const states = Array.isArray(adaptation.states) ? adaptation.states.map(String) : [];
+
+  return (
+    <section className="workspace evidence-audit">
+      <div className="page-title"><div><p className="eyebrow">Research · Evidence & audit</p><h1>Evidence & audit</h1><p>Backend-owned Ticket 16 and Ticket 17 evidence. The Studio presents results and never recalculates or overrides gates.</p></div><span className="scope">NO PROMOTION AUTHORITY</span></div>
+      {error && <p className="error" role="alert">{error}</p>}
+      <section className="focus-card" aria-labelledby="walk-forward-evidence-heading">
+        <div className="result-heading"><div><p className="eyebrow">Ticket 16 · chronological development</p><h2 id="walk-forward-evidence-heading">Walk-forward evidence</h2><p>Rolling primary evidence is kept separate from expanding sensitivity.</p></div><button type="button" disabled={!base || busy !== undefined} onClick={() => void runWalkForward()}>{busy === "walk-forward" ? "Running…" : "Run Ticket 16 evidence"}</button></div>
+        <div className="summary-grid"><article><span>Policy</span><strong>8 chronological folds</strong></article><article><span>Window</span><strong>24 months → 3 months</strong></article><article><span>Allocation</span><strong>250 common denominator</strong></article><article><span>Random CV</span><strong>DISALLOWED</strong></article></div>
+        {walkForward && <>
+          <div className="gate-strip"><article className="gate gate-pass"><strong>{evidenceText(walkSummary.fold_count, "8")}</strong><span>Folds completed</span><p>Exact fold identities are preserved in the artifact.</p></article><article className="gate gate-pass"><strong>{evidenceText(walkSummary.linked_annualized_return)}</strong><span>Linked annualized return</span><p>Flow-adjusted result from the backend report.</p></article></div>
+          <div className="production-provenance"><div><strong>Primary path</strong><span>{evidenceText(walkSelection.primary_path, "rolling_primary")}</span></div><div><strong>Expanding sensitivity</strong><span>{walkSelection.expanding_influences_primary === false ? "Expanding sensitivity does not select the primary path" : "Influence status unavailable"}</span></div><div><strong>Artifact identity</strong><code>{evidenceText(evidenceRecord(walkForward).identity && evidenceRecord(evidenceRecord(walkForward).identity).artifact_id)}</code></div></div>
+          <details><summary>Show fold evidence</summary><div className="production-provenance">{evidenceArray(walkForward.folds).map((fold) => { const training = evidenceRecord(fold.training); const test = evidenceRecord(fold.test); const results = evidenceRecord(fold.results); return <div key={evidenceText(fold.fold)}><strong>Fold {evidenceText(fold.fold)}</strong><span>{evidenceText(training.start)} → {evidenceText(test.end_exclusive)} · return {evidenceText(results.flow_adjusted_return)} · cycles {evidenceText(results.completed_cycles)}</span></div>; })}</div></details>
+        </>}
+      </section>
+      <section className="focus-card" aria-labelledby="panel-robustness-heading">
+        <div className="result-heading"><div><p className="eyebrow">Ticket 17 · cross-symbol and adverse execution</p><h2 id="panel-robustness-heading">Panel & regime robustness</h2><p>Ticket 17 requires a selected Ticket 16 artifact before it can run.</p></div><button type="button" disabled={!walkForward || !base || busy !== undefined} onClick={() => void runPanel()}>{busy === "panel" ? "Running…" : "Run Ticket 17 robustness"}</button></div>
+        {!panelRobustness && <p className="note">Run Ticket 16 first. No panel gate can be evaluated independently of the chronological development artifact.</p>}
+        {panelRobustness && <>
+          <div className="summary-grid"><article><span>Panel</span><strong>{evidenceText(panel.symbols && Array.isArray(panel.symbols) ? panel.symbols.length : 0)} symbols</strong></article><article><span>Proposed symbol</span><strong>{evidenceText(panel.proposed_symbol)}</strong></article><article><span>Regime cells</span><strong>Nine analytical regime cells</strong></article><article><span>Adaptation</span><strong>Five trading adaptation states</strong></article></div>
+          <div className="production-provenance"><div><strong>Breadth gate</strong><span>{evidenceText(evidenceRecord(panel.breadth_rule).symbols_passing)} / {evidenceText(evidenceRecord(panel.breadth_rule).required_symbols)} symbols · {evidenceRecord(panel.breadth_rule).passed ? "PASSED" : "FAILED"}</span></div><div><strong>Regime/adaptation boundary</strong><span>{regimes.analytical_cells_separate_from_adaptation_states ? "Analytical cells remain separate from trading adaptation states" : "Boundary unavailable"}</span></div><div><strong>Adaptation coverage</strong><span>{states.join(" · ")}</span></div></div>
+          <details><summary>Show nine regime cells</summary><div className="production-provenance">{cells.map((cell) => <div key={evidenceText(cell.cell_id)}><strong>{evidenceText(cell.cell_id)}</strong><span>flow-adjusted return {evidenceText(cell.flow_adjusted_return)} · risk {evidenceRecord(cell.risk).within_limits ? "within limits" : "failed"}</span></div>)}</div></details>
+          <details><summary>Show adverse execution settings</summary><div className="production-provenance">{stresses.map((item) => <div key={evidenceText(item.name)}><strong>{evidenceText(item.name)}</strong><span>{evidenceText(item.assumption)} · {item.within_risk === false ? "FAILED RISK" : "within risk"}</span></div>)}</div><p><strong>{evidenceRecord(stress.combined).positive && evidenceRecord(stress.combined).terminal_stop === false ? "Combined stress remains positive · no terminal stop" : "Combined stress gate failed"}</strong></p></details>
+          <div className="summary-grid"><article><span>Flow-adjusted total result</span><strong>{evidenceText(evidenceRecord(economics.flow_adjusted_total_result).value)}</strong></article><article><span>Realized paired-cycle evidence</span><strong>{evidenceText(evidenceRecord(economics.positive_realized_paired_cycle_evidence).value)}</strong></article><article><span>Buy-and-hold attribution</span><strong>{evidenceText(evidenceRecord(economics.buy_and_hold_base_appreciation).value)}</strong></article></div>
+        </>}
+      </section>
+    </section>
+  );
+}
+
 function ResearchViewPanel({
   view,
   run,
   panel,
+  research,
+  configuration,
+  draft,
   researchJobs,
   researchJobBusy,
   onStartResearch,
@@ -572,6 +662,9 @@ function ResearchViewPanel({
   view: Exclude<ResearchView, "experiments">;
   run?: StudioBacktestRun;
   panel?: FrozenProductionPanel;
+  research: ResearchPort;
+  configuration?: StudioConfiguration;
+  draft?: Draft;
   researchJobs: ResearchJob[];
   researchJobBusy: boolean;
   onStartResearch(): void;
@@ -591,7 +684,7 @@ function ResearchViewPanel({
       {view === "compare" && <section className="focus-card"><h2>Compare completed experiments</h2><p>Comparison belongs after individual runs are complete. Select two or more sealed run records here when they are available.</p><div className="summary-grid"><article><span>Runs available</span><strong>{run ? 1 : 0}</strong></article><article><span>Comparison status</span><strong>{run ? "Needs another run" : "No runs yet"}</strong></article></div></section>}
       {view === "data" && <section className="focus-card"><h2>Verified market data</h2><p>Data provenance is kept separate from strategy configuration so a customer can confirm what is locally available before running.</p><div className="summary-grid"><article><span>Local datasets</span><strong>{panel?.datasets.length ?? "—"}</strong></article><article><span>Archive status</span><strong>{panel?.status?.toUpperCase() ?? "PENDING"}</strong></article></div></section>}
       {view === "research-jobs" && <section className="production-data"><h2>Adaptive research jobs</h2><p>Long-running adaptive research is separate from one-off experiments. Reconnect to a job identity and sealed evidence here.</p><button type="button" disabled={researchJobBusy} onClick={onStartResearch}>{researchJobBusy ? "Research running…" : "Start adaptive research job"}</button>{researchJobs.length === 0 ? <p>No research jobs have been started.</p> : researchJobs.map((job) => <ResearchJobCard key={job.id} job={job} onCancel={() => onCancelResearch(job.id)} />)}</section>}
-      {view === "evidence-audit" && <section className="focus-card"><h2>Evidence and audit</h2><p>Review the provenance, configuration identity, and limitations attached to a completed run.</p>{run ? <ExpandableInfo title="Show latest run evidence" defaultOpen><Results run={run} /></ExpandableInfo> : <p>No run evidence is available yet.</p>}</section>}
+      {view === "evidence-audit" && <EvidenceAuditView research={research} configuration={configuration} draft={draft} />}
     </main>
   );
 }
@@ -1531,7 +1624,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   }
 
   if (view !== "experiments") {
-    return <ResearchViewPanel view={view} run={run} panel={panel} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} />;
+    return <ResearchViewPanel view={view} run={run} panel={panel} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} />;
   }
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft({ ...draft, [key]: value });

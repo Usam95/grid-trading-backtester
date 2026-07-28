@@ -397,6 +397,23 @@ const configuration: StudioConfiguration = {
 };
 
 const identity = (character: string) => `sha256:${character.repeat(64)}`;
+const ticket16Evidence = {
+  schema: "walk-forward-return-activity-evidence/v1",
+  summary: { fold_count: 8, linked_annualized_return: 0.071, drawdown: -0.018 },
+  selection: { primary_path: "rolling_primary", expanding_influences_primary: false },
+  folds: [{ fold: 1, training: { start: "2021-01-01", end_exclusive: "2023-01-01" }, test: { start: "2023-01-01", end_exclusive: "2023-04-01" }, results: { flow_adjusted_return: 0.01, completed_cycles: 4 }, reset_proof: { cross_fold_state_carried: false } }],
+  identity: { artifact_id: identity("w"), report_id: identity("w") },
+};
+const ticket17Evidence = {
+  schema: "panel-regime-adverse-evidence/v1",
+  identity: { artifact_id: identity("p"), report_id: identity("p") },
+  panel: { proposed_symbol: "BTCEUR", symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR"], breadth_rule: { passed: true, symbols_passing: 4, required_symbols: 4 } },
+  regimes: { cells: Array.from({ length: 9 }, (_, index) => ({ cell_id: `cell-${index + 1}`, flow_adjusted_return: 0.01, risk: { within_limits: true } })), analytical_cells_separate_from_adaptation_states: true },
+  adaptation: { states: ["RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "UNCERTAIN"], downtrend_no_chase: { passed: true }, uncertain_evidence_freeze: { passed: true } },
+  stress: { settings: [{ name: "fee" }, { name: "aggressive_execution_cost" }, { name: "participation_queue" }, { name: "latency" }, { name: "combined" }], combined: { positive: true, terminal_stop: false } },
+  economics: { flow_adjusted_total_result: { value: 0.019 }, positive_realized_paired_cycle_evidence: { value: 0.011 }, buy_and_hold_base_appreciation: { value: 0.014 } },
+  gates: { positive_regime_cells: { actual: 7, required: 5, passed: true }, sideways_aggregate: { passed: true } },
+};
 const canonicalAdaptive: CanonicalAdaptivePresentation = {
   configuration: {
     schema_version: "strategy-configuration/v1",
@@ -842,6 +859,8 @@ function researchPort(): ResearchPort {
     importProductionDataset: vi.fn().mockResolvedValue(manifest),
     executeManifestedBacktest: vi.fn().mockResolvedValue(productionRun),
     executeProductionArchiveBacktest: vi.fn().mockResolvedValue(productionRun),
+    runWalkForwardEvidence: vi.fn().mockResolvedValue(ticket16Evidence),
+    runPanelRobustnessEvidence: vi.fn().mockResolvedValue(ticket17Evidence),
   };
 }
 
@@ -855,6 +874,29 @@ describe("typed Studio shell", () => {
     expect(screen.getByText("NO ONLINE TRADING AUTHORITY")).toBeTruthy();
     expect(screen.getByRole("navigation", { name: "Studio" }).textContent).toContain("Experiments");
     expect(screen.getByRole("navigation", { name: "Studio" }).textContent).toContain("Command Center");
+  });
+
+  it("runs Ticket 16 first and unlocks Ticket 17 evidence from Evidence & audit", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
+    expect(await screen.findByRole("heading", { name: "Walk-forward evidence" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run Ticket 16 evidence" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run Ticket 17 robustness" })).toHaveProperty("disabled", true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Run Ticket 16 evidence" }));
+    expect(await screen.findByText("8 chronological folds")).toBeTruthy();
+    expect(screen.getByText("Expanding sensitivity does not select the primary path")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run Ticket 17 robustness" })).toHaveProperty("disabled", false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Run Ticket 17 robustness" }));
+    expect(await screen.findByRole("heading", { name: "Panel & regime robustness" })).toBeTruthy();
+    expect(screen.getByText("Nine analytical regime cells")).toBeTruthy();
+    expect(screen.getByText("Five trading adaptation states")).toBeTruthy();
+    expect(screen.getByText("Combined stress remains positive · no terminal stop")).toBeTruthy();
+    expect(research.runWalkForwardEvidence).toHaveBeenCalledOnce();
+    expect(research.runPanelRobustnessEvidence).toHaveBeenCalledOnce();
   });
 
   it("configures and executes the migrated backtest through the Research port", async () => {
