@@ -394,6 +394,14 @@ Implement canonical events, time, immutable strategy configuration, past-only ad
 
 ### Stage 2 — Local data and research workflow
 
+#### Dataset analysis and production acquisition workspace
+
+The Data section is a backend-reported research-data workspace. It lists only admitted Binance EUR production datasets and their verified ranges, with dataset identity, coverage, freshness, quality findings, and readiness supplied by the service; fixture counts and browser-side calculations are not authoritative. If the service is unavailable or the archive is blocked, the UI must show the exact reason and keep the affected range unavailable for evidence.
+
+The existing Binance production preview/import seam is the only acquisition path exposed by this workspace. A user may select a bounded symbol and UTC range, preview the official archive objects and estimated bytes, then request download and admission. The backend owns source resolution, storage location, checksum verification, schema/order/continuity checks, immutable manifest creation, and fail-closed handling. The UI reports the preview identity, admitted dataset identity, manifest SHA-256, and any verification failure; it never treats a preview or unverified download as a dataset.
+
+This acquisition and analysis capability is research-only. It does not grant authority to adapt grids, search candidates, promote strategies, or place Paper, Testnet, or live orders. Analysis requests preserve the verified range identity, descriptive profile, and bounded point limit.
+
 Implement manifested Binance acquisition/import, quality quarantine, Parquet datasets, local durable experiment jobs, tiered fidelity, visualization, parameter search, folds/panel/regimes, candidate ranking, and sealed holdout. Backtests remain local.
 
 ### Stage 3 — Paper/Testnet runtime and adapters

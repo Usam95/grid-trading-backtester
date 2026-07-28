@@ -149,7 +149,47 @@ export class FastApiResearchClient implements ResearchPort {
   }
 
   async getDatasetBrowser(): Promise<DatasetBrowserResponse> {
-    return jsonResponse(fetch("/api/studio/datasets"));
+    try {
+      return await jsonResponse(fetch("/api/studio/datasets"));
+    } catch (reason) {
+      // Keep the Data page usable while a previously started Studio process is
+      // being replaced. Older processes expose the frozen archive endpoint but
+      // not the newer browser projection.
+      if (!(reason instanceof Error) || !reason.message.includes("404")) throw reason;
+      const archive = await this.getProductionArchive();
+      const datasets: DatasetBrowserResponse["datasets"] = archive.datasets
+        .filter((dataset) => dataset.verified_ranges.length > 0)
+        .map((dataset) => ({
+          archive_id: archive.archive_id,
+          blocking_reasons: archive.blocking_reasons,
+          coverage: dataset.coverage,
+          dataset_id: dataset.dataset_id,
+          freshness: archive.retrieved_at,
+          interval: archive.interval,
+          partition_count: dataset.partitions.length,
+          quality_findings: dataset.partitions.flatMap((partition) => [
+            ...partition.gap_findings,
+            ...partition.correction_findings,
+          ]),
+          quote_asset: dataset.quote_asset,
+          readiness: archive.status === "ready" ? "ready" : "blocked",
+          symbol: dataset.symbol,
+          total_rows: dataset.total_rows,
+          verified_ranges: dataset.verified_ranges.map((range) => ({
+            end: range.end,
+            identity: `legacy:${dataset.dataset_id}:${range.start}:${range.end}`,
+            start: range.start,
+          })),
+        }));
+      return {
+        archive_id: archive.archive_id,
+        blocking_reasons: archive.blocking_reasons,
+        datasets,
+        retrieved_at: archive.retrieved_at,
+        status: archive.status,
+        symbols: datasets.map((dataset) => dataset.symbol),
+      };
+    }
   }
 
   async analyzeDataset(datasetId: string, request: DatasetAnalysisRequest): Promise<DatasetAnalysisResponse> {

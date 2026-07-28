@@ -807,6 +807,22 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   background: linear-gradient(180deg, rgba(24, 26, 32, 0.96), rgba(17, 19, 24, 0.98));
 }
 
+.download-panel {
+  display: grid;
+  gap: 14px;
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid rgba(240, 185, 11, 0.2);
+}
+
+.download-panel h3 { margin: 0; color: var(--text); }
+.download-panel p { margin: 0; }
+.download-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+
+@media (max-width: 700px) {
+  .download-fields { grid-template-columns: 1fr; }
+}
+
 .replay-visualization.expanded {
   position: fixed;
   inset: 18px;

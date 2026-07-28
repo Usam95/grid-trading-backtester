@@ -21,6 +21,11 @@ Current local-data fact to preserve: the production archive currently exposes se
 - [ ] Add deterministic bounded fixtures and test-driven coverage for symbol listing, dataset selection, range validation, quality/blocking states, analysis artifact reproducibility, downsampling, attribution, API/report serialization, and browser visualization seams.
 - [ ] Regenerate and validate typed frontend contracts from the backend schema. Do not introduce hand-written duplicate backend result models.
 - [ ] Add a clear Studio `Data analysis` seam suitable for a later regime-overlay ticket; do not implement grid adaptation, candidate search, promotion, or live/Paper/Testnet controls in this ticket.
+- [ ] Add bounded Binance production-history acquisition to the Data section: preview official source objects, show the preview identity and estimated size, reuse the backend download/checksum/continuity verification and immutable-manifest admission flow, and show the resulting dataset and manifest identities. Unverified data MUST NOT become selectable evidence.
+
+### Data acquisition clarification — 2026-07-28
+
+The Data section is the operator entry point for research-data acquisition as well as analysis. It reuses the existing backend-owned Binance production preview/import path; the browser does not download, verify, normalize, or admit market data itself. Controls remain bounded by backend acquisition limits and surface exact failure reasons.
 
 ## Suggested implementation shape
 

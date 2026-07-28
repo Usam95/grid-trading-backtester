@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 
 import type {
   BinanceEurResearchCatalog,
+  BinanceDatasetPreview,
+  DatasetManifest,
   CanonicalAdaptivePresentation,
   FrozenProductionPanel,
   DatasetBrowserResponse,
@@ -691,23 +693,65 @@ function ResearchViewPanel({
   );
 }
 
+function toUtcInput(value: Date): string {
+  return value.toISOString().slice(0, 16);
+}
+
+function toUtcIso(value: string): string {
+  return `${value}:00Z`;
+}
+
 function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
   const [browser, setBrowser] = useState<DatasetBrowserResponse>();
   const [analysis, setAnalysis] = useState<DatasetAnalysisResponse>();
   const [selectedId, setSelectedId] = useState("");
   const [selectedRange, setSelectedRange] = useState(0);
   const [error, setError] = useState<string>();
+  const [downloadPreview, setDownloadPreview] = useState<BinanceDatasetPreview>();
+  const [downloadManifest, setDownloadManifest] = useState<DatasetManifest>();
+  const [downloadBusy, setDownloadBusy] = useState(false);
+  const [downloadError, setDownloadError] = useState<string>();
+  const [downloadStart, setDownloadStart] = useState("");
+  const [downloadEnd, setDownloadEnd] = useState("");
   useEffect(() => {
     research.getDatasetBrowser().then(setBrowser).catch((reason) => setError(reason instanceof Error ? reason.message : "Dataset browser unavailable"));
   }, [research]);
   const datasets = browser?.datasets ?? [];
   const selected = datasets.find((item) => item.dataset_id === selectedId) ?? datasets[0];
   const ranges = selected?.verified_ranges ?? [];
+  useEffect(() => {
+    const range = selected?.verified_ranges[selectedRange];
+    if (!range) return;
+    const start = new Date(range.start);
+    const end = new Date(Math.min(new Date(range.end).getTime(), start.getTime() + 7 * 24 * 60 * 60 * 1000));
+    setDownloadStart(toUtcInput(start));
+    setDownloadEnd(toUtcInput(end));
+    setDownloadPreview(undefined);
+    setDownloadManifest(undefined);
+    setDownloadError(undefined);
+  }, [selected?.dataset_id, selectedRange]);
   async function inspect() {
     if (!selected || !ranges[selectedRange]) return;
     setError(undefined);
     try { setAnalysis(await research.analyzeDataset(selected.dataset_id, { start: ranges[selectedRange].start, end: ranges[selectedRange].end, range_identity: ranges[selectedRange].identity, profile: "descriptive.v1", max_points: 2000 })); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Dataset analysis unavailable"); }
+  }
+  async function previewDownload() {
+    if (!selected || !downloadStart || !downloadEnd) return;
+    setDownloadBusy(true); setDownloadError(undefined); setDownloadManifest(undefined);
+    try {
+      setDownloadPreview(await research.previewProductionDataset({
+        symbol: selected.symbol, interval: "1m", start: toUtcIso(downloadStart), end: toUtcIso(downloadEnd),
+      }));
+    } catch (reason) { setDownloadError(reason instanceof Error ? reason.message : "Production download preview unavailable"); }
+    finally { setDownloadBusy(false); }
+  }
+  async function importDownload() {
+    if (!downloadPreview) return;
+    setDownloadBusy(true); setDownloadError(undefined);
+    try { setDownloadManifest(await research.importProductionDataset(downloadPreview.preview_id)); }
+    catch (reason) { setDownloadError(reason instanceof Error ? reason.message : "Production download failed"); }
+    finally { setDownloadBusy(false); }
   }
   const series = analysis?.analysis.series ?? [];
   const values = series.map((point) => point.close);
@@ -724,10 +768,19 @@ function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
     {browser && <div className="summary-grid"><article><span>Archive</span><strong>{browser.status.toUpperCase()}</strong></article><article><span>Backend datasets</span><strong>{browser.datasets.length}</strong></article></div>}
     {browser?.blocking_reasons.map((reason) => <p className="error" role="alert" key={reason}>{reason}</p>)}
     <label>Symbol<select value={selected?.dataset_id ?? ""} onChange={(event) => { setSelectedId(event.currentTarget.value); setSelectedRange(0); setAnalysis(undefined); }}>{datasets.map((item) => <option key={item.dataset_id} value={item.dataset_id}>{item.symbol} · {item.readiness ?? "reported"}</option>)}</select></label>
-    <label>Verified range<select disabled={ranges.length === 0} value={selectedRange} onChange={(event) => setSelectedRange(Number(event.currentTarget.value))}>{ranges.map((range: { start: string; end: string }, index: number) => <option key={`${range.start}-${range.end}`} value={index}>{range.start} → {range.end}</option>)}</select></label>
+    <label>Verified range<select disabled={ranges.length === 0} value={selectedRange} onChange={(event) => { setSelectedRange(Number(event.currentTarget.value)); setAnalysis(undefined); }}>{ranges.map((range, index) => <option key={`${range.start}-${range.end}`} value={index}>{range.start} → {range.end}</option>)}</select></label>
     {selected && <div className="production-provenance"><div><strong>Dataset identity</strong><code>{selected.dataset_id}</code></div><div><strong>Coverage</strong><span>{selected.coverage.first_date} → {selected.coverage.last_date}</span></div><div><strong>Rows · partitions</strong><span>{selected.total_rows} · {selected.partition_count}</span></div><div><strong>Readiness</strong><span>{selected.readiness}</span></div>{selected.blocking_reasons.map((reason) => <div key={reason}><strong>Blocked</strong><span>{reason}</span></div>)}</div>}
     <button type="button" disabled={!ranges[selectedRange] || browser?.status !== "ready"} onClick={() => void inspect()}>Inspect selected range</button>
     {error && <p className="error" role="alert">{error}</p>}
+    <div className="download-panel">
+      <h3>Download Binance production history</h3>
+      <p>Preview the official archive first. The backend performs the download, checksum and continuity verification, then admits only the immutable manifest.</p>
+      <div className="download-fields"><label>Start<input type="datetime-local" value={downloadStart} onChange={(event) => setDownloadStart(event.currentTarget.value)} /></label><label>End<input type="datetime-local" value={downloadEnd} onChange={(event) => setDownloadEnd(event.currentTarget.value)} /></label></div>
+      <div className="action-row"><button type="button" disabled={!selected || !downloadStart || !downloadEnd || downloadBusy} onClick={() => void previewDownload()}>Preview production download</button><button className="primary-cta" type="button" disabled={!downloadPreview || downloadBusy} onClick={() => void importDownload()}>{downloadBusy ? "Processing…" : "Download, verify and admit"}</button></div>
+      {downloadPreview && <div className="production-provenance"><div><strong>Preview identity</strong><code>{downloadPreview.preview_id}</code></div><div><strong>Sources</strong><span>{downloadPreview.sources.length} official archive object(s)</span></div><div><strong>Estimated download</strong><span>{formatBytes(downloadPreview.estimated_bytes)}</span></div></div>}
+      {downloadManifest && <div className="production-provenance"><div><strong>Admitted dataset</strong><code>{downloadManifest.dataset_id}</code></div><div><strong>Manifest SHA-256</strong><code>{downloadManifest.manifest_sha256}</code></div><div><strong>History</strong><span>{downloadManifest.history_environment} production · verified</span></div></div>}
+      {downloadError && <p className="error" role="alert">{downloadError}</p>}
+    </div>
     {analysis && <div className="production-provenance"><div><strong>Analysis status</strong><span>{analysis.status}</span></div><div><strong>Artifact · report</strong><code>{analysis.artifact_id ?? "—"} · {analysis.report_id ?? "—"}</code></div>{analysis.failure_reasons.map((reason) => <div key={reason}><strong>Unavailable</strong><span>{reason}</span></div>)}<div><strong>Descriptive statistics</strong><span>{JSON.stringify(analysis.analysis.statistics)}</span></div><div><strong>Buy-and-hold attribution</strong><span>{JSON.stringify(analysis.analysis.buy_and_hold)}</span></div><div><strong>Price series</strong><span>{series.length} backend-resampled points · volume, returns, drawdown, volatility and high/low range included</span></div>{series.length > 0 && <svg aria-label="Backend price history" className="analysis-chart" role="img" viewBox="0 0 600 160"><path d={path} fill="none" stroke="currentColor" strokeWidth="2" /></svg>}<div><strong>Regime overlay seam</strong><span>Optional analytical overlays are backend-owned and currently absent.</span></div></div>}
   </section>;
 }
