@@ -1434,7 +1434,7 @@ export interface components {
              */
             profile: string;
             /** Range Identity */
-            range_identity: string;
+            range_identity?: string | null;
             /**
              * Start
              * Format: date-time
@@ -1448,6 +1448,8 @@ export interface components {
             artifact_id: string | null;
             coverage: components["schemas"]["DatasetAnalysisCoverage"] | null;
             dataset: components["schemas"]["StudioDatasetBrowserEntry"];
+            /** Downsampled */
+            downsampled: boolean;
             /** Failure Reasons */
             failure_reasons: string[];
             /**
@@ -1461,6 +1463,15 @@ export interface components {
             range: components["schemas"]["StudioVerifiedRange"];
             /** Report Id */
             report_id: string | null;
+            /** Returned Points */
+            returned_points: number;
+            /**
+             * Source Interval
+             * @constant
+             */
+            source_interval: "1m";
+            /** Source Rows */
+            source_rows: number;
             /**
              * Status
              * @enum {string}
@@ -1623,6 +1634,32 @@ export interface components {
             out_of_order: number;
             /** Rows */
             rows: number;
+        };
+        /** DatasetValidationSummary */
+        DatasetValidationSummary: {
+            /** Blocked Partitions */
+            blocked_partitions: number;
+            /** Checks */
+            checks: string[];
+            /** Duplicates */
+            duplicates: number;
+            /** Gaps */
+            gaps: number;
+            /** Invalid Records */
+            invalid_records: number;
+            /** Out Of Order */
+            out_of_order: number;
+            /** Rows */
+            rows: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "verified" | "partial" | "blocked" | "not_downloaded";
+            /** Total Partitions */
+            total_partitions: number;
+            /** Verified Partitions */
+            verified_partitions: number;
         };
         /** EpochTransitionActivationPresentation */
         EpochTransitionActivationPresentation: {
@@ -2738,8 +2775,11 @@ export interface components {
             freshness: string;
             /** Interval */
             interval: string;
+            local_coverage: components["schemas"]["ArchiveCoverageEvidence"] | null;
             /** Partition Count */
             partition_count: number;
+            /** Pending Partition Months */
+            pending_partition_months: string[];
             /** Quality Findings */
             quality_findings: string[];
             /** Quote Asset */
@@ -2749,10 +2789,13 @@ export interface components {
              * @enum {string}
              */
             readiness: "ready" | "blocked";
+            /** Stored Bytes */
+            stored_bytes: number;
             /** Symbol */
             symbol: string;
             /** Total Rows */
             total_rows: number;
+            validation: components["schemas"]["DatasetValidationSummary"];
             /** Verified Ranges */
             verified_ranges: components["schemas"]["StudioVerifiedRange"][];
         };

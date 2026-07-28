@@ -1142,9 +1142,22 @@ class StudioVerifiedRange(_Block):
 class DatasetAnalysisRequest(_Block):
     start: AwareDatetime
     end: AwareDatetime
-    range_identity: str = Field(min_length=1)
+    range_identity: Optional[str] = Field(default=None, min_length=1)
     profile: str = Field(default="descriptive.v1", min_length=1)
     max_points: int = Field(default=2000, ge=1, le=2000)
+
+
+class DatasetValidationSummary(_Block):
+    status: Literal["verified", "partial", "blocked", "not_downloaded"]
+    rows: int
+    gaps: int
+    duplicates: int
+    out_of_order: int
+    invalid_records: int
+    verified_partitions: int
+    blocked_partitions: int
+    total_partitions: int
+    checks: list[str]
 
 
 class StudioDatasetBrowserEntry(_Block):
@@ -1153,10 +1166,14 @@ class StudioDatasetBrowserEntry(_Block):
     quote_asset: str
     interval: str
     coverage: ArchiveCoverageEvidence
+    local_coverage: Optional[ArchiveCoverageEvidence]
     total_rows: int
+    stored_bytes: int
     partition_count: int
+    pending_partition_months: list[str]
     verified_ranges: list[StudioVerifiedRange]
     quality_findings: list[str]
+    validation: DatasetValidationSummary
     readiness: Literal["ready", "blocked"]
     blocking_reasons: list[str]
     archive_id: str
@@ -1179,6 +1196,10 @@ class DatasetAnalysisResponse(_Block):
     report_id: Optional[str]
     profile: str
     freshness: datetime
+    source_interval: Literal["1m"]
+    source_rows: int
+    returned_points: int
+    downsampled: bool
     status: Literal["pending", "ready", "blocked"]
     quality: Optional[DatasetQuality]
     coverage: Optional["DatasetAnalysisCoverage"]

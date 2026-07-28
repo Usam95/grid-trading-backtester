@@ -815,6 +815,66 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   border-top: 1px solid rgba(240, 185, 11, 0.2);
 }
 
+.workflow-guide,
+.validation-warning,
+.validation-panel,
+.dataset-facts,
+.analysis-result {
+  margin-top: 18px;
+}
+
+.workflow-guide {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid rgba(240, 185, 11, 0.28);
+  border-radius: 12px;
+  background: rgba(240, 185, 11, 0.06);
+}
+
+.workflow-guide span { flex: 1; color: var(--soft); line-height: 1.5; }
+.workflow-guide button { flex: 0 0 auto; }
+.validation-warning { padding: 14px 16px; border: 1px solid rgba(241, 96, 129, 0.42); border-radius: 12px; background: rgba(94, 24, 46, 0.38); color: #ffd9e1; }
+.validation-warning summary { cursor: pointer; font-weight: 800; }
+.validation-warning p { margin: 10px 0 0; }
+.workflow-panel { margin-top: 22px; padding: 20px; border: 1px solid rgba(240, 185, 11, 0.22); border-radius: 14px; background: rgba(18, 22, 29, 0.5); }
+.section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.section-heading h3 { margin: 4px 0 6px; color: var(--text); }
+.section-heading p { margin: 0; color: var(--soft); line-height: 1.5; }
+.dataset-facts, .validation-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.dataset-facts article, .validation-grid article { display: grid; gap: 7px; padding: 14px; border-radius: 10px; background: rgba(4, 7, 12, 0.35); }
+.dataset-facts span, .validation-grid span { color: var(--soft); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.dataset-facts strong, .validation-grid strong { color: var(--text); font-size: 16px; }
+.validation-panel { padding-top: 4px; }
+.validation-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.check-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; margin: 16px 0 0; padding-left: 20px; color: var(--soft); }
+.status-pill { padding: 6px 10px; border: 1px solid rgba(101, 213, 153, .38); border-radius: 999px; color: #a8f0c7; text-transform: uppercase; font-size: 11px; letter-spacing: .08em; }
+.status-pill.partial, .status-pill.blocked { border-color: rgba(241, 96, 129, .45); color: #ffd9e1; }
+.acquisition-plan { display: flex; justify-content: space-between; gap: 12px; margin: 0 0 16px; padding: 14px; border-radius: 10px; background: rgba(240, 185, 11, .08); color: var(--soft); }
+.analysis-controls { display: grid; grid-template-columns: 1.4fr repeat(3, minmax(150px, 1fr)); align-items: end; gap: 12px; margin: 20px 0 14px; }
+.analysis-result { display: grid; gap: 16px; }
+.analysis-result h3 { margin: 8px 0 0; }
+.professional-chart { display: grid; gap: 8px; padding: 14px; border: 1px solid rgba(240, 185, 11, .2); border-radius: 12px; background: linear-gradient(180deg, rgba(8, 15, 23, .86), rgba(13, 18, 27, .96)); }
+.chart-title, .chart-caption { display: flex; justify-content: space-between; gap: 12px; color: var(--soft); font-size: 12px; }
+.chart-title strong { color: var(--text); font-size: 15px; }
+.analysis-chart { width: 100%; height: 260px; color: #f0b90b; }
+.analysis-chart line { stroke: rgba(157, 174, 195, .18); stroke-width: 1; }
+.analysis-chart polyline { stroke: currentColor; stroke-width: 3; filter: drop-shadow(0 0 5px rgba(240, 185, 11, .32)); }
+.technical-details { color: var(--soft); }
+.technical-details summary { cursor: pointer; color: var(--text); font-weight: 800; }
+
+@media (max-width: 900px) {
+  .dataset-facts, .validation-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .analysis-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .analysis-controls > div { grid-column: 1 / -1; }
+}
+
+@media (max-width: 650px) {
+  .workflow-guide, .section-heading, .acquisition-plan { display: grid; }
+  .dataset-facts, .validation-grid, .check-list, .analysis-controls { grid-template-columns: 1fr; }
+}
+
 .download-panel h3 { margin: 0; color: var(--text); }
 .download-panel p { margin: 0; }
 .field-help { color: var(--soft); font-size: 13px; line-height: 1.5; }

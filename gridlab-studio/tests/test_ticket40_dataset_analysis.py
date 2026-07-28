@@ -21,6 +21,8 @@ def test_dataset_browser_reports_backend_symbols_and_verified_ranges() -> None:
     assert {item["symbol"] for item in response["datasets"]} == set(response["symbols"])
     assert len(response["datasets"]) == 7
     assert response["blocking_reasons"]
+    assert all(item["validation"]["status"] == "verified" for item in response["datasets"])
+    assert all(item["local_coverage"] for item in response["datasets"])
 
 
 def test_verified_dataset_remains_analyzable_when_unrelated_archive_partitions_are_blocked() -> None:
@@ -60,5 +62,8 @@ def test_ready_fixture_analysis_is_deterministic_and_bounded(
     assert first["artifact_id"] == second["artifact_id"]
     assert first["report_id"] == second["report_id"]
     assert len(first["analysis"]["series"]) <= 3
+    assert first["source_interval"] == "1m"
+    assert first["source_rows"] == 41280
+    assert first["downsampled"] is True
     assert "normalized_performance" in first["analysis"]["series"][0]
     assert {"open", "high", "low", "close", "volume", "return", "drawdown", "rolling_volatility", "high_low_range"} <= set(first["analysis"]["series"][0])

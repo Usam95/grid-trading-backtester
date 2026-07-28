@@ -2211,9 +2211,16 @@
             "type": "string"
           },
           "range_identity": {
-            "minLength": 1,
-            "title": "Range Identity",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Identity"
           },
           "start": {
             "format": "date-time",
@@ -2223,8 +2230,7 @@
         },
         "required": [
           "start",
-          "end",
-          "range_identity"
+          "end"
         ],
         "title": "DatasetAnalysisRequest",
         "type": "object"
@@ -2257,6 +2263,10 @@
           },
           "dataset": {
             "$ref": "#/components/schemas/StudioDatasetBrowserEntry"
+          },
+          "downsampled": {
+            "title": "Downsampled",
+            "type": "boolean"
           },
           "failure_reasons": {
             "items": {
@@ -2298,6 +2308,19 @@
             ],
             "title": "Report Id"
           },
+          "returned_points": {
+            "title": "Returned Points",
+            "type": "integer"
+          },
+          "source_interval": {
+            "const": "1m",
+            "title": "Source Interval",
+            "type": "string"
+          },
+          "source_rows": {
+            "title": "Source Rows",
+            "type": "integer"
+          },
           "status": {
             "enum": [
               "pending",
@@ -2315,6 +2338,10 @@
           "report_id",
           "profile",
           "freshness",
+          "source_interval",
+          "source_rows",
+          "returned_points",
+          "downsampled",
           "status",
           "quality",
           "coverage",
@@ -2706,6 +2733,73 @@
           "invalid_records"
         ],
         "title": "DatasetQuality",
+        "type": "object"
+      },
+      "DatasetValidationSummary": {
+        "properties": {
+          "blocked_partitions": {
+            "title": "Blocked Partitions",
+            "type": "integer"
+          },
+          "checks": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "duplicates": {
+            "title": "Duplicates",
+            "type": "integer"
+          },
+          "gaps": {
+            "title": "Gaps",
+            "type": "integer"
+          },
+          "invalid_records": {
+            "title": "Invalid Records",
+            "type": "integer"
+          },
+          "out_of_order": {
+            "title": "Out Of Order",
+            "type": "integer"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "verified",
+              "partial",
+              "blocked",
+              "not_downloaded"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total_partitions": {
+            "title": "Total Partitions",
+            "type": "integer"
+          },
+          "verified_partitions": {
+            "title": "Verified Partitions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "rows",
+          "gaps",
+          "duplicates",
+          "out_of_order",
+          "invalid_records",
+          "verified_partitions",
+          "blocked_partitions",
+          "total_partitions",
+          "checks"
+        ],
+        "title": "DatasetValidationSummary",
         "type": "object"
       },
       "EpochTransitionActivationPresentation": {
@@ -5793,9 +5887,26 @@
             "title": "Interval",
             "type": "string"
           },
+          "local_coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArchiveCoverageEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "partition_count": {
             "title": "Partition Count",
             "type": "integer"
+          },
+          "pending_partition_months": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pending Partition Months",
+            "type": "array"
           },
           "quality_findings": {
             "items": {
@@ -5816,6 +5927,10 @@
             "title": "Readiness",
             "type": "string"
           },
+          "stored_bytes": {
+            "title": "Stored Bytes",
+            "type": "integer"
+          },
           "symbol": {
             "title": "Symbol",
             "type": "string"
@@ -5823,6 +5938,9 @@
           "total_rows": {
             "title": "Total Rows",
             "type": "integer"
+          },
+          "validation": {
+            "$ref": "#/components/schemas/DatasetValidationSummary"
           },
           "verified_ranges": {
             "items": {
@@ -5838,10 +5956,14 @@
           "quote_asset",
           "interval",
           "coverage",
+          "local_coverage",
           "total_rows",
+          "stored_bytes",
           "partition_count",
+          "pending_partition_months",
           "verified_ranges",
           "quality_findings",
+          "validation",
           "readiness",
           "blocking_reasons",
           "archive_id",

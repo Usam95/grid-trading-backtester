@@ -56,7 +56,8 @@ class DatasetAnalysisService:
         verified = next((r for r in dataset.get("verified_ranges", [])
                          if datetime.fromisoformat(r["start"]) <= start and end <= datetime.fromisoformat(r["end"])), None)
         expected_range_identity = self._range_identity(dataset_id, verified)
-        if range_identity is not None and range_identity != expected_range_identity:
+        requested_range_identity = self._requested_range_identity(dataset_id, start, end)
+        if range_identity is not None and range_identity not in {expected_range_identity, requested_range_identity}:
             reasons.append("requested range identity does not match the verified range")
         if verified is None:
             reasons.append("requested range is not covered by a verified dataset range")
@@ -93,13 +94,59 @@ class DatasetAnalysisService:
         payload = {"dataset_id": dataset_id, "range": {"start": start.isoformat(), "end": end.isoformat()}, "profile": profile, "series": series, "statistics": {"observations": len(close), "mean_return": float(np.mean(returns)), "return_std": float(np.std(returns)), "high": float(np.max(high)), "low": float(np.min(low)), "close": float(close[-1])}, "buy_and_hold": {"total_return": float(close[-1] / close[0] - 1.0), "base_appreciation": float(close[-1] - close[0])}}
         identity = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
         quality = {key: sum(partition.get("quality", {}).get(key, 0) for partition in dataset["partitions"]) for key in ("rows", "gaps", "duplicates", "out_of_order", "invalid_records")}
-        return {"dataset": self._dataset(dataset, index), "range": {"start": start, "end": end, "identity": expected_range_identity}, "artifact_id": identity, "report_id": hashlib.sha256(f"report:{identity}".encode()).hexdigest(), "profile": profile, "freshness": index["retrieved_at"], "status": "ready", "quality": quality, "coverage": {"start": start, "end": end}, "failure_reasons": [], "analysis": {**payload, "regime_overlays": None}}
+        return {"dataset": self._dataset(dataset, index), "range": {"start": start, "end": end, "identity": requested_range_identity}, "artifact_id": identity, "report_id": hashlib.sha256(f"report:{identity}".encode()).hexdigest(), "profile": profile, "freshness": index["retrieved_at"], "source_interval": "1m", "source_rows": len(close), "returned_points": len(series), "downsampled": len(series) < len(close), "status": "ready", "quality": quality, "coverage": {"start": start, "end": end}, "failure_reasons": [], "analysis": {**payload, "regime_overlays": None}}
 
     @staticmethod
     def _range_identity(dataset_id: str, range_item: dict[str, Any] | None) -> str | None:
         if range_item is None:
             return None
         return hashlib.sha256(f"{dataset_id}:{range_item['start']}:{range_item['end']}".encode()).hexdigest()
+
+    @staticmethod
+    def _requested_range_identity(dataset_id: str, start: datetime, end: datetime) -> str:
+        return hashlib.sha256(f"{dataset_id}:{start.isoformat()}:{end.isoformat()}".encode()).hexdigest()
+
+    @staticmethod
+    def _local_coverage(item: dict[str, Any]) -> dict[str, Any] | None:
+        ranges = item.get("verified_ranges", [])
+        if not ranges:
+            return None
+        starts = [datetime.fromisoformat(value["start"]) for value in ranges]
+        ends = [datetime.fromisoformat(value["end"]) for value in ranges]
+        return {
+            "first_date": min(starts).date(),
+            "last_date": max(ends).date(),
+            "intervals": ["1m"],
+            "known_gap_dates": [],
+            "evidence_urls": [],
+        }
+
+    @staticmethod
+    def _validation(item: dict[str, Any]) -> dict[str, Any]:
+        partitions = item.get("partitions", [])
+        quality = {key: sum(partition.get("quality", {}).get(key, 0) for partition in partitions) for key in ("rows", "gaps", "duplicates", "out_of_order", "invalid_records")}
+        verified = sum(1 for partition in partitions if partition.get("active") and partition.get("verification_status") == "verified")
+        blocked = sum(1 for partition in partitions if partition.get("active") and partition.get("verification_status") != "verified")
+        has_failures = any(quality[key] for key in ("gaps", "duplicates", "out_of_order", "invalid_records"))
+        if not partitions:
+            status = "not_downloaded"
+        elif blocked or has_failures:
+            status = "partial" if verified else "blocked"
+        else:
+            status = "verified"
+        return {
+            "status": status,
+            **quality,
+            "verified_partitions": verified,
+            "blocked_partitions": blocked,
+            "total_partitions": len(partitions),
+            "checks": [
+                "official source checksum and manifest identity",
+                "1-minute timestamp continuity",
+                "OHLCV and candle-duration validity",
+                "ordering and duplicate detection",
+            ],
+        }
 
     def _dataset(self, item: dict[str, Any], index: dict[str, Any]) -> dict[str, Any]:
         reasons: list[str] = []
@@ -116,7 +163,7 @@ class DatasetAnalysisService:
         status = "ready" if item.get("verified_ranges") and not reasons else "blocked"
         quality_findings = [finding for partition in item.get("partitions", []) for finding in (*partition.get("gap_findings", []), *partition.get("correction_findings", []))]
         ranges = [{**range_item, "identity": self._range_identity(item["dataset_id"], range_item)} for range_item in item.get("verified_ranges", [])]
-        return {"symbol": item["symbol"], "dataset_id": item["dataset_id"], "quote_asset": item["quote_asset"], "interval": item["partitions"][0]["interval"] if item.get("partitions") else "1m", "coverage": item["coverage"], "total_rows": item.get("total_rows", 0), "partition_count": len(item.get("partitions", [])), "verified_ranges": ranges, "quality_findings": quality_findings, "readiness": status, "blocking_reasons": reasons, "archive_id": index["archive_id"], "freshness": index["retrieved_at"]}
+        return {"symbol": item["symbol"], "dataset_id": item["dataset_id"], "quote_asset": item["quote_asset"], "interval": item["partitions"][0]["interval"] if item.get("partitions") else "1m", "coverage": item["coverage"], "local_coverage": self._local_coverage(item), "total_rows": item.get("total_rows", 0), "stored_bytes": item.get("stored_bytes", 0), "partition_count": len(item.get("partitions", [])), "pending_partition_months": item.get("pending_partition_months", []), "verified_ranges": ranges, "quality_findings": quality_findings, "validation": self._validation(item), "readiness": status, "blocking_reasons": reasons, "archive_id": index["archive_id"], "freshness": index["retrieved_at"]}
 
     def _blocked(self, item: dict[str, Any], index: dict[str, Any], start: datetime, end: datetime, profile: str, reasons: list[str]) -> dict[str, Any]:
-        return {"dataset": self._dataset(item, index), "range": {"start": start, "end": end, "identity": None}, "artifact_id": None, "report_id": None, "profile": profile, "freshness": index["retrieved_at"], "status": "blocked", "quality": None, "coverage": None, "failure_reasons": list(dict.fromkeys(reasons)), "analysis": {"regime_overlays": None}}
+        return {"dataset": self._dataset(item, index), "range": {"start": start, "end": end, "identity": self._requested_range_identity(item["dataset_id"], start, end)}, "artifact_id": None, "report_id": None, "profile": profile, "freshness": index["retrieved_at"], "source_interval": "1m", "source_rows": 0, "returned_points": 0, "downsampled": False, "status": "blocked", "quality": None, "coverage": None, "failure_reasons": list(dict.fromkeys(reasons)), "analysis": {"regime_overlays": None}}

@@ -703,6 +703,7 @@ function toUtcIso(value: string): string {
 
 function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
   const [browser, setBrowser] = useState<DatasetBrowserResponse>();
+  const [archive, setArchive] = useState<FrozenProductionPanel>();
   const [analysis, setAnalysis] = useState<DatasetAnalysisResponse>();
   const [selectedId, setSelectedId] = useState("");
   const [selectedRange, setSelectedRange] = useState(0);
@@ -713,8 +714,14 @@ function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
   const [downloadError, setDownloadError] = useState<string>();
   const [downloadStart, setDownloadStart] = useState("");
   const [downloadEnd, setDownloadEnd] = useState("");
+  const [analysisStart, setAnalysisStart] = useState("");
+  const [analysisEnd, setAnalysisEnd] = useState("");
+  const [maxPoints, setMaxPoints] = useState(2000);
+  const [syncBusy, setSyncBusy] = useState(false);
   useEffect(() => {
-    research.getDatasetBrowser().then(setBrowser).catch((reason) => setError(reason instanceof Error ? reason.message : "Dataset browser unavailable"));
+    Promise.all([research.getDatasetBrowser(), research.getProductionArchive()]).then(([nextBrowser, nextArchive]) => {
+      setBrowser(nextBrowser); setArchive(nextArchive);
+    }).catch((reason) => setError(reason instanceof Error ? reason.message : "Dataset inventory unavailable"));
   }, [research]);
   const datasets = browser?.datasets ?? [];
   const selected = datasets.find((item) => item.dataset_id === selectedId) ?? datasets[0];
@@ -723,17 +730,35 @@ function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
     const range = selected?.verified_ranges[selectedRange];
     if (!range) return;
     const start = new Date(range.start);
-    const end = new Date(Math.min(new Date(range.end).getTime(), start.getTime() + 7 * 24 * 60 * 60 * 1000));
+    const rangeEnd = new Date(range.end);
+    const downloadEndValue = new Date(Math.min(rangeEnd.getTime(), start.getTime() + 7 * 24 * 60 * 60 * 1000));
+    setAnalysisStart(toUtcInput(start));
+    setAnalysisEnd(toUtcInput(rangeEnd));
     setDownloadStart(toUtcInput(start));
-    setDownloadEnd(toUtcInput(end));
+    setDownloadEnd(toUtcInput(downloadEndValue));
     setDownloadPreview(undefined);
     setDownloadManifest(undefined);
     setDownloadError(undefined);
   }, [selected?.dataset_id, selectedRange]);
+  async function synchronizeFullHistory() {
+    setSyncBusy(true); setError(undefined);
+    try {
+      const nextArchive = await research.synchronizeProductionArchive();
+      setArchive(nextArchive);
+      setBrowser(await research.getDatasetBrowser());
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Full-history synchronization failed"); }
+    finally { setSyncBusy(false); }
+  }
+  async function refreshInventory() {
+    try {
+      const [nextBrowser, nextArchive] = await Promise.all([research.getDatasetBrowser(), research.getProductionArchive(true)]);
+      setBrowser(nextBrowser); setArchive(nextArchive);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Dataset inventory unavailable"); }
+  }
   async function inspect() {
-    if (!selected || !ranges[selectedRange]) return;
+    if (!selected || !ranges[selectedRange] || !analysisStart || !analysisEnd) return;
     setError(undefined);
-    try { setAnalysis(await research.analyzeDataset(selected.dataset_id, { start: ranges[selectedRange].start, end: ranges[selectedRange].end, range_identity: ranges[selectedRange].identity, profile: "descriptive.v1", max_points: 2000 })); }
+    try { setAnalysis(await research.analyzeDataset(selected.dataset_id, { start: toUtcIso(analysisStart), end: toUtcIso(analysisEnd), range_identity: ranges[selectedRange].identity, profile: "descriptive.v1", max_points: maxPoints })); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Dataset analysis unavailable"); }
   }
   async function previewDownload() {
@@ -754,37 +779,54 @@ function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
     finally { setDownloadBusy(false); }
   }
   const series = analysis?.analysis.series ?? [];
-  const values = series.map((point) => point.close);
-  const minimum = values.length ? Math.min(...values) : 0;
-  const maximum = values.length ? Math.max(...values) : 1;
-  const path = values.map((value, index) => {
-    const x = values.length > 1 ? (index / (values.length - 1)) * 600 : 0;
-    const y = 140 - ((value - minimum) / Math.max(maximum - minimum, Number.EPSILON)) * 120;
-    return `${index === 0 ? "M" : "L"}${x.toFixed(2)} ${y.toFixed(2)}`;
-  }).join(" ");
   return <section className="focus-card" aria-labelledby="dataset-analysis-heading">
     <h2 id="dataset-analysis-heading">Dataset analysis workspace</h2>
-    <p>Backend-reported history only. The browser presents analysis results and never recalculates metrics.</p>
-    {browser && <div className="summary-grid"><article><span>Archive</span><strong>{browser.status.toUpperCase()}</strong></article><article><span>Backend datasets</span><strong>{browser.datasets.length}</strong></article></div>}
-    {browser?.blocking_reasons.map((reason) => <p className="error" role="alert" key={reason}>{reason}</p>)}
+    <p>Follow the data record in order: inventory → synchronize full history → validate → choose an interval → analyze. The source is always Binance spot production at 1-minute resolution; only the chart payload is downsampled.</p>
+    {browser && <div className="summary-grid"><article><span>Archive health</span><strong>{browser.status.toUpperCase()}</strong></article><article><span>Symbols with local data</span><strong>{browser.datasets.length}</strong></article><article><span>Pending partitions</span><strong>{archive?.preview.pending_partitions.toLocaleString("en-US") ?? "—"}</strong></article><article><span>Full-history plan</span><strong>{archive ? formatBytes(archive.preview.estimated_download_bytes) : "—"}</strong></article></div>}
+    {browser?.blocking_reasons.length ? <details className="validation-warning"><summary>Archive quarantine: {browser.blocking_reasons.length} partition(s) need repair</summary>{browser.blocking_reasons.map((reason) => <p key={reason}>{reason}</p>)}</details> : null}
+    <div className="workflow-guide"><strong>How this page works</strong><span>1. Select a symbol. 2. Synchronize the full official history. 3. Review backend validation. 4. Pick any interval inside a verified local window. 5. Inspect the charts and evidence.</span><button type="button" onClick={() => void refreshInventory()}>Refresh inventory</button></div>
     <label>Symbol<select value={selected?.dataset_id ?? ""} onChange={(event) => { setSelectedId(event.currentTarget.value); setSelectedRange(0); setAnalysis(undefined); }}>{datasets.map((item) => <option key={item.dataset_id} value={item.dataset_id}>{item.symbol} · {item.readiness ?? "reported"}</option>)}</select></label>
-    <label>Verified range (analysis)<select disabled={ranges.length === 0} value={selectedRange} onChange={(event) => { setSelectedRange(Number(event.currentTarget.value)); setAnalysis(undefined); }}>{ranges.map((range, index) => <option key={`${range.start}-${range.end}`} value={index}>{range.start} → {range.end}</option>)}</select></label>
-    <p className="field-help">This is a backend-verified 1-minute range already admitted to the local research archive. “Inspect selected range” analyzes this range; it does not download anything.</p>
-    {selected && <div className="production-provenance"><div><strong>Dataset identity</strong><code>{selected.dataset_id}</code></div><div><strong>Coverage</strong><span>{selected.coverage.first_date} → {selected.coverage.last_date}</span></div><div><strong>Rows · partitions</strong><span>{selected.total_rows} · {selected.partition_count}</span></div><div><strong>Readiness</strong><span>{selected.readiness}</span></div>{selected.blocking_reasons.map((reason) => <div key={reason}><strong>Blocked</strong><span>{reason}</span></div>)}</div>}
-    <button type="button" disabled={!ranges[selectedRange] || selected?.readiness !== "ready"} onClick={() => void inspect()}>Inspect selected range</button>
+    <label>Verified local windows<select disabled={ranges.length === 0} value={selectedRange} onChange={(event) => { setSelectedRange(Number(event.currentTarget.value)); setAnalysis(undefined); }}>{ranges.map((range, index) => <option key={`${range.start}-${range.end}`} value={index}>{range.start} → {range.end}</option>)}</select></label>
+    <p className="field-help">A window is a contiguous interval that has passed backend validation. The official availability may span years, while the local verified windows grow as you synchronize more monthly partitions.</p>
+    {selected && <div className="dataset-facts"><article><span>Official coverage</span><strong>{selected.coverage.first_date} → {selected.coverage.last_date}</strong></article><article><span>Local verified coverage</span><strong>{selected.local_coverage ? `${selected.local_coverage.first_date} → ${selected.local_coverage.last_date}` : "Not downloaded"}</strong></article><article><span>1m candles · stored bytes</span><strong>{selected.total_rows.toLocaleString("en-US")} · {formatBytes(selected.stored_bytes)}</strong></article><article><span>Validation</span><strong>{selected.validation.status} · {selected.validation.verified_partitions}/{selected.validation.total_partitions} partitions</strong></article></div>}
+    {selected && <div className="validation-panel"><div className="section-heading"><div><span className="eyebrow">Validation record</span><h3>Can this data be trusted for research?</h3></div><span className={`status-pill ${selected.validation.status}`}>{selected.validation.status}</span></div><div className="validation-grid"><article><span>Rows</span><strong>{selected.validation.rows.toLocaleString("en-US")}</strong></article><article><span>Gaps</span><strong>{selected.validation.gaps}</strong></article><article><span>Invalid</span><strong>{selected.validation.invalid_records}</strong></article><article><span>Duplicates</span><strong>{selected.validation.duplicates}</strong></article><article><span>Out of order</span><strong>{selected.validation.out_of_order}</strong></article><article><span>Pending</span><strong>{selected.pending_partition_months.length}</strong></article></div><ul className="check-list">{selected.validation.checks.map((check) => <li key={check}>{check}</li>)}</ul></div>}
+    <div className="analysis-controls"><div><span className="eyebrow">Analysis interval</span><p className="field-help">Choose any start/end inside the selected verified window. The backend reads all matching 1-minute candles and returns a bounded chart representation.</p></div><label>Start<input type="datetime-local" min={ranges[selectedRange] ? toUtcInput(new Date(ranges[selectedRange].start)) : undefined} max={ranges[selectedRange] ? toUtcInput(new Date(ranges[selectedRange].end)) : undefined} value={analysisStart} onChange={(event) => setAnalysisStart(event.currentTarget.value)} /></label><label>End<input type="datetime-local" min={ranges[selectedRange] ? toUtcInput(new Date(ranges[selectedRange].start)) : undefined} max={ranges[selectedRange] ? toUtcInput(new Date(ranges[selectedRange].end)) : undefined} value={analysisEnd} onChange={(event) => setAnalysisEnd(event.currentTarget.value)} /></label><label>Chart points<select value={maxPoints} onChange={(event) => setMaxPoints(Number(event.currentTarget.value))}><option value="500">500</option><option value="1000">1,000</option><option value="2000">2,000</option></select></label></div>
+    <button type="button" disabled={!ranges[selectedRange] || selected?.readiness !== "ready" || !analysisStart || !analysisEnd} onClick={() => void inspect()}>Inspect and analyze interval</button>
     {error && <p className="error" role="alert">{error}</p>}
-    <div className="download-panel">
-      <h3>Acquire Binance production history</h3>
-      <p>Acquisition range (separate from the verified analysis range). Data is always Binance spot production at 1-minute granularity. The fields start with the selected verified range, capped at the backend’s seven-day request limit, and can be changed before preview.</p>
+    <div className="download-panel full-history-panel">
+      <div className="section-heading"><div><span className="eyebrow">Full-history acquisition</span><h3>Synchronize all available 1-minute history</h3><p>This is the main acquisition action. It uses the existing official monthly/daily archive planner and is not limited to the currently visible one-month window.</p></div><span className="scope">{archive?.preview.pending_partitions ?? "—"} pending partitions</span></div>
+      {selected && archive?.preview.symbols.find((item) => item.symbol === selected.symbol) && <p className="acquisition-plan"><strong>{selected.symbol}</strong> · {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.first_available_date} → {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.last_available_date} · {formatBytes(archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.estimated_download_bytes ?? 0)} estimated for this symbol</p>}
+      <button className="primary-cta" type="button" disabled={syncBusy || !archive || archive.preview.pending_partitions === 0} onClick={() => void synchronizeFullHistory()}>{syncBusy ? "Synchronizing full archive…" : "Synchronize full archive (all symbols)"}</button>
+      <p className="field-help">The backend downloads, checksums, validates, normalizes, and stores admitted Parquet partitions under <code>GRIDLAB_STUDIO_PRODUCTION_ARCHIVE</code> (default: <code>gridlab-studio/.studio/production-archive</code>). After it completes, refresh the inventory and the local coverage/windows will expand.</p>
+    </div>
+    <details className="download-panel">
+      <summary>Targeted acquisition / repair (optional 1–7 day request)</summary>
+      <h3>Targeted acquisition / repair</h3>
+      <p>Use this bounded 1–7 day flow only when you need a small targeted request. For the complete history, use “Synchronize full available history” above.</p>
       <div className="download-fields"><label>Start<input type="datetime-local" value={downloadStart} onChange={(event) => setDownloadStart(event.currentTarget.value)} /></label><label>End<input type="datetime-local" value={downloadEnd} onChange={(event) => setDownloadEnd(event.currentTarget.value)} /></label></div>
       <div className="action-row"><button type="button" disabled={!selected || !downloadStart || !downloadEnd || downloadBusy} onClick={() => void previewDownload()}>Preview production download</button><button className="primary-cta" type="button" disabled={!downloadPreview || downloadBusy} onClick={() => void importDownload()}>{downloadBusy ? "Processing…" : "Download, verify and admit"}</button></div>
       {downloadPreview && <div className="production-provenance"><div><strong>Preview identity</strong><code>{downloadPreview.preview_id}</code></div><div><strong>Sources</strong><span>{downloadPreview.sources.length} official archive object(s)</span></div><div><strong>Estimated download</strong><span>{formatBytes(downloadPreview.estimated_bytes)}</span></div></div>}
       {downloadManifest && <div className="production-provenance"><div><strong>Admitted dataset</strong><code>{downloadManifest.dataset_id}</code></div><div><strong>Manifest SHA-256</strong><code>{downloadManifest.manifest_sha256}</code></div><div><strong>History</strong><span>{downloadManifest.history_environment} production · verified</span></div></div>}
       <p className="field-help">After admission, the backend stores the immutable manifest and Parquet data under <code>GRIDLAB_STUDIO_DATASETS</code> (default: <code>gridlab-studio/.studio/datasets/&lt;dataset_id&gt;/</code>). The dataset becomes available to the Data browser and manifested backtests by its dataset identity; it is not written to the browser download folder.</p>
       {downloadError && <p className="error" role="alert">{downloadError}</p>}
-    </div>
-    {analysis && <div className="production-provenance"><div><strong>Analysis status</strong><span>{analysis.status}</span></div><div><strong>Artifact · report</strong><code>{analysis.artifact_id ?? "—"} · {analysis.report_id ?? "—"}</code></div>{analysis.failure_reasons.map((reason) => <div key={reason}><strong>Unavailable</strong><span>{reason}</span></div>)}<div><strong>Descriptive statistics</strong><span>{JSON.stringify(analysis.analysis.statistics)}</span></div><div><strong>Buy-and-hold attribution</strong><span>{JSON.stringify(analysis.analysis.buy_and_hold)}</span></div><div><strong>Price series</strong><span>{series.length} backend-resampled points · volume, returns, drawdown, volatility and high/low range included</span></div>{series.length > 0 && <svg aria-label="Backend price history" className="analysis-chart" role="img" viewBox="0 0 600 160"><path d={path} fill="none" stroke="currentColor" strokeWidth="2" /></svg>}<div><strong>Regime overlay seam</strong><span>Optional analytical overlays are backend-owned and currently absent.</span></div></div>}
+    </details>
+    {analysis && <div className="analysis-result"><div className="summary-grid"><article><span>Source</span><strong>{analysis.source_interval} · {analysis.source_rows.toLocaleString("en-US")} candles</strong></article><article><span>Chart payload</span><strong>{analysis.returned_points.toLocaleString("en-US")}{analysis.downsampled ? " downsampled" : ""}</strong></article><article><span>Buy and hold</span><strong>{(analysis.analysis.buy_and_hold.total_return * 100).toFixed(2)}%</strong></article><article><span>Last close</span><strong>{analysis.analysis.statistics.close.toLocaleString("en-US", { maximumFractionDigits: 4 })}</strong></article></div><div className="production-provenance"><div><strong>Analysis status</strong><span>{analysis.status}</span></div><div><strong>Interval</strong><span>{analysis.range.start} → {analysis.range.end}</span></div><div><strong>Artifact · report</strong><code>{analysis.artifact_id ?? "—"} · {analysis.report_id ?? "—"}</code></div>{analysis.failure_reasons.map((reason) => <div key={reason}><strong>Unavailable</strong><span>{reason}</span></div>)}</div><h3>Evaluation charts</h3><DatasetMetricChart series={series} metric="close" /><DatasetMetricChart series={series} metric="volume" /><DatasetMetricChart series={series} metric="drawdown" /><DatasetMetricChart series={series} metric="rolling_volatility" /><details className="technical-details"><summary>Show descriptive statistics and analytical seams</summary><div className="production-provenance"><div><strong>Descriptive statistics</strong><span>{JSON.stringify(analysis.analysis.statistics)}</span></div><div><strong>Buy-and-hold attribution</strong><span>{JSON.stringify(analysis.analysis.buy_and_hold)}</span></div><div><strong>Available measures</strong><span>returns · drawdown · rolling volatility · high/low range</span></div><div><strong>Regime overlay seam</strong><span>Optional analytical overlays are backend-owned and currently absent.</span></div></div></details></div>}
   </section>;
+}
+
+function DatasetMetricChart({ series, metric }: { series: DatasetAnalysisResponse["analysis"]["series"]; metric: "close" | "volume" | "drawdown" | "rolling_volatility" }) {
+  if (series.length === 0) return <p className="field-help">No points are available for this interval.</p>;
+  const values = series.map((point) => metric === "close" ? point.close : metric === "volume" ? point.volume : point[metric]);
+  const minimum = Math.min(...values);
+  const maximum = Math.max(...values);
+  const span = Math.max(maximum - minimum, Number.EPSILON);
+  const points = values.map((value, index) => {
+    const x = 40 + (index / Math.max(values.length - 1, 1)) * 920;
+    const y = 220 - ((value - minimum) / span) * 180;
+    return `${x.toFixed(2)},${y.toFixed(2)}`;
+  }).join(" ");
+  const title = metric === "close" ? "Price" : metric === "volume" ? "Volume" : metric === "drawdown" ? "Drawdown" : "Rolling volatility";
+  return <div className="professional-chart"><div className="chart-title"><strong>{title}</strong><span>{minimum.toLocaleString("en-US", { maximumFractionDigits: 4 })} → {maximum.toLocaleString("en-US", { maximumFractionDigits: 4 })}</span></div><svg aria-label={`Backend ${metric} chart`} className="analysis-chart" role="img" viewBox="0 0 1000 260" preserveAspectRatio="none"><line x1="40" y1="40" x2="960" y2="40" /><line x1="40" y1="130" x2="960" y2="130" /><line x1="40" y1="220" x2="960" y2="220" /><polyline points={points} fill="none" /></svg><div className="chart-caption"><span>{series[0].timestamp}</span><span>{series[series.length - 1].timestamp}</span></div></div>;
 }
 
 function AuthorityHeader({ workspace }: { workspace: Workspace }) {
