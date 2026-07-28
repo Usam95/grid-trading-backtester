@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("presents Ticket 16 first and then Ticket 17 evidence dimensions", async ({ page }) => {
+test("fails closed until a calendar-backed evidence dataset is selected", async ({ page }) => {
   await page.route("**/api/research/walk-forward-evidence", async (route) => {
     await route.fulfill({ json: {
       schema: "walk-forward-return-activity-evidence/v1",
@@ -24,10 +24,7 @@ test("presents Ticket 16 first and then Ticket 17 evidence dimensions", async ({
 
   await page.goto("/studio/#/research/evidence-audit");
   await expect(page.getByRole("heading", { name: "Walk-forward evidence" })).toBeVisible();
+  await expect(page.getByText(/unavailable for the current synthetic sandbox/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run Ticket 16 evidence" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Run Ticket 17 robustness" })).toBeDisabled();
-  await page.getByRole("button", { name: "Run Ticket 16 evidence" }).click();
-  await expect(page.getByText("8 chronological folds")).toBeVisible();
-  await page.getByRole("button", { name: "Run Ticket 17 robustness" }).click();
-  await expect(page.getByText("Nine analytical regime cells")).toBeVisible();
-  await expect(page.getByText("Five trading adaptation states")).toBeVisible();
 });

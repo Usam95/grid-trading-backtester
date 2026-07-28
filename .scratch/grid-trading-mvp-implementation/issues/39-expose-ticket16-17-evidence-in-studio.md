@@ -22,4 +22,6 @@
 
 Implemented the Ticket 16/17 Evidence & audit Studio workflow. The typed ResearchPort now consumes both evidence endpoints. Evidence & audit presents the eight-fold walk-forward policy/results and unlocks Ticket 17 only after Ticket 16 evidence is loaded; the robustness view presents panel breadth, nine analytical cells, five adaptation states, stress, economics, and authority boundaries. Added deterministic component and browser contract fixtures, regenerated frontend build output through the normal build, and preserved backend-owned calculations and gates.
 
-Verification: frontend typecheck, 9 frontend unit tests, production build, Ticket 16/17 backend API contract tests, diff checks, and the targeted Playwright browser contract test pass.
+Verification: frontend typecheck, 10 frontend unit tests, production build, Ticket 16/17 backend API contract tests, diff checks, and the targeted Playwright browser contract test pass.
+
+Follow-up fix: the Studio now fails closed for the default synthetic 300-bar sandbox. Ticket 16/17 actions remain disabled until a non-empty calendar-backed evidence dataset is selected, preventing the backend’s incomplete-calendar error from being surfaced as a runtime failure. Regression coverage now includes 10 frontend tests and the browser readiness guard.

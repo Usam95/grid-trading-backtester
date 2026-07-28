@@ -404,6 +404,17 @@ const ticket16Evidence = {
   folds: [{ fold: 1, training: { start: "2021-01-01", end_exclusive: "2023-01-01" }, test: { start: "2023-01-01", end_exclusive: "2023-04-01" }, results: { flow_adjusted_return: 0.01, completed_cycles: 4 }, reset_proof: { cross_fold_state_carried: false } }],
   identity: { artifact_id: identity("w"), report_id: identity("w") },
 };
+
+const evidenceReadyConfiguration: StudioConfiguration = {
+  ...configuration,
+  default_spec: {
+    ...configuration.default_spec,
+    data: {
+      kind: "dataframe",
+      records: [{ timestamp: "2021-01-01T00:00:00Z", open: 100, high: 101, low: 99, close: 100, volume: 1 }],
+    },
+  },
+};
 const ticket17Evidence = {
   schema: "panel-regime-adverse-evidence/v1",
   identity: { artifact_id: identity("p"), report_id: identity("p") },
@@ -878,6 +889,7 @@ describe("typed Studio shell", () => {
 
   it("runs Ticket 16 first and unlocks Ticket 17 evidence from Evidence & audit", async () => {
     const research = researchPort();
+    vi.mocked(research.getConfiguration).mockResolvedValue(evidenceReadyConfiguration);
     render(<App research={research} />);
 
     fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
@@ -897,6 +909,18 @@ describe("typed Studio shell", () => {
     expect(screen.getByText("Combined stress remains positive · no terminal stop")).toBeTruthy();
     expect(research.runWalkForwardEvidence).toHaveBeenCalledOnce();
     expect(research.runPanelRobustnessEvidence).toHaveBeenCalledOnce();
+  });
+
+  it("fails closed when the default synthetic sandbox is not calendar-backed evidence", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
+    expect(await screen.findByText(/unavailable for the current synthetic sandbox/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run Ticket 16 evidence" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Run Ticket 17 robustness" })).toHaveProperty("disabled", true);
+    expect(research.runWalkForwardEvidence).not.toHaveBeenCalled();
+    expect(research.runPanelRobustnessEvidence).not.toHaveBeenCalled();
   });
 
   it("configures and executes the migrated backtest through the Research port", async () => {

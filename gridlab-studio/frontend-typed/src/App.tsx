@@ -582,6 +582,7 @@ function EvidenceAuditView({ research, configuration, draft }: { research: Resea
   const [error, setError] = useState<string>();
 
   const base = configuration?.default_spec;
+  const evidenceReady = base?.data?.kind === "dataframe" && (base.data.records?.length ?? 0) > 0;
   const runWalkForward = async () => {
     if (!base) return;
     setBusy("walk-forward"); setError(undefined);
@@ -624,7 +625,8 @@ function EvidenceAuditView({ research, configuration, draft }: { research: Resea
       <div className="page-title"><div><p className="eyebrow">Research · Evidence & audit</p><h1>Evidence & audit</h1><p>Backend-owned Ticket 16 and Ticket 17 evidence. The Studio presents results and never recalculates or overrides gates.</p></div><span className="scope">NO PROMOTION AUTHORITY</span></div>
       {error && <p className="error" role="alert">{error}</p>}
       <section className="focus-card" aria-labelledby="walk-forward-evidence-heading">
-        <div className="result-heading"><div><p className="eyebrow">Ticket 16 · chronological development</p><h2 id="walk-forward-evidence-heading">Walk-forward evidence</h2><p>Rolling primary evidence is kept separate from expanding sensitivity.</p></div><button type="button" disabled={!base || busy !== undefined} onClick={() => void runWalkForward()}>{busy === "walk-forward" ? "Running…" : "Run Ticket 16 evidence"}</button></div>
+        <div className="result-heading"><div><p className="eyebrow">Ticket 16 · chronological development</p><h2 id="walk-forward-evidence-heading">Walk-forward evidence</h2><p>Rolling primary evidence is kept separate from expanding sensitivity.</p></div><button type="button" disabled={!evidenceReady || busy !== undefined} onClick={() => void runWalkForward()}>{busy === "walk-forward" ? "Running…" : "Run Ticket 16 evidence"}</button></div>
+        {!evidenceReady && <p className="note">Ticket 16 is unavailable for the current synthetic sandbox. Select or import a calendar-backed evidence dataset before running the 24-month / 8-fold policy; the backend will continue to reject incomplete calendars.</p>}
         <div className="summary-grid"><article><span>Policy</span><strong>8 chronological folds</strong></article><article><span>Window</span><strong>24 months → 3 months</strong></article><article><span>Allocation</span><strong>250 common denominator</strong></article><article><span>Random CV</span><strong>DISALLOWED</strong></article></div>
         {walkForward && <>
           <div className="gate-strip"><article className="gate gate-pass"><strong>{evidenceText(walkSummary.fold_count, "8")}</strong><span>Folds completed</span><p>Exact fold identities are preserved in the artifact.</p></article><article className="gate gate-pass"><strong>{evidenceText(walkSummary.linked_annualized_return)}</strong><span>Linked annualized return</span><p>Flow-adjusted result from the backend report.</p></article></div>
@@ -633,7 +635,7 @@ function EvidenceAuditView({ research, configuration, draft }: { research: Resea
         </>}
       </section>
       <section className="focus-card" aria-labelledby="panel-robustness-heading">
-        <div className="result-heading"><div><p className="eyebrow">Ticket 17 · cross-symbol and adverse execution</p><h2 id="panel-robustness-heading">Panel & regime robustness</h2><p>Ticket 17 requires a selected Ticket 16 artifact before it can run.</p></div><button type="button" disabled={!walkForward || !base || busy !== undefined} onClick={() => void runPanel()}>{busy === "panel" ? "Running…" : "Run Ticket 17 robustness"}</button></div>
+        <div className="result-heading"><div><p className="eyebrow">Ticket 17 · cross-symbol and adverse execution</p><h2 id="panel-robustness-heading">Panel & regime robustness</h2><p>Ticket 17 requires a selected Ticket 16 artifact before it can run.</p></div><button type="button" disabled={!walkForward || !evidenceReady || busy !== undefined} onClick={() => void runPanel()}>{busy === "panel" ? "Running…" : "Run Ticket 17 robustness"}</button></div>
         {!panelRobustness && <p className="note">Run Ticket 16 first. No panel gate can be evaluated independently of the chronological development artifact.</p>}
         {panelRobustness && <>
           <div className="summary-grid"><article><span>Panel</span><strong>{evidenceText(panel.symbols && Array.isArray(panel.symbols) ? panel.symbols.length : 0)} symbols</strong></article><article><span>Proposed symbol</span><strong>{evidenceText(panel.proposed_symbol)}</strong></article><article><span>Regime cells</span><strong>Nine analytical regime cells</strong></article><article><span>Adaptation</span><strong>Five trading adaptation states</strong></article></div>
