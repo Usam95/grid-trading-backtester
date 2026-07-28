@@ -23,7 +23,7 @@ import type {
 type Workspace = "research" | "operations";
 type ResearchMode = "production" | "synthetic";
 type ResearchStage = "setup" | "results";
-type ResearchView = "experiments" | "runs" | "compare" | "data" | "research-jobs" | "evidence-audit";
+type ResearchView = "experiments" | "runs" | "compare" | "data" | "research-jobs" | "evidence-audit" | "candidate-selection";
 
 type Draft = {
   symbol: string;
@@ -533,7 +533,7 @@ function ProductionSetupGuidance({
 }
 
 function Navigation({ workspace, researchView }: { workspace: Workspace; researchView: ResearchView }) {
-  const links: Array<[string, ResearchView]> = [["Experiments", "experiments"], ["Runs", "runs"], ["Compare", "compare"], ["Data", "data"], ["Research jobs", "research-jobs"], ["Evidence & audit", "evidence-audit"]];
+  const links: Array<[string, ResearchView]> = [["Experiments", "experiments"], ["Runs", "runs"], ["Compare", "compare"], ["Data", "data"], ["Research jobs", "research-jobs"], ["Evidence & audit", "evidence-audit"], ["Candidate selection", "candidate-selection"]];
   return (
     <nav aria-label="Studio" className="nav-groups">
       <section aria-labelledby="research-nav">
@@ -653,6 +653,37 @@ function EvidenceAuditView({ research, configuration, draft }: { research: Resea
   );
 }
 
+function CandidateSelectionView({ research, configuration, draft }: { research: ResearchPort; configuration?: StudioConfiguration; draft?: Draft }) {
+  const [artifact, setArtifact] = useState<Record<string, unknown>>();
+  const [error, setError] = useState<string>();
+  const base = configuration?.default_spec;
+  const run = async () => {
+    if (!base || !research.runCandidateSelection) return;
+    setError(undefined);
+    try {
+      setArtifact(await research.runCandidateSelection({
+        base: { ...base, symbol: draft?.symbol ?? base.symbol },
+        search_space: { "grid.levels": [draft?.levels ?? 12], "sizing.value": [draft?.quoteSize ?? 80] },
+        seed: 18018, trial_budget: 32, ticket16_artifact: {}, ticket17_artifact: {},
+        dataset_identities: [], fixed_assumptions: { development_only: true },
+      }));
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Candidate selection failed"); }
+  };
+  const value = (key: string, fallback = "—") => artifact?.[key] == null ? fallback : String(artifact[key]);
+  const trials = Array.isArray(artifact?.trials) ? artifact.trials as Array<Record<string, unknown>> : [];
+  const upstream = artifact?.upstream as Record<string, unknown> | undefined;
+  const dsr = artifact?.dsr as Record<string, unknown> | undefined;
+  const dimensions = Array.isArray(artifact?.searchable_parameters) ? artifact.searchable_parameters.map(String).join(" · ") : "—";
+  return <section className="workspace candidate-selection">
+    <div className="page-title"><div><p className="eyebrow">Research · Candidate selection</p><h1>Candidate selection</h1><p>Bounded deterministic development search. The backend owns DSR, gates, ranking, and exact rejection reasons.</p></div><span className="scope">READ-ONLY · NO PROMOTION AUTHORITY</span></div>
+    {error && <p className="error" role="alert">{error}</p>}
+    <section className="focus-card"><div className="result-heading"><div><h2>Ticket 20 handoff status</h2><p>Results are visibly development-only, non-holdout, and non-promotion evidence.</p></div><button type="button" disabled={!base || !research.runCandidateSelection} onClick={() => void run()}>Run bounded search</button></div>
+      <div className="summary-grid"><article><span>Status</span><strong>{value("status", "NOT RUN")}</strong></article><article><span>Seed / budget</span><strong>{artifact ? `${value("seed")} / ${value("trial_budget")}` : "—"}</strong></article><article><span>Trial family</span><strong><code>{value("trial_family_identity")}</code></strong></article><article><span>Ticket 20 eligible</span><strong>{artifact?.ticket20_handoff_eligible ? "YES" : "NO"}</strong></article></div>
+    </section>
+    <section className="focus-card"><h2>Backend-owned evidence and search dimensions</h2><div className="summary-grid"><article><span>Ticket 16 upstream</span><strong><code>{String(upstream?.ticket16_artifact_id ?? "—")}</code></strong></article><article><span>Ticket 17 upstream</span><strong><code>{String(upstream?.ticket17_artifact_id ?? "—")}</code></strong></article><article><span>DSR confidence</span><strong>{String(dsr?.threshold ?? "0.95 threshold")}</strong></article><article><span>Dimensions</span><strong>{dimensions}</strong></article></div><p>Fixed assumptions, gates, DSR, ranking, and rejection reasons are calculated by the backend. The browser cannot change thresholds, search space, or finalist selection.</p>{artifact && <details><summary>Show trial outcomes ({trials.length})</summary><div className="production-provenance">{trials.map((trial) => <div key={String(trial.ordinal)}><strong>{String(trial.outcome)}</strong><span>{JSON.stringify(trial.parameters)} · {(trial.failure_reasons as string[] | undefined)?.join(", ") || "no failure"}</span></div>)}</div></details>}</section>
+  </section>;
+}
+
 function ResearchViewPanel({
   view,
   run,
@@ -680,6 +711,7 @@ function ResearchViewPanel({
     data: "Verified market data",
     "research-jobs": "Research jobs",
     "evidence-audit": "Evidence & audit",
+    "candidate-selection": "Candidate selection",
   };
   return (
     <main className="workspace">
@@ -689,6 +721,7 @@ function ResearchViewPanel({
       {view === "data" && <DatasetAnalysisPanel research={research} />}
       {view === "research-jobs" && <section className="production-data"><h2>Adaptive research jobs</h2><p>Long-running adaptive research is separate from one-off experiments. Reconnect to a job identity and sealed evidence here.</p><button type="button" disabled={researchJobBusy} onClick={onStartResearch}>{researchJobBusy ? "Research running…" : "Start adaptive research job"}</button>{researchJobs.length === 0 ? <p>No research jobs have been started.</p> : researchJobs.map((job) => <ResearchJobCard key={job.id} job={job} onCancel={() => onCancelResearch(job.id)} />)}</section>}
       {view === "evidence-audit" && <EvidenceAuditView research={research} configuration={configuration} draft={draft} />}
+      {view === "candidate-selection" && <CandidateSelectionView research={research} configuration={configuration} draft={draft} />}
     </main>
   );
 }
@@ -2135,12 +2168,12 @@ export function App({ research }: { research: ResearchPort }) {
   const [workspace, setWorkspace] = useState<Workspace>("research");
   const [researchView, setResearchView] = useState<ResearchView>(() => {
     const value = window.location.hash.match(/^#\/research\/([^/]+)/)?.[1];
-    return value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" ? value : "experiments";
+    return value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" || value === "candidate-selection" ? value : "experiments";
   });
   useEffect(() => {
     const onHashChange = () => {
       const value = window.location.hash.match(/^#\/research\/([^/]+)/)?.[1];
-      if (value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" || value === "experiments") setResearchView(value);
+      if (value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" || value === "candidate-selection" || value === "experiments") setResearchView(value);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);

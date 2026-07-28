@@ -1,0 +1,179 @@
+"""Deterministic, development-only candidate selection for Ticket 18.
+
+This module owns the search-family accounting and selection policy.  Callers
+may provide an evaluator (the API uses the canonical backtest/evidence
+services); the browser only receives the resulting immutable-shaped artifact.
+"""
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import math
+from copy import deepcopy
+from typing import Any, Callable, Iterable
+
+
+APPROVED_SEARCH_PARAMETERS = (
+    "grid.initial_width", "grid.levels", "grid.spacing", "sizing.value",
+    "grid.stop_loss_frac", "grid.lookback", "filter.oversold",
+    "filter.overbought", "grid.confirmation", "grid.hysteresis",
+    "grid.residence", "grid.cooldown", "grid.width", "grid.shift_up",
+)
+
+# Bounds are intentionally explicit even where the existing engine has wider
+# bounds. They are a research contract, not a tuning suggestion.
+DEFAULT_BOUNDS: dict[str, tuple[float, float]] = {
+    "grid.initial_width": (0.0001, 1.0), "grid.levels": (2, 100),
+    "grid.spacing": (0, 0), "sizing.value": (0.01, 245.0),
+    "grid.stop_loss_frac": (0.0, 1.0), "grid.lookback": (2, 10_000),
+    "filter.oversold": (0.0, 100.0), "filter.overbought": (0.0, 100.0),
+    "grid.confirmation": (0, 10_000), "grid.hysteresis": (0.0, 1.0),
+    "grid.residence": (0, 10_000), "grid.cooldown": (0, 10_000),
+    "grid.width": (0.0001, 1.0), "grid.shift_up": (0.0, 1.0),
+}
+
+DSR_THRESHOLD = 0.95
+
+
+def _identity(value: Any, prefix: str) -> str:
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()
+    return f"{prefix}:sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _set_path(target: dict[str, Any], dotted: str, value: Any) -> None:
+    node = target
+    parts = dotted.split(".")
+    for part in parts[:-1]:
+        node = node.setdefault(part, {})
+    node[parts[-1]] = value
+
+
+def _invalid_reasons(parameters: dict[str, Any]) -> list[str]:
+    reasons: list[str] = []
+    for key, value in parameters.items():
+        if key == "grid.spacing":
+            if value not in {"arithmetic", "geometric", "atr", "ARITHMETIC", "GEOMETRIC", "ATR"}:
+                reasons.append(f"{key} must be an approved spacing value")
+            continue
+        lo, hi = DEFAULT_BOUNDS[key]
+        try:
+            if float(value) < lo or float(value) > hi:
+                reasons.append(f"{key}={value!r} is outside [{lo}, {hi}]")
+        except (TypeError, ValueError):
+            reasons.append(f"{key}={value!r} is not numeric")
+    return reasons
+
+
+def enumerate_trials(search_space: dict[str, list[Any]], *, seed: int, budget: int) -> list[dict[str, Any]]:
+    """Return stable bounded trials, retaining duplicates as marked entries."""
+    unknown = sorted(set(search_space) - set(APPROVED_SEARCH_PARAMETERS))
+    if unknown:
+        raise ValueError(f"parameters are outside the approved adaptive search space: {unknown}")
+    if budget < 1:
+        raise ValueError("trial budget must be positive")
+    keys = sorted(search_space)
+    if any(not isinstance(search_space[key], list) or not search_space[key] for key in keys):
+        raise ValueError("each searched dimension must contain at least one value")
+    seen: set[str] = set()
+    trials: list[dict[str, Any]] = []
+    for ordinal, values in enumerate(itertools.product(*(search_space[key] for key in keys))):
+        if ordinal >= budget:
+            break
+        params = dict(zip(keys, values))
+        identity = _canonical(params)
+        duplicate = identity in seen
+        seen.add(identity)
+        invalid_reasons = _invalid_reasons(params)
+        trials.append({"ordinal": ordinal, "parameters": params,
+                       "configuration_identity": _identity(params, "configuration/v1"),
+                       "duplicate": duplicate, "valid": not invalid_reasons,
+                       "failure_reasons": invalid_reasons})
+    return trials
+
+
+def _gate(name: str, passed: bool, reason: str, *, source: str) -> dict[str, Any]:
+    return {"name": name, "passed": bool(passed), "reason": reason, "source": source}
+
+
+def _gate_values(evidence: dict[str, Any], source: str) -> list[dict[str, Any]]:
+    gates = evidence.get("summary", {}).get("gates", {}) if source == "ticket16" else evidence.get("gates", {})
+    result: list[dict[str, Any]] = []
+    def visit(prefix: str, value: Any) -> None:
+        if isinstance(value, dict) and "passed" in value:
+            result.append(_gate(prefix, value["passed"], f"{source} gate {prefix}", source=source))
+        elif isinstance(value, dict):
+            for name in sorted(value):
+                visit(f"{prefix}.{name}" if prefix else name, value[name])
+    visit("", gates)
+    if not result:
+        result.append(_gate(f"{source}_gates_available", False, f"{source} hard-gate artifact is unavailable", source=source))
+    return result
+
+
+def select_candidates(
+    base: dict[str, Any], search_space: dict[str, list[Any]], *, seed: int, trial_budget: int,
+    ticket16: dict[str, Any], ticket17: dict[str, Any], dataset_identities: list[str],
+    fixed_assumptions: dict[str, Any], evaluator: Callable[[dict[str, Any], int], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build the one stable candidate-selection artifact for development evidence."""
+    trials = enumerate_trials(search_space, seed=seed, budget=trial_budget)
+    unique_count = len({ _canonical(t["parameters"]) for t in trials })
+    family_id = _identity({"seed": seed, "budget": trial_budget, "trials": [t["parameters"] for t in trials]}, "trial-family/v1")
+    outcomes: list[dict[str, Any]] = []
+    for trial in trials:
+        if trial["duplicate"]:
+            trial["outcome"] = "DUPLICATE"
+            trial["failure_reasons"] = ["duplicate configuration retained in trial family"]
+            outcomes.append(trial)
+            continue
+        if not trial["valid"]:
+            trial["outcome"] = "INVALID"
+            outcomes.append(trial)
+            continue
+        try:
+            spec = deepcopy(base)
+            for key, value in trial["parameters"].items():
+                _set_path(spec, key, value)
+            result = evaluator(spec, unique_count) if evaluator else {}
+            metrics = result.get("metrics", result)
+            dsr = metrics.get("deflated_sharpe")
+            gates = _gate_values(ticket16, "ticket16") + _gate_values(ticket17, "ticket17")
+            gates.append(_gate("dsr_credibility", dsr is not None and math.isfinite(float(dsr)) and float(dsr) >= DSR_THRESHOLD,
+                               "DSR confidence must be at least 0.95 across the nonduplicated trial family", source="ticket18"))
+            failed = [g["name"] for g in gates if not g["passed"]]
+            trial.update({"outcome": "GATE_FAILED" if failed else "ELIGIBLE", "metrics": metrics,
+                          "dsr": dsr, "gates": gates, "failure_reasons": failed})
+        except Exception as exc:  # every failed attempt remains auditable
+            trial.update({"outcome": "FAILED", "failure_reasons": [f"evaluation failed: {exc}"]})
+        outcomes.append(trial)
+    eligible = [t for t in outcomes if t.get("outcome") == "ELIGIBLE"]
+    eligible.sort(key=lambda t: (-float(t.get("metrics", {}).get("total_return", float("-inf"))),
+                                float(t.get("metrics", {}).get("max_drawdown", float("inf"))),
+                                -float(t.get("metrics", {}).get("n_trades", 0)), t["ordinal"]))
+    finalist = eligible[0] if eligible else None
+    status = "ELIGIBLE_FOR_TICKET_20_HANDOFF" if finalist else "NO_ELIGIBLE_CANDIDATE"
+    artifact = {
+        "schema": "candidate-selection-artifact/v1", "status": status,
+        "development_only": True, "holdout_exposed": False, "promotion_allowed": False,
+        "selection_profile_identity": _identity({"approved": APPROVED_SEARCH_PARAMETERS, "bounds": DEFAULT_BOUNDS}, "search-profile/v1"),
+        "trial_family_identity": family_id, "seed": seed, "trial_budget": trial_budget,
+        "fixed_assumptions": fixed_assumptions, "searchable_parameters": list(APPROVED_SEARCH_PARAMETERS),
+        "bounds": DEFAULT_BOUNDS, "dataset_identities": sorted(dataset_identities),
+        "dsr": {"semantics": "accepted-deflated-sharpe/v1", "threshold": DSR_THRESHOLD,
+                "return_frequency": "backend-frozen-development-returns", "serial_dependence": "backend-frozen",
+                "higher_moments": "sample-skew-and-pearson-kurtosis", "nonduplicated_trial_count": unique_count},
+        "upstream": {"ticket16_artifact_id": ticket16.get("identity", {}).get("artifact_id"),
+                     "ticket17_artifact_id": ticket17.get("identity", {}).get("artifact_id")},
+        "trials": outcomes, "recommended_candidate": finalist,
+        "rejected_candidates": [t for t in outcomes if t is not finalist],
+        "finalist_rationale": "First eligible candidate under deterministic return/drawdown/activity ordering" if finalist else None,
+        "ticket20_handoff_eligible": bool(finalist),
+    }
+    artifact["identity"] = {"artifact_id": _identity(artifact, "candidate-selection/v1"),
+                             "report_id": _identity(artifact, "candidate-selection-report/v1")}
+    return artifact

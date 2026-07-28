@@ -111,6 +111,7 @@ from gridlab.indicators.indicators import atr as atr_ind, ema as ema_ind
 from gridlab.research.grid_search import ParamSpace, grid_search
 from gridlab.research.walk_forward import walk_forward, walk_forward_evidence
 from gridlab.research.panel_robustness import panel_regime_adverse_evidence
+from gridlab.research.candidate_selection import select_candidates
 from gridlab.research.monte_carlo import monte_carlo
 from gridlab.research.manifested import (
     run_manifested_backtest as _fingerprint_manifested_backtest,
@@ -1960,6 +1961,27 @@ def run_walk_forward_evidence(base: dict, space: dict, *, objective: str) -> dic
 def run_panel_robustness_evidence(base: dict) -> dict:
     """Run the bounded, reproducible Ticket 17 evidence contract."""
     return panel_regime_adverse_evidence(base)
+
+
+def run_candidate_selection(base: dict, search_space: dict, *, seed: int, trial_budget: int,
+                            ticket16_artifact: dict, ticket17_artifact: dict,
+                            dataset_identities: list[str], fixed_assumptions: dict) -> dict:
+    """Run Ticket 18 with canonical backtest evaluation and stable accounting."""
+    if not ticket16_artifact:
+        ticket16_artifact = {"summary": {"gates": {"ticket16_artifact_available": {"passed": False}}}}
+    if not ticket17_artifact:
+        ticket17_artifact = {"gates": {"ticket17_artifact_available": {"passed": False}}}
+
+    def evaluate(spec: dict, n_trials: int) -> dict:
+        result = run_backtest({**spec, "n_trials": n_trials}, include_trades=True)
+        return result
+
+    return select_candidates(
+        base, search_space, seed=seed, trial_budget=trial_budget,
+        ticket16=ticket16_artifact, ticket17=ticket17_artifact,
+        dataset_identities=dataset_identities, fixed_assumptions=fixed_assumptions,
+        evaluator=evaluate,
+    )
 
 
 def _mc_histogram(samples: np.ndarray, bins: int = 40) -> dict:

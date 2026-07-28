@@ -641,6 +641,225 @@
         "title": "BootstrapSpec",
         "type": "object"
       },
+      "CandidateSelectionArtifact": {
+        "description": "Stable serialized Ticket 18 report; nested trial details stay backend-owned.",
+        "properties": {
+          "bounds": {
+            "additionalProperties": true,
+            "title": "Bounds",
+            "type": "object"
+          },
+          "dataset_identities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dataset Identities",
+            "type": "array"
+          },
+          "development_only": {
+            "const": true,
+            "title": "Development Only",
+            "type": "boolean"
+          },
+          "dsr": {
+            "additionalProperties": true,
+            "title": "Dsr",
+            "type": "object"
+          },
+          "finalist_rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finalist Rationale"
+          },
+          "fixed_assumptions": {
+            "additionalProperties": true,
+            "title": "Fixed Assumptions",
+            "type": "object"
+          },
+          "holdout_exposed": {
+            "const": false,
+            "title": "Holdout Exposed",
+            "type": "boolean"
+          },
+          "identity": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Identity",
+            "type": "object"
+          },
+          "promotion_allowed": {
+            "const": false,
+            "title": "Promotion Allowed",
+            "type": "boolean"
+          },
+          "recommended_candidate": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended Candidate"
+          },
+          "rejected_candidates": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Rejected Candidates",
+            "type": "array"
+          },
+          "schema": {
+            "const": "candidate-selection-artifact/v1",
+            "title": "Schema",
+            "type": "string"
+          },
+          "searchable_parameters": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Searchable Parameters",
+            "type": "array"
+          },
+          "seed": {
+            "title": "Seed",
+            "type": "integer"
+          },
+          "selection_profile_identity": {
+            "title": "Selection Profile Identity",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ELIGIBLE_FOR_TICKET_20_HANDOFF",
+              "NO_ELIGIBLE_CANDIDATE"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "ticket20_handoff_eligible": {
+            "title": "Ticket20 Handoff Eligible",
+            "type": "boolean"
+          },
+          "trial_budget": {
+            "title": "Trial Budget",
+            "type": "integer"
+          },
+          "trial_family_identity": {
+            "title": "Trial Family Identity",
+            "type": "string"
+          },
+          "trials": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Trials",
+            "type": "array"
+          },
+          "upstream": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Upstream",
+            "type": "object"
+          }
+        },
+        "required": [
+          "schema",
+          "status",
+          "development_only",
+          "holdout_exposed",
+          "promotion_allowed",
+          "selection_profile_identity",
+          "trial_family_identity",
+          "seed",
+          "trial_budget",
+          "fixed_assumptions",
+          "searchable_parameters",
+          "bounds",
+          "dataset_identities",
+          "dsr",
+          "upstream",
+          "trials",
+          "recommended_candidate",
+          "rejected_candidates",
+          "finalist_rationale",
+          "ticket20_handoff_eligible",
+          "identity"
+        ],
+        "title": "CandidateSelectionArtifact",
+        "type": "object"
+      },
+      "CandidateSelectionBody": {
+        "description": "Typed, development-only Ticket 18 candidate-selection request.",
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/BacktestRequest"
+          },
+          "dataset_identities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dataset Identities",
+            "type": "array"
+          },
+          "fixed_assumptions": {
+            "additionalProperties": true,
+            "title": "Fixed Assumptions",
+            "type": "object"
+          },
+          "search_space": {
+            "additionalProperties": {
+              "items": {},
+              "type": "array"
+            },
+            "title": "Search Space",
+            "type": "object"
+          },
+          "seed": {
+            "default": 18018,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "ticket16_artifact": {
+            "additionalProperties": true,
+            "title": "Ticket16 Artifact",
+            "type": "object"
+          },
+          "ticket17_artifact": {
+            "additionalProperties": true,
+            "title": "Ticket17 Artifact",
+            "type": "object"
+          },
+          "trial_budget": {
+            "default": 32,
+            "maximum": 512.0,
+            "minimum": 1.0,
+            "title": "Trial Budget",
+            "type": "integer"
+          }
+        },
+        "title": "CandidateSelectionBody",
+        "type": "object"
+      },
       "CanonicalActivationGatePresentation": {
         "properties": {
           "name": {
@@ -6718,6 +6937,45 @@
           }
         },
         "summary": "Report"
+      }
+    },
+    "/api/research/candidate-selection": {
+      "post": {
+        "description": "Return the backend-owned, development-only Ticket 18 artifact.",
+        "operationId": "research_candidate_selection_api_research_candidate_selection_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CandidateSelectionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidateSelectionArtifact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Research Candidate Selection"
       }
     },
     "/api/research/grid-search": {

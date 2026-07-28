@@ -881,6 +881,17 @@ function researchPort(): ResearchPort {
     executeProductionArchiveBacktest: vi.fn().mockResolvedValue(productionRun),
     runWalkForwardEvidence: vi.fn().mockResolvedValue(ticket16Evidence),
     runPanelRobustnessEvidence: vi.fn().mockResolvedValue(ticket17Evidence),
+    runCandidateSelection: vi.fn().mockResolvedValue({
+      schema: "candidate-selection-artifact/v1",
+      status: "NO_ELIGIBLE_CANDIDATE",
+      development_only: true,
+      holdout_exposed: false,
+      seed: 18018,
+      trial_budget: 32,
+      trial_family_identity: "trial-family-fixture",
+      ticket20_handoff_eligible: false,
+      trials: [{ ordinal: 0, outcome: "GATE_FAILED", parameters: { "grid.levels": 12 }, failure_reasons: ["Ticket 16 gate failed"] }],
+    }),
   };
 }
 
@@ -918,6 +929,17 @@ describe("typed Studio shell", () => {
     expect(screen.getByText("Combined stress remains positive · no terminal stop")).toBeTruthy();
     expect(research.runWalkForwardEvidence).toHaveBeenCalledOnce();
     expect(research.runPanelRobustnessEvidence).toHaveBeenCalledOnce();
+  });
+
+  it("renders Candidate selection as a separate read-only backend handoff", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+    fireEvent.click(screen.getByRole("link", { name: "Candidate selection" }));
+    expect((await screen.findAllByRole("heading", { name: "Candidate selection" })).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Run bounded search" }));
+    expect(await screen.findByText("NO_ELIGIBLE_CANDIDATE")).toBeTruthy();
+    expect(screen.getByText("READ-ONLY · NO PROMOTION AUTHORITY")).toBeTruthy();
+    expect(research.runCandidateSelection).toHaveBeenCalledOnce();
   });
 
   it("fails closed when the default synthetic sandbox is not calendar-backed evidence", async () => {

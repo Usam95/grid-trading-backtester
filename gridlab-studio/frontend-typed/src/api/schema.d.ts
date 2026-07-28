@@ -92,6 +92,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/research/candidate-selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Research Candidate Selection
+         * @description Return the backend-owned, development-only Ticket 18 artifact.
+         */
+        post: operations["research_candidate_selection_api_research_candidate_selection_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/research/grid-search": {
         parameters: {
             query?: never;
@@ -866,6 +886,120 @@ export interface components {
             base_fraction?: number | null;
             /** Side */
             side?: ("LONG" | "SHORT") | null;
+        };
+        /**
+         * CandidateSelectionArtifact
+         * @description Stable serialized Ticket 18 report; nested trial details stay backend-owned.
+         */
+        CandidateSelectionArtifact: {
+            /** Bounds */
+            bounds: {
+                [key: string]: unknown;
+            };
+            /** Dataset Identities */
+            dataset_identities: string[];
+            /**
+             * Development Only
+             * @constant
+             */
+            development_only: true;
+            /** Dsr */
+            dsr: {
+                [key: string]: unknown;
+            };
+            /** Finalist Rationale */
+            finalist_rationale: string | null;
+            /** Fixed Assumptions */
+            fixed_assumptions: {
+                [key: string]: unknown;
+            };
+            /**
+             * Holdout Exposed
+             * @constant
+             */
+            holdout_exposed: false;
+            /** Identity */
+            identity: {
+                [key: string]: string;
+            };
+            /**
+             * Promotion Allowed
+             * @constant
+             */
+            promotion_allowed: false;
+            /** Recommended Candidate */
+            recommended_candidate: {
+                [key: string]: unknown;
+            } | null;
+            /** Rejected Candidates */
+            rejected_candidates: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Schema
+             * @constant
+             */
+            schema: "candidate-selection-artifact/v1";
+            /** Searchable Parameters */
+            searchable_parameters: string[];
+            /** Seed */
+            seed: number;
+            /** Selection Profile Identity */
+            selection_profile_identity: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ELIGIBLE_FOR_TICKET_20_HANDOFF" | "NO_ELIGIBLE_CANDIDATE";
+            /** Ticket20 Handoff Eligible */
+            ticket20_handoff_eligible: boolean;
+            /** Trial Budget */
+            trial_budget: number;
+            /** Trial Family Identity */
+            trial_family_identity: string;
+            /** Trials */
+            trials: {
+                [key: string]: unknown;
+            }[];
+            /** Upstream */
+            upstream: {
+                [key: string]: string | null;
+            };
+        };
+        /**
+         * CandidateSelectionBody
+         * @description Typed, development-only Ticket 18 candidate-selection request.
+         */
+        CandidateSelectionBody: {
+            base?: components["schemas"]["BacktestRequest"];
+            /** Dataset Identities */
+            dataset_identities?: string[];
+            /** Fixed Assumptions */
+            fixed_assumptions?: {
+                [key: string]: unknown;
+            };
+            /** Search Space */
+            search_space?: {
+                [key: string]: unknown[];
+            };
+            /**
+             * Seed
+             * @default 18018
+             */
+            seed: number;
+            /** Ticket16 Artifact */
+            ticket16_artifact?: {
+                [key: string]: unknown;
+            };
+            /** Ticket17 Artifact */
+            ticket17_artifact?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Trial Budget
+             * @default 32
+             */
+            trial_budget: number;
         };
         /** CanonicalActivationGatePresentation */
         CanonicalActivationGatePresentation: {
@@ -3183,6 +3317,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_candidate_selection_api_research_candidate_selection_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CandidateSelectionBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateSelectionArtifact"];
                 };
             };
             /** @description Validation Error */

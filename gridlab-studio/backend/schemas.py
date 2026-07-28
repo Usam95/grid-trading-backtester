@@ -1396,6 +1396,45 @@ class PanelRobustnessEvidenceBody(_Block):
     base: BacktestRequest = Field(default_factory=BacktestRequest)
 
 
+class CandidateSelectionBody(_Block):
+    """Typed, development-only Ticket 18 candidate-selection request."""
+
+    base: BacktestRequest = Field(default_factory=BacktestRequest)
+    search_space: dict[str, list[Any]] = Field(default_factory=dict)
+    seed: int = 18018
+    trial_budget: int = Field(default=32, ge=1, le=512)
+    ticket16_artifact: dict[str, Any] = Field(default_factory=dict)
+    ticket17_artifact: dict[str, Any] = Field(default_factory=dict)
+    dataset_identities: list[str] = Field(default_factory=list)
+    fixed_assumptions: dict[str, Any] = Field(default_factory=dict)
+
+
+class CandidateSelectionArtifact(_Block):
+    """Stable serialized Ticket 18 report; nested trial details stay backend-owned."""
+
+    schema: Literal["candidate-selection-artifact/v1"]
+    status: Literal["ELIGIBLE_FOR_TICKET_20_HANDOFF", "NO_ELIGIBLE_CANDIDATE"]
+    development_only: Literal[True]
+    holdout_exposed: Literal[False]
+    promotion_allowed: Literal[False]
+    selection_profile_identity: str
+    trial_family_identity: str
+    seed: int
+    trial_budget: int
+    fixed_assumptions: dict[str, Any]
+    searchable_parameters: list[str]
+    bounds: dict[str, Any]
+    dataset_identities: list[str]
+    dsr: dict[str, Any]
+    upstream: dict[str, Optional[str]]
+    trials: list[dict[str, Any]]
+    recommended_candidate: Optional[dict[str, Any]]
+    rejected_candidates: list[dict[str, Any]]
+    finalist_rationale: Optional[str]
+    ticket20_handoff_eligible: bool
+    identity: dict[str, str]
+
+
 class MonteCarloBody(_Block):
     base: BacktestRequest = Field(default_factory=BacktestRequest)
     method: Literal["trades", "returns"] = "trades"

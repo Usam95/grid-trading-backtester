@@ -22,6 +22,8 @@ import type {
   WalkForwardEvidenceBody,
   PanelRobustnessEvidenceBody,
   EvidenceArtifact,
+  CandidateSelectionBody,
+  CandidateSelectionArtifact,
 } from "./port";
 
 async function jsonResponse<T>(request: Promise<Response>): Promise<T> {
@@ -232,6 +234,12 @@ export class FastApiResearchClient implements ResearchPort {
 
   async runPanelRobustnessEvidence(request: PanelRobustnessEvidenceBody): Promise<EvidenceArtifact> {
     return jsonResponse(fetch("/api/research/panel-robustness-evidence", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+    }));
+  }
+
+  async runCandidateSelection(request: CandidateSelectionBody): Promise<CandidateSelectionArtifact> {
+    return jsonResponse(fetch("/api/research/candidate-selection", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
     }));
   }

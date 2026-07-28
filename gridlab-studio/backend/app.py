@@ -62,6 +62,8 @@ from backend.schemas import (
     WalkForwardBody,
     WalkForwardEvidenceBody,
     PanelRobustnessEvidenceBody,
+    CandidateSelectionBody,
+    CandidateSelectionArtifact,
 )
 from backend.studio_catalogs import StudioCatalogRepository, studio_catalog_repository
 from backend.studio_datasets import StudioDatasetRepository, studio_dataset_repository
@@ -677,6 +679,18 @@ def research_walk_forward_evidence(body: WalkForwardEvidenceBody) -> dict:
 def research_panel_robustness_evidence(body: PanelRobustnessEvidenceBody) -> dict:
     """Return stable Ticket 17 panel/regime/adverse-execution evidence."""
     return _guard(service.run_panel_robustness_evidence, body.base.to_spec())
+
+
+@app.post("/api/research/candidate-selection", response_model=CandidateSelectionArtifact)
+def research_candidate_selection(body: CandidateSelectionBody) -> CandidateSelectionArtifact:
+    """Return the backend-owned, development-only Ticket 18 artifact."""
+    return _guard(
+        service.run_candidate_selection,
+        body.base.to_spec(), body.search_space, seed=body.seed,
+        trial_budget=body.trial_budget, ticket16_artifact=body.ticket16_artifact,
+        ticket17_artifact=body.ticket17_artifact, dataset_identities=body.dataset_identities,
+        fixed_assumptions=body.fixed_assumptions,
+    )
 
 
 @app.post("/api/research/monte-carlo")
