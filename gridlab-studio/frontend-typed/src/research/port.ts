@@ -16,6 +16,9 @@ export type ProductionArchiveBacktestBody =
   components["schemas"]["ProductionArchiveBacktestBody"];
 export type BinanceEurResearchCatalog = components["schemas"]["BinanceEurResearchCatalog"];
 export type FrozenProductionPanel = components["schemas"]["FrozenProductionPanel"];
+export type DatasetBrowserResponse = components["schemas"]["DatasetBrowserResponse"];
+export type DatasetAnalysisRequest = components["schemas"]["DatasetAnalysisRequest"];
+export type DatasetAnalysisResponse = components["schemas"]["DatasetAnalysisResponse"];
 export type CanonicalAdaptiveRequest = components["schemas"]["CanonicalAdaptiveRequest"];
 export type CanonicalAdaptivePresentation =
   components["schemas"]["CanonicalAdaptivePresentation"];
@@ -29,6 +32,8 @@ export interface ResearchPort {
   getEurCatalog(refresh?: boolean): Promise<BinanceEurResearchCatalog>;
   getProductionArchive(refresh?: boolean): Promise<FrozenProductionPanel>;
   synchronizeProductionArchive(): Promise<FrozenProductionPanel>;
+  getDatasetBrowser(): Promise<DatasetBrowserResponse>;
+  analyzeDataset(datasetId: string, request: DatasetAnalysisRequest): Promise<DatasetAnalysisResponse>;
   characterizeCanonicalAdaptive(
     request: CanonicalAdaptiveRequest,
   ): Promise<CanonicalAdaptivePresentation>;

@@ -6,6 +6,9 @@ import type {
   CanonicalAdaptiveRequest,
   DatasetManifest,
   FrozenProductionPanel,
+  DatasetBrowserResponse,
+  DatasetAnalysisRequest,
+  DatasetAnalysisResponse,
   ManifestedBacktestBody,
   ProductionArchiveBacktestBody,
   OperatorControlsPresentation,
@@ -143,6 +146,16 @@ export class FastApiResearchClient implements ResearchPort {
 
   async cancelResearchJob(jobId: string): Promise<ResearchJob> {
     return jsonResponse(fetch(`/api/studio/research/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }));
+  }
+
+  async getDatasetBrowser(): Promise<DatasetBrowserResponse> {
+    return jsonResponse(fetch("/api/studio/datasets"));
+  }
+
+  async analyzeDataset(datasetId: string, request: DatasetAnalysisRequest): Promise<DatasetAnalysisResponse> {
+    return jsonResponse(fetch(`/api/studio/datasets/${encodeURIComponent(datasetId)}/analysis`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+    }));
   }
 
   async runWalkForwardEvidence(request: WalkForwardEvidenceBody): Promise<EvidenceArtifact> {

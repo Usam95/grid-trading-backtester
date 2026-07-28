@@ -38,6 +38,9 @@ from backend.schemas import (
     CanonicalAdaptivePresentation,
     CanonicalAdaptiveRequest,
     DatasetManifest,
+    DatasetAnalysisRequest,
+    DatasetAnalysisResponse,
+    DatasetBrowserResponse,
     EpochTransitionPresentation,
     FrozenProductionPanel,
     GridPreviewBody,
@@ -66,6 +69,7 @@ from backend.studio_panels import (
     StudioProductionPanelRepository,
     studio_production_panel_repository,
 )
+from backend.studio_analysis import DatasetAnalysisService
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
 from backend.research_jobs import build_result, identity_for
 
@@ -321,6 +325,26 @@ def get_studio_dataset(
     repository: StudioDatasetRepository = Depends(studio_dataset_repository),
 ) -> DatasetManifest:
     return DatasetManifest.model_validate(_guard(repository.manifest, dataset_id))
+
+
+@app.get("/api/studio/datasets", response_model=DatasetBrowserResponse)
+def list_studio_datasets(
+    repository: StudioProductionPanelRepository = Depends(studio_production_panel_repository),
+) -> DatasetBrowserResponse:
+    return DatasetBrowserResponse.model_validate(_guard(DatasetAnalysisService(repository.root).datasets))
+
+
+@app.post("/api/studio/datasets/{dataset_id}/analysis", response_model=DatasetAnalysisResponse)
+def analyze_studio_dataset(
+    dataset_id: str,
+    body: DatasetAnalysisRequest,
+    repository: StudioProductionPanelRepository = Depends(studio_production_panel_repository),
+) -> DatasetAnalysisResponse:
+    result = _guard(
+        DatasetAnalysisService(repository.root).analyze,
+        dataset_id, body.start, body.end, body.profile, body.max_points, body.range_identity,
+    )
+    return DatasetAnalysisResponse.model_validate(result)
 
 
 @app.post("/api/studio/backtests", response_model=StudioBacktestRun, status_code=201)

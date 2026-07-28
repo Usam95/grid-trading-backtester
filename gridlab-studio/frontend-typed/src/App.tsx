@@ -4,6 +4,8 @@ import type {
   BinanceEurResearchCatalog,
   CanonicalAdaptivePresentation,
   FrozenProductionPanel,
+  DatasetBrowserResponse,
+  DatasetAnalysisResponse,
   OperatorControlsPresentation,
   ProductionArchiveBacktestBody,
   ResearchPort,
@@ -652,7 +654,6 @@ function EvidenceAuditView({ research, configuration, draft }: { research: Resea
 function ResearchViewPanel({
   view,
   run,
-  panel,
   research,
   configuration,
   draft,
@@ -663,7 +664,6 @@ function ResearchViewPanel({
 }: {
   view: Exclude<ResearchView, "experiments">;
   run?: StudioBacktestRun;
-  panel?: FrozenProductionPanel;
   research: ResearchPort;
   configuration?: StudioConfiguration;
   draft?: Draft;
@@ -684,11 +684,52 @@ function ResearchViewPanel({
       <div className="page-title"><div><p className="eyebrow">Research · {titles[view]}</p><h1>{titles[view]}</h1><p>Move through the research record without mixing setup controls, result interpretation, and long-running jobs.</p></div><a className="scope" href="#/research/experiments">Back to experiments</a></div>
       {view === "runs" && (run ? <section className="result-workspace"><h2>Latest completed run</h2><Results run={run} /></section> : <section className="focus-card"><h2>No completed runs yet</h2><p>Run an experiment first, then return here for its result record.</p></section>)}
       {view === "compare" && <section className="focus-card"><h2>Compare completed experiments</h2><p>Comparison belongs after individual runs are complete. Select two or more sealed run records here when they are available.</p><div className="summary-grid"><article><span>Runs available</span><strong>{run ? 1 : 0}</strong></article><article><span>Comparison status</span><strong>{run ? "Needs another run" : "No runs yet"}</strong></article></div></section>}
-      {view === "data" && <section className="focus-card"><h2>Verified market data</h2><p>Data provenance is kept separate from strategy configuration so a customer can confirm what is locally available before running.</p><div className="summary-grid"><article><span>Local datasets</span><strong>{panel?.datasets.length ?? "—"}</strong></article><article><span>Archive status</span><strong>{panel?.status?.toUpperCase() ?? "PENDING"}</strong></article></div></section>}
+      {view === "data" && <DatasetAnalysisPanel research={research} />}
       {view === "research-jobs" && <section className="production-data"><h2>Adaptive research jobs</h2><p>Long-running adaptive research is separate from one-off experiments. Reconnect to a job identity and sealed evidence here.</p><button type="button" disabled={researchJobBusy} onClick={onStartResearch}>{researchJobBusy ? "Research running…" : "Start adaptive research job"}</button>{researchJobs.length === 0 ? <p>No research jobs have been started.</p> : researchJobs.map((job) => <ResearchJobCard key={job.id} job={job} onCancel={() => onCancelResearch(job.id)} />)}</section>}
       {view === "evidence-audit" && <EvidenceAuditView research={research} configuration={configuration} draft={draft} />}
     </main>
   );
+}
+
+function DatasetAnalysisPanel({ research }: { research: ResearchPort }) {
+  const [browser, setBrowser] = useState<DatasetBrowserResponse>();
+  const [analysis, setAnalysis] = useState<DatasetAnalysisResponse>();
+  const [selectedId, setSelectedId] = useState("");
+  const [selectedRange, setSelectedRange] = useState(0);
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    research.getDatasetBrowser().then(setBrowser).catch((reason) => setError(reason instanceof Error ? reason.message : "Dataset browser unavailable"));
+  }, [research]);
+  const datasets = browser?.datasets ?? [];
+  const selected = datasets.find((item) => item.dataset_id === selectedId) ?? datasets[0];
+  const ranges = selected?.verified_ranges ?? [];
+  async function inspect() {
+    if (!selected || !ranges[selectedRange]) return;
+    setError(undefined);
+    try { setAnalysis(await research.analyzeDataset(selected.dataset_id, { start: ranges[selectedRange].start, end: ranges[selectedRange].end, range_identity: ranges[selectedRange].identity, profile: "descriptive.v1", max_points: 2000 })); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Dataset analysis unavailable"); }
+  }
+  const series = analysis?.analysis.series ?? [];
+  const values = series.map((point) => point.close);
+  const minimum = values.length ? Math.min(...values) : 0;
+  const maximum = values.length ? Math.max(...values) : 1;
+  const path = values.map((value, index) => {
+    const x = values.length > 1 ? (index / (values.length - 1)) * 600 : 0;
+    const y = 140 - ((value - minimum) / Math.max(maximum - minimum, Number.EPSILON)) * 120;
+    return `${index === 0 ? "M" : "L"}${x.toFixed(2)} ${y.toFixed(2)}`;
+  }).join(" ");
+  return <section className="focus-card" aria-labelledby="dataset-analysis-heading">
+    <h2 id="dataset-analysis-heading">Dataset analysis workspace</h2>
+    <p>Backend-reported history only. The browser presents analysis results and never recalculates metrics.</p>
+    {browser && <div className="summary-grid"><article><span>Archive</span><strong>{browser.status.toUpperCase()}</strong></article><article><span>Backend datasets</span><strong>{browser.datasets.length}</strong></article></div>}
+    {browser?.blocking_reasons.map((reason) => <p className="error" role="alert" key={reason}>{reason}</p>)}
+    <label>Symbol<select value={selected?.dataset_id ?? ""} onChange={(event) => { setSelectedId(event.currentTarget.value); setSelectedRange(0); setAnalysis(undefined); }}>{datasets.map((item) => <option key={item.dataset_id} value={item.dataset_id}>{item.symbol} · {item.readiness ?? "reported"}</option>)}</select></label>
+    <label>Verified range<select disabled={ranges.length === 0} value={selectedRange} onChange={(event) => setSelectedRange(Number(event.currentTarget.value))}>{ranges.map((range: { start: string; end: string }, index: number) => <option key={`${range.start}-${range.end}`} value={index}>{range.start} → {range.end}</option>)}</select></label>
+    {selected && <div className="production-provenance"><div><strong>Dataset identity</strong><code>{selected.dataset_id}</code></div><div><strong>Coverage</strong><span>{selected.coverage.first_date} → {selected.coverage.last_date}</span></div><div><strong>Rows · partitions</strong><span>{selected.total_rows} · {selected.partition_count}</span></div><div><strong>Readiness</strong><span>{selected.readiness}</span></div>{selected.blocking_reasons.map((reason) => <div key={reason}><strong>Blocked</strong><span>{reason}</span></div>)}</div>}
+    <button type="button" disabled={!ranges[selectedRange] || browser?.status !== "ready"} onClick={() => void inspect()}>Inspect selected range</button>
+    {error && <p className="error" role="alert">{error}</p>}
+    {analysis && <div className="production-provenance"><div><strong>Analysis status</strong><span>{analysis.status}</span></div><div><strong>Artifact · report</strong><code>{analysis.artifact_id ?? "—"} · {analysis.report_id ?? "—"}</code></div>{analysis.failure_reasons.map((reason) => <div key={reason}><strong>Unavailable</strong><span>{reason}</span></div>)}<div><strong>Descriptive statistics</strong><span>{JSON.stringify(analysis.analysis.statistics)}</span></div><div><strong>Buy-and-hold attribution</strong><span>{JSON.stringify(analysis.analysis.buy_and_hold)}</span></div><div><strong>Price series</strong><span>{series.length} backend-resampled points · volume, returns, drawdown, volatility and high/low range included</span></div>{series.length > 0 && <svg aria-label="Backend price history" className="analysis-chart" role="img" viewBox="0 0 600 160"><path d={path} fill="none" stroke="currentColor" strokeWidth="2" /></svg>}<div><strong>Regime overlay seam</strong><span>Optional analytical overlays are backend-owned and currently absent.</span></div></div>}
+  </section>;
 }
 
 function AuthorityHeader({ workspace }: { workspace: Workspace }) {
@@ -1626,7 +1667,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   }
 
   if (view !== "experiments") {
-    return <ResearchViewPanel view={view} run={run} panel={panel} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} />;
+    return <ResearchViewPanel view={view} run={run} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} />;
   }
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft({ ...draft, [key]: value });

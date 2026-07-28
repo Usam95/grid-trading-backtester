@@ -1120,6 +1120,112 @@ class FrozenProductionPanel(_Block):
     blocking_reasons: list[str]
 
 
+class RegimeOverlaySegment(_Block):
+    start: datetime
+    end: datetime
+    label: str
+    trend_measurement: float
+    volatility_measurement: float
+    confidence: Optional[float] = None
+    classifier_identity: str
+    artifact_identity: str
+
+
+class StudioVerifiedRange(_Block):
+    start: datetime
+    end: datetime
+    start_open_price: Optional[str] = None
+    end_close_price: Optional[str] = None
+    identity: str
+
+
+class DatasetAnalysisRequest(_Block):
+    start: AwareDatetime
+    end: AwareDatetime
+    range_identity: str = Field(min_length=1)
+    profile: str = Field(default="descriptive.v1", min_length=1)
+    max_points: int = Field(default=2000, ge=1, le=2000)
+
+
+class StudioDatasetBrowserEntry(_Block):
+    symbol: str
+    dataset_id: str
+    quote_asset: str
+    interval: str
+    coverage: ArchiveCoverageEvidence
+    total_rows: int
+    partition_count: int
+    verified_ranges: list[StudioVerifiedRange]
+    quality_findings: list[str]
+    readiness: Literal["ready", "blocked"]
+    blocking_reasons: list[str]
+    archive_id: str
+    freshness: datetime
+
+
+class DatasetBrowserResponse(_Block):
+    archive_id: str
+    status: Literal["pending", "ready", "blocked"]
+    retrieved_at: datetime
+    symbols: list[str]
+    blocking_reasons: list[str]
+    datasets: list[StudioDatasetBrowserEntry]
+
+
+class DatasetAnalysisResponse(_Block):
+    dataset: StudioDatasetBrowserEntry
+    range: StudioVerifiedRange
+    artifact_id: Optional[str]
+    report_id: Optional[str]
+    profile: str
+    freshness: datetime
+    status: Literal["pending", "ready", "blocked"]
+    quality: Optional[DatasetQuality]
+    coverage: Optional["DatasetAnalysisCoverage"]
+    failure_reasons: list[str]
+    analysis: "DatasetAnalysisDimensions"
+
+
+class DatasetAnalysisPoint(_Block):
+    timestamp: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+    normalized_performance: float
+    return_: float = Field(alias="return")
+    drawdown: float
+    rolling_volatility: float
+    high_low_range: float
+
+
+class DatasetAnalysisDimensions(_Block):
+    series: list[DatasetAnalysisPoint]
+    statistics: "DatasetAnalysisStatistics"
+    buy_and_hold: "DatasetBuyAndHold"
+    regime_overlays: Optional[list[RegimeOverlaySegment]] = None
+
+
+class DatasetAnalysisCoverage(_Block):
+    start: datetime
+    end: datetime
+
+
+class DatasetAnalysisStatistics(_Block):
+    observations: int
+    mean_return: float
+    return_std: float
+    high: float
+    low: float
+    close: float
+
+
+class DatasetBuyAndHold(_Block):
+    total_return: float
+    base_appreciation: float
+
+
 class ImportDatasetBody(_Block):
     preview_id: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
 
@@ -1130,6 +1236,9 @@ class DatasetQuality(_Block):
     duplicates: int
     out_of_order: int
     invalid_records: int
+
+
+DatasetAnalysisResponse.model_rebuild()
 
 
 class ParquetField(_Block):

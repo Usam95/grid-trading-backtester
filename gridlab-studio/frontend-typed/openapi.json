@@ -2068,6 +2068,371 @@
         "title": "DataSpec",
         "type": "object"
       },
+      "DatasetAnalysisCoverage": {
+        "properties": {
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "DatasetAnalysisCoverage",
+        "type": "object"
+      },
+      "DatasetAnalysisDimensions": {
+        "properties": {
+          "buy_and_hold": {
+            "$ref": "#/components/schemas/DatasetBuyAndHold"
+          },
+          "regime_overlays": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RegimeOverlaySegment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regime Overlays"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetAnalysisPoint"
+            },
+            "title": "Series",
+            "type": "array"
+          },
+          "statistics": {
+            "$ref": "#/components/schemas/DatasetAnalysisStatistics"
+          }
+        },
+        "required": [
+          "series",
+          "statistics",
+          "buy_and_hold"
+        ],
+        "title": "DatasetAnalysisDimensions",
+        "type": "object"
+      },
+      "DatasetAnalysisPoint": {
+        "properties": {
+          "close": {
+            "title": "Close",
+            "type": "number"
+          },
+          "drawdown": {
+            "title": "Drawdown",
+            "type": "number"
+          },
+          "high": {
+            "title": "High",
+            "type": "number"
+          },
+          "high_low_range": {
+            "title": "High Low Range",
+            "type": "number"
+          },
+          "low": {
+            "title": "Low",
+            "type": "number"
+          },
+          "normalized_performance": {
+            "title": "Normalized Performance",
+            "type": "number"
+          },
+          "open": {
+            "title": "Open",
+            "type": "number"
+          },
+          "return": {
+            "title": "Return",
+            "type": "number"
+          },
+          "rolling_volatility": {
+            "title": "Rolling Volatility",
+            "type": "number"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "volume": {
+            "title": "Volume",
+            "type": "number"
+          }
+        },
+        "required": [
+          "timestamp",
+          "open",
+          "high",
+          "low",
+          "close",
+          "volume",
+          "normalized_performance",
+          "return",
+          "drawdown",
+          "rolling_volatility",
+          "high_low_range"
+        ],
+        "title": "DatasetAnalysisPoint",
+        "type": "object"
+      },
+      "DatasetAnalysisRequest": {
+        "properties": {
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "max_points": {
+            "default": 2000,
+            "maximum": 2000.0,
+            "minimum": 1.0,
+            "title": "Max Points",
+            "type": "integer"
+          },
+          "profile": {
+            "default": "descriptive.v1",
+            "minLength": 1,
+            "title": "Profile",
+            "type": "string"
+          },
+          "range_identity": {
+            "minLength": 1,
+            "title": "Range Identity",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "range_identity"
+        ],
+        "title": "DatasetAnalysisRequest",
+        "type": "object"
+      },
+      "DatasetAnalysisResponse": {
+        "properties": {
+          "analysis": {
+            "$ref": "#/components/schemas/DatasetAnalysisDimensions"
+          },
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetAnalysisCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dataset": {
+            "$ref": "#/components/schemas/StudioDatasetBrowserEntry"
+          },
+          "failure_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failure Reasons",
+            "type": "array"
+          },
+          "freshness": {
+            "format": "date-time",
+            "title": "Freshness",
+            "type": "string"
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetQuality"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "range": {
+            "$ref": "#/components/schemas/StudioVerifiedRange"
+          },
+          "report_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Id"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "ready",
+              "blocked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset",
+          "range",
+          "artifact_id",
+          "report_id",
+          "profile",
+          "freshness",
+          "status",
+          "quality",
+          "coverage",
+          "failure_reasons",
+          "analysis"
+        ],
+        "title": "DatasetAnalysisResponse",
+        "type": "object"
+      },
+      "DatasetAnalysisStatistics": {
+        "properties": {
+          "close": {
+            "title": "Close",
+            "type": "number"
+          },
+          "high": {
+            "title": "High",
+            "type": "number"
+          },
+          "low": {
+            "title": "Low",
+            "type": "number"
+          },
+          "mean_return": {
+            "title": "Mean Return",
+            "type": "number"
+          },
+          "observations": {
+            "title": "Observations",
+            "type": "integer"
+          },
+          "return_std": {
+            "title": "Return Std",
+            "type": "number"
+          }
+        },
+        "required": [
+          "observations",
+          "mean_return",
+          "return_std",
+          "high",
+          "low",
+          "close"
+        ],
+        "title": "DatasetAnalysisStatistics",
+        "type": "object"
+      },
+      "DatasetBrowserResponse": {
+        "properties": {
+          "archive_id": {
+            "title": "Archive Id",
+            "type": "string"
+          },
+          "blocking_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocking Reasons",
+            "type": "array"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/StudioDatasetBrowserEntry"
+            },
+            "title": "Datasets",
+            "type": "array"
+          },
+          "retrieved_at": {
+            "format": "date-time",
+            "title": "Retrieved At",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "ready",
+              "blocked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "symbols": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Symbols",
+            "type": "array"
+          }
+        },
+        "required": [
+          "archive_id",
+          "status",
+          "retrieved_at",
+          "symbols",
+          "blocking_reasons",
+          "datasets"
+        ],
+        "title": "DatasetBrowserResponse",
+        "type": "object"
+      },
+      "DatasetBuyAndHold": {
+        "properties": {
+          "base_appreciation": {
+            "title": "Base Appreciation",
+            "type": "number"
+          },
+          "total_return": {
+            "title": "Total Return",
+            "type": "number"
+          }
+        },
+        "required": [
+          "total_return",
+          "base_appreciation"
+        ],
+        "title": "DatasetBuyAndHold",
+        "type": "object"
+      },
       "DatasetManifest": {
         "properties": {
           "catalog_identity": {
@@ -4379,6 +4744,62 @@
         "title": "ProductionPanelSourceEvidence",
         "type": "object"
       },
+      "RegimeOverlaySegment": {
+        "properties": {
+          "artifact_identity": {
+            "title": "Artifact Identity",
+            "type": "string"
+          },
+          "classifier_identity": {
+            "title": "Classifier Identity",
+            "type": "string"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "trend_measurement": {
+            "title": "Trend Measurement",
+            "type": "number"
+          },
+          "volatility_measurement": {
+            "title": "Volatility Measurement",
+            "type": "number"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "label",
+          "trend_measurement",
+          "volatility_measurement",
+          "classifier_identity",
+          "artifact_identity"
+        ],
+        "title": "RegimeOverlaySegment",
+        "type": "object"
+      },
       "ResearchJob": {
         "properties": {
           "checkpoint": {
@@ -5343,6 +5764,92 @@
         "title": "StudioConfiguration",
         "type": "object"
       },
+      "StudioDatasetBrowserEntry": {
+        "properties": {
+          "archive_id": {
+            "title": "Archive Id",
+            "type": "string"
+          },
+          "blocking_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocking Reasons",
+            "type": "array"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/ArchiveCoverageEvidence"
+          },
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "freshness": {
+            "format": "date-time",
+            "title": "Freshness",
+            "type": "string"
+          },
+          "interval": {
+            "title": "Interval",
+            "type": "string"
+          },
+          "partition_count": {
+            "title": "Partition Count",
+            "type": "integer"
+          },
+          "quality_findings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Quality Findings",
+            "type": "array"
+          },
+          "quote_asset": {
+            "title": "Quote Asset",
+            "type": "string"
+          },
+          "readiness": {
+            "enum": [
+              "ready",
+              "blocked"
+            ],
+            "title": "Readiness",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "total_rows": {
+            "title": "Total Rows",
+            "type": "integer"
+          },
+          "verified_ranges": {
+            "items": {
+              "$ref": "#/components/schemas/StudioVerifiedRange"
+            },
+            "title": "Verified Ranges",
+            "type": "array"
+          }
+        },
+        "required": [
+          "symbol",
+          "dataset_id",
+          "quote_asset",
+          "interval",
+          "coverage",
+          "total_rows",
+          "partition_count",
+          "verified_ranges",
+          "quality_findings",
+          "readiness",
+          "blocking_reasons",
+          "archive_id",
+          "freshness"
+        ],
+        "title": "StudioDatasetBrowserEntry",
+        "type": "object"
+      },
       "StudioMetrics": {
         "additionalProperties": true,
         "properties": {
@@ -5480,6 +5987,53 @@
           "max_score"
         ],
         "title": "StudioVerdict",
+        "type": "object"
+      },
+      "StudioVerifiedRange": {
+        "properties": {
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "end_close_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Close Price"
+          },
+          "identity": {
+            "title": "Identity",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "start_open_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Open Price"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "identity"
+        ],
+        "title": "StudioVerifiedRange",
         "type": "object"
       },
       "SynchronizedProductionDatasetEvidence": {
@@ -6601,6 +7155,24 @@
         "summary": "Studio Configuration"
       }
     },
+    "/api/studio/datasets": {
+      "get": {
+        "operationId": "list_studio_datasets_api_studio_datasets_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetBrowserResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Studio Datasets"
+      }
+    },
     "/api/studio/datasets/binance/import": {
       "post": {
         "description": "Download and admit only checksum-verified, continuous production history.",
@@ -6716,6 +7288,55 @@
           }
         },
         "summary": "Get Studio Dataset"
+      }
+    },
+    "/api/studio/datasets/{dataset_id}/analysis": {
+      "post": {
+        "operationId": "analyze_studio_dataset_api_studio_datasets__dataset_id__analysis_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetAnalysisRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetAnalysisResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Analyze Studio Dataset"
       }
     },
     "/api/studio/epoch-transition": {

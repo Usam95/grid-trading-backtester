@@ -377,6 +377,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/datasets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Studio Datasets */
+        get: operations["list_studio_datasets_api_studio_datasets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/datasets/binance/import": {
         parameters: {
             query?: never;
@@ -428,6 +445,23 @@ export interface paths {
         get: operations["get_studio_dataset_api_studio_datasets__dataset_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/datasets/{dataset_id}/analysis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Analyze Studio Dataset */
+        post: operations["analyze_studio_dataset_api_studio_datasets__dataset_id__analysis_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1332,6 +1366,150 @@ export interface components {
             /** Symbol */
             symbol?: string | null;
         };
+        /** DatasetAnalysisCoverage */
+        DatasetAnalysisCoverage: {
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+        };
+        /** DatasetAnalysisDimensions */
+        DatasetAnalysisDimensions: {
+            buy_and_hold: components["schemas"]["DatasetBuyAndHold"];
+            /** Regime Overlays */
+            regime_overlays?: components["schemas"]["RegimeOverlaySegment"][] | null;
+            /** Series */
+            series: components["schemas"]["DatasetAnalysisPoint"][];
+            statistics: components["schemas"]["DatasetAnalysisStatistics"];
+        };
+        /** DatasetAnalysisPoint */
+        DatasetAnalysisPoint: {
+            /** Close */
+            close: number;
+            /** Drawdown */
+            drawdown: number;
+            /** High */
+            high: number;
+            /** High Low Range */
+            high_low_range: number;
+            /** Low */
+            low: number;
+            /** Normalized Performance */
+            normalized_performance: number;
+            /** Open */
+            open: number;
+            /** Return */
+            return: number;
+            /** Rolling Volatility */
+            rolling_volatility: number;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+            /** Volume */
+            volume: number;
+        };
+        /** DatasetAnalysisRequest */
+        DatasetAnalysisRequest: {
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /**
+             * Max Points
+             * @default 2000
+             */
+            max_points: number;
+            /**
+             * Profile
+             * @default descriptive.v1
+             */
+            profile: string;
+            /** Range Identity */
+            range_identity: string;
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+        };
+        /** DatasetAnalysisResponse */
+        DatasetAnalysisResponse: {
+            analysis: components["schemas"]["DatasetAnalysisDimensions"];
+            /** Artifact Id */
+            artifact_id: string | null;
+            coverage: components["schemas"]["DatasetAnalysisCoverage"] | null;
+            dataset: components["schemas"]["StudioDatasetBrowserEntry"];
+            /** Failure Reasons */
+            failure_reasons: string[];
+            /**
+             * Freshness
+             * Format: date-time
+             */
+            freshness: string;
+            /** Profile */
+            profile: string;
+            quality: components["schemas"]["DatasetQuality"] | null;
+            range: components["schemas"]["StudioVerifiedRange"];
+            /** Report Id */
+            report_id: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "ready" | "blocked";
+        };
+        /** DatasetAnalysisStatistics */
+        DatasetAnalysisStatistics: {
+            /** Close */
+            close: number;
+            /** High */
+            high: number;
+            /** Low */
+            low: number;
+            /** Mean Return */
+            mean_return: number;
+            /** Observations */
+            observations: number;
+            /** Return Std */
+            return_std: number;
+        };
+        /** DatasetBrowserResponse */
+        DatasetBrowserResponse: {
+            /** Archive Id */
+            archive_id: string;
+            /** Blocking Reasons */
+            blocking_reasons: string[];
+            /** Datasets */
+            datasets: components["schemas"]["StudioDatasetBrowserEntry"][];
+            /**
+             * Retrieved At
+             * Format: date-time
+             */
+            retrieved_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "ready" | "blocked";
+            /** Symbols */
+            symbols: string[];
+        };
+        /** DatasetBuyAndHold */
+        DatasetBuyAndHold: {
+            /** Base Appreciation */
+            base_appreciation: number;
+            /** Total Return */
+            total_return: number;
+        };
         /** DatasetManifest */
         DatasetManifest: {
             /** Catalog Identity */
@@ -2174,6 +2352,31 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** RegimeOverlaySegment */
+        RegimeOverlaySegment: {
+            /** Artifact Identity */
+            artifact_identity: string;
+            /** Classifier Identity */
+            classifier_identity: string;
+            /** Confidence */
+            confidence?: number | null;
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /** Label */
+            label: string;
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /** Trend Measurement */
+            trend_measurement: number;
+            /** Volatility Measurement */
+            volatility_measurement: number;
+        };
         /** ResearchJob */
         ResearchJob: {
             /** Checkpoint */
@@ -2519,6 +2722,40 @@ export interface components {
             /** Spacing */
             spacing: ("geometric" | "arithmetic")[];
         };
+        /** StudioDatasetBrowserEntry */
+        StudioDatasetBrowserEntry: {
+            /** Archive Id */
+            archive_id: string;
+            /** Blocking Reasons */
+            blocking_reasons: string[];
+            coverage: components["schemas"]["ArchiveCoverageEvidence"];
+            /** Dataset Id */
+            dataset_id: string;
+            /**
+             * Freshness
+             * Format: date-time
+             */
+            freshness: string;
+            /** Interval */
+            interval: string;
+            /** Partition Count */
+            partition_count: number;
+            /** Quality Findings */
+            quality_findings: string[];
+            /** Quote Asset */
+            quote_asset: string;
+            /**
+             * Readiness
+             * @enum {string}
+             */
+            readiness: "ready" | "blocked";
+            /** Symbol */
+            symbol: string;
+            /** Total Rows */
+            total_rows: number;
+            /** Verified Ranges */
+            verified_ranges: components["schemas"]["StudioVerifiedRange"][];
+        };
         /** StudioMetrics */
         StudioMetrics: {
             /** Max Drawdown */
@@ -2574,6 +2811,25 @@ export interface components {
              * @enum {string}
              */
             tone: "good" | "warn" | "bad";
+        };
+        /** StudioVerifiedRange */
+        StudioVerifiedRange: {
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /** End Close Price */
+            end_close_price?: string | null;
+            /** Identity */
+            identity: string;
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /** Start Open Price */
+            start_open_price?: string | null;
         };
         /** SynchronizedProductionDatasetEvidence */
         SynchronizedProductionDatasetEvidence: {
@@ -3372,6 +3628,26 @@ export interface operations {
             };
         };
     };
+    list_studio_datasets_api_studio_datasets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetBrowserResponse"];
+                };
+            };
+        };
+    };
     import_binance_dataset_api_studio_datasets_binance_import_post: {
         parameters: {
             query?: never;
@@ -3456,6 +3732,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DatasetManifest"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    analyze_studio_dataset_api_studio_datasets__dataset_id__analysis_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatasetAnalysisRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetAnalysisResponse"];
                 };
             };
             /** @description Validation Error */
