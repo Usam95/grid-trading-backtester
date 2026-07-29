@@ -260,6 +260,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/archives/binance/eur/synchronize/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Archive Sync Jobs */
+        get: operations["list_archive_sync_jobs_api_studio_archives_binance_eur_synchronize_jobs_get"];
+        put?: never;
+        /** Create Archive Sync Job */
+        post: operations["create_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/archives/binance/eur/synchronize/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Archive Sync Job */
+        get: operations["get_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/backtests": {
         parameters: {
             query?: never;
@@ -647,6 +682,48 @@ export interface components {
             expected_sha256: string;
             /** Url */
             url: string;
+        };
+        /**
+         * ArchiveSyncJob
+         * @description A durable archive acquisition job independent of the browser page.
+         */
+        ArchiveSyncJob: {
+            /** Completed Partitions */
+            completed_partitions: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Error */
+            error?: string | null;
+            /** Failed Partitions */
+            failed_partitions: number;
+            /** Id */
+            id: string;
+            /** Phase */
+            phase: string;
+            /** Progress */
+            progress: number;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "all" | "symbol";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED";
+            /** Symbol */
+            symbol?: string | null;
+            /** Total Partitions */
+            total_partitions: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** ArchiveSyncPlanEvidence */
         ArchiveSyncPlanEvidence: {
@@ -2395,6 +2472,8 @@ export interface components {
              * @constant
              */
             interval: "1m";
+            /** Invalid Open Times */
+            invalid_open_times?: string[];
             /** Manifest Identity */
             manifest_identity: string;
             /** Manifest Path */
@@ -2895,6 +2974,8 @@ export interface components {
         };
         /** StudioDatasetBrowserEntry */
         StudioDatasetBrowserEntry: {
+            /** Analysis Ranges */
+            analysis_ranges: components["schemas"]["StudioVerifiedRange"][];
             /** Archive Id */
             archive_id: string;
             /** Blocking Reasons */
@@ -2922,7 +3003,7 @@ export interface components {
              * Readiness
              * @enum {string}
              */
-            readiness: "ready" | "blocked";
+            readiness: "ready" | "partial" | "blocked";
             /** Stored Bytes */
             stored_bytes: number;
             /** Symbol */
@@ -3010,6 +3091,8 @@ export interface components {
         };
         /** SynchronizedProductionDatasetEvidence */
         SynchronizedProductionDatasetEvidence: {
+            /** Analysis Ranges */
+            analysis_ranges: components["schemas"]["VerifiedRangeEvidence"][];
             coverage: components["schemas"]["ArchiveCoverageEvidence"];
             /** Dataset Id */
             dataset_id: string;
@@ -3620,6 +3703,88 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FrozenProductionPanel"];
+                };
+            };
+        };
+    };
+    list_archive_sync_jobs_api_studio_archives_binance_eur_synchronize_jobs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveSyncJob"][];
+                };
+            };
+        };
+    };
+    create_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs_post: {
+        parameters: {
+            query?: {
+                symbol?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveSyncJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveSyncJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

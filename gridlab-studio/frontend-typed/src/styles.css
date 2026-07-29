@@ -399,6 +399,22 @@ input, select {
   background: rgba(24, 26, 32, 0.98);
 }
 
+select:disabled {
+  color: var(--muted);
+  cursor: wait;
+}
+
+.inventory-status {
+  min-height: 1.25rem;
+  margin: 6px 0 0;
+  color: var(--soft);
+  font-size: 12px;
+}
+
+.inventory-status.error {
+  color: #ffd9e1;
+}
+
 .production-controls.friendly {
   display: grid;
   grid-template-columns: 1fr 1.2fr 1.2fr auto;
@@ -854,6 +870,9 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 .validation-panel { padding-top: 4px; }
 .validation-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .check-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; margin: 16px 0 0; padding-left: 20px; color: var(--soft); }
+.quality-findings { margin-top: 14px; padding: 12px 14px; border: 1px solid rgba(240, 185, 11, .22); border-radius: 10px; color: var(--soft); background: rgba(240, 185, 11, .05); }
+.quality-findings summary { cursor: pointer; color: var(--text); font-weight: 800; }
+.quality-findings ul { display: grid; gap: 7px; margin-bottom: 0; padding-left: 20px; }
 .status-pill { padding: 6px 10px; border: 1px solid rgba(101, 213, 153, .38); border-radius: 999px; color: #a8f0c7; text-transform: uppercase; font-size: 11px; letter-spacing: .08em; }
 .status-pill.partial, .status-pill.blocked { border-color: rgba(241, 96, 129, .45); color: #ffd9e1; }
 .acquisition-plan { display: flex; justify-content: space-between; gap: 12px; margin: 0 0 16px; padding: 14px; border-radius: 10px; background: rgba(240, 185, 11, .08); color: var(--soft); }

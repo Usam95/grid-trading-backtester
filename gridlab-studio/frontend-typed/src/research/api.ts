@@ -170,13 +170,13 @@ export class FastApiResearchClient implements ResearchPort {
       if (!(reason instanceof Error) || !reason.message.includes("404")) throw reason;
       const archive = await this.getProductionArchive();
       const datasets: DatasetBrowserResponse["datasets"] = archive.datasets
-        .filter((dataset) => dataset.verified_ranges.length > 0)
         .map((dataset) => {
-          const first = dataset.verified_ranges[0];
-          const last = dataset.verified_ranges[dataset.verified_ranges.length - 1];
+          const first = dataset.analysis_ranges[0];
+          const last = dataset.analysis_ranges[dataset.analysis_ranges.length - 1];
+          const activePartitions = dataset.partitions.filter((partition) => partition.active);
           const quality = Object.fromEntries(["rows", "gaps", "duplicates", "out_of_order", "invalid_records"].map((key) => [
             key,
-            dataset.partitions.reduce((total, partition) => total + Number(partition.quality[key as keyof typeof partition.quality] ?? 0), 0),
+            activePartitions.reduce((total, partition) => total + Number(partition.quality[key as keyof typeof partition.quality] ?? 0), 0),
           ]));
           const hasFailures = ["gaps", "duplicates", "out_of_order", "invalid_records"].some((key) => Number(quality[key]) > 0);
           return {
@@ -190,14 +190,18 @@ export class FastApiResearchClient implements ResearchPort {
           freshness: archive.retrieved_at,
           interval: archive.interval,
           stored_bytes: dataset.stored_bytes,
-          partition_count: dataset.partitions.length,
+          partition_count: activePartitions.length,
           pending_partition_months: dataset.pending_partition_months,
-          quality_findings: dataset.partitions.flatMap((partition) => [
+          quality_findings: activePartitions.flatMap((partition) => [
             ...partition.gap_findings,
             ...partition.correction_findings,
           ]),
           quote_asset: dataset.quote_asset,
-          readiness: dataset.verified_ranges.length > 0 && !hasFailures ? "ready" : "blocked",
+          readiness: dataset.analysis_ranges.length === 0
+            ? "blocked"
+            : hasFailures || dataset.pending_partition_months.length > 0
+              ? "partial"
+              : "ready",
           symbol: dataset.symbol,
           total_rows: dataset.total_rows,
           validation: {
@@ -207,11 +211,16 @@ export class FastApiResearchClient implements ResearchPort {
             duplicates: Number(quality.duplicates),
             out_of_order: Number(quality.out_of_order),
             invalid_records: Number(quality.invalid_records),
-            verified_partitions: dataset.partitions.length,
+            verified_partitions: activePartitions.length,
             blocked_partitions: 0,
-            total_partitions: dataset.partitions.length,
+            total_partitions: activePartitions.length,
             checks: ["official source checksum and manifest identity", "1-minute timestamp continuity", "OHLCV and candle-duration validity", "ordering and duplicate detection"],
           },
+          analysis_ranges: dataset.analysis_ranges.map((range) => ({
+            end: range.end,
+            identity: `legacy-analysis:${dataset.dataset_id}:${range.start}:${range.end}`,
+            start: range.start,
+          })),
           verified_ranges: dataset.verified_ranges.map((range) => ({
             end: range.end,
             identity: `legacy:${dataset.dataset_id}:${range.start}:${range.end}`,

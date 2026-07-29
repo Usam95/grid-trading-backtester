@@ -102,6 +102,104 @@
         "title": "ArchiveSourcePreview",
         "type": "object"
       },
+      "ArchiveSyncJob": {
+        "description": "A durable archive acquisition job independent of the browser page.",
+        "properties": {
+          "completed_partitions": {
+            "minimum": 0.0,
+            "title": "Completed Partitions",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "failed_partitions": {
+            "minimum": 0.0,
+            "title": "Failed Partitions",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "progress": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "all",
+              "symbol"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "COMPLETED",
+              "FAILED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Symbol"
+          },
+          "total_partitions": {
+            "minimum": 0.0,
+            "title": "Total Partitions",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "scope",
+          "created_at",
+          "updated_at",
+          "total_partitions",
+          "completed_partitions",
+          "failed_partitions",
+          "progress",
+          "phase"
+        ],
+        "title": "ArchiveSyncJob",
+        "type": "object"
+      },
       "ArchiveSyncPlanEvidence": {
         "properties": {
           "coverage_end": {
@@ -4753,6 +4851,14 @@
             "title": "Interval",
             "type": "string"
           },
+          "invalid_open_times": {
+            "items": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "title": "Invalid Open Times",
+            "type": "array"
+          },
           "manifest_identity": {
             "title": "Manifest Identity",
             "type": "string"
@@ -6079,6 +6185,13 @@
       },
       "StudioDatasetBrowserEntry": {
         "properties": {
+          "analysis_ranges": {
+            "items": {
+              "$ref": "#/components/schemas/StudioVerifiedRange"
+            },
+            "title": "Analysis Ranges",
+            "type": "array"
+          },
           "archive_id": {
             "title": "Archive Id",
             "type": "string"
@@ -6141,6 +6254,7 @@
           "readiness": {
             "enum": [
               "ready",
+              "partial",
               "blocked"
             ],
             "title": "Readiness",
@@ -6180,6 +6294,7 @@
           "stored_bytes",
           "partition_count",
           "pending_partition_months",
+          "analysis_ranges",
           "verified_ranges",
           "quality_findings",
           "validation",
@@ -6379,6 +6494,13 @@
       },
       "SynchronizedProductionDatasetEvidence": {
         "properties": {
+          "analysis_ranges": {
+            "items": {
+              "$ref": "#/components/schemas/VerifiedRangeEvidence"
+            },
+            "title": "Analysis Ranges",
+            "type": "array"
+          },
           "coverage": {
             "$ref": "#/components/schemas/ArchiveCoverageEvidence"
           },
@@ -6436,6 +6558,7 @@
           "display_order",
           "coverage",
           "verified_ranges",
+          "analysis_ranges",
           "total_rows",
           "stored_bytes",
           "partitions",
@@ -7278,6 +7401,111 @@
           }
         },
         "summary": "Synchronize Production Archive"
+      }
+    },
+    "/api/studio/archives/binance/eur/synchronize/jobs": {
+      "get": {
+        "operationId": "list_archive_sync_jobs_api_studio_archives_binance_eur_synchronize_jobs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ArchiveSyncJob"
+                  },
+                  "title": "Response List Archive Sync Jobs Api Studio Archives Binance Eur Synchronize Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Archive Sync Jobs"
+      },
+      "post": {
+        "operationId": "create_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "symbol",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Symbol"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveSyncJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Archive Sync Job"
+      }
+    },
+    "/api/studio/archives/binance/eur/synchronize/jobs/{job_id}": {
+      "get": {
+        "operationId": "get_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveSyncJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Archive Sync Job"
       }
     },
     "/api/studio/backtests": {

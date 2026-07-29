@@ -247,6 +247,11 @@ def _read_index(root: Path) -> dict[str, object] | None:
     index = cast(dict[str, object], json.loads(path.read_text(encoding="utf-8")))
     changed = False
     for dataset in cast(list[dict[str, object]], index.get("datasets", [])):
+        if "analysis_ranges" not in dataset and "verified_ranges" in dataset:
+            dataset["analysis_ranges"] = list(
+                cast(list[dict[str, object]], dataset["verified_ranges"])
+            )
+            changed = True
         for partition in cast(list[dict[str, object]], dataset.get("partitions", [])):
             if "manifest_identity" in partition:
                 continue
@@ -271,14 +276,23 @@ def read_synchronized_production_archive(root: Path) -> dict[str, object]:
     index = _read_index(root)
     if index is None:
         raise ProductionArchiveError("synchronized production archive is not initialized")
-    return _build_status(
+    datasets = cast(list[dict[str, object]], index["datasets"])
+    refresh_derived = any(
+        not {"verified_ranges", "total_rows", "stored_bytes"}.issubset(dataset)
+        for dataset in datasets
+    )
+    status = _build_status(
         root=root,
-        datasets=cast(list[dict[str, object]], index["datasets"]),
+        datasets=datasets,
         sources=cast(list[dict[str, object]], index["sources"]),
         preview=cast(dict[str, object], index["preview"]),
         retrieved_at=datetime.fromisoformat(cast(str, index["retrieved_at"])),
         blocking_reasons=cast(list[str], index["blocking_reasons"]),
+        refresh_derived=refresh_derived,
     )
+    if refresh_derived:
+        _write_index(root, status)
+    return status
 
 
 def _write_json_atomic(path: Path, payload: Mapping[str, object]) -> None:
@@ -605,15 +619,27 @@ def _partition_edge_prices(root: Path, partition: Mapping[str, object]) -> tuple
     )
 
 
-def _verified_ranges(
+def _partition_ranges(
     root: Path,
     partitions: Sequence[Mapping[str, object]],
+    *,
+    include_quality_findings: bool,
 ) -> list[dict[str, str]]:
     ordered = sorted(
         [
             cast(dict[str, object], item)
             for item in partitions
             if item.get("active") is True and item.get("verification_status") == "verified"
+            and (
+                include_quality_findings
+                or not any(
+                    int(cast(int | str, value))
+                    for key, value in cast(
+                        Mapping[str, int | str], item.get("quality", {})
+                    ).items()
+                    if key != "rows"
+                )
+            )
         ],
         key=lambda item: datetime.fromisoformat(cast(str, item["coverage_start"])),
     )
@@ -660,6 +686,22 @@ def _verified_ranges(
     return ranges
 
 
+def _verified_ranges(
+    root: Path,
+    partitions: Sequence[Mapping[str, object]],
+) -> list[dict[str, str]]:
+    """Return strictly continuous ranges eligible for replay snapshots."""
+    return _partition_ranges(root, partitions, include_quality_findings=False)
+
+
+def _analysis_ranges(
+    root: Path,
+    partitions: Sequence[Mapping[str, object]],
+) -> list[dict[str, str]]:
+    """Return downloaded official-source coverage available for descriptive analysis."""
+    return _partition_ranges(root, partitions, include_quality_findings=True)
+
+
 def _build_status(
     *,
     root: Path,
@@ -668,25 +710,28 @@ def _build_status(
     preview: dict[str, object],
     retrieved_at: datetime,
     blocking_reasons: list[str],
+    refresh_derived: bool = True,
 ) -> dict[str, object]:
-    for dataset in datasets:
-        partitions = cast(list[dict[str, object]], dataset["partitions"])
-        partitions.sort(key=lambda item: (item["month"], item["partition_id"]))
-        dataset["verified_ranges"] = _verified_ranges(root, partitions)
-        dataset["total_rows"] = int(
-            sum(
-                int(cast(int | str, item["row_count"]))
-                for item in partitions
-                if item.get("active") is True
+    if refresh_derived:
+        for dataset in datasets:
+            partitions = cast(list[dict[str, object]], dataset["partitions"])
+            partitions.sort(key=lambda item: (item["month"], item["partition_id"]))
+            dataset["verified_ranges"] = _verified_ranges(root, partitions)
+            dataset["analysis_ranges"] = _analysis_ranges(root, partitions)
+            dataset["total_rows"] = int(
+                sum(
+                    int(cast(int | str, item["row_count"]))
+                    for item in partitions
+                    if item.get("active") is True
+                )
             )
-        )
-        dataset["stored_bytes"] = int(
-            sum(
-                int(cast(int | str, item["byte_size"]))
-                for item in partitions
-                if item.get("active") is True
+            dataset["stored_bytes"] = int(
+                sum(
+                    int(cast(int | str, item["byte_size"]))
+                    for item in partitions
+                    if item.get("active") is True
+                )
             )
-        )
     pending_partitions = int(cast(int | str, preview["pending_partitions"]))
     status = "blocked" if blocking_reasons else "ready" if pending_partitions == 0 else "pending"
     return {
@@ -709,6 +754,7 @@ def preview_synchronized_production_archive(
     root: Path,
     *,
     retrieved_at: datetime,
+    symbols: Sequence[str] | None = None,
 ) -> dict[str, object]:
     if retrieved_at.tzinfo is None or retrieved_at.utcoffset() != timedelta(0):
         raise ValueError("retrieved_at must be timezone-aware UTC")
@@ -717,6 +763,11 @@ def preview_synchronized_production_archive(
         cast(str, item["symbol"]): cast(dict[str, object], item)
         for item in cast(list[dict[str, object]], existing.get("datasets") or [])
     }
+    requested_symbols = (
+        {symbol.upper() for symbol in symbols}
+        if symbols and existing_datasets
+        else set(FROZEN_EUR_SYMBOLS)
+    )
     production_symbols, production_source = _production_symbols(
         catalog_client.production_exchange_info(),
         retrieved_at=retrieved_at,
@@ -728,6 +779,8 @@ def preview_synchronized_production_archive(
     verified_partitions = 0
 
     for order, symbol in enumerate(FROZEN_EUR_SYMBOLS, start=1):
+        if symbol not in requested_symbols:
+            continue
         raw = production_symbols.get(symbol)
         if raw is None:
             blocking_reasons.append(f"{symbol} is missing from production exchangeInfo")
@@ -749,19 +802,12 @@ def preview_synchronized_production_archive(
             if item.get("active") is True
         }
         symbol_pending: list[_PartitionPlan] = []
-        gap_months = {_month_label(day) for day in coverage.known_gap_dates}
         for month, coverage_start, coverage_end, source_kind in _expected_months(
             coverage, retrieved_at
         ):
             expected_rows = int((coverage_end - coverage_start).total_seconds() // 60)
             estimated_storage_bytes = expected_rows * ROW_STORAGE_ESTIMATE_BYTES
             existing_partition = existing_partitions.get(month)
-            if month in gap_months:
-                cast(list[str], dataset["pending_partition_months"]).append(month)
-                blocking_reasons.append(
-                    f"{symbol} {month} has official gap coverage days and cannot be admitted"
-                )
-                continue
             plan = _PartitionPlan(
                 symbol=symbol,
                 dataset_id=cast(str, dataset["dataset_id"]),
@@ -776,14 +822,26 @@ def preview_synchronized_production_archive(
                 source_plans=(),
                 existing_partition=existing_partition,
             )
-            if existing_partition is not None and _partition_is_reusable(
-                root, existing_partition, plan
+            existing_partition_is_intact = existing_partition is not None
+            if existing_partition is not None:
+                try:
+                    _read_verified_partition_manifest(root, existing_partition)
+                except ProductionArchiveError:
+                    existing_partition_is_intact = False
+            if (
+                existing_partition is not None
+                and existing_partition_is_intact
+                and _partition_is_reusable(root, existing_partition, plan)
             ):
                 verified_partitions += 1
                 continue
             reason = "missing"
             if existing_partition is not None:
-                if existing_partition.get("source_kind") != source_kind:
+                if not existing_partition_is_intact:
+                    reason = "rebuild_invalid_partition"
+                    existing_partition["active"] = False
+                    existing_partition = None
+                elif existing_partition.get("source_kind") != source_kind:
                     reason = "replace_with_completed_monthly_archive"
                 elif source_kind == "daily_archives_current_month":
                     existing_end = datetime.fromisoformat(
@@ -858,6 +916,33 @@ def preview_synchronized_production_archive(
             }
         )
 
+    for symbol in FROZEN_EUR_SYMBOLS:
+        if symbol in requested_symbols or symbol not in existing_datasets:
+            continue
+        dataset = existing_datasets[symbol]
+        datasets.append(dataset)
+        verified_partitions += sum(
+            1
+            for partition in cast(list[dict[str, object]], dataset.get("partitions", []))
+            if partition.get("active") is True
+            and partition.get("verification_status") == "verified"
+        )
+    existing_preview_symbols = {
+        cast(str, item["symbol"]): item
+        for item in cast(
+            list[dict[str, object]],
+            cast(dict[str, object], existing.get("preview", {})).get("symbols", []),
+        )
+    }
+    for symbol in FROZEN_EUR_SYMBOLS:
+        if symbol in requested_symbols:
+            continue
+        preserved = existing_preview_symbols.get(symbol)
+        if preserved is not None:
+            preview_symbols.append(preserved)
+    preview_symbols.sort(
+        key=lambda item: FROZEN_EUR_SYMBOLS.index(cast(str, item["symbol"]))
+    )
     preview = {
         "preview_id": _sha256(
             {
@@ -877,12 +962,22 @@ def preview_synchronized_production_archive(
                 ],
             }
         ),
-        "source_objects": sum(len(plan.source_plans) for plan in pending_plans),
-        "estimated_download_bytes": sum(
-            sum(source.estimated_bytes for source in plan.source_plans) for plan in pending_plans
+        "source_objects": sum(
+            int(cast(int | str, item["missing_source_objects"]))
+            for item in preview_symbols
         ),
-        "estimated_storage_bytes": sum(plan.estimated_storage_bytes for plan in pending_plans),
-        "pending_partitions": len(pending_plans),
+        "estimated_download_bytes": sum(
+            int(cast(int | str, item["estimated_download_bytes"]))
+            for item in preview_symbols
+        ),
+        "estimated_storage_bytes": sum(
+            int(cast(int | str, item["estimated_storage_bytes"]))
+            for item in preview_symbols
+        ),
+        "pending_partitions": sum(
+            int(cast(int | str, item["pending_partitions"]))
+            for item in preview_symbols
+        ),
         "verified_partitions": verified_partitions,
         "symbols": preview_symbols,
     }
@@ -917,7 +1012,7 @@ def _read_zip_rows(archive_bytes: bytes, expected_name: str, url: str) -> list[l
 
 def _read_source_records(
     source: _SourcePlan, archive_bytes: bytes
-) -> tuple[list[dict[str, Any]], str, int, int]:
+) -> tuple[list[dict[str, Any]], str, int, int, list[datetime]]:
     expected_name = source.url.rsplit("/", 1)[-1].removesuffix(".zip") + ".csv"
     rows = _read_zip_rows(archive_bytes, expected_name, source.url)
     try:
@@ -927,6 +1022,7 @@ def _read_source_records(
     unit = validate_timestamp_unit(timestamps, source.coverage_start.date())
     records: list[dict[str, Any]] = []
     invalid = 0
+    invalid_open_times: list[datetime] = []
     for source_row, row in enumerate(rows, start=1):
         try:
             if len(row) != 12:
@@ -971,7 +1067,13 @@ def _read_source_records(
             )
         except (ProductionArchiveError, ValueError, IndexError):
             invalid += 1
-    return records, unit, len(rows), invalid
+            try:
+                invalid_open_time = _timestamp(int(row[0]), unit)
+            except (ValueError, IndexError, OverflowError):
+                continue
+            if source.coverage_start <= invalid_open_time < source.coverage_end:
+                invalid_open_times.append(invalid_open_time)
+    return records, unit, len(rows), invalid, invalid_open_times
 
 
 def _sequence_identity(records: list[dict[str, Any]]) -> str:
@@ -1101,6 +1203,7 @@ def _acquire_partition(
     records: list[dict[str, Any]] = []
     source_units: list[str] = []
     source_evidence: list[dict[str, object]] = []
+    invalid_open_times: list[datetime] = []
     if plan.source_kind == "daily_archives_current_month" and plan.existing_partition is not None:
         existing_end = datetime.fromisoformat(cast(str, plan.existing_partition["coverage_end"]))
         if existing_end > plan.coverage_start:
@@ -1130,13 +1233,20 @@ def _acquire_partition(
                 f"checksum mismatch for {plan.symbol} {source.label}: "
                 f"expected {source.expected_sha256}, observed {observed_checksum}"
             )
-        source_records, unit, source_rows, source_invalid = _read_source_records(
+        (
+            source_records,
+            unit,
+            source_rows,
+            source_invalid,
+            source_invalid_open_times,
+        ) = _read_source_records(
             source,
             archive_bytes,
         )
         records.extend(source_records)
         source_units.append(unit)
         invalid += source_invalid
+        invalid_open_times.extend(source_invalid_open_times)
         source_evidence.append(
             {
                 "label": source.label,
@@ -1160,10 +1270,32 @@ def _acquire_partition(
         )
     )
     quality = _quality(records, plan, invalid)
-    failures = {key: value for key, value in quality.items() if key != "rows" and value}
-    if failures:
-        detail = ", ".join(f"{key}={value}" for key, value in failures.items())
-        raise ProductionArchiveError(f"partition continuity admission failed: {detail}")
+    fatal_failures = {
+        key: quality[key]
+        for key in ("duplicates", "out_of_order")
+        if quality[key]
+    }
+    if not records:
+        fatal_failures["rows"] = 0
+    if fatal_failures:
+        detail = ", ".join(f"{key}={value}" for key, value in fatal_failures.items())
+        raise ProductionArchiveError(f"partition admission failed: {detail}")
+    gap_findings = (
+        [
+            f"{quality['gaps']} expected 1-minute position(s) have no admitted "
+            "official source candle"
+        ]
+        if quality["gaps"]
+        else []
+    )
+    correction_findings = (
+        [
+            f"{quality['invalid_records']} malformed official source row(s) were "
+            "excluded during normalization"
+        ]
+        if quality["invalid_records"]
+        else []
+    )
     coverage_start = _resolved_coverage_start(records, plan)
     sequence_sha256 = _sequence_identity(records)
     with tempfile.TemporaryDirectory(prefix="gridlab-partition-hash-", dir=root) as tmp:
@@ -1213,8 +1345,11 @@ def _acquire_partition(
         "schema": _schema_manifest(),
         "verification_status": "verified",
         "active": True,
-        "correction_findings": [],
-        "gap_findings": [],
+        "correction_findings": correction_findings,
+        "gap_findings": gap_findings,
+        "invalid_open_times": sorted(
+            {value.isoformat() for value in invalid_open_times}
+        ),
         "sequence_sha256": sequence_sha256,
         "records": records,
         "partition_id": _sha256(_canonical_json(identity)),
@@ -1234,6 +1369,7 @@ def synchronize_synchronized_production_archive(
     max_workers: int = MAX_SYNC_WORKERS,
     symbols: Sequence[str] | None = None,
     progress_callback: Callable[[int, int, int], None] | None = None,
+    completion_time: Callable[[], datetime] | None = None,
 ) -> dict[str, object]:
     preview_status = _read_latest_preview(root)
     if _read_index(root) is not None or preview_status is None:
@@ -1242,6 +1378,7 @@ def synchronize_synchronized_production_archive(
             archive_client,
             root,
             retrieved_at=retrieved_at,
+            symbols=symbols,
         )
     datasets = cast(list[dict[str, object]], preview_status["datasets"])
     preview = cast(dict[str, object], preview_status["preview"])
@@ -1338,7 +1475,8 @@ def synchronize_synchronized_production_archive(
         catalog_client,
         archive_client,
         root,
-        retrieved_at=retrieved_at,
+        retrieved_at=completion_time() if completion_time is not None else retrieved_at,
+        symbols=symbols,
     )
     final_status["blocking_reasons"] = sorted(
         set(cast(list[str], final_status["blocking_reasons"])) | set(blocking_reasons)

@@ -5,6 +5,7 @@ import { App } from "./App";
 import type {
   BinanceEurResearchCatalog,
   CanonicalAdaptivePresentation,
+  DatasetBrowserResponse,
   FrozenProductionPanel,
   OperatorControlsPresentation,
   ResearchPort,
@@ -195,6 +196,22 @@ const panel: FrozenProductionPanel = {
       evidence_urls: [`https://data.binance.vision/coverage/${symbol}`],
     },
     verified_ranges: index === 1 ? [{
+      start: "2022-01-01T00:00:00Z",
+      end: "2024-01-01T00:00:00Z",
+      start_open_price: "110.000000000000000000",
+      end_close_price: "115.500000000000000000",
+    }, {
+      start: "2025-01-01T00:00:00Z",
+      end: "2026-07-22T00:00:00Z",
+      start_open_price: "111.000000000000000000",
+      end_close_price: "118.500000000000000000",
+    }] : [{
+      start: "2022-01-01T00:00:00Z",
+      end: "2026-07-22T00:00:00Z",
+      start_open_price: "100.000000000000000000",
+      end_close_price: "101.500000000000000000",
+    }],
+    analysis_ranges: index === 1 ? [{
       start: "2022-01-01T00:00:00Z",
       end: "2024-01-01T00:00:00Z",
       start_open_price: "110.000000000000000000",
@@ -404,6 +421,59 @@ const ticket16Evidence = {
   folds: [{ fold: 1, training: { start: "2021-01-01", end_exclusive: "2023-01-01" }, test: { start: "2023-01-01", end_exclusive: "2023-04-01" }, results: { flow_adjusted_return: 0.01, completed_cycles: 4 }, reset_proof: { cross_fold_state_carried: false } }],
   identity: { artifact_id: identity("w"), report_id: identity("w") },
 };
+
+const datasetBrowser: DatasetBrowserResponse = {
+  archive_id: panel.archive_id,
+  status: "ready",
+  retrieved_at: panel.retrieved_at,
+  symbols: ["BTCEUR"],
+  blocking_reasons: [],
+  datasets: [{
+    archive_id: panel.archive_id,
+    blocking_reasons: [],
+    coverage: panel.datasets[0].coverage,
+    dataset_id: panel.datasets[0].dataset_id,
+    freshness: panel.retrieved_at,
+    interval: "1m",
+    local_coverage: panel.datasets[0].coverage,
+    partition_count: panel.datasets[0].partitions.length,
+    pending_partition_months: [],
+    quality_findings: [],
+    quote_asset: "EUR",
+    readiness: "ready",
+    stored_bytes: panel.datasets[0].stored_bytes,
+    symbol: "BTCEUR",
+    total_rows: panel.datasets[0].total_rows,
+    validation: {
+      blocked_partitions: 0,
+      checks: ["1-minute timestamp continuity"],
+      duplicates: 0,
+      gaps: 0,
+      invalid_records: 0,
+      out_of_order: 0,
+      rows: panel.datasets[0].total_rows,
+      status: "verified",
+      total_partitions: panel.datasets[0].partitions.length,
+      verified_partitions: panel.datasets[0].partitions.length,
+    },
+    analysis_ranges: panel.datasets[0].analysis_ranges.map((range) => ({
+      ...range,
+      identity: "f".repeat(64),
+    })),
+    verified_ranges: panel.datasets[0].verified_ranges.map((range) => ({
+      ...range,
+      identity: "e".repeat(64),
+    })),
+  }],
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((next) => {
+    resolve = next;
+  });
+  return { promise, resolve };
+}
 
 const evidenceReadyConfiguration: StudioConfiguration = {
   ...configuration,
@@ -897,6 +967,69 @@ function researchPort(): ResearchPort {
 
 
 describe("typed Studio shell", () => {
+  it("shows symbol loading state and enables inventory before archive planning finishes", async () => {
+    const research = researchPort();
+    const browserRequest = deferred<DatasetBrowserResponse>();
+    const archiveRequest = deferred<FrozenProductionPanel>();
+    vi.mocked(research.getDatasetBrowser).mockReturnValue(browserRequest.promise);
+    vi.mocked(research.getProductionArchive).mockReturnValue(archiveRequest.promise);
+    render(<App research={research} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Data" }));
+    const symbolSelect = await screen.findByRole("combobox", { name: "Symbol" }) as HTMLSelectElement;
+    expect(symbolSelect.disabled).toBe(true);
+    expect(symbolSelect.options).toHaveLength(1);
+    expect(symbolSelect.options[0].textContent).toBe("Loading available symbols…");
+
+    browserRequest.resolve(datasetBrowser);
+
+    await waitFor(() => expect(symbolSelect.disabled).toBe(false));
+    expect(symbolSelect.options).toHaveLength(1);
+    expect(symbolSelect.options[0].textContent).toBe("BTCEUR · ready");
+    expect(screen.getByRole("status").textContent).toContain("1 symbol available");
+  });
+
+  it("presents selected-symbol full-history download and honest terminal job outcome", async () => {
+    const research = researchPort();
+    const analysisBrowser: DatasetBrowserResponse = {
+      ...datasetBrowser,
+      datasets: [{
+        ...datasetBrowser.datasets[0],
+        pending_partition_months: ["2020-02"],
+        analysis_ranges: [{
+          ...datasetBrowser.datasets[0].analysis_ranges[0],
+          start: "2020-01-03T08:00:00Z",
+          end: "2026-07-28T00:00:00Z",
+        }],
+      }],
+    };
+    vi.mocked(research.getDatasetBrowser).mockResolvedValue(analysisBrowser);
+    vi.mocked(research.getProductionArchive).mockResolvedValue(panel);
+    research.getArchiveSyncJobs = vi.fn().mockResolvedValue([{
+      id: "archive-job-failed",
+      status: "FAILED",
+      scope: "symbol",
+      symbol: "BTCEUR",
+      created_at: "2026-07-29T12:00:00Z",
+      updated_at: "2026-07-29T12:10:00Z",
+      total_partitions: 14,
+      completed_partitions: 14,
+      failed_partitions: 13,
+      progress: 100,
+      phase: "COMPLETED_WITH_ERRORS",
+      error: "13 partitions could not be admitted",
+    }]);
+    render(<App research={research} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Data" }));
+
+    expect(await screen.findByRole("button", { name: "Download all available history for BTCEUR" })).toBeTruthy();
+    await waitFor(() => expect((screen.getByLabelText("Analysis start") as HTMLInputElement).value).toBe("2020-01-03T08:00"));
+    expect(await screen.findByRole("heading", { name: "BTCEUR · FAILED" })).toBeTruthy();
+    expect(screen.getByText("14 processed · 1 admitted · 13 failed")).toBeTruthy();
+    expect(screen.queryByText("100%")).toBeNull();
+  });
+
   it("keeps the trust boundary and permanent navigation visible", () => {
     render(<App research={researchPort()} />);
 

@@ -51,6 +51,7 @@ class StudioProductionPanelRepository:
             retrieved_at=datetime.now(timezone.utc),
             symbols=symbols,
             progress_callback=progress_callback,
+            completion_time=lambda: datetime.now(timezone.utc),
         )
 
     def create_snapshot(

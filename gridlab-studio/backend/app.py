@@ -306,24 +306,33 @@ def _execute_archive_sync_job(job_id: str, database: Path) -> None:
                 completed_partitions=completed,
                 total_partitions=total,
                 failed_partitions=failed,
-                progress=100 if total == 0 else round(completed * 100 / total),
+                progress=99 if total == 0 else min(99, round(completed * 100 / total)),
                 phase="VALIDATING" if failed else "DOWNLOADING",
             )
 
-        repository.synchronize(
+        result = repository.synchronize(
             symbols=[job.symbol] if job.scope == "symbol" and job.symbol else None,
             progress_callback=progress,
         )
         with SqliteStudioRunStore(database) as store:
             completed_job = store.get_archive_job(job_id)
         if completed_job is not None and completed_job.failed_partitions:
+            blocking_reasons = cast(list[str], result.get("blocking_reasons", []))
+            relevant_reasons = [
+                reason
+                for reason in blocking_reasons
+                if job.scope == "all" or not job.symbol or reason.startswith(job.symbol)
+            ]
+            detail = "; ".join(relevant_reasons)
             _save_archive_job(
                 database,
                 job_id,
                 status="FAILED",
-                progress=100,
                 phase="COMPLETED_WITH_ERRORS",
-                error=f"{completed_job.failed_partitions} partition(s) were quarantined during validation",
+                error=detail or (
+                    f"{completed_job.failed_partitions} partition(s) were quarantined "
+                    "during validation"
+                ),
             )
         else:
             _save_archive_job(database, job_id, status="COMPLETED", progress=100, phase="COMPLETED")

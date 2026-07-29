@@ -15,9 +15,11 @@ import pytest
 from gridlab.data.binance_catalog import ArchiveCoverage
 from gridlab.data.binance_panel import (
     FROZEN_EUR_SYMBOLS,
+    ProductionArchiveError,
     create_production_snapshot_manifest,
     load_production_snapshot_candles,
     preview_synchronized_production_archive,
+    read_synchronized_production_archive,
     synchronize_synchronized_production_archive,
 )
 
@@ -34,6 +36,43 @@ FIRST_DATES = {
     "XLMEUR": date(2025, 2, 2),
     "LTCEUR": date(2025, 2, 3),
 }
+
+
+def test_archive_read_reuses_persisted_inventory_without_parquet_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = {
+        "archive_id": "persisted",
+        "retrieved_at": NOW.isoformat(),
+        "sources": [],
+        "preview": {"pending_partitions": 0},
+        "blocking_reasons": [],
+        "datasets": [{
+            "symbol": "BTCEUR",
+            "dataset_id": "dataset",
+            "quote_asset": "EUR",
+            "partitions": [],
+            "verified_ranges": [{
+                "start": "2025-01-01T00:00:00+00:00",
+                "end": "2025-02-01T00:00:00+00:00",
+                "start_open_price": "100",
+                "end_close_price": "110",
+            }],
+            "total_rows": 44_640,
+            "stored_bytes": 123_456,
+        }],
+    }
+    (tmp_path / "index.json").write_text(json.dumps(index), encoding="utf-8")
+    monkeypatch.setattr(
+        "gridlab.data.binance_panel._verified_ranges",
+        lambda *_args, **_kwargs: pytest.fail("persisted inventory must not rescan Parquet"),
+    )
+
+    status = read_synchronized_production_archive(tmp_path)
+
+    assert status["datasets"][0]["verified_ranges"] == index["datasets"][0]["verified_ranges"]
+    assert status["datasets"][0]["total_rows"] == 44_640
+    assert status["datasets"][0]["stored_bytes"] == 123_456
 
 
 def _symbol(symbol: str) -> dict[str, object]:
@@ -76,6 +115,19 @@ class FixtureCatalogClient:
             known_gap_dates=self.gaps.get(symbol, ()),
             evidence_urls=(f"https://data.binance.vision/coverage/{symbol}",),
         )
+
+
+class SelectedSymbolCatalogClient(FixtureCatalogClient):
+    def __init__(self, *, selected_symbol: str, last_date: date) -> None:
+        super().__init__(last_date=last_date)
+        self.selected_symbol = selected_symbol
+        self.coverage_calls: list[str] = []
+
+    def archive_coverage(self, symbol: str, as_of: date) -> ArchiveCoverage:
+        self.coverage_calls.append(symbol)
+        if symbol != self.selected_symbol:
+            raise AssertionError(f"selected-symbol sync queried unrelated {symbol}")
+        return super().archive_coverage(symbol, as_of)
 
 
 class FixtureArchiveClient:
@@ -130,6 +182,29 @@ class PartialFirstDayArchiveClient(FixtureArchiveClient):
         output = io.StringIO(newline="")
         writer = csv.writer(output, lineterminator="\n")
         writer.writerows(trimmed)
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            entry = zipfile.ZipInfo(filename)
+            entry.date_time = (2025, 2, 4, 0, 0, 0)
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(entry, output.getvalue())
+        return buffer.getvalue()
+
+
+class PartialQualityArchiveClient(FixtureArchiveClient):
+    """Return one checksum-valid monthly archive with a gap and malformed candle."""
+
+    def _payload(self, url: str) -> bytes:
+        payload = super()._payload(url)
+        if "/monthly/" not in url or "XRPEUR-1m-2025-01.zip" not in url:
+            return payload
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            filename = archive.namelist()[0]
+            rows = list(csv.reader(io.StringIO(archive.read(filename).decode("utf-8"))))
+        rows.pop(60)
+        rows[120][6] = str(int(rows[120][6]) - 1)
+        output = io.StringIO(newline="")
+        csv.writer(output, lineterminator="\n").writerows(rows)
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             entry = zipfile.ZipInfo(filename)
@@ -237,7 +312,12 @@ def test_sync_publishes_monthly_partitions_and_snapshot_ranges(tmp_path: Path) -
     assert btc["symbol"] == "BTCEUR"
     assert btc["dataset_id"]
     assert btc["verified_ranges"] == [
-        {"start": "2024-12-31T00:00:00+00:00", "end": "2025-02-04T00:00:00+00:00"}
+        {
+            "start": "2024-12-31T00:00:00+00:00",
+            "end": "2025-02-04T00:00:00+00:00",
+            "start_open_price": "100.000000000000000000",
+            "end_close_price": "100.500000000000000000",
+        }
     ]
     assert len([item for item in btc["partitions"] if item["active"]]) == 3
 
@@ -325,7 +405,73 @@ def test_sync_accepts_a_partial_first_listing_day_in_the_initial_month(tmp_path:
     assert eth["verified_ranges"][0]["start"] == "2025-01-01T08:00:00+00:00"
 
 
-def test_gap_or_duplicate_findings_block_partition_admission(tmp_path: Path) -> None:
+def test_sync_admits_checksum_verified_gaps_for_analysis_but_not_strict_replay(
+    tmp_path: Path,
+) -> None:
+    archive = synchronize_synchronized_production_archive(
+        FixtureCatalogClient(last_date=date(2025, 2, 3)),
+        PartialQualityArchiveClient(),
+        tmp_path,
+        retrieved_at=NOW,
+        max_workers=2,
+        symbols=["XRPEUR"],
+    )
+
+    xrp = next(item for item in archive["datasets"] if item["symbol"] == "XRPEUR")
+    january = next(
+        item for item in xrp["partitions"] if item["month"] == "2025-01" and item["active"]
+    )
+    assert january["verification_status"] == "verified"
+    assert january["quality"]["gaps"] == 2
+    assert january["quality"]["invalid_records"] == 1
+    assert january["gap_findings"]
+    assert january["correction_findings"]
+    assert len(january["invalid_open_times"]) == 1
+    assert xrp["pending_partition_months"] == []
+    assert xrp["analysis_ranges"][0]["start"] == "2025-01-10T00:00:00+00:00"
+    assert xrp["analysis_ranges"][0]["end"] == "2025-02-04T00:00:00+00:00"
+    assert xrp["verified_ranges"][0]["start"] == "2025-02-01T00:00:00+00:00"
+    with pytest.raises(ProductionArchiveError, match="not fully covered"):
+        create_production_snapshot_manifest(
+            tmp_path,
+            xrp["dataset_id"],
+            datetime(2025, 1, 10, tzinfo=timezone.utc),
+            datetime(2025, 2, 1, tzinfo=timezone.utc),
+            retrieved_at=NOW,
+        )
+
+
+def test_selected_symbol_sync_does_not_replan_unrelated_symbols(tmp_path: Path) -> None:
+    archive_client = FixtureArchiveClient()
+    preview_synchronized_production_archive(
+        FixtureCatalogClient(last_date=date(2025, 2, 3)),
+        archive_client,
+        tmp_path,
+        retrieved_at=NOW,
+    )
+    selected_catalog = SelectedSymbolCatalogClient(
+        selected_symbol="XRPEUR",
+        last_date=date(2025, 2, 3),
+    )
+
+    archive = synchronize_synchronized_production_archive(
+        selected_catalog,
+        archive_client,
+        tmp_path,
+        retrieved_at=NOW,
+        max_workers=2,
+        symbols=["XRPEUR"],
+    )
+
+    assert selected_catalog.coverage_calls == ["XRPEUR"]
+    xrp = next(item for item in archive["datasets"] if item["symbol"] == "XRPEUR")
+    assert not xrp["pending_partition_months"]
+    assert len(archive["datasets"]) == len(FROZEN_EUR_SYMBOLS)
+
+
+def test_catalog_gap_metadata_does_not_discard_valid_candles_but_duplicates_block(
+    tmp_path: Path,
+) -> None:
     archive = synchronize_synchronized_production_archive(
         FixtureCatalogClient(last_date=date(2025, 2, 3), gaps={"ETHEUR": (date(2025, 1, 13),)}),
         FixtureArchiveClient(duplicate_source=("BTCEUR", "2025-02-03")),
@@ -335,10 +481,9 @@ def test_gap_or_duplicate_findings_block_partition_admission(tmp_path: Path) -> 
     )
 
     assert archive["status"] == "blocked"
-    assert any(
-        "ETHEUR 2025-01 has official gap coverage days" in reason
-        for reason in archive["blocking_reasons"]
-    )
+    eth = next(item for item in archive["datasets"] if item["symbol"] == "ETHEUR")
+    assert not eth["pending_partition_months"]
+    assert eth["analysis_ranges"]
     assert any("BTCEUR 2025-02 blocked" in reason for reason in archive["blocking_reasons"])
     with pytest.raises(ValueError, match="not fully covered"):
         create_production_snapshot_manifest(

@@ -1096,6 +1096,7 @@ class ProductionArchivePartitionEvidence(_Block):
     active: bool
     gap_findings: list[str]
     correction_findings: list[str]
+    invalid_open_times: list[datetime] = Field(default_factory=list)
     sequence_sha256: str
     partition_id: str
     path: str
@@ -1118,6 +1119,7 @@ class SynchronizedProductionDatasetEvidence(_Block):
     display_order: int
     coverage: ArchiveCoverageEvidence
     verified_ranges: list[VerifiedRangeEvidence]
+    analysis_ranges: list[VerifiedRangeEvidence]
     total_rows: int
     stored_bytes: int
     partitions: list[ProductionArchivePartitionEvidence]
@@ -1188,10 +1190,11 @@ class StudioDatasetBrowserEntry(_Block):
     stored_bytes: int
     partition_count: int
     pending_partition_months: list[str]
+    analysis_ranges: list[StudioVerifiedRange]
     verified_ranges: list[StudioVerifiedRange]
     quality_findings: list[str]
     validation: DatasetValidationSummary
-    readiness: Literal["ready", "blocked"]
+    readiness: Literal["ready", "partial", "blocked"]
     blocking_reasons: list[str]
     archive_id: str
     freshness: datetime

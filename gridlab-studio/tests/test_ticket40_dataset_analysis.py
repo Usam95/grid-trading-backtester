@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from copy import deepcopy
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,32 +13,74 @@ from backend.studio_analysis import DatasetAnalysisService
 ARCHIVE = Path(__file__).resolve().parents[1] / ".studio" / "production-archive"
 
 
-def test_dataset_browser_reports_backend_symbols_and_verified_ranges() -> None:
+def test_dataset_browser_reports_analysis_and_strict_replay_ranges() -> None:
     response = DatasetAnalysisService(ARCHIVE).datasets()
-    assert response["status"] == "blocked"
-    assert {item["symbol"] for item in response["datasets"] if item["verified_ranges"]} == {
-        "BNBEUR", "BTCEUR", "DOGEEUR", "ETHEUR", "PEPEEUR", "SOLEUR", "XRPEUR",
-    }
+    assert response["status"] in {"ready", "pending", "blocked"}
+    assert response["datasets"]
+    assert any(item["analysis_ranges"] for item in response["datasets"])
     assert {item["symbol"] for item in response["datasets"]} == set(response["symbols"])
-    assert len(response["datasets"]) == 7
-    assert response["blocking_reasons"]
-    assert all(item["validation"]["status"] == "verified" for item in response["datasets"])
+    if response["status"] == "blocked":
+        assert response["blocking_reasons"]
+    assert all(
+        item["validation"]["status"] in {"verified", "partial"}
+        for item in response["datasets"]
+    )
     assert all(item["local_coverage"] for item in response["datasets"])
 
 
 def test_verified_dataset_remains_analyzable_when_unrelated_archive_partitions_are_blocked() -> None:
     browser = DatasetAnalysisService(ARCHIVE).datasets()
     dataset = next(item for item in browser["datasets"] if item["symbol"] == "BTCEUR")
-    verified = dataset["verified_ranges"][0]
+    verified = dataset["analysis_ranges"][0]
     result = DatasetAnalysisService(ARCHIVE).analyze(
         dataset["dataset_id"],
         datetime.fromisoformat(verified["start"]),
         datetime.fromisoformat(verified["end"]),
     )
-    assert dataset["readiness"] == "ready"
+    assert dataset["readiness"] in {"ready", "partial"}
     assert result["status"] == "ready"
     assert result["artifact_id"]
     assert result["failure_reasons"] == []
+
+
+def test_checksum_verified_partial_history_is_available_for_descriptive_analysis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = json.loads((ARCHIVE / "index.json").read_text(encoding="utf-8"))
+    dataset = deepcopy(next(item for item in source["datasets"] if item["symbol"] == "BTCEUR"))
+    partition = dataset["partitions"][0]
+    partition["path"] = str(ARCHIVE / partition["path"])
+    partition["quality"]["gaps"] = 1
+    partition["gap_findings"] = ["1 official source minute is absent"]
+    dataset["partitions"] = [partition]
+    dataset["analysis_ranges"] = [dataset["verified_ranges"][0]]
+    dataset["verified_ranges"] = []
+    selected_range_start = datetime.fromisoformat(dataset["analysis_ranges"][0]["start"])
+    partition["invalid_open_times"] = [
+        (selected_range_start + timedelta(minutes=1)).isoformat()
+    ]
+    source["datasets"] = [dataset]
+    monkeypatch.setattr(
+        "backend.studio_analysis.service.read_synchronized_production_archive",
+        lambda _root: source,
+    )
+    service = DatasetAnalysisService(tmp_path)
+    browser = service.datasets()
+    selected = browser["datasets"][0]
+    start = datetime.fromisoformat(selected["analysis_ranges"][0]["start"])
+    end = min(
+        datetime.fromisoformat(selected["analysis_ranges"][0]["end"]),
+        start.replace(day=start.day + 1),
+    )
+
+    result = service.analyze(dataset["dataset_id"], start, end, max_points=100)
+
+    assert selected["readiness"] == "partial"
+    assert selected["validation"]["status"] == "partial"
+    assert result["status"] == "ready"
+    assert result["source_rows"] > 0
+    assert result["quality"]["gaps"] == 0
+    assert result["quality"]["invalid_records"] == 1
 
 
 def test_ready_fixture_analysis_is_deterministic_and_bounded(

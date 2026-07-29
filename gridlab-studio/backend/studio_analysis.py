@@ -16,6 +16,11 @@ from backend import service
 MAX_POINTS = 2_000
 
 
+def _analysis_ranges(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read descriptive-analysis coverage, including legacy indexes."""
+    return item.get("analysis_ranges") or item.get("verified_ranges", [])
+
+
 class DatasetAnalysisService:
     def __init__(self, root: Path, *, max_points: int = MAX_POINTS) -> None:
         self.root = root
@@ -26,7 +31,7 @@ class DatasetAnalysisService:
 
     def datasets(self) -> dict[str, Any]:
         index = self.index()
-        available = [item for item in index["datasets"] if item.get("verified_ranges")]
+        available = index["datasets"]
         return {
             "archive_id": index["archive_id"],
             "status": index["status"],
@@ -50,23 +55,39 @@ class DatasetAnalysisService:
         if dataset is None:
             raise ValueError(f"dataset not found: {dataset_id}")
         dataset_view = self._dataset(dataset, index)
-        reasons = list(dataset_view["blocking_reasons"])
+        reasons = (
+            list(dataset_view["blocking_reasons"])
+            if dataset_view["readiness"] == "blocked"
+            else []
+        )
         if start >= end:
             reasons.append("requested range start must be before end")
-        verified = next((r for r in dataset.get("verified_ranges", [])
-                         if datetime.fromisoformat(r["start"]) <= start and end <= datetime.fromisoformat(r["end"])), None)
-        expected_range_identity = self._range_identity(dataset_id, verified)
+        selected_analysis_range = next(
+            (
+                range_item
+                for range_item in _analysis_ranges(dataset)
+                if datetime.fromisoformat(range_item["start"]) <= start
+                and end <= datetime.fromisoformat(range_item["end"])
+            ),
+            None,
+        )
+        expected_range_identity = self._range_identity(dataset_id, selected_analysis_range)
         requested_range_identity = self._requested_range_identity(dataset_id, start, end)
         if range_identity is not None and range_identity not in {expected_range_identity, requested_range_identity}:
-            reasons.append("requested range identity does not match the verified range")
-        if verified is None:
-            reasons.append("requested range is not covered by a verified dataset range")
-        if not verified or reasons:
+            reasons.append("requested range identity does not match the downloaded analysis range")
+        if selected_analysis_range is None:
+            reasons.append("requested range is not covered by downloaded analysis data")
+        if not selected_analysis_range or reasons:
             return self._blocked(dataset, index, start, end, profile, reasons)
 
         frames: list[pd.DataFrame] = []
         for partition in dataset["partitions"]:
             if not partition.get("active") or partition.get("verification_status") != "verified":
+                continue
+            if (
+                datetime.fromisoformat(partition["coverage_end"]) <= start
+                or datetime.fromisoformat(partition["coverage_start"]) >= end
+            ):
                 continue
             path = self.root / Path(partition["path"])
             if path.is_file():
@@ -78,6 +99,24 @@ class DatasetAnalysisService:
         frame = frame[(frame.open_time >= start) & (frame.open_time < end)].sort_values("open_time")
         if frame.empty:
             return self._blocked(dataset, index, start, end, profile, ["requested range contains no candles"])
+        timestamps = pd.DatetimeIndex(frame["open_time"])
+        expected_timestamps = pd.date_range(start=start, end=end, freq="1min", inclusive="left")
+        duplicate_count = int(timestamps.duplicated().sum())
+        unique_timestamps = timestamps.drop_duplicates()
+        selected_invalid_open_times = {
+            datetime.fromisoformat(value)
+            for partition in dataset["partitions"]
+            if partition.get("active")
+            for value in partition.get("invalid_open_times", [])
+            if start <= datetime.fromisoformat(value) < end
+        }
+        interval_quality = {
+            "rows": len(frame),
+            "gaps": len(expected_timestamps.difference(unique_timestamps)),
+            "duplicates": duplicate_count,
+            "out_of_order": 0,
+            "invalid_records": len(selected_invalid_open_times),
+        }
         close = pd.to_numeric(frame["close"], errors="coerce").astype(float).to_numpy()
         open_ = pd.to_numeric(frame["open"], errors="coerce").astype(float).to_numpy()
         high = pd.to_numeric(frame["high"], errors="coerce").astype(float).to_numpy()
@@ -93,8 +132,7 @@ class DatasetAnalysisService:
         series = [{"timestamp": frame.iloc[i].open_time.isoformat(), "open": float(open_[i]), "high": float(high[i]), "low": float(low[i]), "close": float(close[i]), "volume": float(volume[i]), "normalized_performance": float(normalized[i]), "return": float(returns[i]), "drawdown": float(drawdown[i]), "rolling_volatility": float(volatility[i]), "high_low_range": float(high[i] / low[i] - 1.0)} for i in indices]
         payload = {"dataset_id": dataset_id, "range": {"start": start.isoformat(), "end": end.isoformat()}, "profile": profile, "series": series, "statistics": {"observations": len(close), "mean_return": float(np.mean(returns)), "return_std": float(np.std(returns)), "high": float(np.max(high)), "low": float(np.min(low)), "close": float(close[-1])}, "buy_and_hold": {"total_return": float(close[-1] / close[0] - 1.0), "base_appreciation": float(close[-1] - close[0])}}
         identity = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-        quality = {key: sum(partition.get("quality", {}).get(key, 0) for partition in dataset["partitions"]) for key in ("rows", "gaps", "duplicates", "out_of_order", "invalid_records")}
-        return {"dataset": self._dataset(dataset, index), "range": {"start": start, "end": end, "identity": requested_range_identity}, "artifact_id": identity, "report_id": hashlib.sha256(f"report:{identity}".encode()).hexdigest(), "profile": profile, "freshness": index["retrieved_at"], "source_interval": "1m", "source_rows": len(close), "returned_points": len(series), "downsampled": len(series) < len(close), "status": "ready", "quality": quality, "coverage": {"start": start, "end": end}, "failure_reasons": [], "analysis": {**payload, "regime_overlays": None}}
+        return {"dataset": self._dataset(dataset, index), "range": {"start": start, "end": end, "identity": requested_range_identity}, "artifact_id": identity, "report_id": hashlib.sha256(f"report:{identity}".encode()).hexdigest(), "profile": profile, "freshness": index["retrieved_at"], "source_interval": "1m", "source_rows": len(close), "returned_points": len(series), "downsampled": len(series) < len(close), "status": "ready", "quality": interval_quality, "coverage": {"start": start, "end": end}, "failure_reasons": [], "analysis": {**payload, "regime_overlays": None}}
 
     @staticmethod
     def _range_identity(dataset_id: str, range_item: dict[str, Any] | None) -> str | None:
@@ -108,7 +146,7 @@ class DatasetAnalysisService:
 
     @staticmethod
     def _local_coverage(item: dict[str, Any]) -> dict[str, Any] | None:
-        ranges = item.get("verified_ranges", [])
+        ranges = _analysis_ranges(item)
         if not ranges:
             return None
         starts = [datetime.fromisoformat(value["start"]) for value in ranges]
@@ -123,7 +161,7 @@ class DatasetAnalysisService:
 
     @staticmethod
     def _validation(item: dict[str, Any]) -> dict[str, Any]:
-        partitions = item.get("partitions", [])
+        partitions = [partition for partition in item.get("partitions", []) if partition.get("active")]
         quality = {key: sum(partition.get("quality", {}).get(key, 0) for partition in partitions) for key in ("rows", "gaps", "duplicates", "out_of_order", "invalid_records")}
         verified = sum(1 for partition in partitions if partition.get("active") and partition.get("verification_status") == "verified")
         blocked = sum(1 for partition in partitions if partition.get("active") and partition.get("verification_status") != "verified")
@@ -150,20 +188,71 @@ class DatasetAnalysisService:
 
     def _dataset(self, item: dict[str, Any], index: dict[str, Any]) -> dict[str, Any]:
         reasons: list[str] = []
-        if not item.get("verified_ranges"):
-            reasons.append(f"{item['symbol']} has no verified historical range")
+        analysis_ranges = _analysis_ranges(item)
+        pending_months = item.get("pending_partition_months", [])
+        if not analysis_ranges:
+            reasons.append(f"{item['symbol']} has no downloaded historical range")
+        if pending_months:
+            reasons.append(
+                f"{item['symbol']} is missing {len(pending_months)} local month(s): "
+                f"{', '.join(pending_months)}"
+            )
         for partition in item.get("partitions", []):
-            quality = partition.get("quality", {})
-            failures = {key: value for key, value in quality.items() if key != "rows" and value}
-            if failures:
-                detail = ", ".join(f"{key}={value}" for key, value in failures.items())
-                reasons.append(f"{item['symbol']} {partition.get('month', 'unknown')} failed quality admission: {detail}")
             if partition.get("active") and partition.get("verification_status") != "verified":
                 reasons.append(f"{item['symbol']} {partition.get('month', 'unknown')} is not verified")
-        status = "ready" if item.get("verified_ranges") and not reasons else "blocked"
-        quality_findings = [finding for partition in item.get("partitions", []) for finding in (*partition.get("gap_findings", []), *partition.get("correction_findings", []))]
-        ranges = [{**range_item, "identity": self._range_identity(item["dataset_id"], range_item)} for range_item in item.get("verified_ranges", [])]
-        return {"symbol": item["symbol"], "dataset_id": item["dataset_id"], "quote_asset": item["quote_asset"], "interval": item["partitions"][0]["interval"] if item.get("partitions") else "1m", "coverage": item["coverage"], "local_coverage": self._local_coverage(item), "total_rows": item.get("total_rows", 0), "stored_bytes": item.get("stored_bytes", 0), "partition_count": len(item.get("partitions", [])), "pending_partition_months": item.get("pending_partition_months", []), "verified_ranges": ranges, "quality_findings": quality_findings, "validation": self._validation(item), "readiness": status, "blocking_reasons": reasons, "archive_id": index["archive_id"], "freshness": index["retrieved_at"]}
+        status = (
+            "ready"
+            if analysis_ranges and not reasons
+            else "partial"
+            if analysis_ranges
+            else "blocked"
+        )
+        active_partitions = [
+            partition for partition in item.get("partitions", []) if partition.get("active")
+        ]
+        quality_findings = [
+            f"{partition.get('month', 'unknown')}: {finding}"
+            for partition in item.get("partitions", [])
+            if partition.get("active")
+            for finding in (
+                *partition.get("gap_findings", []),
+                *partition.get("correction_findings", []),
+            )
+        ]
+        serialized_analysis_ranges = [
+            {
+                **range_item,
+                "identity": self._range_identity(item["dataset_id"], range_item),
+            }
+            for range_item in analysis_ranges
+        ]
+        serialized_verified_ranges = [
+            {
+                **range_item,
+                "identity": self._range_identity(item["dataset_id"], range_item),
+            }
+            for range_item in item.get("verified_ranges", [])
+        ]
+        return {
+            "symbol": item["symbol"],
+            "dataset_id": item["dataset_id"],
+            "quote_asset": item["quote_asset"],
+            "interval": item["partitions"][0]["interval"] if item.get("partitions") else "1m",
+            "coverage": item["coverage"],
+            "local_coverage": self._local_coverage(item),
+            "total_rows": item.get("total_rows", 0),
+            "stored_bytes": item.get("stored_bytes", 0),
+            "partition_count": len(active_partitions),
+            "pending_partition_months": pending_months,
+            "analysis_ranges": serialized_analysis_ranges,
+            "verified_ranges": serialized_verified_ranges,
+            "quality_findings": quality_findings,
+            "validation": self._validation(item),
+            "readiness": status,
+            "blocking_reasons": reasons,
+            "archive_id": index["archive_id"],
+            "freshness": index["retrieved_at"],
+        }
 
     def _blocked(self, item: dict[str, Any], index: dict[str, Any], start: datetime, end: datetime, profile: str, reasons: list[str]) -> dict[str, Any]:
         return {"dataset": self._dataset(item, index), "range": {"start": start, "end": end, "identity": self._requested_range_identity(item["dataset_id"], start, end)}, "artifact_id": None, "report_id": None, "profile": profile, "freshness": index["retrieved_at"], "source_interval": "1m", "source_rows": 0, "returned_points": 0, "downsampled": False, "status": "blocked", "quality": None, "coverage": None, "failure_reasons": list(dict.fromkeys(reasons)), "analysis": {"regime_overlays": None}}
