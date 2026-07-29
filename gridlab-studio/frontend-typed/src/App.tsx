@@ -881,9 +881,16 @@ function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { resea
       : datasets.length === 0
         ? "No backend symbols are available"
         : `${datasets.length} symbol${datasets.length === 1 ? "" : "s"} available`;
-  const displayedArchiveJobs = archiveJobs
-    .filter((job) => job.scope === "all" || !selected || job.symbol === selected.symbol)
-    .slice(0, 3);
+  const selectedArchiveJobs = archiveJobs
+    .filter((job) => job.scope !== "all" && selected && job.symbol === selected.symbol)
+    .sort((left, right) => right.updated_at.localeCompare(left.updated_at));
+  const allSymbolArchiveJobs = archiveJobs
+    .filter((job) => job.scope === "all")
+    .sort((left, right) => right.updated_at.localeCompare(left.updated_at));
+  const latestArchiveJob = selectedArchiveJobs[0] ?? allSymbolArchiveJobs[0];
+  const previousArchiveJobs = [...selectedArchiveJobs, ...allSymbolArchiveJobs]
+    .filter((job) => job.id !== latestArchiveJob?.id)
+    .sort((left, right) => right.updated_at.localeCompare(left.updated_at));
   return <section className="focus-card" aria-labelledby="dataset-analysis-heading">
     <h2 id="dataset-analysis-heading">Dataset analysis workspace</h2>
     <p>Follow the data record in order: inventory → synchronize full history → validate → choose an interval → analyze. The source is always Binance spot production at 1-minute resolution; only the chart payload is downsampled.</p>
@@ -904,7 +911,13 @@ function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { resea
       <div className="section-heading"><div><span className="eyebrow">Selected-symbol history</span><h3>Download all available 1-minute history</h3><p>Choose a symbol above, then download every available official Binance month for that symbol. Already downloaded months are reused.</p></div><span className="scope">{selected?.pending_partition_months.length ?? "—"} months left for selected symbol</span></div>
       {selected && archive?.preview.symbols.find((item) => item.symbol === selected.symbol) && <p className="acquisition-plan"><strong>{selected.symbol}</strong> · official {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.first_available_date} → {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.last_available_date} · downloaded {selected.partition_count}/{selected.partition_count + selected.pending_partition_months.length} months · {formatBytes(archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.estimated_download_bytes ?? 0)} remaining estimate</p>}
       <div className="action-row"><button className="primary-cta" type="button" disabled={!selected || selected.pending_partition_months.length === 0 || archiveJobs.some((job) => ["QUEUED", "RUNNING"].includes(job.status) && (job.scope === "all" || job.symbol === selected.symbol))} onClick={() => onStartArchive(selected?.symbol)}>{selected ? selected.pending_partition_months.length === 0 ? `All available ${selected.symbol} history is downloaded` : `Download all available history for ${selected.symbol}` : "Select a symbol first"}</button><button type="button" disabled={!archive || archive.preview.pending_partitions === 0 || archiveJobs.some((job) => ["QUEUED", "RUNNING"].includes(job.status))} onClick={() => onStartArchive()}>{archiveJobs.some((job) => ["QUEUED", "RUNNING"].includes(job.status) && job.scope === "all") ? "All-symbol download running…" : "Download all symbols instead"}</button></div>
-      {displayedArchiveJobs.map((job) => <ArchiveSyncJobCard key={job.id} job={job} />)}
+      {latestArchiveJob && <ArchiveSyncJobCard job={latestArchiveJob} />}
+      {previousArchiveJobs.length > 0 && <details className="archive-job-history">
+        <summary>Previous attempts ({previousArchiveJobs.length})</summary>
+        <div className="archive-job-list">
+          {previousArchiveJobs.map((job) => <ArchiveSyncJobCard key={job.id} job={job} />)}
+        </div>
+      </details>}
       <p className="field-help">Downloaded data is immediately available above under “Downloaded analysis range.” Choose an interval and click “Inspect and analyze interval.” Files are stored as checksum-verified Parquet under <code>GRIDLAB_STUDIO_PRODUCTION_ARCHIVE</code> (default: <code>gridlab-studio/.studio/production-archive</code>).</p>
     </div>
     <details className="download-panel">
@@ -2315,10 +2328,13 @@ function ArchiveSyncJobCard({ job }: { job: ArchiveSyncJob }) {
   const label = job.scope === "all" ? "All EUR symbols" : job.symbol ?? "Selected symbol";
   const admitted = Math.max(job.completed_partitions - job.failed_partitions, 0);
   const terminal = job.status === "COMPLETED" || job.status === "FAILED";
+  const resultSummary = job.status === "COMPLETED" && job.completed_partitions === 0
+    ? "Archive already up to date."
+    : `${job.completed_partitions.toLocaleString("en-US")} processed · ${admitted.toLocaleString("en-US")} admitted · ${job.failed_partitions.toLocaleString("en-US")} failed`;
   return <article className="archive-job-card">
     <div className="result-heading"><div><p className="eyebrow">History download</p><h3>{label} · {job.status}</h3></div><span className="scope">{terminal ? job.status : `${job.progress}%`}</span></div>
     <div className="job-progress"><div style={{ width: `${job.progress}%` }} /></div>
-    <p>{job.completed_partitions.toLocaleString("en-US")} processed · {admitted.toLocaleString("en-US")} admitted · {job.failed_partitions.toLocaleString("en-US")} failed</p>
+    <p>{resultSummary}</p>
     <p className="field-help">{job.phase.toLowerCase().replaceAll("_", " ")}</p>
     {job.failed_partitions > 0 && <p className="error" role="alert">{job.failed_partitions} partition(s) failed validation.</p>}
     {job.error && <p className="error" role="alert">{job.error}</p>}

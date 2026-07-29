@@ -834,6 +834,13 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   border-top: 1px solid rgba(240, 185, 11, 0.2);
 }
 
+.download-panel > *,
+.archive-job-card > *,
+.section-heading > *,
+.result-heading > * {
+  min-width: 0;
+}
+
 .workflow-guide,
 .validation-warning,
 .validation-panel,
@@ -860,7 +867,9 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 .validation-warning summary { cursor: pointer; font-weight: 800; }
 .validation-warning p { margin: 10px 0 0; }
 .workflow-panel { margin-top: 22px; padding: 20px; border: 1px solid rgba(240, 185, 11, 0.22); border-radius: 14px; background: rgba(18, 22, 29, 0.5); }
-.section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.section-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.section-heading > div, .result-heading > div { flex: 1 1 320px; min-width: 0; }
+.section-heading > .scope, .result-heading > .scope { flex: 0 0 auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .section-heading h3 { margin: 4px 0 6px; color: var(--text); }
 .section-heading p { margin: 0; color: var(--soft); line-height: 1.5; }
 .dataset-facts, .validation-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
@@ -875,7 +884,7 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 .quality-findings ul { display: grid; gap: 7px; margin-bottom: 0; padding-left: 20px; }
 .status-pill { padding: 6px 10px; border: 1px solid rgba(101, 213, 153, .38); border-radius: 999px; color: #a8f0c7; text-transform: uppercase; font-size: 11px; letter-spacing: .08em; }
 .status-pill.partial, .status-pill.blocked { border-color: rgba(241, 96, 129, .45); color: #ffd9e1; }
-.acquisition-plan { display: flex; justify-content: space-between; gap: 12px; margin: 0 0 16px; padding: 14px; border-radius: 10px; background: rgba(240, 185, 11, .08); color: var(--soft); }
+.acquisition-plan { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin: 0 0 16px; padding: 14px; border-radius: 10px; overflow-wrap: anywhere; background: rgba(240, 185, 11, .08); color: var(--soft); }
 .archive-progress { display: grid; gap: 8px; padding: 14px; border: 1px solid rgba(240, 185, 11, .28); border-radius: 10px; background: rgba(240, 185, 11, .06); }
 .archive-progress-heading { display: flex; justify-content: space-between; gap: 12px; color: var(--text); }
 .archive-progress-heading span { color: var(--soft); font-size: 12px; }
@@ -886,6 +895,10 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 .archive-job-list h3 { margin: 0; }
 .archive-job-card { display: grid; gap: 8px; padding: 14px; border: 1px solid rgba(240, 185, 11, .28); border-radius: 10px; background: rgba(240, 185, 11, .06); }
 .archive-job-card p { color: var(--soft); }
+.archive-job-card .error, .download-panel .field-help { overflow-wrap: anywhere; word-break: break-word; }
+.archive-job-history { min-width: 0; padding: 12px 14px; border: 1px solid rgba(240, 185, 11, .2); border-radius: 10px; color: var(--soft); background: rgba(4, 7, 12, .24); }
+.archive-job-history summary { cursor: pointer; color: var(--text); font-weight: 800; }
+.archive-job-history .archive-job-list { margin-top: 12px; }
 .analysis-controls { display: grid; grid-template-columns: 1.4fr repeat(3, minmax(150px, 1fr)); align-items: end; gap: 12px; margin: 20px 0 14px; }
 .analysis-result { display: grid; gap: 16px; }
 .analysis-result h3 { margin: 8px 0 0; }
@@ -939,7 +952,6 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   .summary-grid, .dataset-facts, .validation-grid, .check-list { grid-template-columns: 1fr; }
   .analysis-controls { grid-template-columns: 1fr; }
   .analysis-controls > div { grid-column: auto; }
-  .acquisition-plan { overflow-wrap: anywhere; }
 }
 
 .replay-visualization.expanded {
