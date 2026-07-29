@@ -629,8 +629,7 @@ function EvidenceAuditView({ research, configuration, draft }: { research: Resea
   const states = Array.isArray(adaptation.states) ? adaptation.states.map(String) : [];
 
   return (
-    <section className="workspace evidence-audit">
-      <div className="page-title"><div><p className="eyebrow">Research · Evidence & audit</p><h1>Evidence & audit</h1><p>Backend-owned Ticket 16 and Ticket 17 evidence. The Studio presents results and never recalculates or overrides gates.</p></div><span className="scope">NO PROMOTION AUTHORITY</span></div>
+    <section className="evidence-audit">
       {error && <p className="error" role="alert">{error}</p>}
       <section className="focus-card" aria-labelledby="walk-forward-evidence-heading">
         <div className="result-heading"><div><p className="eyebrow">Ticket 16 · chronological development</p><h2 id="walk-forward-evidence-heading">Walk-forward evidence</h2><p>Rolling primary evidence is kept separate from expanding sensitivity.</p></div><button type="button" disabled={!evidenceReady || busy !== undefined} onClick={() => void runWalkForward()}>{busy === "walk-forward" ? "Running…" : "Run Ticket 16 evidence"}</button></div>
@@ -678,8 +677,7 @@ function CandidateSelectionView({ research, configuration, draft }: { research: 
   const upstream = artifact?.upstream as Record<string, unknown> | undefined;
   const dsr = artifact?.dsr as Record<string, unknown> | undefined;
   const dimensions = Array.isArray(artifact?.searchable_parameters) ? artifact.searchable_parameters.map(String).join(" · ") : "—";
-  return <section className="workspace candidate-selection">
-    <div className="page-title"><div><p className="eyebrow">Research · Candidate selection</p><h1>Candidate selection</h1><p>Bounded deterministic development search. The backend owns DSR, gates, ranking, and exact rejection reasons.</p></div><span className="scope">READ-ONLY · NO PROMOTION AUTHORITY</span></div>
+  return <section className="candidate-selection">
     {error && <p className="error" role="alert">{error}</p>}
     <section className="focus-card"><div className="result-heading"><div><h2>Ticket 20 handoff status</h2><p>Results are visibly development-only, non-holdout, and non-promotion evidence.</p></div><button type="button" disabled={!base || !research.runCandidateSelection} onClick={() => void run()}>Run bounded search</button></div>
       <div className="summary-grid"><article><span>Status</span><strong>{value("status", "NOT RUN")}</strong></article><article><span>Seed / budget</span><strong>{artifact ? `${value("seed")} / ${value("trial_budget")}` : "—"}</strong></article><article><span>Trial family</span><strong><code>{value("trial_family_identity")}</code></strong></article><article><span>Ticket 20 eligible</span><strong>{artifact?.ticket20_handoff_eligible ? "YES" : "NO"}</strong></article></div>
@@ -713,17 +711,29 @@ function ResearchViewPanel({
   archiveJobs: ArchiveSyncJob[];
   onStartArchive(symbol?: string): void;
 }) {
-  const titles: Record<Exclude<ResearchView, "experiments">, string> = {
-    runs: "Runs",
-    compare: "Compare experiments",
-    data: "Verified market data",
-    "research-jobs": "Research jobs",
-    "evidence-audit": "Evidence & audit",
-    "candidate-selection": "Candidate selection",
+  const researchRecordDescription = "Move through the research record without mixing setup controls, result interpretation, and long-running jobs.";
+  const viewIdentity: Record<Exclude<ResearchView, "experiments">, { title: string; description: string; authority?: string }> = {
+    runs: { title: "Runs", description: researchRecordDescription },
+    compare: { title: "Compare experiments", description: researchRecordDescription },
+    data: { title: "Verified market data", description: researchRecordDescription },
+    "research-jobs": { title: "Research jobs", description: researchRecordDescription },
+    "evidence-audit": {
+      title: "Evidence & audit",
+      description: "Backend-owned Ticket 16 and Ticket 17 evidence. The Studio presents results and never recalculates or overrides gates.",
+      authority: "NO PROMOTION AUTHORITY",
+    },
+    "candidate-selection": {
+      title: "Candidate selection",
+      description: "Bounded deterministic development search. The backend owns DSR, gates, ranking, and exact rejection reasons.",
+      authority: "READ-ONLY · NO PROMOTION AUTHORITY",
+    },
   };
+  const identity = viewIdentity[view];
   return (
     <main className="workspace">
-      <div className="page-title"><div><p className="eyebrow">Research · {titles[view]}</p><h1>{titles[view]}</h1><p>Move through the research record without mixing setup controls, result interpretation, and long-running jobs.</p></div><a className="scope" href="#/research/experiments">Back to experiments</a></div>
+      {identity.authority
+        ? <div className="page-title"><div><p className="eyebrow">Research · {identity.title}</p><h1>{identity.title}</h1><p>{identity.description}</p></div><div className="page-title-actions"><span className="scope">{identity.authority}</span><a className="scope" href="#/research/experiments">Back to experiments</a></div></div>
+        : <div className="page-title"><div><p className="eyebrow">Research · {identity.title}</p><h1>{identity.title}</h1><p>{identity.description}</p></div><a className="scope" href="#/research/experiments">Back to experiments</a></div>}
       {view === "runs" && (run ? <section className="result-workspace"><h2>Latest completed run</h2><Results run={run} /></section> : <section className="focus-card"><h2>No completed runs yet</h2><p>Run an experiment first, then return here for its result record.</p></section>)}
       {view === "compare" && <section className="focus-card"><h2>Compare completed experiments</h2><p>Comparison belongs after individual runs are complete. Select two or more sealed run records here when they are available.</p><div className="summary-grid"><article><span>Runs available</span><strong>{run ? 1 : 0}</strong></article><article><span>Comparison status</span><strong>{run ? "Needs another run" : "No runs yet"}</strong></article></div></section>}
       {view === "data" && <DatasetAnalysisPanel research={research} archiveJobs={archiveJobs} onStartArchive={onStartArchive} />}

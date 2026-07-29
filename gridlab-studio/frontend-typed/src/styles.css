@@ -132,6 +132,13 @@ aside {
   margin-bottom: 26px;
 }
 
+.page-title-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
 h1 { margin: 4px 0 8px; font-size: clamp(30px, 4vw, 48px); letter-spacing: -0.04em; }
 h2 { margin: 0; }
 
@@ -949,6 +956,7 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   .workspace { width: calc(100% - 24px); margin-top: 24px; }
   .authority { padding-inline: 14px; }
   .page-title { flex-direction: column; gap: 12px; }
+  .page-title-actions { justify-content: flex-start; }
   .summary-grid, .dataset-facts, .validation-grid, .check-list { grid-template-columns: 1fr; }
   .analysis-controls { grid-template-columns: 1fr; }
   .analysis-controls > div { grid-column: auto; }

@@ -1072,11 +1072,28 @@ describe("typed Studio shell", () => {
     const research = researchPort();
     render(<App research={research} />);
     fireEvent.click(screen.getByRole("link", { name: "Candidate selection" }));
-    expect((await screen.findAllByRole("heading", { name: "Candidate selection" })).length).toBeGreaterThan(0);
+    expect(await screen.findAllByRole("heading", { name: "Candidate selection" })).toHaveLength(1);
+    expect(screen.getAllByText("Research · Candidate selection")).toHaveLength(1);
+    expect(screen.getAllByText("Bounded deterministic development search. The backend owns DSR, gates, ranking, and exact rejection reasons.")).toHaveLength(1);
+    expect(screen.queryByText("Move through the research record without mixing setup controls, result interpretation, and long-running jobs.")).toBeNull();
+    expect(screen.getByText("READ-ONLY · NO PROMOTION AUTHORITY")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Back to experiments" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Run bounded search" }));
     expect(await screen.findByText("NO_ELIGIBLE_CANDIDATE")).toBeTruthy();
     expect(screen.getByText("READ-ONLY · NO PROMOTION AUTHORITY")).toBeTruthy();
     expect(research.runCandidateSelection).toHaveBeenCalledOnce();
+  });
+
+  it("renders one page identity for Evidence & audit", async () => {
+    render(<App research={researchPort()} />);
+    fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
+
+    expect(await screen.findAllByRole("heading", { name: "Evidence & audit" })).toHaveLength(1);
+    expect(screen.getAllByText("Research · Evidence & audit")).toHaveLength(1);
+    expect(screen.getAllByText("Backend-owned Ticket 16 and Ticket 17 evidence. The Studio presents results and never recalculates or overrides gates.")).toHaveLength(1);
+    expect(screen.queryByText("Move through the research record without mixing setup controls, result interpretation, and long-running jobs.")).toBeNull();
+    expect(screen.getByText("NO PROMOTION AUTHORITY")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Back to experiments" })).toBeTruthy();
   });
 
   it("fails closed when the default synthetic sandbox is not calendar-backed evidence", async () => {
