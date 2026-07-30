@@ -28,6 +28,16 @@ from gridlab.canonical.configuration import (
     StrategyConfiguration,
 )
 from gridlab.canonical.events import CanonicalEvent, DomainTime, EventSource
+from gridlab.canonical.event_replay import (
+    DevelopmentFidelityReport,
+    EventReplayPolicy,
+    EventReplayResult,
+    ReplayedOrder,
+    RestingLimitOrder,
+    TradeReplayEvidence,
+    compare_development_fidelity,
+    replay_individual_trades,
+)
 from gridlab.canonical.epoch_transition import (
     EpochTransitionEvaluation,
     EpochTransitionFacts,
@@ -120,7 +130,10 @@ __all__ = [
     "ClockEvidence",
     "DecisionIntent",
     "DerivedGridPlan",
+    "DevelopmentFidelityReport",
     "DomainTime",
+    "EventReplayPolicy",
+    "EventReplayResult",
     "EpochTransitionEvaluation",
     "EpochTransitionFacts",
     "EventSource",
@@ -149,6 +162,8 @@ __all__ = [
     "PriorDecisionEvidence",
     "RangeCondition",
     "RecoveryObligation",
+    "ReplayedOrder",
+    "RestingLimitOrder",
     "SafetyEvaluation",
     "SafetyPosture",
     "SafetyRecoveryFacts",
@@ -168,6 +183,7 @@ __all__ = [
     "TransitionPhase",
     "TransitionProgressStep",
     "TransitionStepStatus",
+    "TradeReplayEvidence",
     "VenueRuleEvidence",
     "VenueConditionEvidence",
     "decide_adaptation",
@@ -180,6 +196,8 @@ __all__ = [
     "ParitySnapshots",
     "build_observation_from_closed_candles",
     "conservative_fill_assumptions",
+    "compare_development_fidelity",
     "parity_snapshot",
     "resolve_candle_limit_fills",
+    "replay_individual_trades",
 ]
