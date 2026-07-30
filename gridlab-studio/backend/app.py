@@ -650,14 +650,17 @@ def create_production_archive_backtest(
     }
     snapshot = _guard(repository.create_snapshot, body.dataset_id, body.start, body.end)
     manifest_path = Path(snapshot["manifest_path"])
-    fingerprinted = _guard(
-        service.fingerprint_archive_snapshot_backtest, specification, manifest_path
-    )
     result = _guard(
         service.run_archive_snapshot_backtest,
         specification,
         manifest_path,
         include_trades=body.options.include_trades,
+    )
+    fingerprinted = _guard(
+        service.fingerprint_archive_snapshot_backtest,
+        specification,
+        manifest_path,
+        result,
     )
     metrics = result["metrics"]
     requested = snapshot["requested_range"]

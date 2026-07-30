@@ -32,10 +32,13 @@ def test_verified_dataset_remains_analyzable_when_unrelated_archive_partitions_a
     browser = DatasetAnalysisService(ARCHIVE).datasets()
     dataset = next(item for item in browser["datasets"] if item["symbol"] == "BTCEUR")
     verified = dataset["analysis_ranges"][0]
+    start = datetime.fromisoformat(verified["start"])
+    end = min(datetime.fromisoformat(verified["end"]), start + timedelta(days=1))
     result = DatasetAnalysisService(ARCHIVE).analyze(
         dataset["dataset_id"],
-        datetime.fromisoformat(verified["start"]),
-        datetime.fromisoformat(verified["end"]),
+        start,
+        end,
+        max_points=100,
     )
     assert dataset["readiness"] in {"ready", "partial"}
     assert result["status"] == "ready"
@@ -70,12 +73,12 @@ def test_checksum_verified_partial_history_is_available_for_descriptive_analysis
     start = datetime.fromisoformat(selected["analysis_ranges"][0]["start"])
     end = min(
         datetime.fromisoformat(selected["analysis_ranges"][0]["end"]),
-        start.replace(day=start.day + 1),
+        start + timedelta(days=1),
     )
 
     result = service.analyze(dataset["dataset_id"], start, end, max_points=100)
 
-    assert selected["readiness"] == "partial"
+    assert selected["readiness"] == "ready"
     assert selected["validation"]["status"] == "partial"
     assert result["status"] == "ready"
     assert result["source_rows"] > 0

@@ -1407,7 +1407,9 @@ def run_manifested_backtest(
     )
 
 
-def fingerprint_archive_snapshot_backtest(spec_dict: dict, manifest_path: Path) -> dict[str, str]:
+def fingerprint_archive_snapshot_backtest(
+    spec_dict: dict, manifest_path: Path, result: dict
+) -> dict[str, str]:
     import hashlib
     import json
 
@@ -1417,11 +1419,6 @@ def fingerprint_archive_snapshot_backtest(spec_dict: dict, manifest_path: Path) 
         raise ValueError(
             f"backtest symbol {spec.symbol} does not match archive dataset {manifest['symbol']}"
         )
-    result = run_archive_snapshot_backtest(
-        spec_dict,
-        manifest_path,
-        include_trades=True,
-    )
     fingerprint_input = {
         "contract": "gridlab.production-archive-backtest-fingerprint.v1",
         "dataset_id": manifest["dataset_id"],

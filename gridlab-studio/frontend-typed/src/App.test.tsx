@@ -1070,7 +1070,14 @@ describe("typed Studio shell", () => {
 
   it("renders Candidate selection as a separate read-only backend handoff", async () => {
     const research = researchPort();
+    vi.mocked(research.getConfiguration).mockResolvedValue(evidenceReadyConfiguration);
     render(<App research={research} />);
+    fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run Ticket 16 evidence" }));
+    await screen.findByText("8 chronological folds");
+    fireEvent.click(screen.getByRole("button", { name: "Run Ticket 17 robustness" }));
+    await screen.findByText("Nine analytical regime cells");
+
     fireEvent.click(screen.getByRole("link", { name: "Candidate selection" }));
     expect(await screen.findAllByRole("heading", { name: "Candidate selection" })).toHaveLength(1);
     expect(screen.getAllByText("Research · Candidate selection")).toHaveLength(1);
@@ -1082,6 +1089,11 @@ describe("typed Studio shell", () => {
     expect(await screen.findByText("NO_ELIGIBLE_CANDIDATE")).toBeTruthy();
     expect(screen.getByText("READ-ONLY · NO PROMOTION AUTHORITY")).toBeTruthy();
     expect(research.runCandidateSelection).toHaveBeenCalledOnce();
+    expect(research.runCandidateSelection).toHaveBeenCalledWith(expect.objectContaining({
+      ticket16_artifact: ticket16Evidence,
+      ticket17_artifact: ticket17Evidence,
+      dataset_identities: [panel.datasets[0].dataset_id],
+    }));
   });
 
   it("renders one page identity for Evidence & audit", async () => {

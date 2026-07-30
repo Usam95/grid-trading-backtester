@@ -6,3 +6,5 @@
 - Ticket 39 — Evidence & audit consumes Ticket 16 walk-forward and Ticket 17 panel/regime/stress artifacts without duplicating backend decisions or granting promotion authority.
 - Ticket 40 — Data becomes a typed, backend-owned dataset browser and analysis workspace with verified symbol/range selection, bounded price analytics, transparent readiness, and a future analytical regime-overlay seam.
 - Ticket 18 — Candidate selection is reduced to bounded deterministic development search plus a separate read-only Studio handoff artifact; advanced Sobol/plateau optimization is deferred.
+- Ticket 18 implementation — resolved by the deterministic candidate-selection backend and read-only Studio handoff in `77b72c2`; Ticket 20 remains blocked by Ticket 19.
+- Ticket 40 implementation baseline — the dataset workspace and Studio hardening series from `d1cc944` through `f4026f4` deliver full-history acquisition and analysis; the 2026-07-30 Experiments handoff follow-up remains open.

@@ -11,8 +11,10 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+from backend import service
 from backend.app import app
 from backend.studio_panels import StudioProductionPanelRepository, studio_production_panel_repository
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
@@ -202,7 +204,18 @@ def test_typed_api_exposes_the_synchronized_ten_symbol_eur_archive(tmp_path: Pat
         ]
 
 
-def test_typed_api_replays_local_eur_archive_snapshot(tmp_path: Path) -> None:
+def test_typed_api_replays_local_eur_archive_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_calls = 0
+    real_run = service.run_archive_snapshot_backtest
+
+    def counted_run(*args: object, **kwargs: object) -> dict:
+        nonlocal run_calls
+        run_calls += 1
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(service, "run_archive_snapshot_backtest", counted_run)
     with _client(tmp_path / "archive") as client:
         archive = client.post("/api/studio/archives/binance/eur/synchronize").json()
         dataset = next(item for item in archive["datasets"] if item["symbol"] == "ETHEUR")
@@ -237,6 +250,7 @@ def test_typed_api_replays_local_eur_archive_snapshot(tmp_path: Path) -> None:
         assert run["provenance"]["candle_count"] == 3 * 1440
         assert run["provenance"]["partition_identities"]
         assert run["provenance"]["source_provider"] == "official Binance public archive"
+        assert run_calls == 1
 
 
 def test_production_archive_contract_is_explicit_in_openapi() -> None:

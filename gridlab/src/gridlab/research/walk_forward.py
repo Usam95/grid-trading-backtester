@@ -284,7 +284,7 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
         "holdout": {"status": "SEALED", "start": _add_months(windows[0]["training_start"], 48).isoformat(),
                     "end_exclusive": _add_months(windows[0]["training_start"], 60).isoformat()},
     }
-    return {
+    artifact = {
         "schema": "walk-forward-return-activity-evidence/v1",
         "selection": {"primary_path": "rolling_primary", "expanding_influences_primary": False,
                        "objective": objective, "candidate_space_identity": _stable_identity("candidate-space/v1", space.space)},
@@ -294,6 +294,11 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
         "expanding_sensitivity": expanding,
         "summary": summary,
     }
+    artifact["identity"] = {
+        "artifact_id": _stable_identity("sha256", artifact),
+        "report_id": _stable_identity("sha256", {"report": artifact}),
+    }
+    return artifact
 
 
 def _candles_to_records(candles: list[Candle]) -> list[dict]:

@@ -47,6 +47,8 @@ def test_ticket16_separates_primary_and_expanding_paths() -> None:
         ]},
     }
     evidence = walk_forward_evidence(spec, {"grid.levels": [8]})
+    assert evidence["identity"]["artifact_id"].startswith("sha256:")
+    assert evidence["identity"]["report_id"].startswith("sha256:")
     assert evidence["selection"]["expanding_influences_primary"] is False
     assert evidence["validation_policy"]["random_cross_validation"] == "DISALLOWED"
     assert len(evidence["folds"]) == len(evidence["expanding_sensitivity"]) == 8

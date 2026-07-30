@@ -583,9 +583,23 @@ function evidenceArray(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.map(evidenceRecord) : [];
 }
 
-function EvidenceAuditView({ research, configuration, draft }: { research: ResearchPort; configuration?: StudioConfiguration; draft?: Draft }) {
-  const [walkForward, setWalkForward] = useState<EvidenceArtifact>();
-  const [panelRobustness, setPanelRobustness] = useState<EvidenceArtifact>();
+function EvidenceAuditView({
+  research,
+  configuration,
+  draft,
+  walkForward,
+  panelRobustness,
+  onWalkForward,
+  onPanelRobustness,
+}: {
+  research: ResearchPort;
+  configuration?: StudioConfiguration;
+  draft?: Draft;
+  walkForward?: EvidenceArtifact;
+  panelRobustness?: EvidenceArtifact;
+  onWalkForward(value: EvidenceArtifact): void;
+  onPanelRobustness(value: EvidenceArtifact): void;
+}) {
   const [busy, setBusy] = useState<"walk-forward" | "panel" | undefined>();
   const [error, setError] = useState<string>();
 
@@ -595,7 +609,7 @@ function EvidenceAuditView({ research, configuration, draft }: { research: Resea
     if (!base) return;
     setBusy("walk-forward"); setError(undefined);
     try {
-      setWalkForward(await research.runWalkForwardEvidence({
+      onWalkForward(await research.runWalkForwardEvidence({
         base: { ...base, symbol: draft?.symbol ?? base.symbol },
         space: { "grid.levels": [draft?.levels ?? 12] },
         objective: "deflated_sharpe",
@@ -608,7 +622,7 @@ function EvidenceAuditView({ research, configuration, draft }: { research: Resea
     if (!walkForward || !base) return;
     setBusy("panel"); setError(undefined);
     try {
-      setPanelRobustness(await research.runPanelRobustnessEvidence({
+      onPanelRobustness(await research.runPanelRobustnessEvidence({
         base: { ...base, symbol: draft?.symbol ?? base.symbol },
       }));
     } catch (reason) {
@@ -656,19 +670,36 @@ function EvidenceAuditView({ research, configuration, draft }: { research: Resea
   );
 }
 
-function CandidateSelectionView({ research, configuration, draft }: { research: ResearchPort; configuration?: StudioConfiguration; draft?: Draft }) {
+function CandidateSelectionView({
+  research,
+  configuration,
+  draft,
+  ticket16Artifact,
+  ticket17Artifact,
+  datasetIdentities,
+}: {
+  research: ResearchPort;
+  configuration?: StudioConfiguration;
+  draft?: Draft;
+  ticket16Artifact?: EvidenceArtifact;
+  ticket17Artifact?: EvidenceArtifact;
+  datasetIdentities: string[];
+}) {
   const [artifact, setArtifact] = useState<Record<string, unknown>>();
   const [error, setError] = useState<string>();
   const base = configuration?.default_spec;
   const run = async () => {
-    if (!base || !research.runCandidateSelection) return;
+    if (!base || !research.runCandidateSelection || !ticket16Artifact || !ticket17Artifact) return;
     setError(undefined);
     try {
       setArtifact(await research.runCandidateSelection({
         base: { ...base, symbol: draft?.symbol ?? base.symbol },
         search_space: { "grid.levels": [draft?.levels ?? 12], "sizing.value": [draft?.quoteSize ?? 80] },
-        seed: 18018, trial_budget: 32, ticket16_artifact: {}, ticket17_artifact: {},
-        dataset_identities: [], fixed_assumptions: { development_only: true },
+        seed: 18018, trial_budget: 32,
+        ticket16_artifact: ticket16Artifact,
+        ticket17_artifact: ticket17Artifact,
+        dataset_identities: datasetIdentities,
+        fixed_assumptions: { development_only: true },
       }));
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Candidate selection failed"); }
   };
@@ -679,7 +710,8 @@ function CandidateSelectionView({ research, configuration, draft }: { research: 
   const dimensions = Array.isArray(artifact?.searchable_parameters) ? artifact.searchable_parameters.map(String).join(" · ") : "—";
   return <section className="candidate-selection">
     {error && <p className="error" role="alert">{error}</p>}
-    <section className="focus-card"><div className="result-heading"><div><h2>Ticket 20 handoff status</h2><p>Results are visibly development-only, non-holdout, and non-promotion evidence.</p></div><button type="button" disabled={!base || !research.runCandidateSelection} onClick={() => void run()}>Run bounded search</button></div>
+    <section className="focus-card"><div className="result-heading"><div><h2>Ticket 20 handoff status</h2><p>Results are visibly development-only, non-holdout, and non-promotion evidence.</p></div><button type="button" disabled={!base || !research.runCandidateSelection || !ticket16Artifact || !ticket17Artifact} onClick={() => void run()}>Run bounded search</button></div>
+      {(!ticket16Artifact || !ticket17Artifact) && <p className="note">Run and review Ticket 16 and Ticket 17 in Evidence &amp; audit before candidate selection. The browser will pass those exact backend artifacts into the bounded search.</p>}
       <div className="summary-grid"><article><span>Status</span><strong>{value("status", "NOT RUN")}</strong></article><article><span>Seed / budget</span><strong>{artifact ? `${value("seed")} / ${value("trial_budget")}` : "—"}</strong></article><article><span>Trial family</span><strong><code>{value("trial_family_identity")}</code></strong></article><article><span>Ticket 20 eligible</span><strong>{artifact?.ticket20_handoff_eligible ? "YES" : "NO"}</strong></article></div>
     </section>
     <section className="focus-card"><h2>Backend-owned evidence and search dimensions</h2><div className="summary-grid"><article><span>Ticket 16 upstream</span><strong><code>{String(upstream?.ticket16_artifact_id ?? "—")}</code></strong></article><article><span>Ticket 17 upstream</span><strong><code>{String(upstream?.ticket17_artifact_id ?? "—")}</code></strong></article><article><span>DSR confidence</span><strong>{String(dsr?.threshold ?? "0.95 threshold")}</strong></article><article><span>Dimensions</span><strong>{dimensions}</strong></article></div><p>Fixed assumptions, gates, DSR, ranking, and rejection reasons are calculated by the backend. The browser cannot change thresholds, search space, or finalist selection.</p>{artifact && <details><summary>Show trial outcomes ({trials.length})</summary><div className="production-provenance">{trials.map((trial) => <div key={String(trial.ordinal)}><strong>{String(trial.outcome)}</strong><span>{JSON.stringify(trial.parameters)} · {(trial.failure_reasons as string[] | undefined)?.join(", ") || "no failure"}</span></div>)}</div></details>}</section>
@@ -698,6 +730,11 @@ function ResearchViewPanel({
   onCancelResearch,
   archiveJobs,
   onStartArchive,
+  walkForwardEvidence,
+  panelRobustnessEvidence,
+  onWalkForwardEvidence,
+  onPanelRobustnessEvidence,
+  datasetIdentities,
 }: {
   view: Exclude<ResearchView, "experiments">;
   run?: StudioBacktestRun;
@@ -710,6 +747,11 @@ function ResearchViewPanel({
   onCancelResearch(jobId: string): void;
   archiveJobs: ArchiveSyncJob[];
   onStartArchive(symbol?: string): void;
+  walkForwardEvidence?: EvidenceArtifact;
+  panelRobustnessEvidence?: EvidenceArtifact;
+  onWalkForwardEvidence(value: EvidenceArtifact): void;
+  onPanelRobustnessEvidence(value: EvidenceArtifact): void;
+  datasetIdentities: string[];
 }) {
   const researchRecordDescription = "Move through the research record without mixing setup controls, result interpretation, and long-running jobs.";
   const viewIdentity: Record<Exclude<ResearchView, "experiments">, { title: string; description: string; authority?: string }> = {
@@ -738,8 +780,8 @@ function ResearchViewPanel({
       {view === "compare" && <section className="focus-card"><h2>Compare completed experiments</h2><p>Comparison belongs after individual runs are complete. Select two or more sealed run records here when they are available.</p><div className="summary-grid"><article><span>Runs available</span><strong>{run ? 1 : 0}</strong></article><article><span>Comparison status</span><strong>{run ? "Needs another run" : "No runs yet"}</strong></article></div></section>}
       {view === "data" && <DatasetAnalysisPanel research={research} archiveJobs={archiveJobs} onStartArchive={onStartArchive} />}
       {view === "research-jobs" && <section className="production-data"><h2>Adaptive research jobs</h2><p>Long-running adaptive research is separate from one-off experiments. Reconnect to a job identity and sealed evidence here.</p>{archiveJobs.length > 0 && <div className="archive-job-list"><h3>Archive synchronization</h3>{archiveJobs.map((job) => <ArchiveSyncJobCard key={job.id} job={job} />)}</div>}<button type="button" disabled={researchJobBusy} onClick={onStartResearch}>{researchJobBusy ? "Research running…" : "Start adaptive research job"}</button>{researchJobs.length === 0 ? <p>No research jobs have been started.</p> : researchJobs.map((job) => <ResearchJobCard key={job.id} job={job} onCancel={() => onCancelResearch(job.id)} />)}</section>}
-      {view === "evidence-audit" && <EvidenceAuditView research={research} configuration={configuration} draft={draft} />}
-      {view === "candidate-selection" && <CandidateSelectionView research={research} configuration={configuration} draft={draft} />}
+      {view === "evidence-audit" && <EvidenceAuditView research={research} configuration={configuration} draft={draft} walkForward={walkForwardEvidence} panelRobustness={panelRobustnessEvidence} onWalkForward={onWalkForwardEvidence} onPanelRobustness={onPanelRobustnessEvidence} />}
+      {view === "candidate-selection" && <CandidateSelectionView research={research} configuration={configuration} draft={draft} ticket16Artifact={walkForwardEvidence} ticket17Artifact={panelRobustnessEvidence} datasetIdentities={datasetIdentities} />}
     </main>
   );
 }
@@ -1675,6 +1717,8 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   const [researchJobs, setResearchJobs] = useState<ResearchJob[]>([]);
   const [researchJobBusy, setResearchJobBusy] = useState(false);
   const [archiveJobs, setArchiveJobs] = useState<ArchiveSyncJob[]>([]);
+  const [walkForwardEvidence, setWalkForwardEvidence] = useState<EvidenceArtifact>();
+  const [panelRobustnessEvidence, setPanelRobustnessEvidence] = useState<EvidenceArtifact>();
 
   function syncSelectedDataset(
     nextPanel: FrozenProductionPanel,
@@ -1950,7 +1994,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   }
 
   if (view !== "experiments") {
-    return <ResearchViewPanel view={view} run={run} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} archiveJobs={archiveJobs} onStartArchive={(symbol) => void startArchiveSync(symbol)} />;
+    return <ResearchViewPanel view={view} run={run} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} archiveJobs={archiveJobs} onStartArchive={(symbol) => void startArchiveSync(symbol)} walkForwardEvidence={walkForwardEvidence} panelRobustnessEvidence={panelRobustnessEvidence} onWalkForwardEvidence={setWalkForwardEvidence} onPanelRobustnessEvidence={setPanelRobustnessEvidence} datasetIdentities={selected ? [selected.dataset_id] : []} />;
   }
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft({ ...draft, [key]: value });

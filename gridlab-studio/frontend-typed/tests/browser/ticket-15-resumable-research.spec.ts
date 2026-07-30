@@ -9,6 +9,6 @@ test("creates and observes a durable adaptive research job with causal overlays"
   await expect(page.getByText(/allocation-owned net-long base exposure/).first()).toBeVisible();
   await expect(page.locator(".research-job").getByText(/250 USDT Azure MVP is a validation\/learning vehicle/).first()).toBeVisible();
   await expect(page.getByText("correctness · Deterministic canonical result and invariant checks completed.").first()).toBeVisible();
-  await page.getByRole("button", { name: /Cumulative buy fill/ }).first().click();
+  await page.getByRole("button", { name: /fill Cumulative execution fill/ }).first().click();
   await expect(page.getByText(/Selected evidence · fill/).first()).toBeVisible();
 });

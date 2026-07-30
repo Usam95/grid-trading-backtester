@@ -4,7 +4,7 @@
 
 **Blocked by:** 17 — Prove symbol, regime and adverse-execution robustness.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Local candidate-selection scope
 
@@ -34,3 +34,7 @@
 - [ ] Add frontend API/type, component, browser, and report-contract tests for the Candidate selection handoff and its authority restrictions.
 - [ ] Run focused Ticket 18 backend tests, full backend tests, frontend typecheck/unit/build tests, browser contract tests, deterministic replay tests, API/report artifact tests, and final Standards/Spec reviews.
 - [ ] Ticket 20 and all later tickets remain unstarted.
+
+## Answer
+
+Implemented by the bounded candidate-selection backend, typed API/report contracts, and the separate read-only Studio `Candidate selection` destination introduced in commit `77b72c2`. Focused Ticket 18 backend/API tests and the current Studio typecheck, unit, build, and browser contracts pass. Ticket 20 remains blocked until Ticket 19 is resolved.
