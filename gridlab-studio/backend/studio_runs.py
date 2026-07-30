@@ -83,7 +83,9 @@ class SqliteStudioRunStore:
         return None if row is None else ResearchJob.model_validate(json.loads(row[0]))
 
     def list_jobs(self) -> list[ResearchJob]:
-        rows = self._connection.execute("SELECT payload_json FROM studio_research_jobs ORDER BY updated_at DESC").fetchall()
+        rows = self._connection.execute(
+            "SELECT payload_json FROM studio_research_jobs ORDER BY updated_at DESC"
+        ).fetchall()
         return [ResearchJob.model_validate(json.loads(row[0])) for row in rows]
 
     def save_archive_job(self, job: ArchiveSyncJob) -> None:
@@ -98,7 +100,9 @@ class SqliteStudioRunStore:
             "SELECT payload_json FROM studio_archive_sync_jobs WHERE job_id = ?",
             (job_id,),
         ).fetchone()
-        return None if row is None else ArchiveSyncJob.model_validate(json.loads(row[0]))
+        return (
+            None if row is None else ArchiveSyncJob.model_validate(json.loads(row[0]))
+        )
 
     def list_archive_jobs(self) -> list[ArchiveSyncJob]:
         rows = self._connection.execute(

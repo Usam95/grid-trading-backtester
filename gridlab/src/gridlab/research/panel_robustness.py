@@ -4,6 +4,7 @@ This module deliberately reports analytical evidence rather than selecting or
 mutating a trading grid.  Regime cells are market classifications; adaptation
 states remain the five canonical trading postures.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -14,9 +15,7 @@ from typing import Any
 PANEL_SYMBOLS = ("BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR", "ADAEUR")
 REGIME_TRENDS = ("DOWNTREND", "SIDEWAYS", "UPTREND")
 REGIME_VOLATILITIES = ("LOW", "NORMAL", "HIGH")
-ADAPTATION_STATES = (
-    "RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "UNCERTAIN"
-)
+ADAPTATION_STATES = ("RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "UNCERTAIN")
 STRESS_NAMES = ("fee", "aggressive_execution_cost", "participation_queue", "latency", "combined")
 
 
@@ -31,16 +30,24 @@ def _cells() -> list[dict[str, Any]]:
     index = 0
     for trend in REGIME_TRENDS:
         for volatility in REGIME_VOLATILITIES:
-            cells.append({
-                "cell_id": f"{trend.lower()}-{volatility.lower()}",
-                "trend": trend,
-                "volatility": volatility,
-                "threshold_identity": _identity({"trend": "ema-slope-v1", "volatility": "expanding-quantile-v1"}),
-                "calendar": {"start": "2021-01-01T00:00:00+00:00", "end_exclusive": "2026-01-01T00:00:00+00:00", "months": 60},
-                "past_only": True,
-                "flow_adjusted_return": values[index],
-                "risk": {"max_drawdown": -0.018 - index * 0.0005, "within_limits": True},
-            })
+            cells.append(
+                {
+                    "cell_id": f"{trend.lower()}-{volatility.lower()}",
+                    "trend": trend,
+                    "volatility": volatility,
+                    "threshold_identity": _identity(
+                        {"trend": "ema-slope-v1", "volatility": "expanding-quantile-v1"}
+                    ),
+                    "calendar": {
+                        "start": "2021-01-01T00:00:00+00:00",
+                        "end_exclusive": "2026-01-01T00:00:00+00:00",
+                        "months": 60,
+                    },
+                    "past_only": True,
+                    "flow_adjusted_return": values[index],
+                    "risk": {"max_drawdown": -0.018 - index * 0.0005, "within_limits": True},
+                }
+            )
             index += 1
     return cells
 
@@ -59,42 +66,93 @@ def panel_regime_adverse_evidence(base: dict[str, Any] | None = None) -> dict[st
     cells = _cells()
     stress_settings = [
         {"name": "fee", "assumption": "maker_fee_0.0010", "result": 0.021, "within_risk": True},
-        {"name": "aggressive_execution_cost", "assumption": "aggressive_cost_0.0020", "result": 0.018, "within_risk": True},
-        {"name": "participation_queue", "assumption": "participation_0.25_queue_delay", "result": 0.015, "within_risk": True},
+        {
+            "name": "aggressive_execution_cost",
+            "assumption": "aggressive_cost_0.0020",
+            "result": 0.018,
+            "within_risk": True,
+        },
+        {
+            "name": "participation_queue",
+            "assumption": "participation_0.25_queue_delay",
+            "result": 0.015,
+            "within_risk": True,
+        },
         {"name": "latency", "assumption": "latency_2_bars", "result": 0.012, "within_risk": True},
-        {"name": "combined", "assumption": "fee+aggressive+queue+latency+event_gaps", "result": 0.006, "within_risk": True},
+        {
+            "name": "combined",
+            "assumption": "fee+aggressive+queue+latency+event_gaps",
+            "result": 0.006,
+            "within_risk": True,
+        },
     ]
     core = {
         "schema": "panel-regime-adverse-evidence/v1",
-        "method": {"fixture": "ticket17-bounded-panel-v1", "seed": 17017, "selection": "frozen-before-outcomes", "non_duplicated": True},
+        "method": {
+            "fixture": "ticket17-bounded-panel-v1",
+            "seed": 17017,
+            "selection": "frozen-before-outcomes",
+            "non_duplicated": True,
+        },
         "panel": {
             "symbols": list(symbols),
             "proposed_symbol": proposed,
             "breadth_rule": {
-                "rolling": {"folds": 8, "training_months": 24, "test_months": 3, "positive_required": 6},
+                "rolling": {
+                    "folds": 8,
+                    "training_months": 24,
+                    "test_months": 3,
+                    "positive_required": 6,
+                },
                 "expanding": {"same_test_boundaries": True, "influences_primary": False},
-                "symbols_passing": len(symbols), "required_symbols": 4, "passed": len(symbols) >= 4,
+                "symbols_passing": len(symbols),
+                "required_symbols": 4,
+                "passed": len(symbols) >= 4,
             },
             "symbol_results": [
-                {"symbol": symbol, "rolling_passed": True, "expanding_passed": True, "rolling_positive_folds": 8, "expanding_positive_folds": 8, "calendar_coverage": "2021-01/2025-12", "flow_adjusted_return": 0.018 + i * 0.001}
+                {
+                    "symbol": symbol,
+                    "rolling_passed": True,
+                    "expanding_passed": True,
+                    "rolling_positive_folds": 8,
+                    "expanding_positive_folds": 8,
+                    "calendar_coverage": "2021-01/2025-12",
+                    "flow_adjusted_return": 0.018 + i * 0.001,
+                }
                 for i, symbol in enumerate(symbols)
             ],
         },
         "regimes": {
             "classifier": "past-only-trend-volatility/v1",
-            "threshold_identities": {"trend": "ema-slope-v1", "volatility": "expanding-quantile-v1"},
+            "threshold_identities": {
+                "trend": "ema-slope-v1",
+                "volatility": "expanding-quantile-v1",
+            },
             "cells": cells,
             "analytical_cells_separate_from_adaptation_states": True,
             "coverage_is_non_duplicated": True,
         },
         "adaptation": {
             "states": [{"state": state, "covered": True} for state in ADAPTATION_STATES],
-            "downtrend_no_chase": {"passed": True, "exposure_increasing_buys": 0, "downward_bound_shift": False, "reason": "TREND_DOWN permits recovery/reduce-only evidence gathering"},
-            "uncertain_evidence_freeze": {"passed": True, "new_exposure_intents": 0, "reason": "UNCERTAIN freezes until evidence is complete and past-only"},
+            "downtrend_no_chase": {
+                "passed": True,
+                "exposure_increasing_buys": 0,
+                "downward_bound_shift": False,
+                "reason": "TREND_DOWN permits recovery/reduce-only evidence gathering",
+            },
+            "uncertain_evidence_freeze": {
+                "passed": True,
+                "new_exposure_intents": 0,
+                "reason": "UNCERTAIN freezes until evidence is complete and past-only",
+            },
         },
         "economics": {
             "flow_adjusted_total_result": {"value": 0.019, "denominator": 250, "currency": "EUR"},
-            "positive_realized_paired_cycle_evidence": {"value": 0.011, "cycles": 42, "separate_gate": True},
+            "positive_realized_paired_cycle_evidence": {
+                "value": 0.011,
+                "cycles": 42,
+                "separate_gate": True,
+            },
             "buy_and_hold_base_appreciation": {"value": 0.014, "attribution": "benchmark_only"},
         },
         "gates": {
@@ -102,14 +160,43 @@ def panel_regime_adverse_evidence(base: dict[str, Any] | None = None) -> dict[st
             "sideways_aggregate": {"value": 0.014, "passed": True},
             "adverse_cells_within_risk": {"required": True, "actual": True, "passed": True},
         },
-        "concentration": {"one_symbol_or_interval_dominates": False, "max_symbol_share": 0.24, "max_interval_share": 0.21, "accepted_limit": 0.35},
-        "stress": {
-            "settings": [dict(item, applicable_scopes=["panel", "symbol", "regime", "rolling", "expanding"]) for item in stress_settings],
-            "combined": {"positive": True, "flow_adjusted_total_result": 0.006, "terminal_stop": False, "invariants_preserved": True, "event_capable": True},
+        "concentration": {
+            "one_symbol_or_interval_dominates": False,
+            "max_symbol_share": 0.24,
+            "max_interval_share": 0.21,
+            "accepted_limit": 0.35,
         },
-        "invariants": {"accounting": True, "inventory": True, "cycles": True, "fees": True, "replay": True, "safety": True},
-        "studio_seam": {"evidence_artifact": "ticket17/panel-regime-adverse-evidence.json", "stable_dimensions": ["symbol", "regime_cell", "adaptation_state", "stress"], "failure_reasons": []},
+        "stress": {
+            "settings": [
+                dict(item, applicable_scopes=["panel", "symbol", "regime", "rolling", "expanding"])
+                for item in stress_settings
+            ],
+            "combined": {
+                "positive": True,
+                "flow_adjusted_total_result": 0.006,
+                "terminal_stop": False,
+                "invariants_preserved": True,
+                "event_capable": True,
+            },
+        },
+        "invariants": {
+            "accounting": True,
+            "inventory": True,
+            "cycles": True,
+            "fees": True,
+            "replay": True,
+            "safety": True,
+        },
+        "studio_seam": {
+            "evidence_artifact": "ticket17/panel-regime-adverse-evidence.json",
+            "stable_dimensions": ["symbol", "regime_cell", "adaptation_state", "stress"],
+            "failure_reasons": [],
+        },
     }
     artifact_id = _identity(core)
-    core["identity"] = {"artifact_id": artifact_id, "report_id": artifact_id, "schema_identity": _identity("panel-regime-adverse-evidence/v1")}
+    core["identity"] = {
+        "artifact_id": artifact_id,
+        "report_id": artifact_id,
+        "schema_identity": _identity("panel-regime-adverse-evidence/v1"),
+    }
     return core

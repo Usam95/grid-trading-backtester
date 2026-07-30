@@ -259,7 +259,7 @@ class ResearchJobIdentity(_Block):
     venue_rules: str
     fees: str
     execution_model: str
-    schema: str
+    schema: str  # type: ignore[assignment]
     seed: str
     job: str
 
@@ -1432,7 +1432,7 @@ class CandidateSelectionBody(_Block):
 class CandidateSelectionArtifact(_Block):
     """Stable serialized Ticket 18 report; nested trial details stay backend-owned."""
 
-    schema: Literal["candidate-selection-artifact/v1"]
+    schema: Literal["candidate-selection-artifact/v1"]  # type: ignore[assignment]
     status: Literal["ELIGIBLE_FOR_TICKET_20_HANDOFF", "NO_ELIGIBLE_CANDIDATE"]
     development_only: Literal[True]
     holdout_exposed: Literal[False]

@@ -629,14 +629,13 @@ def _partition_ranges(
         [
             cast(dict[str, object], item)
             for item in partitions
-            if item.get("active") is True and item.get("verification_status") == "verified"
+            if item.get("active") is True
+            and item.get("verification_status") == "verified"
             and (
                 include_quality_findings
                 or not any(
                     int(cast(int | str, value))
-                    for key, value in cast(
-                        Mapping[str, int | str], item.get("quality", {})
-                    ).items()
+                    for key, value in cast(Mapping[str, int | str], item.get("quality", {})).items()
                     if key != "rows"
                 )
             )
@@ -940,9 +939,7 @@ def preview_synchronized_production_archive(
         preserved = existing_preview_symbols.get(symbol)
         if preserved is not None:
             preview_symbols.append(preserved)
-    preview_symbols.sort(
-        key=lambda item: FROZEN_EUR_SYMBOLS.index(cast(str, item["symbol"]))
-    )
+    preview_symbols.sort(key=lambda item: FROZEN_EUR_SYMBOLS.index(cast(str, item["symbol"])))
     preview = {
         "preview_id": _sha256(
             {
@@ -963,20 +960,16 @@ def preview_synchronized_production_archive(
             }
         ),
         "source_objects": sum(
-            int(cast(int | str, item["missing_source_objects"]))
-            for item in preview_symbols
+            int(cast(int | str, item["missing_source_objects"])) for item in preview_symbols
         ),
         "estimated_download_bytes": sum(
-            int(cast(int | str, item["estimated_download_bytes"]))
-            for item in preview_symbols
+            int(cast(int | str, item["estimated_download_bytes"])) for item in preview_symbols
         ),
         "estimated_storage_bytes": sum(
-            int(cast(int | str, item["estimated_storage_bytes"]))
-            for item in preview_symbols
+            int(cast(int | str, item["estimated_storage_bytes"])) for item in preview_symbols
         ),
         "pending_partitions": sum(
-            int(cast(int | str, item["pending_partitions"]))
-            for item in preview_symbols
+            int(cast(int | str, item["pending_partitions"])) for item in preview_symbols
         ),
         "verified_partitions": verified_partitions,
         "symbols": preview_symbols,
@@ -1270,21 +1263,14 @@ def _acquire_partition(
         )
     )
     quality = _quality(records, plan, invalid)
-    fatal_failures = {
-        key: quality[key]
-        for key in ("duplicates", "out_of_order")
-        if quality[key]
-    }
+    fatal_failures = {key: quality[key] for key in ("duplicates", "out_of_order") if quality[key]}
     if not records:
         fatal_failures["rows"] = 0
     if fatal_failures:
         detail = ", ".join(f"{key}={value}" for key, value in fatal_failures.items())
         raise ProductionArchiveError(f"partition admission failed: {detail}")
     gap_findings = (
-        [
-            f"{quality['gaps']} expected 1-minute position(s) have no admitted "
-            "official source candle"
-        ]
+        [f"{quality['gaps']} expected 1-minute position(s) have no admitted official source candle"]
         if quality["gaps"]
         else []
     )
@@ -1347,9 +1333,7 @@ def _acquire_partition(
         "active": True,
         "correction_findings": correction_findings,
         "gap_findings": gap_findings,
-        "invalid_open_times": sorted(
-            {value.isoformat() for value in invalid_open_times}
-        ),
+        "invalid_open_times": sorted({value.isoformat() for value in invalid_open_times}),
         "sequence_sha256": sequence_sha256,
         "records": records,
         "partition_id": _sha256(_canonical_json(identity)),

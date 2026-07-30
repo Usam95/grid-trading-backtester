@@ -99,13 +99,29 @@ def resume_local_research_jobs() -> None:
     """Reconnect unfinished local jobs after a Studio service restart."""
     database = _research_store_path()
     with SqliteStudioRunStore(database) as store:
-        unfinished = [job for job in store.list_jobs() if job.status in {"QUEUED", "RUNNING", "RESUMABLE"}]
-    for job in unfinished:
-        threading.Thread(target=_execute_research_job, args=(job.id, job.request, database), daemon=True).start()
+        unfinished = [
+            job
+            for job in store.list_jobs()
+            if job.status in {"QUEUED", "RUNNING", "RESUMABLE"}
+        ]
+    for research_job in unfinished:
+        threading.Thread(
+            target=_execute_research_job,
+            args=(research_job.id, research_job.request, database),
+            daemon=True,
+        ).start()
     with SqliteStudioRunStore(database) as store:
-        archive_jobs = [job for job in store.list_archive_jobs() if job.status in {"QUEUED", "RUNNING"}]
-    for job in archive_jobs:
-        threading.Thread(target=_execute_archive_sync_job, args=(job.id, database), daemon=True).start()
+        archive_jobs = [
+            job
+            for job in store.list_archive_jobs()
+            if job.status in {"QUEUED", "RUNNING"}
+        ]
+    for archive_job in archive_jobs:
+        threading.Thread(
+            target=_execute_archive_sync_job,
+            args=(archive_job.id, database),
+            daemon=True,
+        ).start()
 
 
 def _guard(fn, *args, **kwargs):
@@ -287,7 +303,11 @@ def _save_archive_job(database: Path, job_id: str, **updates: object) -> None:
     with SqliteStudioRunStore(database) as store:
         current = store.get_archive_job(job_id)
         if current is not None:
-            store.save_archive_job(current.model_copy(update={"updated_at": datetime.now(timezone.utc), **updates}))
+            store.save_archive_job(
+                current.model_copy(
+                    update={"updated_at": datetime.now(timezone.utc), **updates}
+                )
+            )
 
 
 def _execute_archive_sync_job(job_id: str, database: Path) -> None:
@@ -329,53 +349,98 @@ def _execute_archive_sync_job(job_id: str, database: Path) -> None:
                 job_id,
                 status="FAILED",
                 phase="COMPLETED_WITH_ERRORS",
-                error=detail or (
+                error=detail
+                or (
                     f"{completed_job.failed_partitions} partition(s) were quarantined "
                     "during validation"
                 ),
             )
         else:
-            _save_archive_job(database, job_id, status="COMPLETED", progress=100, phase="COMPLETED")
+            _save_archive_job(
+                database, job_id, status="COMPLETED", progress=100, phase="COMPLETED"
+            )
     except Exception as exc:  # noqa: BLE001
-        _save_archive_job(database, job_id, status="FAILED", phase="FAILED", error=f"{type(exc).__name__}: {exc}")
+        _save_archive_job(
+            database,
+            job_id,
+            status="FAILED",
+            phase="FAILED",
+            error=f"{type(exc).__name__}: {exc}",
+        )
 
 
-@app.post("/api/studio/archives/binance/eur/synchronize/jobs", response_model=ArchiveSyncJob, status_code=202)
+@app.post(
+    "/api/studio/archives/binance/eur/synchronize/jobs",
+    response_model=ArchiveSyncJob,
+    status_code=202,
+)
 def create_archive_sync_job(
     symbol: str | None = None,
-    repository: StudioProductionPanelRepository = Depends(studio_production_panel_repository),
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ArchiveSyncJob:
     normalized = symbol.upper() if symbol else None
     if normalized and not normalized.endswith("EUR"):
-        raise HTTPException(status_code=400, detail="Archive synchronization only supports EUR symbols")
+        raise HTTPException(
+            status_code=400, detail="Archive synchronization only supports EUR symbols"
+        )
     preview = _guard(repository.get)
-    symbols = cast(list[dict[str, object]], cast(dict[str, object], preview["preview"])["symbols"])
-    selected = [item for item in symbols if normalized is None or item["symbol"] == normalized]
+    symbols = cast(
+        list[dict[str, object]], cast(dict[str, object], preview["preview"])["symbols"]
+    )
+    selected = [
+        item for item in symbols if normalized is None or item["symbol"] == normalized
+    ]
     if normalized and not selected:
-        raise HTTPException(status_code=404, detail=f"EUR symbol not found: {normalized}")
-    total = sum(int(item["pending_partitions"]) for item in selected)
+        raise HTTPException(
+            status_code=404, detail=f"EUR symbol not found: {normalized}"
+        )
+    total = sum(int(cast(int, item["pending_partitions"])) for item in selected)
     now = datetime.now(timezone.utc)
     job = ArchiveSyncJob(
-        id=str(uuid4()), status="QUEUED", scope="symbol" if normalized else "all", symbol=normalized,
-        created_at=now, updated_at=now, total_partitions=total, completed_partitions=0,
-        failed_partitions=0, progress=0, phase="QUEUED",
+        id=str(uuid4()),
+        status="QUEUED",
+        scope="symbol" if normalized else "all",
+        symbol=normalized,
+        created_at=now,
+        updated_at=now,
+        total_partitions=total,
+        completed_partitions=0,
+        failed_partitions=0,
+        progress=0,
+        phase="QUEUED",
     )
     store.save_archive_job(job)
-    threading.Thread(target=_execute_archive_sync_job, args=(job.id, store.database), daemon=True).start()
+    threading.Thread(
+        target=_execute_archive_sync_job, args=(job.id, store.database), daemon=True
+    ).start()
     return job
 
 
-@app.get("/api/studio/archives/binance/eur/synchronize/jobs", response_model=list[ArchiveSyncJob])
-def list_archive_sync_jobs(store: SqliteStudioRunStore = Depends(studio_run_store)) -> list[ArchiveSyncJob]:
+@app.get(
+    "/api/studio/archives/binance/eur/synchronize/jobs",
+    response_model=list[ArchiveSyncJob],
+)
+def list_archive_sync_jobs(
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> list[ArchiveSyncJob]:
     return store.list_archive_jobs()
 
 
-@app.get("/api/studio/archives/binance/eur/synchronize/jobs/{job_id}", response_model=ArchiveSyncJob)
-def get_archive_sync_job(job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)) -> ArchiveSyncJob:
+@app.get(
+    "/api/studio/archives/binance/eur/synchronize/jobs/{job_id}",
+    response_model=ArchiveSyncJob,
+)
+def get_archive_sync_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> ArchiveSyncJob:
     job = store.get_archive_job(job_id)
     if job is None:
-        raise HTTPException(status_code=404, detail="Archive synchronization job not found")
+        raise HTTPException(
+            status_code=404, detail="Archive synchronization job not found"
+        )
     return job
 
 
@@ -433,20 +498,33 @@ def get_studio_dataset(
 
 @app.get("/api/studio/datasets", response_model=DatasetBrowserResponse)
 def list_studio_datasets(
-    repository: StudioProductionPanelRepository = Depends(studio_production_panel_repository),
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
 ) -> DatasetBrowserResponse:
-    return DatasetBrowserResponse.model_validate(_guard(DatasetAnalysisService(repository.root).datasets))
+    return DatasetBrowserResponse.model_validate(
+        _guard(DatasetAnalysisService(repository.root).datasets)
+    )
 
 
-@app.post("/api/studio/datasets/{dataset_id}/analysis", response_model=DatasetAnalysisResponse)
+@app.post(
+    "/api/studio/datasets/{dataset_id}/analysis", response_model=DatasetAnalysisResponse
+)
 def analyze_studio_dataset(
     dataset_id: str,
     body: DatasetAnalysisRequest,
-    repository: StudioProductionPanelRepository = Depends(studio_production_panel_repository),
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
 ) -> DatasetAnalysisResponse:
     result = _guard(
         DatasetAnalysisService(repository.root).analyze,
-        dataset_id, body.start, body.end, body.profile, body.max_points, body.range_identity,
+        dataset_id,
+        body.start,
+        body.end,
+        body.profile,
+        body.max_points,
+        body.range_identity,
     )
     return DatasetAnalysisResponse.model_validate(result)
 
@@ -486,10 +564,16 @@ def create_studio_backtest(
 
 def _research_store_path() -> Path:
     configured = os.environ.get("GRIDLAB_STUDIO_DATABASE")
-    return Path(configured) if configured else Path(__file__).resolve().parent.parent / ".studio" / "studio.sqlite3"
+    return (
+        Path(configured)
+        if configured
+        else Path(__file__).resolve().parent.parent / ".studio" / "studio.sqlite3"
+    )
 
 
-def _execute_research_job(job_id: str, request: ResearchJobRequest, database: Path | None = None) -> None:
+def _execute_research_job(
+    job_id: str, request: ResearchJobRequest, database: Path | None = None
+) -> None:
     """Run outside the request/browser lifecycle and checkpoint each phase."""
     database = database or _research_store_path()
     try:
@@ -497,22 +581,81 @@ def _execute_research_job(job_id: str, request: ResearchJobRequest, database: Pa
             current = store.get_job(job_id)
             if current is None or current.status == "CANCELLED":
                 return
-            store.save_job(current.model_copy(update={"status": "RUNNING", "phase": "ADMITTING", "progress": 10, "updated_at": datetime.now(timezone.utc), "checkpoint": "admission", "worker_history": [*current.worker_history, {"phase": "ADMITTING", "checkpoint": "admission"}]}))
-            raw = service.run_backtest(request.spec.to_spec(), with_report=False, include_trades=True)
+            store.save_job(
+                current.model_copy(
+                    update={
+                        "status": "RUNNING",
+                        "phase": "ADMITTING",
+                        "progress": 10,
+                        "updated_at": datetime.now(timezone.utc),
+                        "checkpoint": "admission",
+                        "worker_history": [
+                            *current.worker_history,
+                            {"phase": "ADMITTING", "checkpoint": "admission"},
+                        ],
+                    }
+                )
+            )
+            raw = service.run_backtest(
+                request.spec.to_spec(), with_report=False, include_trades=True
+            )
             current = store.get_job(job_id)
             if current is None or current.status == "CANCELLED":
                 return
-            store.save_job(current.model_copy(update={"status": "RUNNING", "phase": "REPLAYING", "progress": 70, "updated_at": datetime.now(timezone.utc), "checkpoint": "canonical-replay", "worker_history": [*current.worker_history, {"phase": "REPLAYING", "checkpoint": "canonical-replay"}]}))
+            store.save_job(
+                current.model_copy(
+                    update={
+                        "status": "RUNNING",
+                        "phase": "REPLAYING",
+                        "progress": 70,
+                        "updated_at": datetime.now(timezone.utc),
+                        "checkpoint": "canonical-replay",
+                        "worker_history": [
+                            *current.worker_history,
+                            {"phase": "REPLAYING", "checkpoint": "canonical-replay"},
+                        ],
+                    }
+                )
+            )
             result = build_result(request, raw)
             current = store.get_job(job_id)
             if current is None or current.status == "CANCELLED":
                 return
-            store.save_job(current.model_copy(update={"status": "COMPLETED", "phase": "SEALED", "progress": 100, "updated_at": datetime.now(timezone.utc), "checkpoint": "sealed-result", "worker_history": [*current.worker_history, {"phase": "SEALED", "checkpoint": "sealed-result"}], "result": result}))
+            store.save_job(
+                current.model_copy(
+                    update={
+                        "status": "COMPLETED",
+                        "phase": "SEALED",
+                        "progress": 100,
+                        "updated_at": datetime.now(timezone.utc),
+                        "checkpoint": "sealed-result",
+                        "worker_history": [
+                            *current.worker_history,
+                            {"phase": "SEALED", "checkpoint": "sealed-result"},
+                        ],
+                        "result": result,
+                    }
+                )
+            )
     except Exception as exc:  # noqa: BLE001
         with SqliteStudioRunStore(database) as store:
             current = store.get_job(job_id)
             if current is not None:
-                store.save_job(current.model_copy(update={"status": "RESUMABLE", "phase": "FAILED", "updated_at": datetime.now(timezone.utc), "error": f"{type(exc).__name__}: {exc}", "checkpoint": "failure", "worker_history": [*current.worker_history, {"phase": "FAILED", "checkpoint": "failure"}]}))
+                store.save_job(
+                    current.model_copy(
+                        update={
+                            "status": "RESUMABLE",
+                            "phase": "FAILED",
+                            "updated_at": datetime.now(timezone.utc),
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "checkpoint": "failure",
+                            "worker_history": [
+                                *current.worker_history,
+                                {"phase": "FAILED", "checkpoint": "failure"},
+                            ],
+                        }
+                    )
+                )
 
 
 @app.post("/api/studio/research/jobs", response_model=ResearchJob, status_code=202)
@@ -523,19 +666,34 @@ def create_research_job(
     """Create a durable job; execution belongs to the local research service."""
     now = datetime.now(timezone.utc)
     identity = identity_for(body)
-    job = ResearchJob(id=str(uuid4()), status="QUEUED", created_at=now, updated_at=now, progress=0, phase="QUEUED", request=body, identity=identity)
+    job = ResearchJob(
+        id=str(uuid4()),
+        status="QUEUED",
+        created_at=now,
+        updated_at=now,
+        progress=0,
+        phase="QUEUED",
+        request=body,
+        identity=identity,
+    )
     store.save_job(job)
-    threading.Thread(target=_execute_research_job, args=(job.id, body, store.database), daemon=True).start()
+    threading.Thread(
+        target=_execute_research_job, args=(job.id, body, store.database), daemon=True
+    ).start()
     return job
 
 
 @app.get("/api/studio/research/jobs", response_model=list[ResearchJob])
-def list_research_jobs(store: SqliteStudioRunStore = Depends(studio_run_store)) -> list[ResearchJob]:
+def list_research_jobs(
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> list[ResearchJob]:
     return store.list_jobs()
 
 
 @app.get("/api/studio/research/jobs/{job_id}", response_model=ResearchJob)
-def get_research_job(job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)) -> ResearchJob:
+def get_research_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> ResearchJob:
     job = store.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Research job not found")
@@ -543,13 +701,22 @@ def get_research_job(job_id: str, store: SqliteStudioRunStore = Depends(studio_r
 
 
 @app.post("/api/studio/research/jobs/{job_id}/cancel", response_model=ResearchJob)
-def cancel_research_job(job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)) -> ResearchJob:
+def cancel_research_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> ResearchJob:
     job = store.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Research job not found")
     if job.status in {"COMPLETED", "CANCELLED"}:
         return job
-    cancelled = job.model_copy(update={"status": "CANCELLED", "phase": "CANCELLED", "updated_at": datetime.now(timezone.utc), "checkpoint": "cancelled"})
+    cancelled = job.model_copy(
+        update={
+            "status": "CANCELLED",
+            "phase": "CANCELLED",
+            "updated_at": datetime.now(timezone.utc),
+            "checkpoint": "cancelled",
+        }
+    )
     store.save_job(cancelled)
     return cancelled
 
@@ -786,14 +953,22 @@ def research_panel_robustness_evidence(body: PanelRobustnessEvidenceBody) -> dic
     return _guard(service.run_panel_robustness_evidence, body.base.to_spec())
 
 
-@app.post("/api/research/candidate-selection", response_model=CandidateSelectionArtifact)
-def research_candidate_selection(body: CandidateSelectionBody) -> CandidateSelectionArtifact:
+@app.post(
+    "/api/research/candidate-selection", response_model=CandidateSelectionArtifact
+)
+def research_candidate_selection(
+    body: CandidateSelectionBody,
+) -> CandidateSelectionArtifact:
     """Return the backend-owned, development-only Ticket 18 artifact."""
     return _guard(
         service.run_candidate_selection,
-        body.base.to_spec(), body.search_space, seed=body.seed,
-        trial_budget=body.trial_budget, ticket16_artifact=body.ticket16_artifact,
-        ticket17_artifact=body.ticket17_artifact, dataset_identities=body.dataset_identities,
+        body.base.to_spec(),
+        body.search_space,
+        seed=body.seed,
+        trial_budget=body.trial_budget,
+        ticket16_artifact=body.ticket16_artifact,
+        ticket17_artifact=body.ticket17_artifact,
+        dataset_identities=body.dataset_identities,
         fixed_assumptions=body.fixed_assumptions,
     )
 
