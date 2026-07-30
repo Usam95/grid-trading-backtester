@@ -24,6 +24,43 @@ def test_only_approved_dimensions_and_stable_enumeration() -> None:
         enumerate_trials({"fees.maker": [0.001]}, seed=7, budget=1)
 
 
+@pytest.mark.parametrize(
+    ("search_space", "budget", "message"),
+    [
+        ({"grid.levels": [8]}, 0, "positive"),
+        ({"grid.levels": []}, 1, "at least one value"),
+        ({"grid.levels": "8"}, 1, "at least one value"),
+    ],
+)
+def test_trial_enumeration_rejects_invalid_bounds(
+    search_space: dict[str, list[object]], budget: int, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        enumerate_trials(search_space, seed=7, budget=budget)
+
+
+def test_trial_enumeration_enforces_budget_and_marks_invalid_values() -> None:
+    assert len(
+        enumerate_trials({"grid.levels": [8, 12, 16]}, seed=7, budget=2)
+    ) == 2
+
+    trials = enumerate_trials(
+        {
+            "grid.levels": ["many", 101],
+            "grid.spacing": ["unsupported", "arithmetic"],
+        },
+        seed=7,
+        budget=4,
+    )
+
+    assert all(not trial["valid"] for trial in trials[:3])
+    assert "must be an approved spacing value" in " ".join(
+        trials[0]["failure_reasons"]
+    )
+    assert "is not numeric" in " ".join(trials[1]["failure_reasons"])
+    assert "is outside" in " ".join(trials[3]["failure_reasons"])
+
+
 def test_duplicate_and_failed_trials_are_retained() -> None:
     artifact = select_candidates(
         {}, {"grid.levels": [8, 8, 12]}, seed=1, trial_budget=3,
@@ -48,3 +85,33 @@ def test_hard_gates_and_dsr_precede_ranking_and_explain_no_candidate() -> None:
     assert artifact["status"] == "NO_ELIGIBLE_CANDIDATE"
     assert artifact["rejected_candidates"][0]["failure_reasons"] == ["upstream"]
     assert artifact["ticket20_handoff_eligible"] is False
+
+
+def test_invalid_and_failed_trials_remain_auditable() -> None:
+    missing_gates = {"identity": {"artifact_id": "ticket"}}
+
+    invalid = select_candidates(
+        {},
+        {"grid.levels": [101]},
+        seed=1,
+        trial_budget=1,
+        ticket16=missing_gates,
+        ticket17=missing_gates,
+        dataset_identities=["dev"],
+        fixed_assumptions={},
+    )
+    assert invalid["trials"][0]["outcome"] == "INVALID"
+
+    failed = select_candidates(
+        {},
+        {"grid.levels": [8]},
+        seed=1,
+        trial_budget=1,
+        ticket16=missing_gates,
+        ticket17=missing_gates,
+        dataset_identities=["dev"],
+        fixed_assumptions={},
+        evaluator=lambda _spec, _n: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    assert failed["trials"][0]["outcome"] == "FAILED"
+    assert failed["trials"][0]["failure_reasons"] == ["evaluation failed: boom"]
