@@ -233,8 +233,12 @@ def _dataset_template(symbol: str, coverage: ArchiveCoverage, order: int) -> dic
         "display_order": order,
         "coverage": _serialize_coverage(coverage),
         "verified_ranges": [],
+        "analysis_ranges": [],
         "total_rows": 0,
         "stored_bytes": 0,
+        "estimated_download_bytes": 0,
+        "estimated_additional_storage_bytes": 0,
+        "partition_identities": [],
         "partitions": [],
         "pending_partition_months": [],
     }
@@ -711,6 +715,10 @@ def _build_status(
     blocking_reasons: list[str],
     refresh_derived: bool = True,
 ) -> dict[str, object]:
+    preview_symbols = {
+        cast(str, item["symbol"]): cast(dict[str, object], item)
+        for item in cast(list[dict[str, object]], preview.get("symbols", []))
+    }
     if refresh_derived:
         for dataset in datasets:
             partitions = cast(list[dict[str, object]], dataset["partitions"])
@@ -731,6 +739,21 @@ def _build_status(
                     if item.get("active") is True
                 )
             )
+    for dataset in datasets:
+        partitions = cast(list[dict[str, object]], dataset["partitions"])
+        active_partitions = [
+            cast(dict[str, object], item) for item in partitions if item.get("active") is True
+        ]
+        preview_symbol = preview_symbols.get(cast(str, dataset["symbol"]), {})
+        dataset["estimated_download_bytes"] = int(
+            cast(int | str, preview_symbol.get("estimated_download_bytes", 0))
+        )
+        dataset["estimated_additional_storage_bytes"] = int(
+            cast(int | str, preview_symbol.get("estimated_storage_bytes", 0))
+        )
+        dataset["partition_identities"] = [
+            cast(str, item["partition_id"]) for item in active_partitions
+        ]
     pending_partitions = int(cast(int | str, preview["pending_partitions"]))
     status = "blocked" if blocking_reasons else "ready" if pending_partitions == 0 else "pending"
     return {

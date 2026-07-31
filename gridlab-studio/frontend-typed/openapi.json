@@ -6210,6 +6210,14 @@
             "title": "Dataset Id",
             "type": "string"
           },
+          "estimated_additional_storage_bytes": {
+            "title": "Estimated Additional Storage Bytes",
+            "type": "integer"
+          },
+          "estimated_download_bytes": {
+            "title": "Estimated Download Bytes",
+            "type": "integer"
+          },
           "freshness": {
             "format": "date-time",
             "title": "Freshness",
@@ -6232,6 +6240,13 @@
           "partition_count": {
             "title": "Partition Count",
             "type": "integer"
+          },
+          "partition_identities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Partition Identities",
+            "type": "array"
           },
           "pending_partition_months": {
             "items": {
@@ -6292,7 +6307,10 @@
           "local_coverage",
           "total_rows",
           "stored_bytes",
+          "estimated_download_bytes",
+          "estimated_additional_storage_bytes",
           "partition_count",
+          "partition_identities",
           "pending_partition_months",
           "analysis_ranges",
           "verified_ranges",
@@ -6512,6 +6530,14 @@
             "title": "Display Order",
             "type": "integer"
           },
+          "estimated_additional_storage_bytes": {
+            "title": "Estimated Additional Storage Bytes",
+            "type": "integer"
+          },
+          "estimated_download_bytes": {
+            "title": "Estimated Download Bytes",
+            "type": "integer"
+          },
           "partitions": {
             "items": {
               "$ref": "#/components/schemas/ProductionArchivePartitionEvidence"
@@ -6561,6 +6587,8 @@
           "analysis_ranges",
           "total_rows",
           "stored_bytes",
+          "estimated_download_bytes",
+          "estimated_additional_storage_bytes",
           "partitions",
           "pending_partition_months"
         ],

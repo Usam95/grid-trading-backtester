@@ -301,7 +301,9 @@ class ResearchJobResult(_Block):
 
 class ResearchJob(_Block):
     id: str
-    status: Literal["QUEUED", "RUNNING", "RESUMABLE", "COMPLETED", "CANCELLED", "FAILED"]
+    status: Literal[
+        "QUEUED", "RUNNING", "RESUMABLE", "COMPLETED", "CANCELLED", "FAILED"
+    ]
     created_at: datetime
     updated_at: datetime
     progress: int = Field(ge=0, le=100)
@@ -1122,6 +1124,8 @@ class SynchronizedProductionDatasetEvidence(_Block):
     analysis_ranges: list[VerifiedRangeEvidence]
     total_rows: int
     stored_bytes: int
+    estimated_download_bytes: int
+    estimated_additional_storage_bytes: int
     partitions: list[ProductionArchivePartitionEvidence]
     pending_partition_months: list[str]
 
@@ -1188,7 +1192,10 @@ class StudioDatasetBrowserEntry(_Block):
     local_coverage: Optional[ArchiveCoverageEvidence]
     total_rows: int
     stored_bytes: int
+    estimated_download_bytes: int
+    estimated_additional_storage_bytes: int
     partition_count: int
+    partition_identities: list[str]
     pending_partition_months: list[str]
     analysis_ranges: list[StudioVerifiedRange]
     verified_ranges: list[StudioVerifiedRange]

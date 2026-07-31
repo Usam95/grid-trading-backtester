@@ -28,7 +28,9 @@ def test_dataset_browser_reports_analysis_and_strict_replay_ranges() -> None:
     assert all(item["local_coverage"] for item in response["datasets"])
 
 
-def test_verified_dataset_remains_analyzable_when_unrelated_archive_partitions_are_blocked() -> None:
+def test_verified_dataset_remains_analyzable_when_unrelated_archive_partitions_are_blocked() -> (
+    None
+):
     browser = DatasetAnalysisService(ARCHIVE).datasets()
     dataset = next(item for item in browser["datasets"] if item["symbol"] == "BTCEUR")
     verified = dataset["analysis_ranges"][0]
@@ -46,11 +48,37 @@ def test_verified_dataset_remains_analyzable_when_unrelated_archive_partitions_a
     assert result["failure_reasons"] == []
 
 
+def test_ready_symbol_stays_ready_when_archive_status_is_globally_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = json.loads((ARCHIVE / "index.json").read_text(encoding="utf-8"))
+    dataset = deepcopy(
+        next(item for item in source["datasets"] if item["symbol"] == "BTCEUR")
+    )
+    source["status"] = "blocked"
+    source["blocking_reasons"] = ["ETHEUR 2025-02 blocked: checksum drift"]
+    source["datasets"] = [dataset]
+    monkeypatch.setattr(
+        "backend.studio_analysis.service.read_synchronized_production_archive",
+        lambda _root: source,
+    )
+
+    browser = DatasetAnalysisService(ARCHIVE).datasets()
+
+    assert browser["status"] == "blocked"
+    assert browser["blocking_reasons"] == ["ETHEUR 2025-02 blocked: checksum drift"]
+    assert browser["datasets"][0]["symbol"] == "BTCEUR"
+    assert browser["datasets"][0]["readiness"] == "ready"
+    assert browser["datasets"][0]["blocking_reasons"] == []
+
+
 def test_checksum_verified_partial_history_is_available_for_descriptive_analysis(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = json.loads((ARCHIVE / "index.json").read_text(encoding="utf-8"))
-    dataset = deepcopy(next(item for item in source["datasets"] if item["symbol"] == "BTCEUR"))
+    dataset = deepcopy(
+        next(item for item in source["datasets"] if item["symbol"] == "BTCEUR")
+    )
     partition = dataset["partitions"][0]
     partition["path"] = str(ARCHIVE / partition["path"])
     partition["quality"]["gaps"] = 1
@@ -58,7 +86,9 @@ def test_checksum_verified_partial_history_is_available_for_descriptive_analysis
     dataset["partitions"] = [partition]
     dataset["analysis_ranges"] = [dataset["verified_ranges"][0]]
     dataset["verified_ranges"] = []
-    selected_range_start = datetime.fromisoformat(dataset["analysis_ranges"][0]["start"])
+    selected_range_start = datetime.fromisoformat(
+        dataset["analysis_ranges"][0]["start"]
+    )
     partition["invalid_open_times"] = [
         (selected_range_start + timedelta(minutes=1)).isoformat()
     ]
@@ -103,7 +133,13 @@ def test_ready_fixture_analysis_is_deterministic_and_bounded(
     end = datetime.fromisoformat(dataset["verified_ranges"][0]["end"])
     service = DatasetAnalysisService(tmp_path)
     first = service.analyze(dataset["dataset_id"], start, end, max_points=3)
-    second = service.analyze(dataset["dataset_id"], start, end, max_points=3, range_identity=first["range"]["identity"])
+    second = service.analyze(
+        dataset["dataset_id"],
+        start,
+        end,
+        max_points=3,
+        range_identity=first["range"]["identity"],
+    )
     assert first["status"] == "ready"
     assert first["artifact_id"] == second["artifact_id"]
     assert first["report_id"] == second["report_id"]
@@ -112,4 +148,14 @@ def test_ready_fixture_analysis_is_deterministic_and_bounded(
     assert first["source_rows"] == 41280
     assert first["downsampled"] is True
     assert "normalized_performance" in first["analysis"]["series"][0]
-    assert {"open", "high", "low", "close", "volume", "return", "drawdown", "rolling_volatility", "high_low_range"} <= set(first["analysis"]["series"][0])
+    assert {
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "return",
+        "drawdown",
+        "rolling_volatility",
+        "high_low_range",
+    } <= set(first["analysis"]["series"][0])

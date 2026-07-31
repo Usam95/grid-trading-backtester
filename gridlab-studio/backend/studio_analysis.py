@@ -311,6 +311,14 @@ class DatasetAnalysisService:
         reasons: list[str] = []
         analysis_ranges = _analysis_ranges(item)
         pending_months = item.get("pending_partition_months", [])
+        preview_symbol: dict[str, Any] = next(
+            (
+                candidate
+                for candidate in index.get("preview", {}).get("symbols", [])
+                if candidate.get("symbol") == item["symbol"]
+            ),
+            {},
+        )
         if not analysis_ranges:
             reasons.append(f"{item['symbol']} has no downloaded historical range")
         if pending_months:
@@ -372,7 +380,19 @@ class DatasetAnalysisService:
             "local_coverage": self._local_coverage(item),
             "total_rows": item.get("total_rows", 0),
             "stored_bytes": item.get("stored_bytes", 0),
+            "estimated_download_bytes": item.get(
+                "estimated_download_bytes",
+                preview_symbol.get("estimated_download_bytes", 0),
+            ),
+            "estimated_additional_storage_bytes": item.get(
+                "estimated_additional_storage_bytes",
+                preview_symbol.get("estimated_storage_bytes", 0),
+            ),
             "partition_count": len(active_partitions),
+            "partition_identities": item.get(
+                "partition_identities",
+                [partition["partition_id"] for partition in active_partitions],
+            ),
             "pending_partition_months": pending_months,
             "analysis_ranges": serialized_analysis_ranges,
             "verified_ranges": serialized_verified_ranges,

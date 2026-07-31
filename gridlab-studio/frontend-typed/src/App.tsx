@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import type {
@@ -217,6 +217,37 @@ function friendlyRangeExplanation(range: { start: string; end: string }): string
     return "This range starts and ends on clean UTC day boundaries, so it behaves like a normal date window.";
   }
   return "This range begins or ends mid-day because the first or last verified candle we actually hold does not line up with midnight UTC.";
+}
+
+function sameRange(
+  left: { start: string; end: string },
+  right: { start: string; end: string },
+): boolean {
+  return left.start === right.start && left.end === right.end;
+}
+
+function rangeKey(range: { start: string; end: string }): string {
+  return `${range.start}|${range.end}`;
+}
+
+function summarizeRangeSet(ranges: Array<{ start: string; end: string }>): string {
+  return ranges.map((range) => rangeChipLabel(range)).join(" · ");
+}
+
+function strictReplayBoundaryExplanation(
+  analysisRanges: Array<{ start: string; end: string }>,
+  verifiedRanges: Array<{ start: string; end: string }>,
+): string | null {
+  if (analysisRanges.length === 0 || verifiedRanges.length === 0) {
+    return null;
+  }
+  if (
+    analysisRanges.length === verifiedRanges.length
+    && analysisRanges.every((range, index) => sameRange(range, verifiedRanges[index]!))
+  ) {
+    return null;
+  }
+  return `Data can inspect downloaded coverage ${summarizeRangeSet(analysisRanges)}. Experiments only offers strict replay windows ${summarizeRangeSet(verifiedRanges)} because any month with source gaps or excluded malformed official rows stays descriptive-only until continuity is repaired.`;
 }
 
 function NumberField({
@@ -747,6 +778,7 @@ function ResearchViewPanel({
   onCancelResearch,
   archiveJobs,
   onStartArchive,
+  onSelectDatasetForExperiments,
   walkForwardEvidence,
   panelRobustnessEvidence,
   onWalkForwardEvidence,
@@ -764,6 +796,7 @@ function ResearchViewPanel({
   onCancelResearch(jobId: string): void;
   archiveJobs: ArchiveSyncJob[];
   onStartArchive(symbol?: string): void;
+  onSelectDatasetForExperiments(symbol: string, preferredVerifiedRangeKey?: string): void;
   walkForwardEvidence?: EvidenceArtifact;
   panelRobustnessEvidence?: EvidenceArtifact;
   onWalkForwardEvidence(value: EvidenceArtifact): void;
@@ -795,7 +828,7 @@ function ResearchViewPanel({
         : <div className="page-title"><div><p className="eyebrow">Research · {identity.title}</p><h1>{identity.title}</h1><p>{identity.description}</p></div><a className="scope" href="#/research/experiments">Back to experiments</a></div>}
       {view === "runs" && (run ? <section className="result-workspace"><h2>Latest completed run</h2><Results run={run} /></section> : <section className="focus-card"><h2>No completed runs yet</h2><p>Run an experiment first, then return here for its result record.</p></section>)}
       {view === "compare" && <section className="focus-card"><h2>Compare completed experiments</h2><p>Comparison belongs after individual runs are complete. Select two or more sealed run records here when they are available.</p><div className="summary-grid"><article><span>Runs available</span><strong>{run ? 1 : 0}</strong></article><article><span>Comparison status</span><strong>{run ? "Needs another run" : "No runs yet"}</strong></article></div></section>}
-      {view === "data" && <DatasetAnalysisPanel research={research} archiveJobs={archiveJobs} onStartArchive={onStartArchive} />}
+      {view === "data" && <DatasetAnalysisPanel research={research} archiveJobs={archiveJobs} onStartArchive={onStartArchive} onSelectDatasetForExperiments={onSelectDatasetForExperiments} />}
       {view === "research-jobs" && <section className="production-data"><h2>Adaptive research jobs</h2><p>Long-running adaptive research is separate from one-off experiments. Reconnect to a job identity and sealed evidence here.</p>{archiveJobs.length > 0 && <div className="archive-job-list"><h3>Archive synchronization</h3>{archiveJobs.map((job) => <ArchiveSyncJobCard key={job.id} job={job} />)}</div>}<button type="button" disabled={researchJobBusy} onClick={onStartResearch}>{researchJobBusy ? "Research running…" : "Start adaptive research job"}</button>{researchJobs.length === 0 ? <p>No research jobs have been started.</p> : researchJobs.map((job) => <ResearchJobCard key={job.id} job={job} onCancel={() => onCancelResearch(job.id)} />)}</section>}
       {view === "evidence-audit" && <EvidenceAuditView research={research} configuration={configuration} draft={draft} walkForward={walkForwardEvidence} panelRobustness={panelRobustnessEvidence} onWalkForward={onWalkForwardEvidence} onPanelRobustness={onPanelRobustnessEvidence} />}
       {view === "candidate-selection" && <CandidateSelectionView research={research} configuration={configuration} draft={draft} ticket16Artifact={walkForwardEvidence} ticket17Artifact={panelRobustnessEvidence} datasetIdentities={datasetIdentities} />}
@@ -815,7 +848,7 @@ function toUtcIso(value: string): string {
   return `${value}:00Z`;
 }
 
-function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { research: ResearchPort; archiveJobs: ArchiveSyncJob[]; onStartArchive(symbol?: string): void }) {
+function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive, onSelectDatasetForExperiments }: { research: ResearchPort; archiveJobs: ArchiveSyncJob[]; onStartArchive(symbol?: string): void; onSelectDatasetForExperiments(symbol: string, preferredVerifiedRangeKey?: string): void }) {
   const [browser, setBrowser] = useState<DatasetBrowserResponse>();
   const [archive, setArchive] = useState<FrozenProductionPanel>();
   const [browserLoading, setBrowserLoading] = useState(true);
@@ -872,6 +905,9 @@ function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { resea
   const datasets = browser?.datasets ?? [];
   const selected = datasets.find((item) => item.dataset_id === selectedId) ?? datasets[0];
   const ranges = selected?.analysis_ranges ?? [];
+  const strictReplayDetail = selected
+    ? strictReplayBoundaryExplanation(selected.analysis_ranges, selected.verified_ranges)
+    : null;
   useEffect(() => {
     const range = selected?.analysis_ranges[selectedRange];
     if (!range) return;
@@ -887,6 +923,22 @@ function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { resea
     setDownloadManifest(undefined);
     setDownloadError(undefined);
   }, [selected?.dataset_id, selectedRange]);
+  useEffect(() => {
+    if (!selected) return;
+    const currentRange = selected.analysis_ranges[selectedRange];
+    const preferredVerifiedRange = selected.verified_ranges.find((range) => currentRange && sameRange(range, currentRange));
+    onSelectDatasetForExperiments(
+      selected.symbol,
+      preferredVerifiedRange ? rangeKey(preferredVerifiedRange) : undefined,
+    );
+  }, [
+    onSelectDatasetForExperiments,
+    selected?.analysis_ranges,
+    selected?.dataset_id,
+    selected?.symbol,
+    selected?.verified_ranges,
+    selectedRange,
+  ]);
   const latestArchiveJobUpdate = archiveJobs.reduce((latest, job) => job.updated_at > latest ? job.updated_at : latest, "");
   useEffect(() => {
     if (!latestArchiveJobUpdate || !archiveJobs.some((job) => ["COMPLETED", "FAILED"].includes(job.status))) return;
@@ -971,14 +1023,26 @@ function DatasetAnalysisPanel({ research, archiveJobs, onStartArchive }: { resea
     {archiveLoadError && <p className="error" role="alert">{archiveLoadError}</p>}
     <label>Downloaded analysis range<select disabled={ranges.length === 0} value={selectedRange} onChange={(event) => { setSelectedRange(Number(event.currentTarget.value)); setAnalysis(undefined); }}>{ranges.map((range, index) => <option key={`${range.start}-${range.end}`} value={index}>{range.start} → {range.end}</option>)}</select></label>
     <p className="field-help">This is locally downloaded Binance history available for descriptive analysis. If Binance has missing or malformed source candles, the valid candles remain usable and the validation record below reports the exact quality findings. Strict backtests still use only gap-free verified ranges.</p>
-    {selected && <div className="dataset-facts"><article><span>Official availability</span><strong>{selected.coverage.first_date} → {selected.coverage.last_date}</strong></article><article><span>Downloaded analysis coverage</span><strong>{selected.local_coverage ? `${selected.local_coverage.first_date} → ${selected.local_coverage.last_date}` : "Not downloaded"}</strong></article><article><span>Downloaded 1m candles · storage</span><strong>{selected.total_rows.toLocaleString("en-US")} · {formatBytes(selected.stored_bytes)}</strong></article><article><span>Downloaded months</span><strong>{selected.partition_count}/{selected.partition_count + selected.pending_partition_months.length} · {selected.validation.status}</strong></article></div>}
+    {selected && <div className="dataset-facts"><article><span>Official availability</span><strong>{selected.coverage.first_date} → {selected.coverage.last_date}</strong></article><article><span>Downloaded analysis coverage</span><strong>{selected.local_coverage ? `${selected.local_coverage.first_date} → ${selected.local_coverage.last_date}` : "Not downloaded"}</strong></article><article><span>Downloaded 1m candles</span><strong>{selected.total_rows.toLocaleString("en-US")}</strong></article><article><span>Admitted bytes</span><strong>{formatBytes(selected.stored_bytes)}</strong></article><article><span>Estimated download left</span><strong>{formatBytes(selected.estimated_download_bytes)}</strong></article><article><span>Estimated normalized storage left</span><strong>{formatBytes(selected.estimated_additional_storage_bytes)}</strong></article><article><span>Downloaded months</span><strong>{selected.partition_count}/{selected.partition_count + selected.pending_partition_months.length} · {selected.validation.status}</strong></article></div>}
+    {strictReplayDetail && <p className="field-help">{strictReplayDetail}</p>}
     {selected && <div className="validation-panel"><div className="section-heading"><div><span className="eyebrow">Validation record</span><h3>Can this data be trusted for research?</h3></div><span className={`status-pill ${selected.validation.status}`}>{selected.validation.status}</span></div><div className="validation-grid"><article><span>Rows</span><strong>{selected.validation.rows.toLocaleString("en-US")}</strong></article><article><span>Gaps</span><strong>{selected.validation.gaps}</strong></article><article><span>Invalid excluded</span><strong>{selected.validation.invalid_records}</strong></article><article><span>Duplicates</span><strong>{selected.validation.duplicates}</strong></article><article><span>Out of order</span><strong>{selected.validation.out_of_order}</strong></article><article><span>Months left</span><strong>{selected.pending_partition_months.length}</strong></article></div><ul className="check-list">{selected.validation.checks.map((check) => <li key={check}>{check}</li>)}</ul>{selected.quality_findings.length > 0 && <details className="quality-findings"><summary>Show {selected.quality_findings.length} source-quality finding(s)</summary><ul>{selected.quality_findings.map((finding) => <li key={finding}>{finding}</li>)}</ul></details>}</div>}
+    {selected && <details className="download-panel">
+      <summary>Show archive handoff evidence</summary>
+      <div className="production-provenance">
+        <span>Archive identity</span>
+        <code>{selected.archive_id}</code>
+        <span>Dataset identity</span>
+        <code>{selected.dataset_id}</code>
+        <span>Active partition identities</span>
+        <code>{selected.partition_identities.join(", ") || "None admitted yet"}</code>
+      </div>
+    </details>}
     <div className="analysis-controls"><div><span className="eyebrow">Analysis interval</span><p className="field-help">Choose any start/end inside the downloaded analysis range. The backend reads all available 1-minute candles, preserves source gaps, and returns a bounded chart representation.</p></div><label>Analysis start<input type="datetime-local" min={ranges[selectedRange] ? toUtcInput(new Date(ranges[selectedRange].start)) : undefined} max={ranges[selectedRange] ? toUtcInput(new Date(ranges[selectedRange].end)) : undefined} value={analysisStart} onChange={(event) => setAnalysisStart(event.currentTarget.value)} /></label><label>Analysis end<input type="datetime-local" min={ranges[selectedRange] ? toUtcInput(new Date(ranges[selectedRange].start)) : undefined} max={ranges[selectedRange] ? toUtcInput(new Date(ranges[selectedRange].end)) : undefined} value={analysisEnd} onChange={(event) => setAnalysisEnd(event.currentTarget.value)} /></label><label>Chart points<select value={maxPoints} onChange={(event) => setMaxPoints(Number(event.currentTarget.value))}><option value="500">500</option><option value="1000">1,000</option><option value="2000">2,000</option></select></label></div>
     <button type="button" disabled={!ranges[selectedRange] || selected?.readiness === "blocked" || !analysisStart || !analysisEnd} onClick={() => void inspect()}>Inspect and analyze interval</button>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="download-panel full-history-panel">
       <div className="section-heading"><div><span className="eyebrow">Selected-symbol history</span><h3>Download all available 1-minute history</h3><p>Choose a symbol above, then download every available official Binance month for that symbol. Already downloaded months are reused.</p></div><span className="scope">{selected?.pending_partition_months.length ?? "—"} months left for selected symbol</span></div>
-      {selected && archive?.preview.symbols.find((item) => item.symbol === selected.symbol) && <p className="acquisition-plan"><strong>{selected.symbol}</strong> · official {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.first_available_date} → {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.last_available_date} · downloaded {selected.partition_count}/{selected.partition_count + selected.pending_partition_months.length} months · {formatBytes(archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.estimated_download_bytes ?? 0)} remaining estimate</p>}
+      {selected && archive?.preview.symbols.find((item) => item.symbol === selected.symbol) && <p className="acquisition-plan"><strong>{selected.symbol}</strong> · official {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.first_available_date} → {archive.preview.symbols.find((item) => item.symbol === selected.symbol)?.last_available_date} · downloaded {selected.partition_count}/{selected.partition_count + selected.pending_partition_months.length} months · {formatBytes(selected.estimated_download_bytes)} remaining download estimate · {formatBytes(selected.estimated_additional_storage_bytes)} additional normalized storage estimate</p>}
       <div className="action-row"><button className="primary-cta" type="button" disabled={!selected || selected.pending_partition_months.length === 0 || archiveJobs.some((job) => ["QUEUED", "RUNNING"].includes(job.status) && (job.scope === "all" || job.symbol === selected.symbol))} onClick={() => onStartArchive(selected?.symbol)}>{selected ? selected.pending_partition_months.length === 0 ? `All available ${selected.symbol} history is downloaded` : `Download all available history for ${selected.symbol}` : "Select a symbol first"}</button><button type="button" disabled={!archive || archive.preview.pending_partitions === 0 || archiveJobs.some((job) => ["QUEUED", "RUNNING"].includes(job.status))} onClick={() => onStartArchive()}>{archiveJobs.some((job) => ["QUEUED", "RUNNING"].includes(job.status) && job.scope === "all") ? "All-symbol download running…" : "Download all symbols instead"}</button></div>
       {latestArchiveJob && <ArchiveSyncJobCard job={latestArchiveJob} />}
       {previousArchiveJobs.length > 0 && <details className="archive-job-history">
@@ -1728,6 +1792,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   const [symbolFilter, setSymbolFilter] = useState("");
   const [selectedSymbol, setSelectedSymbol] = useState("");
   const [selectedVerifiedRangeIndex, setSelectedVerifiedRangeIndex] = useState(0);
+  const [selectedVerifiedRangeKey, setSelectedVerifiedRangeKey] = useState<string>();
   const [productionBusy, setProductionBusy] = useState(false);
   const [canonicalAdaptive, setCanonicalAdaptive] =
     useState<CanonicalAdaptivePresentation>();
@@ -1741,18 +1806,27 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     nextPanel: FrozenProductionPanel,
     requestedSymbol?: string,
     requestedRangeIndex?: number,
+    requestedVerifiedRangeKey?: string,
   ) {
     const ordered = nextPanel.datasets
       .slice()
       .sort((left, right) => left.display_order - right.display_order);
     const preferred = ordered.find((dataset) => dataset.symbol === requestedSymbol) ?? ordered[0];
     if (!preferred) return;
+    const matchedRangeIndex = requestedVerifiedRangeKey
+      ? preferred.verified_ranges.findIndex((range) => rangeKey(range) === requestedVerifiedRangeKey)
+      : -1;
     const nextRangeIndex = Math.min(
-      requestedRangeIndex ?? 0,
+      matchedRangeIndex >= 0 ? matchedRangeIndex : (requestedRangeIndex ?? 0),
       Math.max(preferred.verified_ranges.length - 1, 0),
     );
     setSelectedSymbol(preferred.symbol);
     setSelectedVerifiedRangeIndex(nextRangeIndex);
+    setSelectedVerifiedRangeKey(
+      preferred.verified_ranges[nextRangeIndex]
+        ? rangeKey(preferred.verified_ranges[nextRangeIndex]!)
+        : undefined,
+    );
     setDraft((current) => current ? { ...current, symbol: preferred.symbol } : current);
   }
 
@@ -1842,6 +1916,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   function selectProductionSymbol(symbol: string) {
     if (!panel || panel.datasets.length === 0) {
       setSelectedSymbol(symbol);
+      setSelectedVerifiedRangeKey(undefined);
       setDraft((current) => current ? { ...current, symbol } : current);
       return;
     }
@@ -1850,6 +1925,11 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
 
   function selectVerifiedRange(rangeIndex: number) {
     setSelectedVerifiedRangeIndex(rangeIndex);
+    setSelectedVerifiedRangeKey(
+      selected?.verified_ranges[rangeIndex]
+        ? rangeKey(selected.verified_ranges[rangeIndex]!)
+        : undefined,
+    );
   }
 
   async function refreshPanel() {
@@ -1858,7 +1938,12 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     try {
       const refreshed = await research.getProductionArchive(true);
       setPanel(refreshed);
-      syncSelectedDataset(refreshed, selectedSymbol, selectedVerifiedRangeIndex);
+      syncSelectedDataset(
+        refreshed,
+        selectedSymbol,
+        selectedVerifiedRangeIndex,
+        selectedVerifiedRangeKey,
+      );
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Production archive refresh failed");
     } finally {
@@ -1880,6 +1965,17 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       setError(reason instanceof Error ? reason.message : "Archive synchronization could not be started");
     }
   }
+
+  const handoffSelectedDataset = useCallback(
+    (symbol: string, preferredRangeKey?: string) => {
+      if (panel) syncSelectedDataset(panel, symbol, undefined, preferredRangeKey);
+      else {
+        setSelectedSymbol(symbol);
+        setSelectedVerifiedRangeKey(preferredRangeKey);
+      }
+    },
+    [panel],
+  );
 
   function completeRun(completed: StudioBacktestRun) {
     setRun(completed);
@@ -1983,6 +2079,9 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   const symbolOptions = visibleSymbols.length > 0 ? visibleSymbols : catalogOptions;
   const selectedRange = selected?.verified_ranges[selectedVerifiedRangeIndex]
     ?? selected?.verified_ranges[0];
+  const replayBoundaryDetail = selected
+    ? strictReplayBoundaryExplanation(selected.analysis_ranges, selected.verified_ranges)
+    : null;
   const selectedRangeDays = selectedRange ? rangeDays(selectedRange.start, selectedRange.end) : 0;
   const totalLocalDatasets = panel?.datasets.length ?? 0;
   const verifiedRangeCount = selected?.verified_ranges.length ?? 0;
@@ -2011,7 +2110,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   }
 
   if (view !== "experiments") {
-    return <ResearchViewPanel view={view} run={run} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} archiveJobs={archiveJobs} onStartArchive={(symbol) => void startArchiveSync(symbol)} walkForwardEvidence={walkForwardEvidence} panelRobustnessEvidence={panelRobustnessEvidence} onWalkForwardEvidence={setWalkForwardEvidence} onPanelRobustnessEvidence={setPanelRobustnessEvidence} datasetIdentities={selected ? [selected.dataset_id] : []} />;
+    return <ResearchViewPanel view={view} run={run} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} archiveJobs={archiveJobs} onStartArchive={(symbol) => void startArchiveSync(symbol)} onSelectDatasetForExperiments={handoffSelectedDataset} walkForwardEvidence={walkForwardEvidence} panelRobustnessEvidence={panelRobustnessEvidence} onWalkForwardEvidence={setWalkForwardEvidence} onPanelRobustnessEvidence={setPanelRobustnessEvidence} datasetIdentities={selected ? [selected.dataset_id] : []} />;
   }
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft({ ...draft, [key]: value });
@@ -2146,6 +2245,11 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
                   <p>{selected.partitions.filter((item) => item.active).length.toLocaleString("en-US")} active monthly partitions · {formatBytes(selected.stored_bytes)} stored locally</p>
                 </div>
               </div>
+              {replayBoundaryDetail && (
+                <p className="field-help">
+                  {replayBoundaryDetail}
+                </p>
+              )}
 
               <ExpandableInfo title="Why this verified range is selectable" defaultOpen>
                 <div className="insight-list">

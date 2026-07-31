@@ -2983,6 +2983,10 @@ export interface components {
             coverage: components["schemas"]["ArchiveCoverageEvidence"];
             /** Dataset Id */
             dataset_id: string;
+            /** Estimated Additional Storage Bytes */
+            estimated_additional_storage_bytes: number;
+            /** Estimated Download Bytes */
+            estimated_download_bytes: number;
             /**
              * Freshness
              * Format: date-time
@@ -2993,6 +2997,8 @@ export interface components {
             local_coverage: components["schemas"]["ArchiveCoverageEvidence"] | null;
             /** Partition Count */
             partition_count: number;
+            /** Partition Identities */
+            partition_identities: string[];
             /** Pending Partition Months */
             pending_partition_months: string[];
             /** Quality Findings */
@@ -3098,6 +3104,10 @@ export interface components {
             dataset_id: string;
             /** Display Order */
             display_order: number;
+            /** Estimated Additional Storage Bytes */
+            estimated_additional_storage_bytes: number;
+            /** Estimated Download Bytes */
+            estimated_download_bytes: number;
             /** Partitions */
             partitions: components["schemas"]["ProductionArchivePartitionEvidence"][];
             /** Pending Partition Months */

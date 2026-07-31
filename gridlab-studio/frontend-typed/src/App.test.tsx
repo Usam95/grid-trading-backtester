@@ -229,6 +229,8 @@ const panel: FrozenProductionPanel = {
     }],
     total_rows: 2_000_000 + index,
     stored_bytes: 654321 + index,
+    estimated_download_bytes: index === 0 ? 12345 : 0,
+    estimated_additional_storage_bytes: index === 0 ? 6789 : 0,
     partitions: [{
       schema_version: "gridlab.production-archive-partition.v1",
       archive_id: "7".repeat(64),
@@ -436,7 +438,10 @@ const datasetBrowser: DatasetBrowserResponse = {
     freshness: panel.retrieved_at,
     interval: "1m",
     local_coverage: panel.datasets[0].coverage,
+    estimated_download_bytes: panel.datasets[0].estimated_download_bytes,
+    estimated_additional_storage_bytes: panel.datasets[0].estimated_additional_storage_bytes,
     partition_count: panel.datasets[0].partitions.length,
+    partition_identities: panel.datasets[0].partitions.map((partition) => partition.partition_id),
     pending_partition_months: [],
     quality_findings: [],
     quote_asset: "EUR",
@@ -1028,6 +1033,95 @@ describe("typed Studio shell", () => {
     expect(await screen.findByRole("heading", { name: "BTCEUR · FAILED" })).toBeTruthy();
     expect(screen.getByText("14 processed · 1 admitted · 13 failed")).toBeTruthy();
     expect(screen.queryByText("100%")).toBeNull();
+  });
+
+  it("hands one Data dataset into Experiments and explains strict replay boundaries", async () => {
+    const research = researchPort();
+    const handoffBrowser: DatasetBrowserResponse = {
+      ...datasetBrowser,
+      status: "blocked",
+      blocking_reasons: ["ETHEUR is still pending full-history synchronization"],
+      datasets: [{
+        ...datasetBrowser.datasets[0],
+        readiness: "ready",
+        stored_bytes: 1_048_576,
+        estimated_download_bytes: 2_048,
+        estimated_additional_storage_bytes: 4_096,
+        validation: {
+          ...datasetBrowser.datasets[0].validation,
+          status: "partial",
+          gaps: 1,
+        },
+        quality_findings: ["2025-01: 1 expected 1-minute position has no admitted official source candle"],
+        analysis_ranges: [{
+          ...datasetBrowser.datasets[0].analysis_ranges[0],
+          start: "2024-12-31T00:00:00Z",
+          end: "2025-02-04T00:00:00Z",
+        }],
+        verified_ranges: [{
+          ...datasetBrowser.datasets[0].verified_ranges[0],
+          start: "2024-12-31T00:00:00Z",
+          end: "2025-01-01T00:00:00Z",
+        }, {
+          ...datasetBrowser.datasets[0].verified_ranges[0],
+          identity: "c".repeat(64),
+          start: "2025-02-01T00:00:00Z",
+          end: "2025-02-04T00:00:00Z",
+        }],
+      }],
+    };
+    const handoffPanel: FrozenProductionPanel = {
+      ...panel,
+      status: "blocked",
+      blocking_reasons: ["ETHEUR 2025-02 blocked: checksum drift"],
+      datasets: panel.datasets.map((dataset, index) => index === 0
+        ? {
+            ...dataset,
+            stored_bytes: 1_048_576,
+            estimated_download_bytes: 2_048,
+            estimated_additional_storage_bytes: 4_096,
+            analysis_ranges: [{
+              start: "2024-12-31T00:00:00Z",
+              end: "2025-02-04T00:00:00Z",
+              start_open_price: "100.000000000000000000",
+              end_close_price: "101.500000000000000000",
+            }],
+            verified_ranges: [{
+              start: "2024-12-31T00:00:00Z",
+              end: "2025-01-01T00:00:00Z",
+              start_open_price: "100.000000000000000000",
+              end_close_price: "100.500000000000000000",
+            }, {
+              start: "2025-02-01T00:00:00Z",
+              end: "2025-02-04T00:00:00Z",
+              start_open_price: "100.000000000000000000",
+              end_close_price: "101.500000000000000000",
+            }],
+            pending_partition_months: [],
+          }
+        : dataset),
+    };
+    vi.mocked(research.getDatasetBrowser).mockResolvedValue(handoffBrowser);
+    vi.mocked(research.getProductionArchive).mockResolvedValue(handoffPanel);
+
+    render(<App research={research} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Data" }));
+    expect(await screen.findByText("PARTIAL")).toBeTruthy();
+    expect(screen.getByText("Estimated download left")).toBeTruthy();
+    expect(screen.getByText("Estimated normalized storage left")).toBeTruthy();
+    expect(screen.getByText(/Data can inspect downloaded coverage 2024-12-31 → 2025-02-03/i)).toBeTruthy();
+    fireEvent.click(screen.getByText("Show archive handoff evidence"));
+    expect(await screen.findByText(handoffBrowser.datasets[0].dataset_id)).toBeTruthy();
+    expect(screen.getByText(handoffBrowser.datasets[0].partition_identities[0])).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("link", { name: "Back to experiments" }));
+    expect(await screen.findByRole("heading", { name: "Run over local EUR market history" })).toBeTruthy();
+    expect((screen.getByLabelText("EUR production symbol") as HTMLSelectElement).value).toBe("BTCEUR");
+    expect(screen.getByText(/Experiments only offers strict replay windows 2024-12-31 → 2024-12-31 · 1 days · 2025-02-01 → 2025-02-03 · 3 days/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run production-history backtest" })).not.toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByText("Show archive maintenance and technical evidence"));
+    expect(await screen.findByText(handoffPanel.datasets[0].dataset_id)).toBeTruthy();
   });
 
   it("keeps the trust boundary and permanent navigation visible", () => {

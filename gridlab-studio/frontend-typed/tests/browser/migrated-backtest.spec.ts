@@ -82,8 +82,16 @@ async function routeProductionPanel(page: import("@playwright/test").Page) {
           start_open_price: "100.000000000000000000",
           end_close_price: "101.500000000000000000",
         }],
+        analysis_ranges: [{
+          start: "2022-01-01T00:00:00Z",
+          end: "2026-07-22T00:00:00Z",
+          start_open_price: "100.000000000000000000",
+          end_close_price: "101.500000000000000000",
+        }],
         total_rows: 2_000_000,
         stored_bytes: 654321 + index,
+        estimated_download_bytes: 0,
+        estimated_additional_storage_bytes: 0,
         partitions: [{
           schema_version: "gridlab.production-archive-partition.v1",
           archive_id: "7".repeat(64),
