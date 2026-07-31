@@ -715,6 +715,23 @@ function CandidateSelectionView({
       <div className="summary-grid"><article><span>Status</span><strong>{value("status", "NOT RUN")}</strong></article><article><span>Seed / budget</span><strong>{artifact ? `${value("seed")} / ${value("trial_budget")}` : "—"}</strong></article><article><span>Trial family</span><strong><code>{value("trial_family_identity")}</code></strong></article><article><span>Ticket 20 eligible</span><strong>{artifact?.ticket20_handoff_eligible ? "YES" : "NO"}</strong></article></div>
     </section>
     <section className="focus-card"><h2>Backend-owned evidence and search dimensions</h2><div className="summary-grid"><article><span>Ticket 16 upstream</span><strong><code>{String(upstream?.ticket16_artifact_id ?? "—")}</code></strong></article><article><span>Ticket 17 upstream</span><strong><code>{String(upstream?.ticket17_artifact_id ?? "—")}</code></strong></article><article><span>DSR confidence</span><strong>{String(dsr?.threshold ?? "0.95 threshold")}</strong></article><article><span>Dimensions</span><strong>{dimensions}</strong></article></div><p>Fixed assumptions, gates, DSR, ranking, and rejection reasons are calculated by the backend. The browser cannot change thresholds, search space, or finalist selection.</p>{artifact && <details><summary>Show trial outcomes ({trials.length})</summary><div className="production-provenance">{trials.map((trial) => <div key={String(trial.ordinal)}><strong>{String(trial.outcome)}</strong><span>{JSON.stringify(trial.parameters)} · {(trial.failure_reasons as string[] | undefined)?.join(", ") || "no failure"}</span></div>)}</div></details>}</section>
+    {artifact && <section className="focus-card" aria-labelledby="candidate-handoff-heading">
+      <div className="result-heading">
+        <div>
+          <p className="eyebrow">Ticket 20 · sealed holdout handoff</p>
+          <h2 id="candidate-handoff-heading">Review the package boundary</h2>
+          <p>The selected candidate can enter holdout preparation only when the backend reports it eligible. Holdout results remain indivisible and backend-owned.</p>
+        </div>
+        <span className="scope">{artifact.ticket20_handoff_eligible ? "READY TO PREPARE" : "BLOCKED"}</span>
+      </div>
+      <ol className="workflow-steps" aria-label="Paper candidate package lifecycle">
+        <li><strong>Prepare</strong><span>Freeze the candidate, code, schemas, datasets, costs, rules, models, thresholds, and seeds.</span></li>
+        <li><strong>Seal</strong><span>Complete minute and event holdout paths, all gates, parity checks, hashes, and replay fingerprints as one bundle.</span></li>
+        <li><strong>Transfer</strong><span>Move the exact sealed package with a durable receipt; research evidence is no longer editable.</span></li>
+        <li><strong>Verify / Admit</strong><span>Operations verifies hashes and zero unresolved gates. Admission does not start qualification.</span></li>
+      </ol>
+      <p className="note"><strong>No automatic Paper start:</strong> reviewing, sealing, transferring, or admitting a package cannot activate an online runtime. Starting Paper is a later, distinct Operations action.</p>
+    </section>}
   </section>;
 }
 
