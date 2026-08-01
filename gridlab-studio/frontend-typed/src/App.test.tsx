@@ -674,6 +674,15 @@ const evidenceReadyConfiguration: StudioConfiguration = {
 };
 const ticket17Evidence = {
   schema: "panel-regime-adverse-evidence/v1",
+  provenance: {
+    computed: false,
+    kind: "FIXTURE",
+    fixture: "ticket17-bounded-panel-v1",
+    headline: "Placeholder evidence — not computed from a backtest",
+    detail: "Every regime cell, symbol result, stress outcome, concentration share and gate verdict below is a hardcoded constant.",
+    unverified_claims: ["regimes.cells", "gates", "stress"],
+    tracking_ticket: "45",
+  },
   identity: { artifact_id: identity("p"), report_id: identity("p") },
   panel: { proposed_symbol: "BTCEUR", symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR"], breadth_rule: { passed: true, symbols_passing: 4, required_symbols: 4 } },
   regimes: { cells: Array.from({ length: 9 }, (_, index) => ({ cell_id: `cell-${index + 1}`, flow_adjusted_return: 0.01, risk: { within_limits: true } })), analytical_cells_separate_from_adaptation_states: true },
@@ -1367,6 +1376,23 @@ describe("typed Studio shell", () => {
     // denominator, so the Studio must state it rather than inherit the preset's 10,000.
     const [body] = vi.mocked(research.runWalkForwardEvidence).mock.calls[0];
     expect(body.base?.initial_cash).toBe(250);
+  });
+
+  it("warns that Ticket 17 robustness is placeholder evidence and does not warn for computed Ticket 16 evidence", async () => {
+    const research = researchPort();
+    vi.mocked(research.getConfiguration).mockResolvedValue(evidenceReadyConfiguration);
+    render(<App research={research} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run Ticket 16 evidence" }));
+    await screen.findByText("8 chronological folds");
+    // Ticket 16 is genuinely computed, so it must not carry a placeholder warning.
+    expect(screen.queryByText("Placeholder evidence — not computed from a backtest")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Run Ticket 17 robustness" }));
+    expect(await screen.findByText("Placeholder evidence — not computed from a backtest")).toBeTruthy();
+    expect(screen.getByText(/hardcoded constant/)).toBeTruthy();
+    expect(screen.getByText("Tracked by Ticket 45.")).toBeTruthy();
   });
 
   it("renders Candidate selection as a separate read-only backend handoff", async () => {
