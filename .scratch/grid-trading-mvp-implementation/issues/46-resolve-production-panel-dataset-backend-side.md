@@ -1,0 +1,55 @@
+# 46 — Resolve the production panel dataset backend-side (Ticket 45 Stage 6)
+
+**What to build:** Make the backend, not the caller, responsible for supplying the multi-symbol panel dataset that Ticket 17's robustness evidence requires, so that `panel_regime_adverse_evidence` can return `provenance.computed = true` from a real Studio request. This needs a declared resampling contract from the 1-minute production partitions, and it needs the durable Ticket 15/41 job machinery, because the computation does not fit a synchronous request.
+
+**Blocked by:** 45.
+
+**Status:** open
+
+## Background
+
+Ticket 45 Stages 2–5 (merged) removed the `panel_robustness.py` fixture. Every number in the artifact is now derived from a canonical engine execution, from attribution over the real trade ledger, or from a past-only classifier — and every gate is now capable of failing, which a test proves.
+
+What Stages 2–5 deliberately did *not* do is decide where the panel's candle data comes from. `panel_regime_adverse_evidence` takes `panel_data` from its caller. The Studio sends one symbol, because that is what the Experiments workflow is about. The route therefore returns `provenance.computed = false` with `panel.symbol_results` listed in `unverified_sections`, and `candidate_selection` refuses Ticket 20 eligibility.
+
+That behaviour is correct and honest — it is exactly the fail-closed posture Ticket 45 asked for — but it means Ticket 17's first acceptance criterion (panel breadth across the frozen ten-symbol EUR panel) cannot be checked in the product. Ticket 17 cannot be resolved until this ticket is.
+
+## The two real obstacles
+
+### 1. Bar granularity
+
+The production archive stores **1-minute** partitions. The panel needs `REQUIRED_MONTHS = 60` months per symbol (derived in `panel_robustness.py` from the walk-forward constants: `TRAIN_MONTHS(24) + ROLLING_FOLDS(8) * TEST_MONTHS(3) + 12`). That is roughly 2.6 million bars per symbol, ten symbols over.
+
+Resampling is therefore not an implementation detail, it is a contract, and it must be declared in the artifact's dataset identities:
+
+- the target interval (daily is the natural choice — Ticket 45's own test fixture uses weekly only to keep the suite fast, and that is not a precedent);
+- the aggregation rule (open/high/low/close/volume, and what happens to a partially-covered final bucket);
+- how gaps and missing minutes are represented, since `label_months` and the walk-forward fold boundaries both depend on the calendar being honest about absence;
+- the identity of the resampled series, so two runs over the same partitions provably produce the same input.
+
+A resampled series is a *different dataset* from the partitions it came from. It must get its own identity, not inherit the source's.
+
+### 2. Execution budget
+
+One `walk_forward_evidence` run costs roughly 13.4 s on daily bars. A full artifact — ten panel symbols plus the regime run plus five adverse re-runs — measured at 139 s on daily data during Ticket 45. `panel_robustness.py` already reports this honestly as `execution_budget.classification = "durable_job_required"` rather than pretending it is synchronous.
+
+So this must run on the existing durable machinery from Tickets 15 and 41 (`SqliteStudioRunStore`): one canonical execution per request identity, progress and phase reporting, cooperative cancellation, restart resume, and reattach-by-job-id. `panel_regime_adverse_evidence` already accepts `progress` and `should_cancel` callbacks and raises `EvidenceCancelled`, so the producer side is ready; the wiring is not.
+
+## Acceptance criteria
+
+- [ ] The backend resolves the frozen ten-symbol EUR panel itself, from backend-owned dataset identities and verified production ranges — not from symbol names passed in by the caller.
+- [ ] The proposed symbol under evaluation is included in the panel.
+- [ ] A declared, tested resampling contract turns 1-minute partitions into the panel's analysis interval, with its own dataset identity recorded in the artifact.
+- [ ] A symbol lacking the required verified coverage fails closed with a recorded reason, rather than being quietly dropped or padded.
+- [ ] The computation runs as a durable job with progress, phases, cooperative cancellation, restart resume, and reattach-by-job-id.
+- [ ] The Studio polls that job and shows whether the artifact is fully computed, partially computed, or fixture-backed.
+- [ ] A real Studio request over the production archive yields `provenance.computed = true` with `unverified_sections` empty.
+- [ ] Two materially different configurations still produce materially different evidence when run through the production path, not only through the test fixture.
+- [ ] Tests prove: resampling determinism and identity, incomplete symbol coverage failing closed, durable-job progress/cancellation/restart recovery, and that the resampled calendar's gaps survive into `regimes.coverage_complete` rather than being smoothed away.
+- [ ] Ticket 17's acceptance criteria are re-evaluated against the now-computable evidence, and Ticket 17 is resolved or its findings recorded.
+
+## Notes
+
+- Do not lower `REQUIRED_MONTHS` to make the panel fit. If sixty months of verified coverage does not exist for a symbol, that is a finding about the archive.
+- Do not let the resampled series be cached under the source partitions' identity.
+- `provenance.computed` means every required section was derived from real execution, not that every regime cell is populated. A market may genuinely never enter a cell; that is a computed result. Calendar completeness stays a separate gate.
