@@ -1,79 +1,475 @@
+"""Ticket 17 computed panel/regime/adverse evidence.
+
+These tests exist because the previous implementation of this artifact was a
+hardcoded fixture that no test caught. They are therefore written to fail if the
+evidence ever stops being a measurement: it is not enough that fields exist and
+have plausible shapes, so each test below ties a reported value to something the
+engine actually did.
+"""
+
 from __future__ import annotations
 
-from gridlab.research.panel_robustness import panel_regime_adverse_evidence
+import copy
+
+import pytest
+
+from gridlab.research import adverse_execution
+from gridlab.research.candidate_selection import select_candidates
+from gridlab.research.panel_robustness import (
+    EvidenceCancelled,
+    PANEL_SYMBOLS,
+    REQUIRED_MONTHS,
+    label_months,
+    panel_regime_adverse_evidence,
+)
+from gridlab.research.regime_classifiers import TrendParameters, VolatilityParameters
+
+from ticket17_panel_fixture import candles, next_start, panel_base
 
 
-def test_ticket17_evidence_covers_panel_regimes_states_and_stress() -> None:
-    evidence = panel_regime_adverse_evidence({"symbol": "BTCEUR"})
+def _base(**spec: object) -> dict[str, object]:
+    """The full declared panel: five symbols, each with a verified calendar.
 
-    assert evidence["schema"] == "panel-regime-adverse-evidence/v1"
-    assert len(evidence["panel"]["symbols"]) == 5
-    assert evidence["panel"]["proposed_symbol"] in evidence["panel"]["symbols"]
-    assert evidence["panel"]["breadth_rule"]["passed"] is True
-    assert len(evidence["regimes"]["cells"]) == 9
-    assert len(evidence["adaptation"]["states"]) == 5
-    assert evidence["regimes"]["analytical_cells_separate_from_adaptation_states"] is True
-    assert evidence["gates"]["positive_regime_cells"]["actual"] >= 5
-    assert evidence["gates"]["sideways_aggregate"]["passed"] is True
-    assert {item["name"] for item in evidence["stress"]["settings"]} == {
-        "fee", "aggressive_execution_cost", "participation_queue", "latency", "combined"
-    }
-    assert evidence["stress"]["combined"]["positive"] is True
-    assert evidence["stress"]["combined"]["terminal_stop"] is False
-
-
-def test_ticket17_evidence_is_reproducible_and_keeps_gates_separate() -> None:
-    first = panel_regime_adverse_evidence({"symbol": "ETHEUR"})
-    second = panel_regime_adverse_evidence({"symbol": "ETHEUR"})
-
-    assert first == second
-    assert first["identity"]["artifact_id"] == first["identity"]["report_id"]
-    assert "flow_adjusted_total_result" in first["economics"]
-    assert "positive_realized_paired_cycle_evidence" in first["economics"]
-    assert first["adaptation"]["downtrend_no_chase"]["passed"] is True
-    assert first["adaptation"]["uncertain_evidence_freeze"]["passed"] is True
-    assert first["concentration"]["one_symbol_or_interval_dominates"] is False
-
-
-def test_ticket17_evidence_declares_itself_a_non_computed_placeholder() -> None:
-    """The artifact must admit it is a fixture so no consumer mistakes it for evidence.
-
-    Every numeric result in this artifact is a hardcoded constant (audit defect D2).
-    Until Ticket 45 replaces them with real computation, the artifact carries an
-    explicit provenance block that the Studio renders as a blocking warning.
+    Deliberately *not* trimmed down. ``provenance.computed`` can only be true
+    when every panel symbol is verified, so a fixture that short-changes the
+    panel would make the central assertion of this file unreachable.
     """
-    evidence = panel_regime_adverse_evidence({"symbol": "BTCEUR"})
+    return panel_base(**spec)
+
+
+@pytest.fixture(scope="module")
+def evidence() -> dict:
+    return panel_regime_adverse_evidence(_base())
+
+
+@pytest.fixture(scope="module")
+def tight_evidence() -> dict:
+    """A band tight enough that every adverse assumption has something to bite."""
+    return panel_regime_adverse_evidence(
+        _base(grid={"levels": 12, "lower": 80.0, "upper": 130.0})
+    )
+
+
+def _strip_identities(artifact: dict) -> dict:
+    """Remove every field that merely echoes the configuration back.
+
+    A comparison that leaves these in can never fail, because the hashes differ
+    whenever the input differs regardless of whether anything was *computed*
+    from it. The rejected predecessor of this test did exactly that, and passed
+    against an artifact that was a pure fixture underneath.
+    """
+    stripped = copy.deepcopy(artifact)
+    stripped.pop("identity", None)
+    stripped["provenance"].pop("dataset_identities", None)
+    stripped["provenance"].pop("execution_budget", None)
+    for item in stripped["panel"]["symbol_results"]:
+        for key in ("dataset_identity", "configuration_identity", "execution_configuration_identity"):
+            item.pop(key, None)
+    for item in stripped["stress"]["settings"]:
+        item.pop("execution_configuration_identity", None)
+        item.pop("assumption", None)
+    return stripped
+
+
+# --- Provenance ----------------------------------------------------------
+
+
+def test_ticket17_evidence_is_computed_not_fixture_backed(evidence: dict) -> None:
     provenance = evidence["provenance"]
-
-    assert provenance["computed"] is False
-    assert provenance["kind"] == "FIXTURE"
-    assert provenance["tracking_ticket"] == "45"
-    assert "not computed" in provenance["headline"].lower()
-    # The sections a reader would otherwise take as measured results.
-    assert set(provenance["unverified_claims"]) == {
-        "panel.symbol_results",
-        "regimes.cells",
-        "economics",
-        "gates",
-        "concentration",
-        "stress",
-    }
+    assert provenance["kind"] != "FIXTURE"
+    assert provenance["computed"] is True, provenance["unverified_sections"]
+    assert provenance["unverified_sections"] == []
+    assert set(provenance["computed_sections"]) == set(provenance["required_sections"])
 
 
-def test_ticket17_evidence_is_currently_blind_to_the_strategy_configuration() -> None:
-    """Pins the defect: materially different configurations yield identical evidence.
+def test_ticket17_reports_its_measured_execution_budget(evidence: dict) -> None:
+    budget = evidence["provenance"]["execution_budget"]
+    assert budget["measured_seconds"] > 0
+    # The declared mode must follow the measurement, not a wish.
+    expected = (
+        "bounded_synchronous"
+        if budget["measured_seconds"] <= budget["synchronous_budget_seconds"]
+        else "durable_job_required"
+    )
+    assert budget["mode"] == expected
+    assert budget["walk_forward_runs"] >= 1
 
-    This test documents a known-broken property rather than a desired one. Ticket 45
-    must make it fail, at which point it should be replaced by the inverse assertion
-    (different configurations must produce different evidence). Its purpose is to make
-    the fixture's blindness visible in CI instead of silently passing.
+
+def test_ticket17_supports_progress_and_cancellation() -> None:
+    stages: list[str] = []
+
+    with pytest.raises(EvidenceCancelled):
+        panel_regime_adverse_evidence(
+            _base(),
+            progress=lambda stage, fraction: stages.append(stage),
+            should_cancel=lambda: len(stages) >= 2,
+        )
+    assert stages, "cancellation must not prevent progress being reported"
+
+
+# --- The defect this ticket exists to fix --------------------------------
+
+
+def test_ticket17_evidence_depends_on_strategy_configuration(
+    evidence: dict, tight_evidence: dict
+) -> None:
+    """Two materially different strategies must produce different evidence.
+
+    This is the direct inverse of the assertion Stage 1 used to pin the fixture
+    defect in place, and it compares the artifacts with every configuration
+    echo removed so it cannot pass on hash differences alone.
     """
-    conservative = panel_regime_adverse_evidence(
-        {"symbol": "BTCEUR", "grid": {"levels": 4}, "sizing": {"value": 10.0}}
+    assert _strip_identities(evidence) != _strip_identities(tight_evidence)
+    assert (
+        evidence["economics"]["positive_realized_paired_cycle_evidence"]["value"]
+        != tight_evidence["economics"]["positive_realized_paired_cycle_evidence"]["value"]
     )
-    aggressive = panel_regime_adverse_evidence(
-        {"symbol": "BTCEUR", "grid": {"levels": 64}, "sizing": {"value": 5_000.0}}
+    assert (
+        evidence["economics"]["positive_realized_paired_cycle_evidence"]["cycles"]
+        != tight_evidence["economics"]["positive_realized_paired_cycle_evidence"]["cycles"]
     )
 
-    assert conservative == aggressive, "unexpected: the fixture became configuration-aware"
-    assert conservative["provenance"]["computed"] is False
+
+def test_ticket17_regime_cells_are_not_all_identical(evidence: dict) -> None:
+    """A fixture would emit the same number everywhere; a measurement will not."""
+    returns = [
+        cell["flow_adjusted_return"]
+        for cell in evidence["regimes"]["cells"]
+        if cell["status"] == "VERIFIED"
+    ]
+    assert len(set(returns)) > 1
+
+
+# --- Gates can fail ------------------------------------------------------
+
+
+def test_ticket17_every_gate_can_fail() -> None:
+    """A gate that cannot fail is decoration, not a gate.
+
+    A band that never contains the market cannot trade, so every economic gate
+    must report failure rather than fall through to a default pass.
+    """
+    starved = panel_regime_adverse_evidence(
+        _base(grid={"levels": 4, "lower": 1.0, "upper": 2.0})
+    )
+    gates = starved["gates"]
+    assert gates["positive_regime_cells"]["passed"] is False
+    assert gates["sideways_aggregate"]["passed"] is False
+    assert starved["panel"]["breadth_rule"]["passed"] is False
+    assert starved["economics"]["positive_realized_paired_cycle_evidence"]["cycles"] == 0
+
+
+def test_ticket17_concentration_gate_reports_real_symbol_and_interval_shares(
+    evidence: dict,
+) -> None:
+    concentration = evidence["concentration"]
+    for key in ("max_symbol_share", "max_interval_share"):
+        share = concentration[key]
+        assert share is None or 0.0 <= share <= 1.0
+    # The two shares are computed over different populations (panel symbols
+    # versus calendar months), so reporting one as the other is the defect.
+    if concentration["contributing_intervals"] > 1 and concentration["contributing_symbols"] > 1:
+        assert concentration["max_symbol_share"] != concentration["max_interval_share"]
+    assert concentration["passed"] is not concentration["one_symbol_or_interval_dominates"]
+
+
+# --- Fail-closed coverage ------------------------------------------------
+
+
+def test_ticket17_incomplete_symbol_coverage_fails_closed() -> None:
+    base = panel_base()
+    panel_data = {
+        symbol: {"kind": "dataframe", "records": candles(index + 1, bars=30)}
+        for index, symbol in enumerate(PANEL_SYMBOLS)
+    }
+    base["panel_data"] = panel_data
+    base["data"] = panel_data[base["symbol"]]  # type: ignore[index]
+
+    artifact = panel_regime_adverse_evidence(base)
+
+    assert artifact["provenance"]["computed"] is False
+    assert "panel.symbol_results" in artifact["provenance"]["unverified_sections"]
+    for item in artifact["panel"]["symbol_results"]:
+        assert item["status"] == "INSUFFICIENT_COVERAGE"
+        assert str(REQUIRED_MONTHS) in item["reason"]
+        assert item["flow_adjusted_return"] is None
+    assert artifact["panel"]["breadth_rule"]["passed"] is False
+
+
+def test_ticket17_unobserved_regime_cells_are_reported_not_filled(evidence: dict) -> None:
+    cells = evidence["regimes"]["cells"]
+    assert len(cells) == 9
+    for cell in cells:
+        if cell["status"] == "INSUFFICIENT_COVERAGE":
+            assert cell["flow_adjusted_return"] is None
+            assert cell["risk"]["max_drawdown"] is None
+            assert cell["reason"]
+    assert evidence["regimes"]["coverage_complete"] == (
+        evidence["regimes"]["observed_cells"] == len(cells)
+    )
+    assert (
+        evidence["gates"]["regime_coverage_complete"]["passed"]
+        == evidence["regimes"]["coverage_complete"]
+    )
+
+
+def test_ticket17_missing_proposed_symbol_data_raises() -> None:
+    base = panel_base()
+    base["panel_data"] = {}
+    base["data"] = {"kind": "dataframe", "records": []}
+    with pytest.raises(ValueError, match="proposed symbol"):
+        panel_regime_adverse_evidence(base)
+
+
+# --- No lookahead --------------------------------------------------------
+
+
+def test_ticket17_regime_labels_are_past_only() -> None:
+    """Appending genuinely later candles must not move a single earlier label."""
+    history = candles(3)
+    before = label_months(history)
+
+    # The appended candles must *continue* the calendar. Restarting it would
+    # re-label the same months and the test would prove nothing.
+    future = candles(
+        99,
+        bars=60,
+        start=next_start(history),
+        start_price=float(history[-1]["close"]) * 3.0,
+    )
+    after = label_months(history + future)
+
+    assert before, "the fixture must produce labels for this test to mean anything"
+    assert any(label != (None, None) for label in before.values())
+    for month, label in before.items():
+        assert after[month] == label, f"label for {month} changed when future candles arrived"
+
+
+def test_ticket17_regime_labels_use_the_declared_classifiers(evidence: dict) -> None:
+    identities = evidence["regimes"]["threshold_identities"]
+    assert identities["trend"] == TrendParameters().as_identity()
+    assert identities["volatility"] == VolatilityParameters().as_identity()
+    assert identities["trend"]["classifier"] == "ema-slope-v1"
+    assert identities["volatility"]["classifier"] == "expanding-quantile-v1"
+
+
+def test_ticket17_regime_cells_stay_separate_from_adaptation_states(evidence: dict) -> None:
+    cell_names = {cell["cell"] for cell in evidence["regimes"]["cells"]}
+    state_names = {state["state"] for state in evidence["adaptation"]["states"]}
+    assert not cell_names & state_names
+    assert evidence["regimes"]["analytical_cells_separate_from_adaptation_states"] is True
+    assert evidence["adaptation"]["states_are_separate_from_regime_cells"] is True
+
+
+# --- Adverse execution ---------------------------------------------------
+
+
+def test_ticket17_every_stress_setting_changes_the_execution_path(evidence: dict) -> None:
+    settings = {item["name"]: item for item in evidence["stress"]["settings"]}
+    assert set(settings) == set(adverse_execution.STRESS_NAMES)
+    for name, item in settings.items():
+        assert item["changed_execution_path"] is True, f"{name} never bound"
+    assert evidence["stress"]["settings_without_execution_change"] == []
+    assert evidence["stress"]["every_setting_changed_execution_path"] is True
+
+
+def test_ticket17_stress_settings_produce_distinct_results(tight_evidence: dict) -> None:
+    """Each setting must move the outcome, and no two may move it identically.
+
+    A tight band over a gapped series is where every assumption bites, so this
+    is the fixture that proves the settings are real rather than decorative.
+    """
+    settings = tight_evidence["stress"]["settings"]
+    baseline = settings[0]["baseline_result"]
+    results = {item["name"]: item["result"] for item in settings}
+    for name, value in results.items():
+        assert value != baseline, f"{name} left the result identical to the baseline"
+    assert len(set(results.values())) == len(results)
+    assert tight_evidence["stress"]["settings_without_result_change"] == []
+
+
+def test_ticket17_stress_results_are_not_derived_from_the_baseline(tight_evidence: dict) -> None:
+    """Stress results must come from their own runs, not a haircut on one number."""
+    settings = tight_evidence["stress"]["settings"]
+    baseline = settings[0]["baseline_result"]
+    assert baseline
+    ratios = {round(item["result"] / baseline, 6) for item in settings}
+    assert len(ratios) > 1, "every stress result is the same multiple of the baseline"
+
+
+def test_ticket17_stress_runs_report_their_own_ledgers(tight_evidence: dict) -> None:
+    counts = {item["name"]: item["completed_cycles"] for item in tight_evidence["stress"]["settings"]}
+    assert len(set(counts.values())) > 1, "no setting changed which cycles completed"
+
+
+def test_ticket17_stress_assumptions_are_declared(evidence: dict) -> None:
+    for item in evidence["stress"]["settings"]:
+        assumption = item["assumption"]
+        assert assumption["description"]
+        assert item["changed_execution_configuration"] or assumption["replay_inputs_transformed"]
+
+
+# --- Invariants ----------------------------------------------------------
+
+
+def test_ticket17_invariants_state_what_they_checked(evidence: dict) -> None:
+    invariants = evidence["invariants"]
+    assert set(invariants) == {"accounting", "inventory", "cycles", "fees", "replay", "safety"}
+    for name, item in invariants.items():
+        assert item["checked"], f"{name} does not say what it verified"
+        assert isinstance(item["passed"], bool)
+
+
+def test_ticket17_replay_invariant_reflects_engine_determinism(evidence: dict) -> None:
+    assert evidence["invariants"]["replay"]["passed"] is True
+
+
+# --- Attribution ---------------------------------------------------------
+
+
+def test_ticket17_keeps_buy_and_hold_separate_from_realized_grid_economics(
+    evidence: dict,
+) -> None:
+    economics = evidence["economics"]
+    assert economics["buy_and_hold_base_appreciation"]["attribution"] == "benchmark_only"
+    assert (
+        economics["buy_and_hold_base_appreciation"]["value"]
+        != economics["positive_realized_paired_cycle_evidence"]["value"]
+    )
+    assert economics["positive_realized_paired_cycle_evidence"]["separate_gate"] is True
+
+
+def test_ticket17_flow_adjusted_denominator_matches_the_allocation(evidence: dict) -> None:
+    flow = evidence["economics"]["flow_adjusted_total_result"]
+    assert flow["per_symbol_allocation"] == 250.0
+    assert flow["denominator"] == flow["per_symbol_allocation"] * max(flow["verified_symbols"], 1)
+
+
+def test_ticket17_realized_economics_are_attributed_to_real_months(evidence: dict) -> None:
+    attributed = sum(
+        cell["realized_pnl"]
+        for cell in evidence["regimes"]["cells"]
+        if cell["status"] == "VERIFIED"
+    )
+    economics = evidence["economics"]
+    breakdown = economics["regime_attribution"]
+    total = economics["positive_realized_paired_cycle_evidence"]["value"]
+
+    # Every completed cycle lands in exactly one month, and every classified
+    # month lands in exactly one cell. Warm-up months that could not be
+    # classified must be reported separately rather than disappearing.
+    assert attributed == pytest.approx(breakdown["attributed_to_cells"], rel=1e-9, abs=1e-9)
+    assert attributed + breakdown["unattributed_warmup"] == pytest.approx(
+        total, rel=1e-9, abs=1e-9
+    )
+    assert breakdown["unclassified_months"] >= 0
+
+
+def test_ticket17_adaptation_claims_are_checked_against_the_ledger(evidence: dict) -> None:
+    adaptation = evidence["adaptation"]
+    for claim in ("downtrend_no_chase", "uncertain_evidence_freeze"):
+        assert adaptation[claim]["rule"]
+        assert isinstance(adaptation[claim]["passed"], bool)
+    covered = [state for state in adaptation["states"] if state["covered"]]
+    assert covered, "no adaptation state was observed at all"
+    for state in adaptation["states"]:
+        if not state["covered"]:
+            assert state["realized_pnl"] is None
+
+
+# --- Dataset identity ----------------------------------------------------
+
+
+def test_ticket17_preserves_dataset_identities(evidence: dict) -> None:
+    identities = evidence["provenance"]["dataset_identities"]
+    assert identities
+    for symbol, identity in identities.items():
+        assert identity.startswith("dataset/v1:sha256:")
+        match = next(
+            item for item in evidence["panel"]["symbol_results"] if item["symbol"] == symbol
+        )
+        assert match["dataset_identity"] == identity
+    assert len(set(identities.values())) == len(identities), "distinct data must hash distinctly"
+
+
+def test_ticket17_dataset_identity_tracks_the_data_not_the_symbol_name(evidence: dict) -> None:
+    altered = _base()
+    proposed = str(altered["symbol"])
+    records = list(altered["panel_data"][proposed]["records"])  # type: ignore[index]
+    records[-1] = {**records[-1], "close": float(records[-1]["close"]) * 1.05}
+    altered["panel_data"][proposed] = {"kind": "dataframe", "records": records}  # type: ignore[index]
+    altered["data"] = altered["panel_data"][proposed]  # type: ignore[index]
+
+    second = panel_regime_adverse_evidence(altered)
+
+    assert (
+        evidence["provenance"]["dataset_identities"][proposed]
+        != second["provenance"]["dataset_identities"][proposed]
+    )
+
+
+# --- Candidate selection gating -----------------------------------------
+
+
+def _selection(ticket17: dict | None) -> dict:
+    return select_candidates(
+        {"symbol": "BTCEUR", "grid": {"levels": 8, "lower": 90.0, "upper": 110.0}},
+        {"grid.levels": [8, 10]},
+        seed=7,
+        trial_budget=2,
+        ticket16={"summary": {"gates": {}}},
+        ticket17=ticket17 or {},
+        dataset_identities=["dataset/v1:sha256:test"],
+        fixed_assumptions={},
+        evaluator=lambda spec, count: {"metrics": {"deflated_sharpe": 0.99}},
+    )
+
+
+def _gate_of(selection: dict, name: str) -> dict:
+    for trial in selection["trials"]:
+        for gate in trial.get("gates", []):
+            if gate["name"] == name:
+                return gate
+    raise AssertionError(f"gate {name} was never evaluated")
+
+
+def test_ticket17_computed_provenance_allows_eligibility(evidence: dict) -> None:
+    """The gate must be able to pass, or the blocking tests below prove nothing."""
+    assert _gate_of(_selection(evidence), "ticket17_computed_provenance")["passed"] is True
+
+
+def test_ticket17_fixture_provenance_blocks_candidate_eligibility(evidence: dict) -> None:
+    artifact = copy.deepcopy(evidence)
+    artifact["provenance"] = {
+        "computed": False,
+        "kind": "FIXTURE",
+        "computed_sections": [],
+        "unverified_sections": list(artifact["provenance"]["required_sections"]),
+    }
+    selection = _selection(artifact)
+    assert _gate_of(selection, "ticket17_computed_provenance")["passed"] is False
+    assert all(trial["outcome"] != "ELIGIBLE" for trial in selection["trials"])
+
+
+def test_ticket17_missing_provenance_is_treated_as_unsafe(evidence: dict) -> None:
+    artifact = copy.deepcopy(evidence)
+    artifact.pop("provenance")
+    assert _gate_of(_selection(artifact), "ticket17_computed_provenance")["passed"] is False
+
+
+def test_ticket17_absent_evidence_blocks_candidate_eligibility() -> None:
+    assert _gate_of(_selection(None), "ticket17_computed_provenance")["passed"] is False
+
+
+def test_ticket17_partial_computation_blocks_candidate_eligibility(evidence: dict) -> None:
+    artifact = copy.deepcopy(evidence)
+    artifact["provenance"]["computed"] = False
+    artifact["provenance"]["kind"] = "INCOMPLETE"
+    artifact["provenance"]["unverified_sections"] = ["stress"]
+    assert _gate_of(_selection(artifact), "ticket17_computed_provenance")["passed"] is False
+
+
+def test_ticket17_missing_required_section_blocks_candidate_eligibility(evidence: dict) -> None:
+    artifact = copy.deepcopy(evidence)
+    artifact["provenance"]["computed_sections"] = ["economics"]
+    assert _gate_of(_selection(artifact), "ticket17_computed_provenance")["passed"] is False

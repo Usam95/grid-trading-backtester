@@ -61,11 +61,12 @@ Compute `max_symbol_share` and `max_interval_share` from the actual distribution
 
 ## Definition of done
 
-- [ ] Ticket 17's evidence is computed, not fabricated, and a test proves different inputs produce different evidence.
-- [ ] Every gate in the artifact is demonstrably capable of failing.
-- [ ] No lookahead exists in the regime classification.
-- [ ] Ticket 17's ticket file and the audit report are both corrected to reflect the true state.
-- [ ] All existing tests pass; the Studio Evidence & audit view and Ticket 18 candidate selection continue to work against the new evidence.
+- [x] Ticket 17's evidence is computed, not fabricated, and a test proves different inputs produce different evidence.
+- [x] Every gate in the artifact is demonstrably capable of failing.
+- [x] No lookahead exists in the regime classification.
+- [x] Ticket 17's ticket file and the audit report are both corrected to reflect the true state.
+- [x] All existing tests pass; the Studio Evidence & audit view and Ticket 18 candidate selection continue to work against the new evidence.
+- [ ] The Studio can produce a fully computed artifact end to end (Stage 6: backend-owned panel dataset resolution + durable job). Until this lands, Ticket 17 stays unresolved.
 
 ## Comments
 
@@ -89,3 +90,77 @@ Stage 1 ("make the fixture honest before making it real") is complete and merged
 **Ticket 17** has been reopened (status `reopened — superseded by Ticket 45`) with all nine acceptance criteria unchecked and a correction section explaining which of its claims are structurally true and which are unsupported.
 
 **Deliberately not done in Stage 1.** Candidate selection still *accepts* fixture-backed Ticket 17 evidence rather than refusing it. Hard-failing would break the existing development workflow with no computed alternative available yet; the warning makes the situation visible in the meantime. Making the gate fail closed belongs with Stage 2, once real evidence can actually be produced.
+
+## Stage 2–5 implementation progress — 2026-08-02
+
+The fixture is gone. `panel_robustness.py` no longer contains a single literal
+economic result; every number now comes from one of exactly three derivation paths,
+which the module docstring names and the tests enforce:
+
+1. direct engine output (`run_backtest` metrics/benchmarks, `walk_forward_evidence`
+   fold summaries);
+2. attribution over the real trade ledger — realized `pnl` bucketed by each trade's
+   actual `closed_at`, because `equity_curve` is downsampled to 500 points and cannot
+   carry calendar attribution;
+3. past-only classification via the new `regime_classifiers` module.
+
+**Stage 2 — panel breadth.** Each panel symbol is run independently through the
+canonical Ticket 16 `walk_forward_evidence`. `REQUIRED_MONTHS` is now *derived* from
+the walk-forward fold geometry (`TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS + 12` =
+60) instead of a guessed constant, so a symbol is never declared eligible on a
+calendar walk-forward would reject. Rejections are recorded with their reason rather
+than swallowed. Datasets are identified by content hash, not by symbol name.
+
+**Stage 3 — past-only regimes.** `regime_classifiers.py` implements a real
+`ema-slope-v1` (EMA slope over a lookback against a flat band) and a real
+`expanding-quantile-v1` (realized volatility against 1/3 and 2/3 quantiles of its own
+*expanding past* history). Both return `None` rather than a default when history is
+insufficient. `label_months` rebuilds the history month by month, and a regression
+test appends genuinely later candles and asserts no earlier label moves. Cells are
+attributed from one contiguous run rather than nine backtests over stitched months —
+splicing non-contiguous months manufactures price jumps that never happened and
+attributes every one of them to the strategy.
+
+**Stage 4 — adverse execution.** `adverse_execution.py` replaces the previous
+settings, three of which were silent no-ops. Cause: `SlippageConfig` applies only to
+market and triggered-stop fills, so configuring slippage for a grid of resting limit
+orders changes nothing; `FillConfig.mode` already defaulted to `CONSERVATIVE`; and
+`participation` is a *fraction of bar volume*, so a constant is meaningless without
+reference to order size. Each setting now changes something a resting limit order
+actually depends on, and every setting records `changed_execution_configuration`,
+`changed_replay_inputs` and `changed_result` against the baseline.
+
+**Stage 5 — concentration and attribution.** `max_interval_share` is computed from
+per-month realized PnL and is genuinely distinct from `max_symbol_share`. The six
+invariants are checked against the real ledger (including a determinism replay) and
+each states what it verified. Buy-and-hold stays a separate benchmark field.
+Warm-up months that cannot be classified are reported as
+`economics.regime_attribution.unattributed_warmup` rather than silently vanishing —
+found by a test asserting the nine cells cannot account for more than the run earned.
+
+**Provenance.** `computed` means "every required section was derived from real
+execution", not "every cell is populated". A market may genuinely never enter a
+regime cell, and determining that honestly *is* a computed result; calendar
+completeness is therefore reported and gated separately via
+`regimes.coverage_complete`. Without this distinction `computed: true` would be
+unreachable. Measured cost (~60 s for a five-symbol weekly panel, ~139 s daily) is
+reported truthfully, and the declared `mode` follows the measurement, so the artifact
+currently and correctly declares `durable_job_required`.
+
+**Verification.** 433 gridlab tests, 57 backend tests, 32 frontend unit tests,
+10 browser tests, frontend typecheck and production build all pass.
+
+### Remaining before Ticket 17 can be resolved — Stage 6
+
+Ticket 17 stays **unresolved**, and honestly so: the Studio cannot yet produce a
+fully computed artifact, because the panel dataset contract is only half built.
+`panel_data` must currently be supplied by the caller, and the Studio sends a single
+symbol — so the route correctly returns `computed: false` with
+`panel.symbol_results` unverified, and candidate selection correctly refuses
+eligibility. Closing the gap requires backend-owned resolution of the frozen
+ten-symbol EUR production panel (`StudioProductionPanelRepository`) into declared
+candles. That is not a small wiring job: production partitions are 1-minute bars, so
+60+ months per symbol is ~2.6 M bars, which needs a declared resampling contract and
+the durable Ticket 15/41 job machinery plus Studio polling. The computation seam is
+ready for it — `panel_regime_adverse_evidence` already accepts `progress` and
+`should_cancel` and raises `EvidenceCancelled`.

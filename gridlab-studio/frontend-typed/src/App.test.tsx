@@ -672,22 +672,66 @@ const evidenceReadyConfiguration: StudioConfiguration = {
     },
   },
 };
+// Mirrors the shape `panel_regime_adverse_evidence` actually returns. Keeping a
+// stale shape here would let the Studio and the backend diverge silently, which
+// is how the previous provenance rename went unnoticed.
+const ticket17RequiredSections = [
+  "panel.symbol_results",
+  "regimes.cells",
+  "adaptation",
+  "economics",
+  "gates",
+  "concentration",
+  "stress",
+  "invariants",
+];
 const ticket17Evidence = {
   schema: "panel-regime-adverse-evidence/v1",
   provenance: {
-    computed: false,
-    kind: "FIXTURE",
-    fixture: "ticket17-bounded-panel-v1",
-    headline: "Placeholder evidence — not computed from a backtest",
-    detail: "Every regime cell, symbol result, stress outcome, concentration share and gate verdict below is a hardcoded constant.",
-    unverified_claims: ["regimes.cells", "gates", "stress"],
-    tracking_ticket: "45",
+    computed: true,
+    kind: "COMPUTED",
+    computed_sections: ticket17RequiredSections,
+    unverified_sections: [],
+    required_sections: ticket17RequiredSections,
+    headline: "Every reported value is computed from canonical engine executions.",
+    detail: "Panel breadth comes from independent walk-forward executions per symbol.",
+    tracking_ticket: null,
+    dataset_identities: { BTCEUR: "dataset/v1:sha256:aa" },
+    execution_budget: { measured_seconds: 61.2, synchronous_budget_seconds: 5, mode: "durable_job_required" },
   },
   identity: { artifact_id: identity("p"), report_id: identity("p") },
   panel: { proposed_symbol: "BTCEUR", symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR"], breadth_rule: { passed: true, symbols_passing: 4, required_symbols: 4 } },
-  regimes: { cells: Array.from({ length: 9 }, (_, index) => ({ cell_id: `cell-${index + 1}`, flow_adjusted_return: 0.01, risk: { within_limits: true } })), analytical_cells_separate_from_adaptation_states: true },
-  adaptation: { states: ["RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "UNCERTAIN"], downtrend_no_chase: { passed: true }, uncertain_evidence_freeze: { passed: true } },
-  stress: { settings: [{ name: "fee" }, { name: "aggressive_execution_cost" }, { name: "participation_queue" }, { name: "latency" }, { name: "combined" }], combined: { positive: true, terminal_stop: false } },
+  regimes: {
+    cells: Array.from({ length: 9 }, (_, index) => (index < 7
+      ? { cell: `UPTREND:CELL${index + 1}`, status: "VERIFIED", calendar_months: 4, flow_adjusted_return: 0.01, risk: { max_drawdown: -0.02 } }
+      : { cell: `SIDEWAYS:CELL${index + 1}`, status: "INSUFFICIENT_COVERAGE", calendar_months: 0, flow_adjusted_return: null, risk: { max_drawdown: null }, reason: "the declared calendar contains no month classified into this cell" })),
+    coverage_complete: false,
+    coverage_note: "The declared calendar never entered every cell; unobserved cells report INSUFFICIENT_COVERAGE rather than a filled-in value.",
+    analytical_cells_separate_from_adaptation_states: true,
+  },
+  adaptation: {
+    states: [
+      { state: "RANGE_NORMAL", covered: true },
+      { state: "RANGE_HIGH_VOLATILITY", covered: false },
+      { state: "TREND_UP", covered: true },
+      { state: "TREND_DOWN", covered: true },
+      { state: "UNCERTAIN", covered: true },
+    ],
+    downtrend_no_chase: { passed: true },
+    uncertain_evidence_freeze: { passed: true },
+  },
+  stress: {
+    settings: [
+      { name: "fee", assumption: { description: "maker and taker fees multiplied by 5.0" }, result: 0.031, baseline_result: 0.036, within_risk: true, changed_execution_path: true },
+      { name: "aggressive_execution_cost", assumption: { description: "strict penetration required" }, result: 0.029, baseline_result: 0.036, within_risk: true, changed_execution_path: true },
+      { name: "participation_queue", assumption: { description: "per-bar fill capped" }, result: 0.024, baseline_result: 0.036, within_risk: true, changed_execution_path: true },
+      { name: "latency", assumption: { description: "wick extremes are missed" }, result: 0.019, baseline_result: 0.036, within_risk: true, changed_execution_path: true },
+      { name: "combined", assumption: { description: "all adverse assumptions applied together" }, result: 0.008, baseline_result: 0.036, within_risk: true, changed_execution_path: true },
+    ],
+    every_setting_changed_execution_path: true,
+    settings_without_execution_change: [],
+    combined: { positive: true, terminal_stop: false },
+  },
   economics: { flow_adjusted_total_result: { value: 0.019 }, positive_realized_paired_cycle_evidence: { value: 0.011 }, buy_and_hold_base_appreciation: { value: 0.014 } },
   gates: { positive_regime_cells: { actual: 7, required: 5, passed: true }, sideways_aggregate: { passed: true } },
 };
@@ -1378,7 +1422,7 @@ describe("typed Studio shell", () => {
     expect(body.base?.initial_cash).toBe(250);
   });
 
-  it("warns that Ticket 17 robustness is placeholder evidence and does not warn for computed Ticket 16 evidence", async () => {
+  it("does not warn when Ticket 16 and Ticket 17 evidence are both fully computed", async () => {
     const research = researchPort();
     vi.mocked(research.getConfiguration).mockResolvedValue(evidenceReadyConfiguration);
     render(<App research={research} />);
@@ -1386,13 +1430,60 @@ describe("typed Studio shell", () => {
     fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
     fireEvent.click(await screen.findByRole("button", { name: "Run Ticket 16 evidence" }));
     await screen.findByText("8 chronological folds");
-    // Ticket 16 is genuinely computed, so it must not carry a placeholder warning.
-    expect(screen.queryByText("Placeholder evidence — not computed from a backtest")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Run Ticket 17 robustness" }));
-    expect(await screen.findByText("Placeholder evidence — not computed from a backtest")).toBeTruthy();
-    expect(screen.getByText(/hardcoded constant/)).toBeTruthy();
+    await screen.findByText("Nine analytical regime cells");
+    // Computed evidence must not be decorated with a provenance warning, or the
+    // warning stops meaning anything.
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("warns that partially computed Ticket 17 evidence is not robustness", async () => {
+    const research = researchPort();
+    vi.mocked(research.getConfiguration).mockResolvedValue(evidenceReadyConfiguration);
+    vi.mocked(research.runPanelRobustnessEvidence).mockResolvedValue({
+      ...ticket17Evidence,
+      provenance: {
+        ...ticket17Evidence.provenance,
+        computed: false,
+        kind: "INCOMPLETE",
+        computed_sections: ["economics", "gates"],
+        unverified_sections: ["panel.symbol_results", "stress"],
+        headline: "Some required sections could not be computed from the declared data.",
+        detail: "Sections listed in unverified_sections are not evidence.",
+        tracking_ticket: "45",
+      },
+    } as unknown as typeof ticket17Evidence);
+    render(<App research={research} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run Ticket 16 evidence" }));
+    await screen.findByText("8 chronological folds");
+    fireEvent.click(screen.getByRole("button", { name: "Run Ticket 17 robustness" }));
+
+    expect(await screen.findByText("Some required sections could not be computed from the declared data.")).toBeTruthy();
+    expect(screen.getByText("Unverified sections: panel.symbol_results, stress")).toBeTruthy();
+    expect(screen.getByText("Computed sections: economics, gates")).toBeTruthy();
     expect(screen.getByText("Tracked by Ticket 45.")).toBeTruthy();
+  });
+
+  it("treats Ticket 17 evidence that declares no provenance as unverified", async () => {
+    const research = researchPort();
+    vi.mocked(research.getConfiguration).mockResolvedValue(evidenceReadyConfiguration);
+    const { provenance: _dropped, ...withoutProvenance } = ticket17Evidence;
+    vi.mocked(research.runPanelRobustnessEvidence).mockResolvedValue(
+      withoutProvenance as unknown as typeof ticket17Evidence,
+    );
+    render(<App research={research} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run Ticket 16 evidence" }));
+    await screen.findByText("8 chronological folds");
+    fireEvent.click(screen.getByRole("button", { name: "Run Ticket 17 robustness" }));
+
+    // Silence is not a pass: missing provenance is unknown, and unknown is unsafe.
+    expect(await screen.findByText("Evidence does not declare how it was produced — treat it as unverified")).toBeTruthy();
   });
 
   it("renders Candidate selection as a separate read-only backend handoff", async () => {

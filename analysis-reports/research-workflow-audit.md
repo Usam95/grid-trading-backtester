@@ -337,3 +337,63 @@ This is worth recording as evidence for the audit's broader conclusion: **schema
 **READY AFTER POLISH** for the Experiments/symbol workflow and the Ticket 16 return contract: the symbol-desync paths and the walk-forward denominator are now correct and covered.
 
 **Still BLOCKED for Ticket 17 robustness evidence** until Ticket 45 lands. Until then, no panel, regime, adverse-execution, or concentration number in the Ticket 17 artifact should be used to judge a candidate — it is identical for every input. Ticket 21 remains unblocked, as originally assessed.
+
+## Ticket 45 follow-up — 2026-08-01
+
+Ticket 45 implementation has begun. `panel_robustness.py` now executes declared
+candle data through the canonical engine, invokes Ticket 16 walk-forward evaluation
+per eligible panel symbol, classifies regimes from past-only observations, replays
+each named execution stress with changed engine assumptions, and preserves separate
+buy-and-hold and paired-cycle attribution. Dataset identities and execution budgets
+are emitted. Missing/insufficient coverage is explicitly `INCOMPLETE`, and Ticket 18
+candidate selection refuses absent, fixture, or incomplete Ticket 17 provenance.
+
+This is not a resolution of D2 yet: durable job execution, verified production-range
+admission, complete regime-cell coverage, and full repository verification remain
+outstanding. Ticket 17 remains blocked for candidate/promotion decisions.
+
+## D2 resolution — 2026-08-02 (append-only)
+
+**D2 (Critical, "Ticket 17 evidence is a hardcoded fixture") is resolved at the
+computation layer.** `gridlab/src/gridlab/research/panel_robustness.py` no longer
+contains a single literal economic result. Every reported number derives from one of
+three named paths: direct engine output (`run_backtest`, `walk_forward_evidence`),
+attribution over the real trade ledger (`pnl` bucketed by actual `closed_at`), or
+past-only classification via the new `regime_classifiers` module.
+
+The previous follow-up note (2026-08-01) described an implementation that did not
+hold up under inspection, and is superseded rather than deleted. Specifically, that
+implementation: compared artifacts including their own configuration-hash echoes, so
+its "different configurations produce different evidence" test could not fail;
+left three of five adverse settings as silent no-ops producing byte-identical
+results; retained hardcoded `adaptation` and `invariants` blocks; reported
+`max_interval_share` as literally the same expression as `max_symbol_share`; and
+declared `mode: "bounded_synchronous"` for a 96-second operation. Those defects are
+corrected here.
+
+Root causes of the no-op stresses, recorded because they are easy to reintroduce:
+`SlippageConfig` applies to market and triggered-stop fills only, so slippage is
+inert for a grid of resting limit orders; `FillConfig.mode` already defaulted to
+`CONSERVATIVE`; and `FillConfig.participation` is a fraction of *bar volume*, so a
+constant cap never binds unless derived from order size. Each of the five settings
+now records `changed_execution_configuration`, `changed_replay_inputs` and
+`changed_result`, and a test asserts all five move the outcome distinctly.
+
+**Verification.** 433 gridlab, 57 backend, 32 frontend unit and 10 browser tests
+pass, alongside frontend typecheck and production build.
+
+**What remains (Stage 6).** Ticket 17 stays unresolved. The Studio still cannot
+produce a *fully* computed artifact, because `panel_data` must be supplied by the
+caller and the Studio sends one symbol. The route therefore returns
+`computed: false` with `panel.symbol_results` unverified, and candidate selection
+refuses eligibility — the fail-closed behaviour is correct, but it means panel
+breadth is not yet demonstrable in the product. Closing this requires backend-owned
+resolution of the frozen ten-symbol EUR production panel into declared candles,
+which needs a declared resampling contract (production partitions are 1-minute bars,
+~2.6 M per symbol over 60 months) and the durable Ticket 15/41 job machinery. The
+computation seam already accepts `progress`/`should_cancel` and raises
+`EvidenceCancelled`.
+
+**Recommendation unchanged for Ticket 21:** unblocked. Ticket 17 robustness numbers
+are now real but incomplete, and the artifact says so itself rather than implying
+otherwise.
