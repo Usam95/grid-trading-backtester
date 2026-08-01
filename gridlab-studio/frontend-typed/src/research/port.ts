@@ -4,6 +4,8 @@ export type RunBacktestBody = components["schemas"]["RunBacktestBody"];
 export type StudioBacktestRun = components["schemas"]["StudioBacktestRun"];
 export type ResearchJob = components["schemas"]["ResearchJob"];
 export type ResearchJobRequest = components["schemas"]["ResearchJobRequest"];
+export type ExperimentsJob = components["schemas"]["ExperimentsJob"];
+export type ExperimentsJobRequest = components["schemas"]["ExperimentsJobRequest"];
 export type WalkForwardEvidenceBody = components["schemas"]["WalkForwardEvidenceBody"];
 export type PanelRobustnessEvidenceBody = components["schemas"]["PanelRobustnessEvidenceBody"];
 export type CandidateSelectionBody = components["schemas"]["CandidateSelectionBody"];
@@ -65,6 +67,10 @@ export interface ResearchPort {
   executeProductionArchiveBacktest(
     request: ProductionArchiveBacktestBody,
   ): Promise<StudioBacktestRun>;
+  createExperimentsJob?(request: ExperimentsJobRequest): Promise<ExperimentsJob>;
+  getExperimentsJobs?(): Promise<ExperimentsJob[]>;
+  getExperimentsJob?(jobId: string): Promise<ExperimentsJob>;
+  cancelExperimentsJob?(jobId: string): Promise<ExperimentsJob>;
   createResearchJob?(request: ResearchJobRequest): Promise<ResearchJob>;
   getResearchJobs?(): Promise<ResearchJob[]>;
   getResearchJob?(jobId: string): Promise<ResearchJob>;

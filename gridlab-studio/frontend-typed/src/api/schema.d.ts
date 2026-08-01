@@ -543,6 +543,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/experiments/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Experiments Jobs */
+        get: operations["list_experiments_jobs_api_studio_experiments_jobs_get"];
+        put?: never;
+        /** Create Experiments Job */
+        post: operations["create_experiments_job_api_studio_experiments_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/experiments/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Experiments Job */
+        get: operations["get_experiments_job_api_studio_experiments_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/experiments/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Experiments Job */
+        post: operations["cancel_experiments_job_api_studio_experiments_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/operator-controls": {
         parameters: {
             query?: never;
@@ -2091,6 +2143,108 @@ export interface components {
             step_size?: number | null;
             /** Tick Size */
             tick_size?: number | null;
+        };
+        /** ExperimentsJob */
+        ExperimentsJob: {
+            /**
+             * Cache Hit
+             * @default false
+             */
+            cache_hit: boolean;
+            /** Cached From Job Id */
+            cached_from_job_id?: string | null;
+            /** Checkpoint */
+            checkpoint?: string | null;
+            /** Completed At */
+            completed_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Elapsed Seconds
+             * @default 0
+             */
+            elapsed_seconds: number;
+            /** Error */
+            error?: string | null;
+            /** Id */
+            id: string;
+            identity: components["schemas"]["ExperimentsJobIdentity"];
+            performance_budget: components["schemas"]["ExperimentsPerformanceBudget"];
+            /** Phase */
+            phase: string;
+            /** Progress */
+            progress: number;
+            request: components["schemas"]["ExperimentsJobRequest"];
+            result?: components["schemas"]["StudioBacktestRun"] | null;
+            /**
+             * Run Kind
+             * @enum {string}
+             */
+            run_kind: "synthetic" | "manifested" | "production_archive";
+            /** Started At */
+            started_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "QUEUED" | "RUNNING" | "RESUMABLE" | "COMPLETED" | "CANCELLED" | "FAILED";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Worker History */
+            worker_history?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** ExperimentsJobIdentity */
+        ExperimentsJobIdentity: {
+            /** Cache Key */
+            cache_key: string;
+            /** Code */
+            code: string;
+            /** Configuration */
+            configuration: string;
+            /** Dataset */
+            dataset: string;
+            /** Options */
+            options: string;
+            /** Request */
+            request: string;
+            /**
+             * Run Kind
+             * @enum {string}
+             */
+            run_kind: "synthetic" | "manifested" | "production_archive";
+        };
+        /**
+         * ExperimentsJobRequest
+         * @description A durable local Experiments run command owned by the backend.
+         */
+        ExperimentsJobRequest: {
+            manifested?: components["schemas"]["ManifestedBacktestBody"] | null;
+            production_archive?: components["schemas"]["ProductionArchiveBacktestBody"] | null;
+            /**
+             * Run Kind
+             * @enum {string}
+             */
+            run_kind: "synthetic" | "manifested" | "production_archive";
+            synthetic?: components["schemas"]["RunBacktestBody"] | null;
+        };
+        /** ExperimentsPerformanceBudget */
+        ExperimentsPerformanceBudget: {
+            /** Max Candles */
+            max_candles: number;
+            /** Max Range Days */
+            max_range_days: number;
+            /** Requested Candles */
+            requested_candles: number;
+            /** Requested Range Days */
+            requested_range_days: number;
         };
         /** FeesSpec */
         FeesSpec: {
@@ -4183,6 +4337,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EpochTransitionPresentation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_experiments_jobs_api_studio_experiments_jobs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentsJob"][];
+                };
+            };
+        };
+    };
+    create_experiments_job_api_studio_experiments_jobs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExperimentsJobRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentsJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_experiments_job_api_studio_experiments_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentsJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_experiments_job_api_studio_experiments_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentsJob"];
                 };
             };
             /** @description Validation Error */

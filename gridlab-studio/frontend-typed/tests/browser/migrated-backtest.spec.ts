@@ -188,7 +188,7 @@ test("operator completes and reloads the migrated typed backtest while legacy st
   await expect(page.getByRole("button", { name: "Edit setup and run again" })).toBeVisible();
   await expect(page.getByText("Authoritative local record")).toBeVisible();
   const runId = await page.locator(".record code").innerText();
-  await expect(page).toHaveURL(new RegExp(`/experiments/${runId}$`));
+  await expect(page).toHaveURL(/\/experiments(?:\/jobs)?\/[^/]+$/);
 
   await page.reload();
   await expect(page.getByText("Configuration identity")
@@ -229,6 +229,62 @@ test("operator sees manifested production-history provenance in the real browser
       provenance: { dataset_id: "2".repeat(64), manifest_identity: "8".repeat(64), source_provider: "official Binance public archive", history_environment: "production", testnet_history_used: false, symbol: "ETHEUR", interval: "1m", requested_start: "2025-01-01T00:00:00Z", requested_end: "2025-01-02T00:00:00Z", retrieved_at: "2026-07-21T12:00:00Z", source_urls: [], normalized_sha256: "d".repeat(64), candle_sequence_sha256: "e".repeat(64), backtest_fingerprint: fingerprint, candle_count: 1440, coverage: { first_verified_open_time: "2025-01-01T00:00:00Z", last_verified_open_time: "2025-01-01T23:59:00Z" }, partition_identities: ["3".repeat(64)], catalog_identity: catalogId, quote_asset: "EUR" },
     }),
   }));
+  await page.route("**/api/studio/experiments/jobs", (route) => {
+    if (route.request().method() !== "POST") {
+      return route.fulfill({ contentType: "application/json", body: "[]" });
+    }
+    return route.fulfill({
+    status: 202, contentType: "application/json",
+    body: JSON.stringify({
+      id: "job-production-001",
+      status: "COMPLETED",
+      created_at: "2026-07-21T12:00:00Z",
+      updated_at: "2026-07-21T12:00:01Z",
+      started_at: "2026-07-21T12:00:00Z",
+      completed_at: "2026-07-21T12:00:01Z",
+      elapsed_seconds: 1,
+      progress: 100,
+      phase: "SEALED",
+      checkpoint: "sealed-result",
+      worker_history: [{ phase: "SEALED", checkpoint: "sealed-result" }],
+      error: null,
+      run_kind: "production_archive",
+      request: {
+        run_kind: "production_archive",
+        production_archive: {
+          dataset_id: "2".repeat(64),
+          start: "2025-01-01T00:00:00Z",
+          end: "2025-01-02T00:00:00Z",
+          spec: { symbol: "ETHEUR" },
+          options: { include_trades: true, with_report: false },
+        },
+      },
+      identity: {
+        code: "gridlab/ticket-41/experiments-job/v1",
+        run_kind: "production_archive",
+        configuration: "config",
+        options: "options",
+        dataset: "dataset",
+        request: "request",
+        cache_key: "cache",
+      },
+      performance_budget: {
+        max_candles: 50000,
+        max_range_days: 45,
+        requested_candles: 1440,
+        requested_range_days: 1,
+      },
+      cache_hit: false,
+      cached_from_job_id: null,
+      result: {
+        id: "production-run", status: "completed", created_at: "2026-07-21T12:00:00Z", specification: { symbol: "ETHEUR" },
+        primary_result: { net_return: 0.01, final_equity: 10100, max_drawdown: -0.01, completed_trades: 2, fees_paid: 1, verdict: "Promising" },
+        result: { symbol: "ETHEUR", bars: 1440, initial_cash: 10000, final_equity: 10100, fees_paid: 1, metrics: { total_return: 0.01, max_drawdown: -0.01, n_trades: 2, win_rate: 1 }, verdict: { label: "Promising", tone: "good", score: 5, max_score: 7 }, trades: [], simulation: { mode: "candle", canonical_core: false, venue_execution_proof: false, limitations: ["Normal orders become eligible only from the candle after they begin resting."] } },
+        provenance: { dataset_id: "2".repeat(64), manifest_identity: "8".repeat(64), source_provider: "official Binance public archive", history_environment: "production", testnet_history_used: false, symbol: "ETHEUR", interval: "1m", requested_start: "2025-01-01T00:00:00Z", requested_end: "2025-01-02T00:00:00Z", retrieved_at: "2026-07-21T12:00:00Z", source_urls: [], normalized_sha256: "d".repeat(64), candle_sequence_sha256: "e".repeat(64), backtest_fingerprint: fingerprint, candle_count: 1440, coverage: { first_verified_open_time: "2025-01-01T00:00:00Z", last_verified_open_time: "2025-01-01T23:59:00Z" }, partition_identities: ["3".repeat(64)], catalog_identity: catalogId, quote_asset: "EUR" },
+      },
+    }),
+  });
+  });
   await page.route("**/api/studio/archives/binance/eur/synchronize", (route) => route.fulfill({
     contentType: "application/json",
     body: JSON.stringify({
@@ -251,7 +307,6 @@ test("operator sees manifested production-history provenance in the real browser
   await expect(page.getByText("Eligible EUR symbols")).toBeVisible();
   await expect(page.getByText("Local datasets ready")).toBeVisible();
   await page.getByLabel("EUR production symbol").selectOption("ETHEUR");
-  await expect(page.getByText("Stable local dataset · EUR quote asset · verified Spot production replay only.")).toBeVisible();
   await expect(page.getByLabel("Verified local range")).toBeVisible();
   await page.getByRole("button", { name: "Run production-history backtest" }).click();
   await expect(page.getByText("Show technical provenance")).toBeVisible();

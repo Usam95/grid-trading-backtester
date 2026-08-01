@@ -13,7 +13,7 @@ import threading
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -44,6 +44,8 @@ from backend.schemas import (
     DatasetAnalysisResponse,
     DatasetBrowserResponse,
     EpochTransitionPresentation,
+    ExperimentsJob,
+    ExperimentsJobRequest,
     FrozenProductionPanel,
     GridPreviewBody,
     GridSearchBody,
@@ -66,6 +68,15 @@ from backend.schemas import (
     PanelRobustnessEvidenceBody,
     CandidateSelectionBody,
     CandidateSelectionArtifact,
+)
+from backend.experiments_jobs import (
+    ResolvedExperimentsExecution,
+    identity_for as experiments_identity_for,
+    manifested_dataset_identity,
+    performance_budget,
+    performance_budget_error,
+    production_dataset_identity,
+    synthetic_dataset_identity,
 )
 from backend.studio_catalogs import StudioCatalogRepository, studio_catalog_repository
 from backend.studio_datasets import StudioDatasetRepository, studio_dataset_repository
@@ -108,6 +119,18 @@ def resume_local_research_jobs() -> None:
         threading.Thread(
             target=_execute_research_job,
             args=(research_job.id, research_job.request, database),
+            daemon=True,
+        ).start()
+    with SqliteStudioRunStore(database) as store:
+        experiments_jobs = [
+            job
+            for job in store.list_experiments_jobs()
+            if job.status in {"QUEUED", "RUNNING", "RESUMABLE"}
+        ]
+    for experiments_job in experiments_jobs:
+        threading.Thread(
+            target=_execute_experiments_job,
+            args=(experiments_job.id, experiments_job.request, database),
             daemon=True,
         ).start()
     with SqliteStudioRunStore(database) as store:
@@ -535,28 +558,15 @@ def create_studio_backtest(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> StudioBacktestRun:
     """Execute and durably record the typed Studio's migrated Research slice."""
-    specification = body.spec.to_spec()
-    result = _guard(
-        service.run_backtest,
-        specification,
-        with_report=body.options.with_report,
-        include_trades=body.options.include_trades,
-    )
-    metrics = result["metrics"]
-    run = StudioBacktestRun(
-        id=str(uuid4()),
-        status="completed",
+    request = ExperimentsJobRequest(run_kind="synthetic", synthetic=body)
+    resolved = _resolve_experiments_request(request)
+    budget_error = performance_budget_error(performance_budget(resolved))
+    if budget_error is not None:
+        raise HTTPException(status_code=400, detail=budget_error)
+    run = _make_studio_backtest_run(
+        resolved,
+        run_id=str(uuid4()),
         created_at=datetime.now(timezone.utc),
-        specification=specification,
-        primary_result=StudioPrimaryResult(
-            net_return=metrics["total_return"],
-            final_equity=result["final_equity"],
-            max_drawdown=metrics["max_drawdown"],
-            completed_trades=result["n_closed_trades"],
-            fees_paid=result["fees_paid"],
-            verdict=result["verdict"]["label"],
-        ),
-        result=result,
     )
     store.save(run)
     return run
@@ -569,6 +579,416 @@ def _research_store_path() -> Path:
         if configured
         else Path(__file__).resolve().parent.parent / ".studio" / "studio.sqlite3"
     )
+
+
+def _range_days(start: datetime, end: datetime) -> float:
+    return max(
+        (_coerce_datetime(end) - _coerce_datetime(start)).total_seconds() / 86_400,
+        0.0,
+    )
+
+
+def _expected_candles(start: datetime, end: datetime) -> int:
+    return max(
+        int((_coerce_datetime(end) - _coerce_datetime(start)).total_seconds() // 60),
+        0,
+    )
+
+
+def _coerce_datetime(value: datetime | str) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(value)
+
+
+def _resolve_experiments_request(
+    request: ExperimentsJobRequest,
+    *,
+    dataset_repository: StudioDatasetRepository | None = None,
+    panel_repository: StudioProductionPanelRepository | None = None,
+) -> ResolvedExperimentsExecution:
+    if request.run_kind == "synthetic":
+        body = cast(RunBacktestBody, request.synthetic)
+        specification = body.spec.to_spec()
+        interval_minutes = int(specification.get("data", {}).get("interval_minutes", 1))
+        expected_candles = int(specification.get("data", {}).get("n", 0))
+        return ResolvedExperimentsExecution(
+            run_kind="synthetic",
+            specification=specification,
+            options=body.options.model_dump(exclude_none=True),
+            dataset_identity=synthetic_dataset_identity(body, specification),
+            expected_candles=expected_candles,
+            requested_range_days=(expected_candles * interval_minutes) / 1440,
+        )
+    if request.run_kind == "manifested":
+        if dataset_repository is None:
+            dataset_repository = studio_dataset_repository()
+        body = cast(Any, request.manifested)
+        specification = body.spec.to_spec()
+        specification["data"] = {
+            "kind": "manifested_parquet",
+            "dataset_id": body.dataset_id,
+        }
+        manifest_path = _guard(dataset_repository.manifest_path, body.dataset_id)
+        manifest = cast(
+            dict[str, Any], _guard(dataset_repository.manifest, body.dataset_id)
+        )
+        return ResolvedExperimentsExecution(
+            run_kind="manifested",
+            specification=specification,
+            options=body.options.model_dump(exclude_none=True),
+            dataset_identity=manifested_dataset_identity(body, manifest),
+            expected_candles=int(manifest["normalization"]["rows"]),
+            requested_range_days=_range_days(
+                cast(datetime, manifest["requested_range"]["start_inclusive"]),
+                cast(datetime, manifest["requested_range"]["end_exclusive"]),
+            ),
+            manifest_path=manifest_path,
+            manifest=manifest,
+        )
+    if panel_repository is None:
+        panel_repository = studio_production_panel_repository()
+    body = cast(Any, request.production_archive)
+    specification = body.spec.to_spec()
+    specification["data"] = {
+        "kind": "manifested_parquet",
+        "dataset_id": body.dataset_id,
+        "start": body.start.isoformat(),
+        "end": body.end.isoformat(),
+    }
+    snapshot = cast(
+        dict[str, Any],
+        _guard(panel_repository.create_snapshot, body.dataset_id, body.start, body.end),
+    )
+    return ResolvedExperimentsExecution(
+        run_kind="production_archive",
+        specification=specification,
+        options=body.options.model_dump(exclude_none=True),
+        dataset_identity=production_dataset_identity(body, snapshot),
+        expected_candles=int(snapshot["candle_count"]),
+        requested_range_days=_range_days(body.start, body.end),
+        manifest_path=Path(snapshot["manifest_path"]),
+        snapshot=snapshot,
+    )
+
+
+def _make_studio_backtest_run(
+    resolved: ResolvedExperimentsExecution,
+    *,
+    run_id: str | None = None,
+    created_at: datetime | None = None,
+) -> StudioBacktestRun:
+    created_at = created_at or datetime.now(timezone.utc)
+    if resolved.run_kind == "synthetic":
+        result = _guard(
+            service.run_backtest,
+            resolved.specification,
+            with_report=False,
+            include_trades=bool(resolved.options.get("include_trades", True)),
+        )
+        metrics = result["metrics"]
+        return StudioBacktestRun(
+            id=run_id or str(uuid4()),
+            status="completed",
+            created_at=created_at,
+            specification=resolved.specification,
+            primary_result=StudioPrimaryResult(
+                net_return=metrics["total_return"],
+                final_equity=result["final_equity"],
+                max_drawdown=metrics["max_drawdown"],
+                completed_trades=result["n_closed_trades"],
+                fees_paid=result["fees_paid"],
+                verdict=result["verdict"]["label"],
+            ),
+            result=result,
+        )
+    if resolved.run_kind == "manifested":
+        manifest_path = cast(Path, resolved.manifest_path)
+        manifest = cast(dict[str, Any], resolved.manifest)
+        result = _guard(
+            service.run_manifested_backtest,
+            resolved.specification,
+            manifest_path,
+            include_trades=bool(resolved.options.get("include_trades", True)),
+        )
+        fingerprinted = _guard(
+            service.fingerprint_manifested_backtest,
+            resolved.specification,
+            manifest_path,
+            result,
+        )
+        metrics = result["metrics"]
+        requested = manifest["requested_range"]
+        normalization = manifest["normalization"]
+        coverage = manifest["coverage"]
+        return StudioBacktestRun(
+            id=run_id or str(uuid4()),
+            status="completed",
+            created_at=created_at,
+            specification=resolved.specification,
+            primary_result=StudioPrimaryResult(
+                net_return=metrics["total_return"],
+                final_equity=result["final_equity"],
+                max_drawdown=metrics["max_drawdown"],
+                completed_trades=result["n_closed_trades"],
+                fees_paid=result["fees_paid"],
+                verdict=result["verdict"]["label"],
+            ),
+            result=result,
+            provenance=ProductionDatasetProvenance(
+                dataset_id=manifest["dataset_id"],
+                manifest_identity=manifest["manifest_sha256"],
+                source_provider=manifest["source_provider"],
+                history_environment="production",
+                testnet_history_used=False,
+                symbol=manifest["symbol"],
+                interval=manifest["interval"],
+                requested_start=requested["start_inclusive"],
+                requested_end=requested["end_exclusive"],
+                retrieved_at=manifest["retrieved_at"],
+                source_urls=[source["url"] for source in manifest["sources"]],
+                normalized_sha256=normalization["sha256"],
+                candle_sequence_sha256=normalization["candle_sequence_sha256"],
+                backtest_fingerprint=fingerprinted["backtest_fingerprint"],
+                candle_count=normalization["rows"],
+                coverage={
+                    "first_verified_open_time": coverage["first_open_time"],
+                    "last_verified_open_time": coverage["last_open_time"],
+                },
+                partition_identities=[],
+                catalog_identity=manifest.get("catalog_identity"),
+                quote_asset=(manifest.get("symbol_metadata") or {}).get("quote_asset"),
+            ),
+        )
+    snapshot = cast(dict[str, Any], resolved.snapshot)
+    manifest_path = cast(Path, resolved.manifest_path)
+    result = _guard(
+        service.run_archive_snapshot_backtest,
+        resolved.specification,
+        manifest_path,
+        include_trades=bool(resolved.options.get("include_trades", True)),
+    )
+    fingerprinted = _guard(
+        service.fingerprint_archive_snapshot_backtest,
+        resolved.specification,
+        manifest_path,
+        result,
+    )
+    metrics = result["metrics"]
+    requested = snapshot["requested_range"]
+    coverage = snapshot["coverage"]
+    return StudioBacktestRun(
+        id=run_id or str(uuid4()),
+        status="completed",
+        created_at=created_at,
+        specification=resolved.specification,
+        primary_result=StudioPrimaryResult(
+            net_return=metrics["total_return"],
+            final_equity=result["final_equity"],
+            max_drawdown=metrics["max_drawdown"],
+            completed_trades=result["n_closed_trades"],
+            fees_paid=result["fees_paid"],
+            verdict=result["verdict"]["label"],
+        ),
+        result=result,
+        provenance=ProductionDatasetProvenance(
+            dataset_id=snapshot["dataset_id"],
+            manifest_identity=snapshot["manifest_sha256"],
+            source_provider=snapshot["source_provider"],
+            history_environment="production",
+            testnet_history_used=False,
+            symbol=snapshot["symbol"],
+            interval=snapshot["interval"],
+            requested_start=requested["start_inclusive"],
+            requested_end=requested["end_exclusive"],
+            retrieved_at=snapshot["retrieved_at"],
+            source_urls=[
+                url
+                for partition in snapshot["partitions"]
+                for url in partition["source_urls"]
+            ],
+            normalized_sha256=snapshot["normalized_sha256"],
+            candle_sequence_sha256=snapshot["candle_sequence_sha256"],
+            backtest_fingerprint=fingerprinted["backtest_fingerprint"],
+            candle_count=snapshot["candle_count"],
+            coverage=coverage,
+            partition_identities=snapshot["partition_identities"],
+            quote_asset=snapshot["quote_asset"],
+        ),
+    )
+
+
+def _apply_experiments_job_updates(
+    current: ExperimentsJob, **updates: object
+) -> ExperimentsJob:
+    now = datetime.now(timezone.utc)
+    started_at = cast(datetime | None, updates.get("started_at", current.started_at))
+    next_status = cast(str, updates.get("status", current.status))
+    if next_status == "RUNNING" and started_at is None:
+        started_at = now
+    completed_at = cast(
+        datetime | None, updates.get("completed_at", current.completed_at)
+    )
+    if next_status in {"COMPLETED", "CANCELLED", "FAILED"} and completed_at is None:
+        completed_at = now
+    reference_end = completed_at or now
+    elapsed_seconds = (
+        max(int((reference_end - started_at).total_seconds()), 0)
+        if started_at is not None
+        else 0
+    )
+    return current.model_copy(
+        update={
+            "updated_at": now,
+            "started_at": started_at,
+            "completed_at": completed_at,
+            "elapsed_seconds": elapsed_seconds,
+            "progress": max(
+                current.progress, cast(int, updates.get("progress", current.progress))
+            ),
+            **updates,
+        }
+    )
+
+
+def _materialize_experiments_job(job: ExperimentsJob) -> ExperimentsJob:
+    if job.started_at is None or job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
+        return job
+    return job.model_copy(
+        update={
+            "elapsed_seconds": max(
+                int((datetime.now(timezone.utc) - job.started_at).total_seconds()), 0
+            )
+        }
+    )
+
+
+def _execute_experiments_job(
+    job_id: str, request: ExperimentsJobRequest, database: Path | None = None
+) -> None:
+    database = database or _research_store_path()
+    try:
+        resolved = _resolve_experiments_request(request)
+        budget = performance_budget(resolved)
+        budget_error = performance_budget_error(budget)
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_experiments_job(job_id)
+            if current is None or current.status == "CANCELLED":
+                return
+            store.save_experiments_job(
+                _apply_experiments_job_updates(
+                    current,
+                    status="RUNNING",
+                    phase="ADMITTING",
+                    progress=10,
+                    checkpoint="validated-request",
+                    performance_budget=budget,
+                    worker_history=[
+                        *current.worker_history,
+                        {"phase": "ADMITTING", "checkpoint": "validated-request"},
+                    ],
+                )
+            )
+            current = store.get_experiments_job(job_id)
+            if current is None or current.status == "CANCELLED":
+                return
+            if budget_error is not None:
+                store.save_experiments_job(
+                    _apply_experiments_job_updates(
+                        current,
+                        status="FAILED",
+                        phase="FAILED",
+                        checkpoint="performance-budget",
+                        error=budget_error,
+                        worker_history=[
+                            *current.worker_history,
+                            {"phase": "FAILED", "checkpoint": "performance-budget"},
+                        ],
+                    )
+                )
+                return
+            next_phase = (
+                "SNAPSHOTTING"
+                if resolved.run_kind == "production_archive"
+                else "REPLAYING"
+            )
+            store.save_experiments_job(
+                _apply_experiments_job_updates(
+                    current,
+                    status="RUNNING",
+                    phase=next_phase,
+                    progress=35 if next_phase == "SNAPSHOTTING" else 70,
+                    checkpoint="snapshot-bound"
+                    if next_phase == "SNAPSHOTTING"
+                    else "canonical-replay",
+                    worker_history=[
+                        *current.worker_history,
+                        {
+                            "phase": next_phase,
+                            "checkpoint": "snapshot-bound"
+                            if next_phase == "SNAPSHOTTING"
+                            else "canonical-replay",
+                        },
+                    ],
+                )
+            )
+            current = store.get_experiments_job(job_id)
+            if current is None or current.status == "CANCELLED":
+                return
+            if resolved.run_kind == "production_archive":
+                store.save_experiments_job(
+                    _apply_experiments_job_updates(
+                        current,
+                        status="RUNNING",
+                        phase="REPLAYING",
+                        progress=70,
+                        checkpoint="canonical-replay",
+                        worker_history=[
+                            *current.worker_history,
+                            {"phase": "REPLAYING", "checkpoint": "canonical-replay"},
+                        ],
+                    )
+                )
+                current = store.get_experiments_job(job_id)
+                if current is None or current.status == "CANCELLED":
+                    return
+            run = _make_studio_backtest_run(resolved)
+            with SqliteStudioRunStore(database) as store:
+                current = store.get_experiments_job(job_id)
+                if current is None or current.status == "CANCELLED":
+                    return
+                store.save(run)
+                store.save_experiments_job(
+                    _apply_experiments_job_updates(
+                        current,
+                        status="COMPLETED",
+                        phase="SEALED",
+                        progress=100,
+                        checkpoint="sealed-result",
+                        result=run,
+                        worker_history=[
+                            *current.worker_history,
+                            {"phase": "SEALED", "checkpoint": "sealed-result"},
+                        ],
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_experiments_job(job_id)
+            if current is not None:
+                store.save_experiments_job(
+                    _apply_experiments_job_updates(
+                        current,
+                        status="RESUMABLE",
+                        phase="FAILED",
+                        checkpoint="failure",
+                        error=f"{type(exc).__name__}: {exc}",
+                        worker_history=[
+                            *current.worker_history,
+                            {"phase": "FAILED", "checkpoint": "failure"},
+                        ],
+                    )
+                )
 
 
 def _execute_research_job(
@@ -722,6 +1142,114 @@ def cancel_research_job(
 
 
 @app.post(
+    "/api/studio/experiments/jobs", response_model=ExperimentsJob, status_code=202
+)
+def create_experiments_job(
+    body: ExperimentsJobRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+    datasets: StudioDatasetRepository = Depends(studio_dataset_repository),
+    archives: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> ExperimentsJob:
+    resolved = _resolve_experiments_request(
+        body, dataset_repository=datasets, panel_repository=archives
+    )
+    identity = experiments_identity_for(resolved)
+    budget = performance_budget(resolved)
+    existing = store.latest_experiments_job_by_cache_key(identity.cache_key)
+    if existing is not None and existing.status in {"QUEUED", "RUNNING", "RESUMABLE"}:
+        return _materialize_experiments_job(existing)
+    now = datetime.now(timezone.utc)
+    if (
+        existing is not None
+        and existing.status == "COMPLETED"
+        and existing.result is not None
+    ):
+        cached = ExperimentsJob(
+            id=str(uuid4()),
+            status="COMPLETED",
+            created_at=now,
+            updated_at=now,
+            started_at=now,
+            completed_at=now,
+            elapsed_seconds=0,
+            progress=100,
+            phase="CACHED",
+            checkpoint="cached-result",
+            worker_history=[{"phase": "CACHED", "checkpoint": "cached-result"}],
+            run_kind=body.run_kind,
+            request=body,
+            identity=identity,
+            performance_budget=budget,
+            cache_hit=True,
+            cached_from_job_id=existing.id,
+            result=existing.result,
+        )
+        store.save_experiments_job(cached)
+        return cached
+    job = ExperimentsJob(
+        id=str(uuid4()),
+        status="QUEUED",
+        created_at=now,
+        updated_at=now,
+        progress=0,
+        phase="QUEUED",
+        run_kind=body.run_kind,
+        request=body,
+        identity=identity,
+        performance_budget=budget,
+    )
+    store.save_experiments_job(job)
+    threading.Thread(
+        target=_execute_experiments_job,
+        args=(job.id, body, store.database),
+        daemon=True,
+    ).start()
+    return job
+
+
+@app.get("/api/studio/experiments/jobs", response_model=list[ExperimentsJob])
+def list_experiments_jobs(
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> list[ExperimentsJob]:
+    return [_materialize_experiments_job(job) for job in store.list_experiments_jobs()]
+
+
+@app.get("/api/studio/experiments/jobs/{job_id}", response_model=ExperimentsJob)
+def get_experiments_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> ExperimentsJob:
+    job = store.get_experiments_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Experiments job not found")
+    return _materialize_experiments_job(job)
+
+
+@app.post("/api/studio/experiments/jobs/{job_id}/cancel", response_model=ExperimentsJob)
+def cancel_experiments_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> ExperimentsJob:
+    job = store.get_experiments_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Experiments job not found")
+    if job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
+        return _materialize_experiments_job(job)
+    cancelled = _apply_experiments_job_updates(
+        job,
+        status="CANCELLED",
+        phase="CANCELLED",
+        checkpoint="cancelled",
+        worker_history=[
+            *job.worker_history,
+            {"phase": "CANCELLED", "checkpoint": "cancelled"},
+        ],
+    )
+    store.save_experiments_job(cancelled)
+    return _materialize_experiments_job(cancelled)
+
+
+@app.post(
     "/api/studio/backtests/manifested",
     response_model=StudioBacktestRun,
     status_code=201,
@@ -732,64 +1260,15 @@ def create_manifested_studio_backtest(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> StudioBacktestRun:
     """Replay one admitted production dataset without any network dependency."""
-    specification = body.spec.to_spec()
-    specification["data"] = {
-        "kind": "manifested_parquet",
-        "dataset_id": body.dataset_id,
-    }
-    manifest_path = _guard(repository.manifest_path, body.dataset_id)
-    fingerprinted = _guard(
-        service.fingerprint_manifested_backtest, specification, manifest_path
-    )
-    result = _guard(
-        service.run_manifested_backtest,
-        specification,
-        manifest_path,
-        include_trades=body.options.include_trades,
-    )
-    manifest = _guard(repository.manifest, body.dataset_id)
-    metrics = result["metrics"]
-    requested = manifest["requested_range"]
-    normalization = manifest["normalization"]
-    coverage = manifest["coverage"]
-    run = StudioBacktestRun(
-        id=str(uuid4()),
-        status="completed",
+    request = ExperimentsJobRequest(run_kind="manifested", manifested=body)
+    resolved = _resolve_experiments_request(request, dataset_repository=repository)
+    budget_error = performance_budget_error(performance_budget(resolved))
+    if budget_error is not None:
+        raise HTTPException(status_code=400, detail=budget_error)
+    run = _make_studio_backtest_run(
+        resolved,
+        run_id=str(uuid4()),
         created_at=datetime.now(timezone.utc),
-        specification=specification,
-        primary_result=StudioPrimaryResult(
-            net_return=metrics["total_return"],
-            final_equity=result["final_equity"],
-            max_drawdown=metrics["max_drawdown"],
-            completed_trades=result["n_closed_trades"],
-            fees_paid=result["fees_paid"],
-            verdict=result["verdict"]["label"],
-        ),
-        result=result,
-        provenance=ProductionDatasetProvenance(
-            dataset_id=manifest["dataset_id"],
-            manifest_identity=manifest["manifest_sha256"],
-            source_provider=manifest["source_provider"],
-            history_environment="production",
-            testnet_history_used=False,
-            symbol=manifest["symbol"],
-            interval=manifest["interval"],
-            requested_start=requested["start_inclusive"],
-            requested_end=requested["end_exclusive"],
-            retrieved_at=manifest["retrieved_at"],
-            source_urls=[source["url"] for source in manifest["sources"]],
-            normalized_sha256=normalization["sha256"],
-            candle_sequence_sha256=normalization["candle_sequence_sha256"],
-            backtest_fingerprint=fingerprinted["backtest_fingerprint"],
-            candle_count=normalization["rows"],
-            coverage={
-                "first_verified_open_time": coverage["first_open_time"],
-                "last_verified_open_time": coverage["last_open_time"],
-            },
-            partition_identities=[],
-            catalog_identity=manifest.get("catalog_identity"),
-            quote_asset=(manifest.get("symbol_metadata") or {}).get("quote_asset"),
-        ),
     )
     store.save(run)
     return run
@@ -808,68 +1287,17 @@ def create_production_archive_backtest(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> StudioBacktestRun:
     """Replay one verified local EUR archive snapshot without any network dependency."""
-    specification = body.spec.to_spec()
-    specification["data"] = {
-        "kind": "manifested_parquet",
-        "dataset_id": body.dataset_id,
-        "start": body.start.isoformat(),
-        "end": body.end.isoformat(),
-    }
-    snapshot = _guard(repository.create_snapshot, body.dataset_id, body.start, body.end)
-    manifest_path = Path(snapshot["manifest_path"])
-    result = _guard(
-        service.run_archive_snapshot_backtest,
-        specification,
-        manifest_path,
-        include_trades=body.options.include_trades,
+    request = ExperimentsJobRequest(
+        run_kind="production_archive", production_archive=body
     )
-    fingerprinted = _guard(
-        service.fingerprint_archive_snapshot_backtest,
-        specification,
-        manifest_path,
-        result,
-    )
-    metrics = result["metrics"]
-    requested = snapshot["requested_range"]
-    coverage = snapshot["coverage"]
-    run = StudioBacktestRun(
-        id=str(uuid4()),
-        status="completed",
+    resolved = _resolve_experiments_request(request, panel_repository=repository)
+    budget_error = performance_budget_error(performance_budget(resolved))
+    if budget_error is not None:
+        raise HTTPException(status_code=400, detail=budget_error)
+    run = _make_studio_backtest_run(
+        resolved,
+        run_id=str(uuid4()),
         created_at=datetime.now(timezone.utc),
-        specification=specification,
-        primary_result=StudioPrimaryResult(
-            net_return=metrics["total_return"],
-            final_equity=result["final_equity"],
-            max_drawdown=metrics["max_drawdown"],
-            completed_trades=result["n_closed_trades"],
-            fees_paid=result["fees_paid"],
-            verdict=result["verdict"]["label"],
-        ),
-        result=result,
-        provenance=ProductionDatasetProvenance(
-            dataset_id=snapshot["dataset_id"],
-            manifest_identity=snapshot["manifest_sha256"],
-            source_provider=snapshot["source_provider"],
-            history_environment="production",
-            testnet_history_used=False,
-            symbol=snapshot["symbol"],
-            interval=snapshot["interval"],
-            requested_start=requested["start_inclusive"],
-            requested_end=requested["end_exclusive"],
-            retrieved_at=snapshot["retrieved_at"],
-            source_urls=[
-                url
-                for partition in snapshot["partitions"]
-                for url in partition["source_urls"]
-            ],
-            normalized_sha256=snapshot["normalized_sha256"],
-            candle_sequence_sha256=snapshot["candle_sequence_sha256"],
-            backtest_fingerprint=fingerprinted["backtest_fingerprint"],
-            candle_count=snapshot["candle_count"],
-            coverage=coverage,
-            partition_identities=snapshot["partition_identities"],
-            quote_asset=snapshot["quote_asset"],
-        ),
     )
     store.save(run)
     return run

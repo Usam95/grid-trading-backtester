@@ -3759,6 +3759,293 @@
         "title": "ExchangeRulesSpec",
         "type": "object"
       },
+      "ExperimentsJob": {
+        "properties": {
+          "cache_hit": {
+            "default": false,
+            "title": "Cache Hit",
+            "type": "boolean"
+          },
+          "cached_from_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached From Job Id"
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "elapsed_seconds": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Elapsed Seconds",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/ExperimentsJobIdentity"
+          },
+          "performance_budget": {
+            "$ref": "#/components/schemas/ExperimentsPerformanceBudget"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "progress": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "integer"
+          },
+          "request": {
+            "$ref": "#/components/schemas/ExperimentsJobRequest"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioBacktestRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_kind": {
+            "enum": [
+              "synthetic",
+              "manifested",
+              "production_archive"
+            ],
+            "title": "Run Kind",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "RESUMABLE",
+              "COMPLETED",
+              "CANCELLED",
+              "FAILED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "worker_history": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Worker History",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "created_at",
+          "updated_at",
+          "progress",
+          "phase",
+          "run_kind",
+          "request",
+          "identity",
+          "performance_budget"
+        ],
+        "title": "ExperimentsJob",
+        "type": "object"
+      },
+      "ExperimentsJobIdentity": {
+        "properties": {
+          "cache_key": {
+            "title": "Cache Key",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "configuration": {
+            "title": "Configuration",
+            "type": "string"
+          },
+          "dataset": {
+            "title": "Dataset",
+            "type": "string"
+          },
+          "options": {
+            "title": "Options",
+            "type": "string"
+          },
+          "request": {
+            "title": "Request",
+            "type": "string"
+          },
+          "run_kind": {
+            "enum": [
+              "synthetic",
+              "manifested",
+              "production_archive"
+            ],
+            "title": "Run Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "run_kind",
+          "configuration",
+          "options",
+          "dataset",
+          "request",
+          "cache_key"
+        ],
+        "title": "ExperimentsJobIdentity",
+        "type": "object"
+      },
+      "ExperimentsJobRequest": {
+        "description": "A durable local Experiments run command owned by the backend.",
+        "properties": {
+          "manifested": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManifestedBacktestBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "production_archive": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProductionArchiveBacktestBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_kind": {
+            "enum": [
+              "synthetic",
+              "manifested",
+              "production_archive"
+            ],
+            "title": "Run Kind",
+            "type": "string"
+          },
+          "synthetic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunBacktestBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "run_kind"
+        ],
+        "title": "ExperimentsJobRequest",
+        "type": "object"
+      },
+      "ExperimentsPerformanceBudget": {
+        "properties": {
+          "max_candles": {
+            "minimum": 1.0,
+            "title": "Max Candles",
+            "type": "integer"
+          },
+          "max_range_days": {
+            "minimum": 1.0,
+            "title": "Max Range Days",
+            "type": "integer"
+          },
+          "requested_candles": {
+            "minimum": 0.0,
+            "title": "Requested Candles",
+            "type": "integer"
+          },
+          "requested_range_days": {
+            "minimum": 0.0,
+            "title": "Requested Range Days",
+            "type": "number"
+          }
+        },
+        "required": [
+          "max_candles",
+          "max_range_days",
+          "requested_candles",
+          "requested_range_days"
+        ],
+        "title": "ExperimentsPerformanceBudget",
+        "type": "object"
+      },
       "FeesSpec": {
         "properties": {
           "maker": {
@@ -8014,6 +8301,142 @@
           }
         },
         "summary": "Epoch Transition"
+      }
+    },
+    "/api/studio/experiments/jobs": {
+      "get": {
+        "operationId": "list_experiments_jobs_api_studio_experiments_jobs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ExperimentsJob"
+                  },
+                  "title": "Response List Experiments Jobs Api Studio Experiments Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Experiments Jobs"
+      },
+      "post": {
+        "operationId": "create_experiments_job_api_studio_experiments_jobs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExperimentsJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentsJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Experiments Job"
+      }
+    },
+    "/api/studio/experiments/jobs/{job_id}": {
+      "get": {
+        "operationId": "get_experiments_job_api_studio_experiments_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentsJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Experiments Job"
+      }
+    },
+    "/api/studio/experiments/jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_experiments_job_api_studio_experiments_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentsJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Experiments Job"
       }
     },
     "/api/studio/operator-controls": {

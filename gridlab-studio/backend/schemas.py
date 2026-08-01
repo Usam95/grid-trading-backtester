@@ -316,6 +316,74 @@ class ResearchJob(_Block):
     result: Optional[ResearchJobResult] = None
 
 
+class ExperimentsJobRequest(_Block):
+    """A durable local Experiments run command owned by the backend."""
+
+    run_kind: Literal["synthetic", "manifested", "production_archive"]
+    synthetic: Optional[RunBacktestBody] = None
+    manifested: Optional[ManifestedBacktestBody] = None
+    production_archive: Optional[ProductionArchiveBacktestBody] = None
+
+    @model_validator(mode="after")
+    def exactly_one_matching_payload(self) -> ExperimentsJobRequest:
+        payloads = {
+            "synthetic": self.synthetic,
+            "manifested": self.manifested,
+            "production_archive": self.production_archive,
+        }
+        selected = payloads[self.run_kind]
+        if selected is None:
+            raise ValueError(f"{self.run_kind} payload is required")
+        if any(
+            payload is not None
+            for kind, payload in payloads.items()
+            if kind != self.run_kind
+        ):
+            raise ValueError("only the payload matching run_kind may be provided")
+        return self
+
+
+class ExperimentsJobIdentity(_Block):
+    code: str
+    run_kind: Literal["synthetic", "manifested", "production_archive"]
+    configuration: str
+    options: str
+    dataset: str
+    request: str
+    cache_key: str
+
+
+class ExperimentsPerformanceBudget(_Block):
+    max_candles: int = Field(ge=1)
+    max_range_days: int = Field(ge=1)
+    requested_candles: int = Field(ge=0)
+    requested_range_days: float = Field(ge=0)
+
+
+class ExperimentsJob(_Block):
+    id: str
+    status: Literal[
+        "QUEUED", "RUNNING", "RESUMABLE", "COMPLETED", "CANCELLED", "FAILED"
+    ]
+    created_at: datetime
+    updated_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    elapsed_seconds: int = Field(default=0, ge=0)
+    progress: int = Field(ge=0, le=100)
+    phase: str
+    checkpoint: Optional[str] = None
+    worker_history: list[dict[str, Any]] = Field(default_factory=list)
+    error: Optional[str] = None
+    run_kind: Literal["synthetic", "manifested", "production_archive"]
+    request: ExperimentsJobRequest
+    identity: ExperimentsJobIdentity
+    performance_budget: ExperimentsPerformanceBudget
+    cache_hit: bool = False
+    cached_from_job_id: Optional[str] = None
+    result: Optional[StudioBacktestRun] = None
+
+
 class ArchiveSyncJob(_Block):
     """A durable archive acquisition job independent of the browser page."""
 
@@ -1392,6 +1460,9 @@ class GridPreviewBody(_Block):
     """Lightweight request to compute grid rung prices for the live preview."""
 
     spec: BacktestRequest = Field(default_factory=BacktestRequest)
+
+
+ExperimentsJobRequest.model_rebuild()
 
 
 class GridSearchBody(_Block):

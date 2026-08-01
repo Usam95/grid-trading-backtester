@@ -9,7 +9,12 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import TracebackType
 
-from backend.schemas import ArchiveSyncJob, ResearchJob, StudioBacktestRun
+from backend.schemas import (
+    ArchiveSyncJob,
+    ExperimentsJob,
+    ResearchJob,
+    StudioBacktestRun,
+)
 
 
 DEFAULT_DATABASE = Path(__file__).resolve().parent.parent / ".studio" / "studio.sqlite3"
@@ -51,11 +56,29 @@ class SqliteStudioRunStore:
             )
             """
         )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_experiments_jobs (
+                job_id TEXT PRIMARY KEY,
+                updated_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                run_kind TEXT NOT NULL,
+                cache_key TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_experiments_jobs_cache_idx
+            ON studio_experiments_jobs (cache_key, updated_at DESC)
+            """
+        )
         self._connection.commit()
 
     def save(self, run: StudioBacktestRun) -> None:
         self._connection.execute(
-            "INSERT INTO studio_backtest_runs VALUES (?, ?, ?)",
+            "INSERT OR REPLACE INTO studio_backtest_runs VALUES (?, ?, ?)",
             (run.id, run.created_at.isoformat(), run.model_dump_json()),
         )
         self._connection.commit()
@@ -87,6 +110,52 @@ class SqliteStudioRunStore:
             "SELECT payload_json FROM studio_research_jobs ORDER BY updated_at DESC"
         ).fetchall()
         return [ResearchJob.model_validate(json.loads(row[0])) for row in rows]
+
+    def save_experiments_job(self, job: ExperimentsJob) -> None:
+        self._connection.execute(
+            "INSERT OR REPLACE INTO studio_experiments_jobs VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                job.id,
+                job.updated_at.isoformat(),
+                job.status,
+                job.run_kind,
+                job.identity.cache_key,
+                job.model_dump_json(),
+            ),
+        )
+        self._connection.commit()
+
+    def get_experiments_job(self, job_id: str) -> ExperimentsJob | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_experiments_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        return (
+            None if row is None else ExperimentsJob.model_validate(json.loads(row[0]))
+        )
+
+    def list_experiments_jobs(self) -> list[ExperimentsJob]:
+        rows = self._connection.execute(
+            "SELECT payload_json FROM studio_experiments_jobs ORDER BY updated_at DESC"
+        ).fetchall()
+        return [ExperimentsJob.model_validate(json.loads(row[0])) for row in rows]
+
+    def latest_experiments_job_by_cache_key(
+        self, cache_key: str
+    ) -> ExperimentsJob | None:
+        row = self._connection.execute(
+            """
+            SELECT payload_json
+            FROM studio_experiments_jobs
+            WHERE cache_key = ?
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (cache_key,),
+        ).fetchone()
+        return (
+            None if row is None else ExperimentsJob.model_validate(json.loads(row[0]))
+        )
 
     def save_archive_job(self, job: ArchiveSyncJob) -> None:
         self._connection.execute(

@@ -113,9 +113,6 @@ from gridlab.research.walk_forward import walk_forward, walk_forward_evidence
 from gridlab.research.panel_robustness import panel_regime_adverse_evidence
 from gridlab.research.candidate_selection import select_candidates
 from gridlab.research.monte_carlo import monte_carlo
-from gridlab.research.manifested import (
-    run_manifested_backtest as _fingerprint_manifested_backtest,
-)
 from gridlab.research.robustness import robustness_report
 from gridlab.results.benchmarks import buy_and_hold, dca_benchmark
 from gridlab.results.metrics import compute_metrics
@@ -656,9 +653,13 @@ def characterize_epoch_transition(*, scenario: str = "nominal") -> dict[str, Any
             replace(
                 confirmation,
                 state=AdaptationState.RANGE_HIGH_VOLATILITY,
-                decision_time=DomainTime(decision_time.value - timedelta(minutes=3 - index)),
+                decision_time=DomainTime(
+                    decision_time.value - timedelta(minutes=3 - index)
+                ),
             )
-            for index, confirmation in enumerate(active.observation.confirmations, start=1)
+            for index, confirmation in enumerate(
+                active.observation.confirmations, start=1
+            )
         ),
     )
     freshness = tuple(
@@ -689,19 +690,27 @@ def characterize_epoch_transition(*, scenario: str = "nominal") -> dict[str, Any
             foreign_open_orders=0,
             authenticated_order_limit=100,
             current_inventory=ExactDecimal.parse("0.60000000", kind="base_quantity"),
-            pending_buy_inventory=ExactDecimal.parse("0.00000000", kind="base_quantity"),
+            pending_buy_inventory=ExactDecimal.parse(
+                "0.00000000", kind="base_quantity"
+            ),
             transition_bootstrap_inventory=ExactDecimal.parse(
                 "0.00000000", kind="base_quantity"
             ),
-            proposed_maximum_inventory=ExactDecimal.parse("0.80000000", kind="base_quantity"),
-            maximum_planned_inventory=ExactDecimal.parse("0.80000000", kind="base_quantity"),
+            proposed_maximum_inventory=ExactDecimal.parse(
+                "0.80000000", kind="base_quantity"
+            ),
+            maximum_planned_inventory=ExactDecimal.parse(
+                "0.80000000", kind="base_quantity"
+            ),
         ),
         loss=LossFacts(
             schema_version="loss-facts/v1",
             initial_equity=ExactDecimal.parse("250", kind="quote_quantity"),
             risk_day_baseline=ExactDecimal.parse("250", kind="quote_quantity"),
             run_high_water_mark=ExactDecimal.parse("250", kind="quote_quantity"),
-            conservative_liquidation_equity=ExactDecimal.parse("249", kind="quote_quantity"),
+            conservative_liquidation_equity=ExactDecimal.parse(
+                "249", kind="quote_quantity"
+            ),
             prior_daily_loss_latched=False,
             prior_run_drawdown_latched=False,
             guardrail_recovery_approved=False,
@@ -711,7 +720,9 @@ def characterize_epoch_transition(*, scenario: str = "nominal") -> dict[str, Any
         clock=ClockEvidence(
             schema_version="clock-evidence/v1",
             condition=EvidenceCondition.HEALTHY,
-            request_sent_at=DomainTime(decision_time.value - timedelta(milliseconds=100)),
+            request_sent_at=DomainTime(
+                decision_time.value - timedelta(milliseconds=100)
+            ),
             response_received_at=decision_time,
             venue_time=DomainTime(decision_time.value - timedelta(milliseconds=50)),
             scheduling_delay=ExactDecimal.parse("0.025000", kind="duration_seconds"),
@@ -748,16 +759,26 @@ def characterize_epoch_transition(*, scenario: str = "nominal") -> dict[str, Any
             schema_version="epoch-transition-facts/v1",
             decision_time=decision_time,
             active_epoch=active.epoch,
-            active_epoch_started_at=DomainTime(decision_time.value - timedelta(hours=8)),
-            last_transition_completed_at=DomainTime(decision_time.value - timedelta(hours=12)),
+            active_epoch_started_at=DomainTime(
+                decision_time.value - timedelta(hours=8)
+            ),
+            last_transition_completed_at=DomainTime(
+                decision_time.value - timedelta(hours=12)
+            ),
             transitions_in_current_day=0,
             observation=observation,
             derivation_causation_id=active.event.event_id,
-            venue_rules=replace(active.epoch.venue_rules, observed_at=decision_time, foreign_open_orders=0),
+            venue_rules=replace(
+                active.epoch.venue_rules,
+                observed_at=decision_time,
+                foreign_open_orders=0,
+            ),
             bootstrap_evidence=BootstrapEvidence.incomplete(),
             admission_context=PlanAdmissionContext(
                 schema_version="plan-admission-context/v1",
-                still_effective_quote_commitment=ExactDecimal.parse("40", kind="quote_quantity"),
+                still_effective_quote_commitment=ExactDecimal.parse(
+                    "40", kind="quote_quantity"
+                ),
                 still_effective_inventory_commitment=ExactDecimal.parse(
                     "0.00000000", kind="base_quantity"
                 ),
@@ -814,7 +835,11 @@ def characterize_epoch_transition(*, scenario: str = "nominal") -> dict[str, Any
             ),
             transition_requested_at=DomainTime(
                 decision_time.value
-                - (timedelta(minutes=11) if scenario == "expired" else timedelta(minutes=5))
+                - (
+                    timedelta(minutes=11)
+                    if scenario == "expired"
+                    else timedelta(minutes=5)
+                )
             ),
         )
     )
@@ -1214,9 +1239,38 @@ def characterize_canonical_adaptive(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def fingerprint_manifested_backtest(spec: dict, manifest_path: Path) -> dict:
-    """Fingerprint verified production history behind the Studio boundary."""
-    return _fingerprint_manifested_backtest(spec, manifest_path)
+def fingerprint_manifested_backtest(
+    spec_dict: dict, manifest_path: Path, result: dict
+) -> dict[str, str]:
+    """Fingerprint verified production history without replaying it twice."""
+    import hashlib
+    import json
+
+    spec = BacktestSpec.from_dict(spec_dict)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if spec.symbol != manifest["symbol"]:
+        raise ValueError(
+            f"backtest symbol {spec.symbol} does not match dataset {manifest['symbol']}"
+        )
+    fingerprint_input = {
+        "contract": "gridlab.manifested-backtest-fingerprint.v1",
+        "dataset_id": manifest["dataset_id"],
+        "candle_sequence_sha256": manifest["normalization"]["candle_sequence_sha256"],
+        "specification": spec_dict,
+        "result": result,
+    }
+    return {
+        "dataset_id": manifest["dataset_id"],
+        "candle_sequence_sha256": manifest["normalization"]["candle_sequence_sha256"],
+        "backtest_fingerprint": hashlib.sha256(
+            json.dumps(
+                fingerprint_input,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode()
+        ).hexdigest(),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1472,7 +1526,9 @@ def _run_backtest_with_data(
 ) -> dict:
     config = _build_config(spec)
     gc = GridConfig(**spec.grid)
-    uses_canonical_adaptive_core = bool(gc.adaptive and config.fill.mode.value == "conservative")
+    uses_canonical_adaptive_core = bool(
+        gc.adaptive and config.fill.mode.value == "conservative"
+    )
     if gc.adaptive or (spec.filter or {}).get("kind") in ("trend", "regime", "rsi"):
         data = _enrich_indicators(data, gc)
 
@@ -1960,23 +2016,40 @@ def run_panel_robustness_evidence(base: dict) -> dict:
     return panel_regime_adverse_evidence(base)
 
 
-def run_candidate_selection(base: dict, search_space: dict, *, seed: int, trial_budget: int,
-                            ticket16_artifact: dict, ticket17_artifact: dict,
-                            dataset_identities: list[str], fixed_assumptions: dict) -> dict:
+def run_candidate_selection(
+    base: dict,
+    search_space: dict,
+    *,
+    seed: int,
+    trial_budget: int,
+    ticket16_artifact: dict,
+    ticket17_artifact: dict,
+    dataset_identities: list[str],
+    fixed_assumptions: dict,
+) -> dict:
     """Run Ticket 18 with canonical backtest evaluation and stable accounting."""
     if not ticket16_artifact:
-        ticket16_artifact = {"summary": {"gates": {"ticket16_artifact_available": {"passed": False}}}}
+        ticket16_artifact = {
+            "summary": {"gates": {"ticket16_artifact_available": {"passed": False}}}
+        }
     if not ticket17_artifact:
-        ticket17_artifact = {"gates": {"ticket17_artifact_available": {"passed": False}}}
+        ticket17_artifact = {
+            "gates": {"ticket17_artifact_available": {"passed": False}}
+        }
 
     def evaluate(spec: dict, n_trials: int) -> dict:
         result = run_backtest({**spec, "n_trials": n_trials}, include_trades=True)
         return result
 
     return select_candidates(
-        base, search_space, seed=seed, trial_budget=trial_budget,
-        ticket16=ticket16_artifact, ticket17=ticket17_artifact,
-        dataset_identities=dataset_identities, fixed_assumptions=fixed_assumptions,
+        base,
+        search_space,
+        seed=seed,
+        trial_budget=trial_budget,
+        ticket16=ticket16_artifact,
+        ticket17=ticket17_artifact,
+        dataset_identities=dataset_identities,
+        fixed_assumptions=fixed_assumptions,
         evaluator=evaluate,
     )
 

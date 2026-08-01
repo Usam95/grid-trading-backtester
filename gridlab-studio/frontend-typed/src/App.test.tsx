@@ -6,6 +6,7 @@ import type {
   BinanceEurResearchCatalog,
   CanonicalAdaptivePresentation,
   DatasetBrowserResponse,
+  ExperimentsJob,
   FrozenProductionPanel,
   OperatorControlsPresentation,
   ResearchPort,
@@ -384,6 +385,113 @@ const zeroTradeProductionRun: StudioBacktestRun = {
     verdict: { label: "Weak", tone: "bad", score: 1, max_score: 7 },
     trades: [],
   },
+};
+
+function completedJob(
+  runKind: ExperimentsJob["run_kind"],
+  jobId: string,
+  run: StudioBacktestRun,
+  request: ExperimentsJob["request"],
+): ExperimentsJob {
+  return {
+    id: jobId,
+    status: "COMPLETED",
+    created_at: "2026-07-25T12:00:00Z",
+    updated_at: "2026-07-25T12:00:01Z",
+    started_at: "2026-07-25T12:00:00Z",
+    completed_at: "2026-07-25T12:00:01Z",
+    elapsed_seconds: 1,
+    progress: 100,
+    phase: "SEALED",
+    checkpoint: "sealed-result",
+    worker_history: [{ phase: "SEALED", checkpoint: "sealed-result" }],
+    error: null,
+    run_kind: runKind,
+    request,
+    identity: {
+      code: "gridlab/ticket-41/experiments-job/v1",
+      run_kind: runKind,
+      configuration: `${jobId}-configuration`,
+      options: `${jobId}-options`,
+      dataset: `${jobId}-dataset`,
+      request: `${jobId}-request`,
+      cache_key: `${jobId}-cache`,
+    },
+    performance_budget: {
+      max_candles: 50000,
+      max_range_days: 45,
+      requested_candles: run.provenance?.candle_count ?? run.result.bars,
+      requested_range_days: run.provenance ? 1 : 0.21,
+    },
+    cache_hit: false,
+    cached_from_job_id: null,
+    result: run,
+  };
+}
+
+const completedSyntheticJob = completedJob(
+  "synthetic",
+  "job-synthetic-001",
+  completedRun,
+  {
+    run_kind: "synthetic",
+    synthetic: {
+      spec: {
+        symbol: "ETHUSDT",
+        market_type: "spot",
+        initial_cash: 10000,
+        grid: {
+          levels: 12,
+          lower: 92,
+          upper: 108,
+          spacing: "arithmetic",
+          direction: "neutral",
+          adaptive: false,
+          stop_loss_frac: 0.12,
+        },
+        sizing: { mode: "fixed_quote", value: 80 },
+        fees: { maker: 0.001, taker: 0.001 },
+        data: { kind: "synthetic", n: 300, start_price: 100, seed: 7, regime: "range" },
+        n_trials: 1,
+      },
+      options: { include_trades: true, with_report: false },
+    },
+  } as ExperimentsJob["request"],
+);
+
+const completedProductionJob = completedJob(
+  "production_archive",
+  "job-production-001",
+  productionRun,
+  {
+    run_kind: "production_archive",
+    production_archive: {
+      dataset_id: panel.datasets[1].dataset_id,
+      start: "2025-01-01T00:00:00Z",
+      end: "2026-07-22T00:00:00Z",
+      spec: productionRun.specification,
+      options: { include_trades: true, with_report: false },
+    },
+  } as ExperimentsJob["request"],
+);
+
+const runningProductionJob: ExperimentsJob = {
+  ...completedProductionJob,
+  status: "RUNNING",
+  progress: 70,
+  phase: "REPLAYING",
+  completed_at: null,
+  checkpoint: "canonical-replay",
+  cache_hit: false,
+  result: null,
+};
+
+const cancelledProductionJob: ExperimentsJob = {
+  ...runningProductionJob,
+  status: "CANCELLED",
+  phase: "CANCELLED",
+  checkpoint: "cancelled",
+  completed_at: "2026-07-25T12:00:02Z",
 };
 
 const configuration: StudioConfiguration = {
@@ -954,6 +1062,16 @@ function researchPort(): ResearchPort {
     importProductionDataset: vi.fn().mockResolvedValue(manifest),
     executeManifestedBacktest: vi.fn().mockResolvedValue(productionRun),
     executeProductionArchiveBacktest: vi.fn().mockResolvedValue(productionRun),
+    createExperimentsJob: vi.fn().mockImplementation(async (request) => request.run_kind === "production_archive" ? completedProductionJob : completedSyntheticJob),
+    getExperimentsJobs: vi.fn().mockResolvedValue([]),
+    getExperimentsJob: vi.fn().mockImplementation(async (jobId) => jobId === completedProductionJob.id ? completedProductionJob : completedSyntheticJob),
+    cancelExperimentsJob: vi.fn().mockImplementation(async (jobId) => ({
+      ...(jobId === completedProductionJob.id ? completedProductionJob : completedSyntheticJob),
+      status: "CANCELLED",
+      phase: "CANCELLED",
+      checkpoint: "cancelled",
+      result: null,
+    })),
     runWalkForwardEvidence: vi.fn().mockResolvedValue(ticket16Evidence),
     runPanelRobustnessEvidence: vi.fn().mockResolvedValue(ticket17Evidence),
     runCandidateSelection: vi.fn().mockResolvedValue({
@@ -1231,11 +1349,47 @@ describe("typed Studio shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Run synthetic backtest" }));
 
-    await waitFor(() => expect(research.executeBacktest).toHaveBeenCalledOnce());
+    await waitFor(() => expect(research.createExperimentsJob).toHaveBeenCalledOnce());
     expect(screen.getByText("+3.12%")).toBeTruthy();
     expect(screen.getByText("10,312.00 USDT")).toBeTruthy();
     expect(screen.getByText("run-typed-001")).toBeTruthy();
     expect(screen.getByText("Show simulation caveats")).toBeTruthy();
+  });
+
+  it("reattaches to a durable experiments job route without starting a second run", async () => {
+    const research = researchPort();
+    if (!research.getExperimentsJob) throw new Error("experiments job read missing");
+    vi.mocked(research.getExperimentsJob)
+      .mockResolvedValueOnce(runningProductionJob)
+      .mockResolvedValueOnce(completedProductionJob);
+    window.history.replaceState(null, "", "#/research/experiments/jobs/job-production-001");
+
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Durable experiment job")).toBeTruthy();
+    expect(await screen.findByText("RUNNING · REPLAYING")).toBeTruthy();
+    expect(await screen.findByText("70%")).toBeTruthy();
+    expect(await screen.findByText("ETHEUR result")).toBeTruthy();
+    expect(research.createExperimentsJob).not.toHaveBeenCalled();
+    expect(research.getExperimentsJob).toHaveBeenCalledWith("job-production-001");
+  });
+
+  it("cancels a durable experiments job from the single progress location", async () => {
+    const research = researchPort();
+    if (!research.createExperimentsJob || !research.getExperimentsJob || !research.cancelExperimentsJob) {
+      throw new Error("experiments job methods missing");
+    }
+    vi.mocked(research.createExperimentsJob).mockResolvedValue(runningProductionJob);
+    vi.mocked(research.getExperimentsJob).mockResolvedValue(runningProductionJob);
+    vi.mocked(research.cancelExperimentsJob).mockResolvedValue(cancelledProductionJob);
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
+    expect(await screen.findByRole("button", { name: "Cancel job" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel job" }));
+    expect(await screen.findByText("CANCELLED · CANCELLED")).toBeTruthy();
+    expect(research.cancelExperimentsJob).toHaveBeenCalledWith("job-production-001");
   });
 
   it("presents the obligation-backed adaptive initial epoch and activation gates", async () => {
@@ -1287,7 +1441,7 @@ describe("typed Studio shell", () => {
     fireEvent.change(screen.getByLabelText("Seed base inventory (%)"), {
       target: { value: "50" },
     });
-    expect(screen.getByText("Stable local dataset · EUR quote asset · verified Spot production replay only.")).toBeTruthy();
+    expect(screen.getByText("READY dataset · EUR quote asset · verified Spot production replay only.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Verified local range"), {
       target: { value: "1" },
     });
@@ -1318,28 +1472,118 @@ describe("typed Studio shell", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Zoom in replay chart" }));
     expect(screen.getByText("Visible points: 4 / 6 · Drag to pan · Wheel to zoom")).toBeTruthy();
-    expect(research.executeProductionArchiveBacktest).toHaveBeenCalledOnce();
+    expect(research.createExperimentsJob).toHaveBeenCalledOnce();
     expect(screen.getByText("10,312.00 EUR")).toBeTruthy();
-    expect(research.executeProductionArchiveBacktest).toHaveBeenCalledWith({
-      dataset_id: panel.datasets[1].dataset_id,
-      start: "2025-01-01T00:00:00Z",
-      end: "2026-07-22T00:00:00Z",
-      spec: expect.objectContaining({
-        symbol: "ETHEUR",
-        bootstrap: { base_fraction: 0.5, side: "LONG" },
-        data: { kind: "manifested_parquet", dataset_id: panel.datasets[1].dataset_id },
-      }),
-      options: {
-        include_trades: true,
-        with_report: false,
+    expect(research.createExperimentsJob).toHaveBeenCalledWith({
+      run_kind: "production_archive",
+      production_archive: {
+        dataset_id: panel.datasets[1].dataset_id,
+        start: "2025-01-01T00:00:00Z",
+        end: "2026-07-22T00:00:00Z",
+        spec: expect.objectContaining({
+          symbol: "ETHEUR",
+          bootstrap: { base_fraction: 0.5, side: "LONG" },
+          data: { kind: "manifested_parquet", dataset_id: panel.datasets[1].dataset_id },
+        }),
+        options: {
+          include_trades: true,
+          with_report: false,
+        },
       },
     });
+  });
+
+  it("sources readiness and expected candles from the selected Ticket 40 dataset contract", async () => {
+    const readyPanel: FrozenProductionPanel = {
+      ...panel,
+      datasets: panel.datasets.map((dataset, index) => index === 0
+        ? {
+            ...dataset,
+            verified_ranges: [{
+              start: "2025-01-01T00:00:00Z",
+              end: "2025-01-02T00:00:00Z",
+              start_open_price: "100.000000000000000000",
+              end_close_price: "101.500000000000000000",
+            }],
+            analysis_ranges: [{
+              start: "2025-01-01T00:00:00Z",
+              end: "2025-01-02T00:00:00Z",
+              start_open_price: "100.000000000000000000",
+              end_close_price: "101.500000000000000000",
+            }],
+            total_rows: 1440,
+            pending_partition_months: [],
+          }
+        : dataset),
+    };
+    const readyResearch = {
+      ...researchPort(),
+      getProductionArchive: vi.fn().mockResolvedValue(readyPanel),
+    };
+    const { rerender } = render(<App research={readyResearch} />);
+
+    expect(await screen.findByText("READY dataset · EUR quote asset · verified Spot production replay only.")).toBeTruthy();
+    expect(screen.getByText(/1,440 expected candles/)).toBeTruthy();
+
+    const partialPanel: FrozenProductionPanel = {
+      ...panel,
+      datasets: panel.datasets.map((dataset, index) => index === 0
+        ? {
+            ...dataset,
+            verified_ranges: [{
+              start: "2022-01-01T00:00:00Z",
+              end: "2022-01-03T00:00:00Z",
+              start_open_price: "100.000000000000000000",
+              end_close_price: "101.500000000000000000",
+            }],
+            analysis_ranges: [{
+              start: "2022-01-01T00:00:00Z",
+              end: "2022-01-03T00:00:00Z",
+              start_open_price: "100.000000000000000000",
+              end_close_price: "101.500000000000000000",
+            }],
+            pending_partition_months: ["2022-02"],
+          }
+        : dataset),
+    };
+    const partialResearch = {
+      ...researchPort(),
+      getDatasetBrowser: vi.fn().mockResolvedValue({
+        ...datasetBrowser,
+        datasets: [{
+          ...datasetBrowser.datasets[0],
+          readiness: "partial" as const,
+          total_rows: 2880,
+          verified_ranges: [{
+            ...datasetBrowser.datasets[0].verified_ranges[0],
+            start: "2025-01-01T00:00:00Z",
+            end: "2025-01-03T00:00:00Z",
+          }],
+          analysis_ranges: [{
+            ...datasetBrowser.datasets[0].analysis_ranges[0],
+            start: "2025-01-01T00:00:00Z",
+            end: "2025-01-03T00:00:00Z",
+          }],
+          pending_partition_months: ["2025-02"],
+        }],
+      }),
+      getProductionArchive: vi.fn().mockResolvedValue(partialPanel),
+    };
+
+    rerender(<App research={partialResearch} />);
+    expect(await screen.findByText("PARTIAL dataset · EUR quote asset · verified Spot production replay only.")).toBeTruthy();
+    expect(screen.getByText(/2,880 expected candles/)).toBeTruthy();
   });
 
   it("explains zero-trade production runs using the submitted grid configuration", async () => {
     const research = {
       ...researchPort(),
-      executeProductionArchiveBacktest: vi.fn().mockResolvedValue(zeroTradeProductionRun),
+      createExperimentsJob: vi.fn().mockResolvedValue(completedJob(
+        "production_archive",
+        "job-production-zero-001",
+        zeroTradeProductionRun,
+        completedProductionJob.request,
+      )),
     };
     render(<App research={research} />);
 

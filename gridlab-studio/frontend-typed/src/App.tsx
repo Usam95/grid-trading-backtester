@@ -10,6 +10,8 @@ import type {
   ArchiveSyncJob,
   DatasetBrowserResponse,
   DatasetAnalysisResponse,
+  ExperimentsJob,
+  ExperimentsJobRequest,
   OperatorControlsPresentation,
   ProductionArchiveBacktestBody,
   ResearchPort,
@@ -248,6 +250,19 @@ function strictReplayBoundaryExplanation(
     return null;
   }
   return `Data can inspect downloaded coverage ${summarizeRangeSet(analysisRanges)}. Experiments only offers strict replay windows ${summarizeRangeSet(verifiedRanges)} because any month with source gaps or excluded malformed official rows stays descriptive-only until continuity is repaired.`;
+}
+
+function expectedCandleCount(range?: { start: string; end: string }): number {
+  if (!range) return 0;
+  return Math.max(Math.round((new Date(range.end).getTime() - new Date(range.start).getTime()) / 60_000), 0);
+}
+
+function experimentJobRoute(jobId: string): string {
+  return `#/research/experiments/jobs/${jobId}`;
+}
+
+function activeExperimentsJob(job?: ExperimentsJob): boolean {
+  return job !== undefined && !["COMPLETED", "CANCELLED", "FAILED"].includes(job.status);
 }
 
 function NumberField({
@@ -1611,12 +1626,8 @@ function Results({ run }: { run: StudioBacktestRun }) {
             <span>This submitted grid never executed a fill during the selected replay window, so the backtest stayed fully in cash.</span>
           </div>
           <div>
-            <strong>WHAT THE ZERO RESULT MEANS</strong>
-            <span>0 completed trades and 0 fees means no admitted buy or sell order was executed. Final equity therefore stayed at the starting cash balance.</span>
-          </div>
-          <div>
-            <strong>WHAT TO TRY NEXT</strong>
-            <span>Move the bounds closer to the market you want to replay, narrow the range, or use fewer/wider-spaced rungs so the stored candles are more likely to touch active orders.</span>
+            <strong>SUBMITTED GRID FACTS</strong>
+            <span>{submittedLevels ?? "—"} rung prices · {submittedSpacing ?? "—"} spacing · center {submittedCenter !== null ? `${submittedCenter.toFixed(2)} ${quoteAsset}` : "unavailable"}</span>
           </div>
         </div>
       )}
@@ -1650,6 +1661,41 @@ function Results({ run }: { run: StudioBacktestRun }) {
           </div>
         </ExpandableInfo>
       )}
+    </section>
+  );
+}
+
+function ExperimentsJobCard({ job, onCancel }: { job: ExperimentsJob; onCancel(): void }) {
+  const quoteAsset = job.result?.provenance?.quote_asset ?? "USDT";
+  const active = activeExperimentsJob(job);
+  return (
+    <section className="research-job" aria-labelledby={`experiments-job-${job.id}`}>
+      <div className="result-heading">
+        <div>
+          <p className="eyebrow">Durable experiment job</p>
+          <h2 id={`experiments-job-${job.id}`}>{job.status} · {job.phase}</h2>
+        </div>
+        <span className="scope">{job.progress}%</span>
+      </div>
+      <div className="job-progress"><div style={{ width: `${job.progress}%` }} /></div>
+      <div className="production-provenance">
+        <div><strong>Job id</strong><code>{job.id}</code></div>
+        <div><strong>Request identity</strong><code>{job.identity.request}</code></div>
+        <div><strong>Dataset identity</strong><code>{job.identity.dataset}</code></div>
+        <div><strong>Budget</strong><span>{job.performance_budget.requested_candles.toLocaleString("en-US")} / {job.performance_budget.max_candles.toLocaleString("en-US")} candles · {job.performance_budget.requested_range_days.toFixed(2)} / {job.performance_budget.max_range_days} days</span></div>
+        <div><strong>Elapsed</strong><span>{job.elapsed_seconds}s</span></div>
+        {job.cache_hit && <div><strong>Cache</strong><span>Reused sealed result {job.cached_from_job_id ?? "—"}</span></div>}
+      </div>
+      {job.error && <p className="error" role="alert">{job.error}</p>}
+      {job.result && (
+        <div className="metrics">
+          <article className="primary"><span>Net return</span><strong>{formatPercent(job.result.primary_result.net_return)}</strong></article>
+          <article><span>Final equity</span><strong>{formatMoney(job.result.primary_result.final_equity, quoteAsset)}</strong></article>
+          <article><span>Completed trades</span><strong>{job.result.primary_result.completed_trades}</strong></article>
+          <article><span>Run record</span><strong>{job.result.id}</strong></article>
+        </div>
+      )}
+      {active && <button type="button" onClick={onCancel}>Cancel job</button>}
     </section>
   );
 }
@@ -1784,16 +1830,16 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   const [mode, setMode] = useState<ResearchMode>("production");
   const [stage, setStage] = useState<ResearchStage>("setup");
   const [error, setError] = useState<string>();
-  const [running, setRunning] = useState(false);
   const [catalog, setCatalog] = useState<BinanceEurResearchCatalog>();
   const [panel, setPanel] = useState<FrozenProductionPanel>();
+  const [experimentsBrowser, setExperimentsBrowser] = useState<DatasetBrowserResponse>();
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [panelBusy, setPanelBusy] = useState(false);
   const [symbolFilter, setSymbolFilter] = useState("");
   const [selectedSymbol, setSelectedSymbol] = useState("");
   const [selectedVerifiedRangeIndex, setSelectedVerifiedRangeIndex] = useState(0);
   const [selectedVerifiedRangeKey, setSelectedVerifiedRangeKey] = useState<string>();
-  const [productionBusy, setProductionBusy] = useState(false);
+  const [experimentsJob, setExperimentsJob] = useState<ExperimentsJob>();
   const [canonicalAdaptive, setCanonicalAdaptive] =
     useState<CanonicalAdaptivePresentation>();
   const [researchJobs, setResearchJobs] = useState<ResearchJob[]>([]);
@@ -1847,6 +1893,10 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       setPanel(value);
       syncSelectedDataset(value);
     }).catch((reason: unknown) => current && setError(reason instanceof Error ? reason.message : "Production archive unavailable"));
+    research.getDatasetBrowser().then((value) => {
+      if (!current) return;
+      setExperimentsBrowser(value);
+    }).catch(() => undefined);
     research.characterizeCanonicalAdaptive({
       symbol: "BTCEUR",
       decision_time: "2025-01-02T00:00:00Z",
@@ -1882,7 +1932,21 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       .catch((reason: unknown) => current && setError(
         reason instanceof Error ? reason.message : "Canonical adaptive seam unavailable",
       ));
-    const runId = window.location.hash.match(/experiments\/([^/]+)$/)?.[1];
+    const experimentsJobId = window.location.hash.match(/experiments\/jobs\/([^/]+)$/)?.[1];
+    if (experimentsJobId && research.getExperimentsJob) {
+      research.getExperimentsJob(experimentsJobId)
+        .then((value) => {
+          if (!current) return;
+          setExperimentsJob(value);
+          setMode(value.run_kind === "production_archive" ? "production" : "synthetic");
+          if (value.result) {
+            setRun(value.result);
+            setStage("results");
+          }
+        })
+        .catch(() => undefined);
+    }
+    const runId = !experimentsJobId ? window.location.hash.match(/experiments\/([^/]+)$/)?.[1] : undefined;
     if (runId) {
       research.getBacktest(runId)
         .then((value) => {
@@ -1893,6 +1957,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
         })
         .catch(() => undefined);
     }
+    research.getExperimentsJobs?.().then((value) => current && setExperimentsJob((existing) => existing ?? value[0])).catch(() => undefined);
     research.getResearchJobs?.().then((value) => current && setResearchJobs(value)).catch(() => undefined);
     research.getArchiveSyncJobs?.().then((value) => current && setArchiveJobs(value)).catch(() => undefined);
     const archiveTimer = window.setInterval(() => {
@@ -1900,6 +1965,29 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     }, 2000);
     return () => { current = false; window.clearInterval(archiveTimer); };
   }, [research]);
+
+  useEffect(() => {
+    if (!experimentsJob || !research.getExperimentsJob || !activeExperimentsJob(experimentsJob)) return;
+    let current = true;
+    const poll = async () => {
+      let latest = experimentsJob;
+      while (current && activeExperimentsJob(latest)) {
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
+        latest = await research.getExperimentsJob!(latest.id);
+        if (!current) return;
+        setExperimentsJob(latest);
+        if (latest.result) {
+          setRun(latest.result);
+          setStage("results");
+          setMode(latest.run_kind === "production_archive" ? "production" : "synthetic");
+        }
+      }
+    };
+    void poll().catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [experimentsJob, research]);
 
   async function refreshCatalog() {
     setCatalogBusy(true);
@@ -1936,8 +2024,12 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     setPanelBusy(true);
     setError(undefined);
     try {
-      const refreshed = await research.getProductionArchive(true);
+      const [refreshed, refreshedBrowser] = await Promise.all([
+        research.getProductionArchive(true),
+        research.getDatasetBrowser(),
+      ]);
       setPanel(refreshed);
+      setExperimentsBrowser(refreshedBrowser);
       syncSelectedDataset(
         refreshed,
         selectedSymbol,
@@ -1977,24 +2069,35 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     [panel],
   );
 
-  function completeRun(completed: StudioBacktestRun) {
+  function completeRun(completed: StudioBacktestRun, route = `#/research/experiments/${completed.id}`) {
     setRun(completed);
     setStage("results");
-    window.history.replaceState(null, "", `#/research/experiments/${completed.id}`);
+    window.history.replaceState(null, "", route);
     window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function startExperimentsJob(request: ExperimentsJobRequest, nextMode: ResearchMode) {
+    if (!research.createExperimentsJob) return;
+    setError(undefined);
+    try {
+      const created = await research.createExperimentsJob(request);
+      setExperimentsJob(created);
+      setMode(nextMode);
+      window.history.replaceState(null, "", experimentJobRoute(created.id));
+      if (created.result) completeRun(created.result, experimentJobRoute(created.id));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Backtest job failed");
+    }
   }
 
   async function runSynthetic() {
     if (!draft) return;
-    setRunning(true);
-    setError(undefined);
-    try {
-      completeRun(await research.executeBacktest(requestFrom(draft)));
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Backtest failed");
-    } finally {
-      setRunning(false);
-    }
+    setRun(undefined);
+    setStage("setup");
+    await startExperimentsJob(
+      { run_kind: "synthetic", synthetic: requestFrom(draft) },
+      "synthetic",
+    );
   }
 
   async function submit(event: FormEvent) {
@@ -2041,33 +2144,37 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     const selectedRange = selectedDataset?.verified_ranges[selectedVerifiedRangeIndex]
       ?? selectedDataset?.verified_ranges[0];
     if (!selectedDataset || !selectedRange) return;
-    setProductionBusy(true);
-    setError(undefined);
-    try {
-      const existing = requestFrom(draft);
-      const request: ProductionArchiveBacktestBody = {
-        dataset_id: selectedDataset.dataset_id,
-        start: selectedRange.start,
-        end: selectedRange.end,
-        spec: {
-          ...existing.spec,
-          symbol: selectedDataset.symbol,
-          market_type: "spot",
-          initial_cash: draft.initialCash,
-          n_trials: 1,
-          data: { kind: "manifested_parquet", dataset_id: selectedDataset.dataset_id },
-        },
-        options: existing.options,
-      };
-      completeRun(await research.executeProductionArchiveBacktest(request));
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Production backtest failed");
-    } finally {
-      setProductionBusy(false);
-    }
+    setRun(undefined);
+    setStage("setup");
+    const existing = requestFrom(draft);
+    const request: ProductionArchiveBacktestBody = {
+      dataset_id: selectedDataset.dataset_id,
+      start: selectedRange.start,
+      end: selectedRange.end,
+      spec: {
+        ...existing.spec,
+        symbol: selectedDataset.symbol,
+        market_type: "spot",
+        initial_cash: draft.initialCash,
+        n_trials: 1,
+        data: { kind: "manifested_parquet", dataset_id: selectedDataset.dataset_id },
+      },
+      options: existing.options,
+    };
+    await startExperimentsJob(
+      { run_kind: "production_archive", production_archive: request },
+      "production",
+    );
+  }
+
+  async function cancelExperiments(jobId: string) {
+    if (!research.cancelExperimentsJob) return;
+    const cancelled = await research.cancelExperimentsJob(jobId);
+    setExperimentsJob(cancelled);
   }
 
   const selected = panel?.datasets.find((item) => item.symbol === selectedSymbol);
+  const selectedBrowserDataset = experimentsBrowser?.datasets.find((item) => item.symbol === selectedSymbol);
   const selectedCatalogSymbol = catalog?.symbols.find((item) => item.symbol === selectedSymbol);
   const catalogOptions = catalog?.symbols
     .filter((item) => item.symbol.includes(symbolFilter.trim().toUpperCase()))
@@ -2083,8 +2190,13 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     ? strictReplayBoundaryExplanation(selected.analysis_ranges, selected.verified_ranges)
     : null;
   const selectedRangeDays = selectedRange ? rangeDays(selectedRange.start, selectedRange.end) : 0;
+  const selectedExpectedCandles = expectedCandleCount(selectedRange);
+  const selectedReadiness = selectedBrowserDataset?.readiness
+    ?? (selected?.verified_ranges.length ? "ready" : "blocked");
+  const selectedTotalRows = selectedBrowserDataset?.total_rows ?? selected?.total_rows ?? 0;
   const totalLocalDatasets = panel?.datasets.length ?? 0;
   const verifiedRangeCount = selected?.verified_ranges.length ?? 0;
+  const experimentsJobActive = activeExperimentsJob(experimentsJob);
 
   useEffect(() => {
     if (!selectedRange) return;
@@ -2144,6 +2256,9 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       </section>}
 
       {error && <p className="error" role="alert">{error}</p>}
+      {experimentsJob && (experimentsJobActive || stage !== "results") && (
+        <ExperimentsJobCard job={experimentsJob} onCancel={() => void cancelExperiments(experimentsJob.id)} />
+      )}
 
       {run && stage === "results" && (
         <section className="result-workspace" aria-labelledby="completed-experiment-heading">
@@ -2232,16 +2347,16 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
                 <div>
                   <span>Selected market</span>
                   <strong>{selected.symbol}</strong>
-                  <p>Stable local dataset · EUR quote asset · verified Spot production replay only.</p>
+                  <p>{selectedReadiness.toUpperCase()} dataset · EUR quote asset · verified Spot production replay only.</p>
                 </div>
                 <div>
                   <span>What will run</span>
                   <strong>{selectedRangeDays} day replay</strong>
-                  <p>{rangeLabel(selectedRange)}</p>
+                  <p>{rangeLabel(selectedRange)} · {selectedExpectedCandles.toLocaleString("en-US")} expected candles</p>
                 </div>
                 <div>
                   <span>Available locally</span>
-                  <strong>{selected.total_rows.toLocaleString("en-US")} verified 1m candles</strong>
+                  <strong>{selectedTotalRows.toLocaleString("en-US")} verified 1m candles</strong>
                   <p>{selected.partitions.filter((item) => item.active).length.toLocaleString("en-US")} active monthly partitions · {formatBytes(selected.stored_bytes)} stored locally</p>
                 </div>
               </div>
@@ -2287,11 +2402,11 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
               </div>
               <button
                 className="primary-cta"
-                disabled={productionBusy || !selectedRange}
+                disabled={experimentsJobActive || !selectedRange}
                 type="button"
                 onClick={runProduction}
               >
-                {productionBusy ? "Running…" : "Run production-history backtest"}
+                {experimentsJobActive ? "Job running…" : "Run production-history backtest"}
               </button>
             </div>
           </section>
@@ -2306,14 +2421,14 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
             <div className="archive-empty-state">
               <p><strong>Official catalog loaded:</strong> {catalog.symbols.length} EUR symbols are available, but no verified local dataset is synchronized yet.</p>
               <div className="action-row">
-                <button disabled={catalogBusy || productionBusy} type="button" onClick={refreshCatalog}>
+                <button disabled={catalogBusy || experimentsJobActive} type="button" onClick={refreshCatalog}>
                   {catalogBusy ? "Refreshing…" : "Refresh official market list"}
                 </button>
-                <button disabled={panelBusy || productionBusy || catalogBusy} type="button" onClick={refreshPanel}>
+                <button disabled={panelBusy || experimentsJobActive || catalogBusy} type="button" onClick={refreshPanel}>
                   {panelBusy ? "Refreshing…" : "Refresh local archive status"}
                 </button>
-                <button disabled={panelBusy || productionBusy || catalogBusy} type="button" onClick={synchronizePanel}>
-                  {productionBusy ? "Synchronizing…" : "Synchronize local archive"}
+                <button disabled={panelBusy || experimentsJobActive || catalogBusy} type="button" onClick={synchronizePanel}>
+                  {experimentsJobActive ? "Job running…" : "Synchronize local archive"}
                 </button>
               </div>
               <p>No verified local range is available until the archive is synchronized.</p>
@@ -2333,14 +2448,14 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
 
               <ExpandableInfo title="Show archive maintenance and technical evidence">
                 <div className="action-row">
-                  <button disabled={catalogBusy || productionBusy} type="button" onClick={refreshCatalog}>
+                  <button disabled={catalogBusy || experimentsJobActive} type="button" onClick={refreshCatalog}>
                     {catalogBusy ? "Refreshing…" : "Refresh official market list"}
                   </button>
-                  <button disabled={panelBusy || productionBusy || catalogBusy} type="button" onClick={refreshPanel}>
+                  <button disabled={panelBusy || experimentsJobActive || catalogBusy} type="button" onClick={refreshPanel}>
                     {panelBusy ? "Refreshing…" : "Refresh local archive status"}
                   </button>
-                  <button disabled={panelBusy || productionBusy || catalogBusy} type="button" onClick={synchronizePanel}>
-                    {productionBusy ? "Synchronizing…" : "Synchronize local archive"}
+                  <button disabled={panelBusy || experimentsJobActive || catalogBusy} type="button" onClick={synchronizePanel}>
+                    {experimentsJobActive ? "Job running…" : "Synchronize local archive"}
                   </button>
                 </div>
                 <div className="production-provenance">
@@ -2403,7 +2518,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
               <strong>Synthetic submission summary</strong>
               <span>{draft.symbol} · {draft.levels} rung prices · {draft.spacing} spacing · seed {draft.seed}</span>
             </div>
-            <button disabled={running} type="submit">{running ? "Running…" : "Run synthetic backtest"}</button>
+            <button disabled={experimentsJobActive} type="submit">{experimentsJobActive ? "Job running…" : "Run synthetic backtest"}</button>
           </div>
 
         </form> : null

@@ -9,6 +9,8 @@ import type {
   DatasetBrowserResponse,
   DatasetAnalysisRequest,
   DatasetAnalysisResponse,
+  ExperimentsJob,
+  ExperimentsJobRequest,
   ManifestedBacktestBody,
   ProductionArchiveBacktestBody,
   OperatorControlsPresentation,
@@ -131,6 +133,24 @@ export class FastApiResearchClient implements ResearchPort {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
     }));
+  }
+
+  async createExperimentsJob(request: ExperimentsJobRequest): Promise<ExperimentsJob> {
+    return jsonResponse(fetch("/api/studio/experiments/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+    }));
+  }
+
+  async getExperimentsJobs(): Promise<ExperimentsJob[]> {
+    return jsonResponse(fetch("/api/studio/experiments/jobs"));
+  }
+
+  async getExperimentsJob(jobId: string): Promise<ExperimentsJob> {
+    return jsonResponse(fetch(`/api/studio/experiments/jobs/${encodeURIComponent(jobId)}`));
+  }
+
+  async cancelExperimentsJob(jobId: string): Promise<ExperimentsJob> {
+    return jsonResponse(fetch(`/api/studio/experiments/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }));
   }
 
   async createResearchJob(request: ResearchJobRequest): Promise<ResearchJob> {
