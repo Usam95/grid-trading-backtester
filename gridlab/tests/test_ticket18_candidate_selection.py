@@ -83,7 +83,8 @@ def test_hard_gates_and_dsr_precede_ranking_and_explain_no_candidate() -> None:
         evaluator=lambda _spec, _n: {"metrics": {"deflated_sharpe": 0.99, "total_return": 9, "max_drawdown": 0, "n_trades": 9}},
     )
     assert artifact["status"] == "NO_ELIGIBLE_CANDIDATE"
-    assert artifact["rejected_candidates"][0]["failure_reasons"] == ["upstream"]
+    assert "upstream" in artifact["rejected_candidates"][0]["failure_reasons"]
+    assert "ticket17_computed_provenance" in artifact["rejected_candidates"][0]["failure_reasons"]
     assert artifact["ticket20_handoff_eligible"] is False
 
 

@@ -703,26 +703,49 @@ function evidenceArray(value: unknown): Record<string, unknown>[] {
 }
 
 /**
- * Warns when a backend evidence artifact is a placeholder rather than a computed
- * result. Artifacts declare this themselves via `provenance.computed`; the Studio
- * never infers it.
+ * Reports whether a backend evidence artifact is fully computed, partially
+ * computed, or a placeholder. Artifacts declare this themselves via
+ * `provenance.computed` and `provenance.unverified_sections`; the Studio never
+ * infers it and never upgrades an artifact that stays silent.
  */
 function EvidenceProvenanceWarning({ artifact }: { artifact?: EvidenceArtifact }) {
-  const provenance = evidenceRecord(evidenceRecord(artifact).provenance);
-  if (provenance.computed !== false) return null;
-  const claims = Array.isArray(provenance.unverified_claims)
-    ? provenance.unverified_claims.map(String)
+  const record = evidenceRecord(artifact);
+  if (Object.keys(record).length === 0) return null;
+  const provenance = evidenceRecord(record.provenance);
+  if (provenance.computed === true) return null;
+
+  // A missing provenance block is unknown, and unknown is never treated as safe.
+  const declared = Object.keys(provenance).length > 0;
+  const sections = Array.isArray(provenance.unverified_sections)
+    ? provenance.unverified_sections.map(String)
+    : Array.isArray(provenance.unverified_claims)
+      ? provenance.unverified_claims.map(String)
+      : [];
+  const computedSections = Array.isArray(provenance.computed_sections)
+    ? provenance.computed_sections.map(String)
     : [];
+  const partial = computedSections.length > 0 && sections.length > 0;
+  const fallbackHeadline = !declared
+    ? "Evidence does not declare how it was produced — treat it as unverified"
+    : partial
+      ? "Partially computed evidence — some sections are not measurements"
+      : "Placeholder evidence — not computed from a backtest";
+
   return (
     <div className="evidence-placeholder" role="alert">
-      <strong>{evidenceText(provenance.headline, "Placeholder evidence — not computed from a backtest")}</strong>
+      <strong>{evidenceText(provenance.headline, fallbackHeadline)}</strong>
       <p>{evidenceText(provenance.detail)}</p>
-      {claims.length > 0 && (
+      {computedSections.length > 0 && (
         <p className="evidence-placeholder-claims">
-          Placeholder sections: {claims.join(", ")}
+          Computed sections: {computedSections.join(", ")}
         </p>
       )}
-      {provenance.tracking_ticket !== undefined && (
+      {sections.length > 0 && (
+        <p className="evidence-placeholder-claims">
+          Unverified sections: {sections.join(", ")}
+        </p>
+      )}
+      {provenance.tracking_ticket !== undefined && provenance.tracking_ticket !== null && (
         <p className="evidence-placeholder-claims">
           Tracked by Ticket {evidenceText(provenance.tracking_ticket)}.
         </p>
@@ -790,7 +813,9 @@ function EvidenceAuditView({
   const economics = evidenceRecord(robustness.economics);
   const cells = evidenceArray(regimes.cells);
   const stresses = evidenceArray(stress.settings);
-  const states = Array.isArray(adaptation.states) ? adaptation.states.map(String) : [];
+  const states = evidenceArray(adaptation.states).map(
+    (state) => `${evidenceText(state.state)}${state.covered ? "" : " (not observed)"}`,
+  );
 
   return (
     <section className="evidence-audit">
@@ -812,9 +837,10 @@ function EvidenceAuditView({
           <EvidenceProvenanceWarning artifact={panelRobustness} />
           <div className="summary-grid"><article><span>Panel</span><strong>{evidenceText(panel.symbols && Array.isArray(panel.symbols) ? panel.symbols.length : 0)} symbols</strong></article><article><span>Proposed symbol</span><strong>{evidenceText(panel.proposed_symbol)}</strong></article><article><span>Regime cells</span><strong>Nine analytical regime cells</strong></article><article><span>Adaptation</span><strong>Five trading adaptation states</strong></article></div>
           <div className="production-provenance"><div><strong>Breadth gate</strong><span>{evidenceText(evidenceRecord(panel.breadth_rule).symbols_passing)} / {evidenceText(evidenceRecord(panel.breadth_rule).required_symbols)} symbols · {evidenceRecord(panel.breadth_rule).passed ? "PASSED" : "FAILED"}</span></div><div><strong>Regime/adaptation boundary</strong><span>{regimes.analytical_cells_separate_from_adaptation_states ? "Analytical cells remain separate from trading adaptation states" : "Boundary unavailable"}</span></div><div><strong>Adaptation coverage</strong><span>{states.join(" · ")}</span></div></div>
-          <details><summary>Show nine regime cells</summary><div className="production-provenance">{cells.map((cell) => <div key={evidenceText(cell.cell_id)}><strong>{evidenceText(cell.cell_id)}</strong><span>flow-adjusted return {evidenceText(cell.flow_adjusted_return)} · risk {evidenceRecord(cell.risk).within_limits ? "within limits" : "failed"}</span></div>)}</div></details>
-          <details><summary>Show adverse execution settings</summary><div className="production-provenance">{stresses.map((item) => <div key={evidenceText(item.name)}><strong>{evidenceText(item.name)}</strong><span>{evidenceText(item.assumption)} · {item.within_risk === false ? "FAILED RISK" : "within risk"}</span></div>)}</div><p><strong>{evidenceRecord(stress.combined).positive && evidenceRecord(stress.combined).terminal_stop === false ? "Combined stress remains positive · no terminal stop" : "Combined stress gate failed"}</strong></p></details>
-          <div className="summary-grid"><article><span>Flow-adjusted total result</span><strong>{evidenceText(evidenceRecord(economics.flow_adjusted_total_result).value)}</strong></article><article><span>Realized paired-cycle evidence</span><strong>{evidenceText(evidenceRecord(economics.positive_realized_paired_cycle_evidence).value)}</strong></article><article><span>Buy-and-hold attribution</span><strong>{evidenceText(evidenceRecord(economics.buy_and_hold_base_appreciation).value)}</strong></article></div>
+          <details><summary>Show nine regime cells</summary><div className="production-provenance">{cells.map((cell) => <div key={evidenceText(cell.cell)}><strong>{evidenceText(cell.cell)}</strong><span>{cell.status === "VERIFIED" ? <>flow-adjusted return {evidenceText(cell.flow_adjusted_return)} · {evidenceText(cell.calendar_months)} month(s) · drawdown {evidenceText(evidenceRecord(cell.risk).max_drawdown)}</> : <>not observed · {evidenceText(cell.reason)}</>}</span></div>)}</div><p className="note">{regimes.coverage_complete ? "Every analytical cell was observed in the declared calendar." : evidenceText(regimes.coverage_note)}</p></details>
+          <details><summary>Show adverse execution settings</summary><div className="production-provenance">{stresses.map((item) => <div key={evidenceText(item.name)}><strong>{evidenceText(item.name)}</strong><span>{evidenceText(evidenceRecord(item.assumption).description)} · result {evidenceText(item.result)} vs baseline {evidenceText(item.baseline_result)} · {item.within_risk === false ? "FAILED RISK" : "within risk"}{item.changed_execution_path === false ? " · SETTING DID NOT BIND" : ""}</span></div>)}</div><p><strong>{evidenceRecord(stress.combined).positive && evidenceRecord(stress.combined).terminal_stop === false ? "Combined stress remains positive · no terminal stop" : "Combined stress gate failed"}</strong></p></details>
+          <div className="summary-grid"><article><span>Flow-adjusted total result</span><strong>{evidenceText(evidenceRecord(economics.flow_adjusted_total_result).value)}</strong></article><article><span>Realized paired-cycle evidence</span><strong>{evidenceText(evidenceRecord(economics.positive_realized_paired_cycle_evidence).value)}</strong></article><article><span>Buy-and-hold base appreciation</span><strong>{evidenceText(evidenceRecord(economics.buy_and_hold_base_appreciation).value)}</strong></article></div>
+          <p className="note">Buy-and-hold base appreciation is reported beside, never inside, realized grid economics: a net-long grid inherits that exposure and it is not attributable to the strategy.</p>
         </>}
       </section>
     </section>

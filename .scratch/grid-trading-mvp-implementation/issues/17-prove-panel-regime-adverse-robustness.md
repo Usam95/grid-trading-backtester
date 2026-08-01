@@ -34,3 +34,41 @@ Why this was not caught: `gridlab/tests/test_ticket17_panel_robustness.py` and `
 **Ticket 45 supersedes this ticket** and replaces the fixture with computed evidence. Ticket 45 Stage 1 (2026-08-01) has landed: the artifact now carries an explicit `provenance` block declaring `computed: false`, the Studio renders a blocking warning wherever the artifact is shown or consumed (Evidence & audit and Candidate selection), and two tests pin the current blindness — including one that deliberately asserts different configurations produce identical evidence, which Ticket 45 must break.
 
 Until Ticket 45 completes, **no panel, regime, adverse-execution, or concentration number from this ticket may be used to judge, promote, or reject a candidate.**
+
+## Update — 2026-08-02 (Ticket 45 Stages 2–5)
+
+**The fixture is gone.** `panel_robustness.py` no longer contains a literal economic
+result; every number derives from a canonical engine execution, from attribution over
+the real trade ledger, or from a past-only classifier. Concretely, the following
+acceptance criteria are now *computed and tested* rather than asserted:
+
+- past-only nine-cell trend/volatility labelling, with a real `ema-slope-v1` and a
+  real `expanding-quantile-v1`, reproducible threshold identities, and a
+  no-lookahead regression test that appends genuinely later candles and proves no
+  earlier label moves;
+- the nine analytical cells remaining distinct from the five adaptation states, now
+  enforced by a test rather than by a boolean the artifact asserts about itself;
+- five adverse settings that each provably change the execution path and move the
+  result distinctly — previously three of the five were silent no-ops;
+- concentration with a genuinely separate per-interval share, computed from
+  per-month realized PnL rather than duplicating the per-symbol share;
+- flow-adjusted result versus realized paired-cycle evidence as separate gates, with
+  buy-and-hold base appreciation kept beside, never inside, realized grid economics;
+- six invariants checked against the real ledger, including a determinism replay,
+  each stating what it verified.
+
+**This ticket nevertheless remains unresolved**, because the criteria are now
+*measurable* rather than *met*. Two things are outstanding:
+
+1. **Panel breadth is not yet demonstrable in the product.** `panel_data` must be
+   supplied by the caller, and the Studio sends a single symbol, so the route
+   returns `computed: false` with `panel.symbol_results` unverified and candidate
+   selection refuses eligibility. That fail-closed behaviour is correct, but the
+   first acceptance criterion cannot be checked until the backend resolves the
+   frozen ten-symbol EUR production panel itself. Tracked as Ticket 45 Stage 6.
+2. **The gates are not currently passing on the evidence available.** They are now
+   capable of failing, and a test proves it; whether a given candidate passes them
+   is a research finding, not an implementation milestone.
+
+Until Stage 6 lands, the previous prohibition stands in weakened form: the numbers
+are real but the panel is incomplete, and the artifact declares this itself.
