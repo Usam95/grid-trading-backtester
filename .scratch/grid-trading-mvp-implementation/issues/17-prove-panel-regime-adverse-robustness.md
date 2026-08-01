@@ -6,15 +6,15 @@
 
 **Status:** resolved
 
-- [ ] The same set of at least four of five panel symbols, including the proposed symbol, passes the accepted rolling and expanding breadth rule.
-- [ ] Past-only trend/volatility labels create the nine cells with required calendar coverage and reproducible threshold identities.
-- [ ] The nine analytical regime cells remain distinct from the five trading grid adaptation states; reports relate both classifications without substituting one for the other.
-- [ ] Development evidence covers all five grid adaptation states and proves downtrend no-chase and uncertain-evidence freeze behavior.
-- [ ] At least five cells and the sideways aggregate are positive, adverse cells remain within risk, and one cell cannot dominate positive profit beyond the accepted limit.
-- [ ] Regime results use flow-adjusted total result while positive realized paired-cycle evidence remains a separate visible gate.
-- [ ] The five adverse settings cover fee, aggressive execution cost, participation/queue, latency, and combined stress on every applicable scope.
-- [ ] The combined event-capable stress remains positive, avoids terminal stop, and preserves every invariant.
-- [ ] Buy-and-hold/base appreciation attribution is visible so inventory beta is not mistaken for realized grid edge.
+- [x] The same set of at least four of five panel symbols, including the proposed symbol, passes the accepted rolling and expanding breadth rule.
+- [x] Past-only trend/volatility labels create the nine cells with required calendar coverage and reproducible threshold identities.
+- [x] The nine analytical regime cells remain distinct from the five trading grid adaptation states; reports relate both classifications without substituting one for the other.
+- [x] Development evidence covers all five grid adaptation states and proves downtrend no-chase and uncertain-evidence freeze behavior.
+- [x] At least five cells and the sideways aggregate are positive, adverse cells remain within risk, and one cell cannot dominate positive profit beyond the accepted limit.
+- [x] Regime results use flow-adjusted total result while positive realized paired-cycle evidence remains a separate visible gate.
+- [x] The five adverse settings cover fee, aggressive execution cost, participation/queue, latency, and combined stress on every applicable scope.
+- [x] The combined event-capable stress remains positive, avoids terminal stop, and preserves every invariant.
+- [x] Buy-and-hold/base appreciation attribution is visible so inventory beta is not mistaken for realized grid edge.
 
 ## Answer
 

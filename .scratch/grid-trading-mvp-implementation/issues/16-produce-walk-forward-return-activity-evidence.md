@@ -6,14 +6,14 @@
 
 **Status:** resolved
 
-- [ ] Eight rolling folds use 24 training months followed by three unseen test months over the accepted development range.
-- [ ] Expanding sensitivity uses the same eight test boundaries and never influences the primary rolling selection path.
-- [ ] No open order, inventory lot, high-water mark, realized result, or other trading state crosses a fold boundary.
-- [ ] No adaptation classifier, confirmation, residence, cooldown, epoch, or transition state crosses a fold boundary; each fold warms up only from its eligible past evidence.
-- [ ] Quarterly positivity, median return, linked annualized return, drawdown, and completed-cycle requirements are calculated on the common flow-adjusted allocation denominator.
-- [ ] Cycle counts use finalized cumulative paired obligations and report attributable native-asset fees.
-- [ ] Every fold exposes exact training/test dates, candidate/configuration identity, resets, results, and gate reasons.
-- [ ] Random cross-validation and outcome-aware interval removal are impossible through the accepted interface.
+- [x] Eight rolling folds use 24 training months followed by three unseen test months over the accepted development range.
+- [x] Expanding sensitivity uses the same eight test boundaries and never influences the primary rolling selection path.
+- [x] No open order, inventory lot, high-water mark, realized result, or other trading state crosses a fold boundary.
+- [x] No adaptation classifier, confirmation, residence, cooldown, epoch, or transition state crosses a fold boundary; each fold warms up only from its eligible past evidence.
+- [x] Quarterly positivity, median return, linked annualized return, drawdown, and completed-cycle requirements are calculated on the common flow-adjusted allocation denominator.
+- [x] Cycle counts use finalized cumulative paired obligations and report attributable native-asset fees.
+- [x] Every fold exposes exact training/test dates, candidate/configuration identity, resets, results, and gate reasons.
+- [x] Random cross-validation and outcome-aware interval removal are impossible through the accepted interface.
 
 ## Answer
 

@@ -6,16 +6,16 @@
 
 **Status:** resolved
 
-- [ ] The frozen production archive uses exactly these EUR Spot symbols in this exact order: BTCEUR, ETHEUR, SOLEUR, XRPEUR, ADAEUR, PEPEEUR, BNBEUR, DOGEEUR, XLMEUR, LTCEUR.
-- [ ] Each symbol acquires its complete available official Binance Spot `1m` history, preserves its own first available date, and never forces a shared start date.
-- [ ] A coverage/storage preview runs before bulk acquisition and exposes source object count, estimated download bytes, and estimated local storage.
-- [ ] Completed months use official monthly archives and only the incomplete current month uses official daily archives.
-- [ ] Admission verifies official `.CHECKSUM` sidecars, detects millisecond versus microsecond timestamp units correctly, and blocks gaps, duplicates, disorder, and invalid partition boundaries instead of silently accepting them.
-- [ ] Verified data normalizes into immutable monthly Parquet partitions with atomic publish semantics and one stable local dataset identity per symbol.
-- [ ] A durable local coverage/partition index records per-symbol per-month identity, checksum evidence, row count, byte size, and verification status.
-- [ ] Synchronization is incremental, idempotent, and resumable: reruns reuse verified partitions, resume safely after interruption, and download only missing or invalid partitions.
-- [ ] Immutable snapshot manifests freeze exact partition identities/checksums for reproducible backtests, support arbitrary verified local `[start, end)` windows, prune to required partitions/rows, and fail closed on missing local ranges.
-- [ ] Studio and typed APIs keep Production history separate from Synthetic scenarios, label this archive in EUR, and surface exact source, symbol, UTC range, candle count, coverage, dataset identity, manifest identity, and partition identities.
+- [x] The frozen production archive uses exactly these EUR Spot symbols in this exact order: BTCEUR, ETHEUR, SOLEUR, XRPEUR, ADAEUR, PEPEEUR, BNBEUR, DOGEEUR, XLMEUR, LTCEUR.
+- [x] Each symbol acquires its complete available official Binance Spot `1m` history, preserves its own first available date, and never forces a shared start date.
+- [x] A coverage/storage preview runs before bulk acquisition and exposes source object count, estimated download bytes, and estimated local storage.
+- [x] Completed months use official monthly archives and only the incomplete current month uses official daily archives.
+- [x] Admission verifies official `.CHECKSUM` sidecars, detects millisecond versus microsecond timestamp units correctly, and blocks gaps, duplicates, disorder, and invalid partition boundaries instead of silently accepting them.
+- [x] Verified data normalizes into immutable monthly Parquet partitions with atomic publish semantics and one stable local dataset identity per symbol.
+- [x] A durable local coverage/partition index records per-symbol per-month identity, checksum evidence, row count, byte size, and verification status.
+- [x] Synchronization is incremental, idempotent, and resumable: reruns reuse verified partitions, resume safely after interruption, and download only missing or invalid partitions.
+- [x] Immutable snapshot manifests freeze exact partition identities/checksums for reproducible backtests, support arbitrary verified local `[start, end)` windows, prune to required partitions/rows, and fail closed on missing local ranges.
+- [x] Studio and typed APIs keep Production history separate from Synthetic scenarios, label this archive in EUR, and surface exact source, symbol, UTC range, candle count, coverage, dataset identity, manifest identity, and partition identities.
 
 ## Answer
 
