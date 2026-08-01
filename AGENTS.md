@@ -88,11 +88,12 @@ Research evidence must be computed from real declared inputs. Shape-only tests
 are insufficient: a test should prove that materially different configurations
 produce materially different evidence where the domain requires it.
 
-## Current project state (2026-08-01)
+## Current project state (2026-08-02)
 
 The current `main` history includes merged Tickets 15, 18, 19, 20, 40, 41, 42,
-43, and 44. Ticket 44 fixed the Ticket 16 allocation-denominator defect and
-remaining Experiments symbol-desynchronization paths.
+43, 44, and Ticket 45 Stages 1–5. Ticket 44 fixed the Ticket 16
+allocation-denominator defect and the remaining Experiments
+symbol-desynchronization paths.
 
 The important audit conclusion is recorded in
 `analysis-reports/research-workflow-audit.md`:
@@ -100,19 +101,41 @@ The important audit conclusion is recorded in
 - Ticket 15/40/41/42/43/44 workflows are largely implemented and verified.
 - Ticket 16 now fails closed unless the declared common `250 USDT` allocation
   is actually used.
-- Ticket 17's panel/regime/adverse-execution artifact is still a hardcoded
-  fixture. Its numbers must not be presented to a user as genuine robustness
-  evidence.
-- Ticket 45, `45-compute-real-panel-robustness-evidence.md`, is the follow-up
-  to replace that fixture with computed evidence. It is currently the critical
-  research-integrity work item and is unblocked because Ticket 44 is resolved.
+- Ticket 17's panel/regime/adverse-execution artifact is **no longer a
+  fixture**. `gridlab/src/gridlab/research/panel_robustness.py` was rewritten in
+  Ticket 45 Stages 2–5 and contains no literal economic constant: every number
+  comes from a canonical engine execution, from attribution over the real trade
+  ledger, or from a past-only classifier
+  (`research/regime_classifiers.py`, `research/adverse_execution.py`).
+- **Ticket 17 is nevertheless still unresolved.** `panel_regime_adverse_evidence`
+  takes `panel_data` from its caller and the Studio sends a single symbol, so the
+  route returns `provenance.computed = false` with `panel.symbol_results` in
+  `unverified_sections`, and Ticket 18 candidate selection correctly refuses
+  Ticket 20 eligibility. That fail-closed posture is intended; do not weaken it
+  to make a workflow appear complete.
+- Ticket 46, `46-resolve-production-panel-dataset-backend-side.md`, closes that
+  gap: backend-owned panel resolution, a declared 1-minute→analysis-interval
+  resampling contract with its own dataset identity, and durable-job wiring for a
+  computation measured at ~139 s. It is the critical research-integrity work item
+  and is unblocked.
 - Ticket 21, `21-run-mode-isolated-fake-runtime.md`, is architecturally
   independent and can proceed in parallel. It creates the durable online
   runtime boundary and deterministic fake venue; it does not repair Ticket 17.
 
 When recommending work, distinguish “safe to begin Ticket 21” from “safe to use
 all research evidence for candidate/promotion decisions”. Ticket 17 remains
-blocked for the second claim until Ticket 45 is complete.
+blocked for the second claim until Ticket 46 is complete.
+
+Two naming traps, both of which have already caused errors:
+
+- `panel_robustness.PANEL_SYMBOLS` is the **five**-symbol EUR research panel
+  (`REQUIRED_PANEL_SYMBOLS = 4` must qualify).
+  `binance_panel.FROZEN_EUR_SYMBOLS` is the **ten**-symbol production archive.
+  The five are the first five of the ten; they are not the same set.
+- `provenance.computed` means *every required section was derived from real
+  execution*, not *every regime cell is populated*. A market may genuinely never
+  enter a cell, and establishing that honestly is itself a computed result.
+  Calendar completeness is a separate gate (`gates.regime_coverage_complete`).
 
 ## Ticket workflow
 

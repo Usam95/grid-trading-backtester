@@ -12,13 +12,13 @@ Ticket 45 Stages 2–5 (merged) removed the `panel_robustness.py` fixture. Every
 
 What Stages 2–5 deliberately did *not* do is decide where the panel's candle data comes from. `panel_regime_adverse_evidence` takes `panel_data` from its caller. The Studio sends one symbol, because that is what the Experiments workflow is about. The route therefore returns `provenance.computed = false` with `panel.symbol_results` listed in `unverified_sections`, and `candidate_selection` refuses Ticket 20 eligibility.
 
-That behaviour is correct and honest — it is exactly the fail-closed posture Ticket 45 asked for — but it means Ticket 17's first acceptance criterion (panel breadth across the frozen ten-symbol EUR panel) cannot be checked in the product. Ticket 17 cannot be resolved until this ticket is.
+That behaviour is correct and honest — it is exactly the fail-closed posture Ticket 45 asked for — but it means Ticket 17's first acceptance criterion (panel breadth across the frozen five-symbol EUR panel) cannot be checked in the product. Ticket 17 cannot be resolved until this ticket is.
 
 ## The two real obstacles
 
 ### 1. Bar granularity
 
-The production archive stores **1-minute** partitions. The panel needs `REQUIRED_MONTHS = 60` months per symbol (derived in `panel_robustness.py` from the walk-forward constants: `TRAIN_MONTHS(24) + ROLLING_FOLDS(8) * TEST_MONTHS(3) + 12`). That is roughly 2.6 million bars per symbol, ten symbols over.
+The production archive stores **1-minute** partitions. `PANEL_SYMBOLS` is the five-symbol EUR research panel (`BTCEUR`, `ETHEUR`, `SOLEUR`, `XRPEUR`, `ADAEUR`), of which `REQUIRED_PANEL_SYMBOLS = 4` must qualify. This is a subset of the ten-symbol production *archive* built by Ticket 14 — do not confuse the two. The panel needs `REQUIRED_MONTHS = 60` months per symbol (derived in `panel_robustness.py` from the walk-forward constants: `TRAIN_MONTHS(24) + ROLLING_FOLDS(8) * TEST_MONTHS(3) + 12`). That is roughly 2.6 million bars per symbol, five symbols over.
 
 Resampling is therefore not an implementation detail, it is a contract, and it must be declared in the artifact's dataset identities:
 
@@ -31,13 +31,13 @@ A resampled series is a *different dataset* from the partitions it came from. It
 
 ### 2. Execution budget
 
-One `walk_forward_evidence` run costs roughly 13.4 s on daily bars. A full artifact — ten panel symbols plus the regime run plus five adverse re-runs — measured at 139 s on daily data during Ticket 45. `panel_robustness.py` already reports this honestly as `execution_budget.classification = "durable_job_required"` rather than pretending it is synchronous.
+One `walk_forward_evidence` run costs roughly 13.4 s on daily bars. A full artifact — five panel symbols plus the regime run plus five adverse re-runs — measured at 139 s on daily data during Ticket 45. `panel_robustness.py` already reports this honestly as `execution_budget.classification = "durable_job_required"` rather than pretending it is synchronous.
 
 So this must run on the existing durable machinery from Tickets 15 and 41 (`SqliteStudioRunStore`): one canonical execution per request identity, progress and phase reporting, cooperative cancellation, restart resume, and reattach-by-job-id. `panel_regime_adverse_evidence` already accepts `progress` and `should_cancel` callbacks and raises `EvidenceCancelled`, so the producer side is ready; the wiring is not.
 
 ## Acceptance criteria
 
-- [ ] The backend resolves the frozen ten-symbol EUR panel itself, from backend-owned dataset identities and verified production ranges — not from symbol names passed in by the caller.
+- [ ] The backend resolves the frozen five-symbol EUR panel itself, from backend-owned dataset identities and verified production ranges — not from symbol names passed in by the caller.
 - [ ] The proposed symbol under evaluation is included in the panel.
 - [ ] A declared, tested resampling contract turns 1-minute partitions into the panel's analysis interval, with its own dataset identity recorded in the artifact.
 - [ ] A symbol lacking the required verified coverage fails closed with a recorded reason, rather than being quietly dropped or padded.
@@ -53,3 +53,16 @@ So this must run on the existing durable machinery from Tickets 15 and 41 (`Sqli
 - Do not lower `REQUIRED_MONTHS` to make the panel fit. If sixty months of verified coverage does not exist for a symbol, that is a finding about the archive.
 - Do not let the resampled series be cached under the source partitions' identity.
 - `provenance.computed` means every required section was derived from real execution, not that every regime cell is populated. A market may genuinely never enter a cell; that is a computed result. Calendar completeness stays a separate gate.
+
+## Open design question the implementer must decide and record
+
+`panel_robustness.PANEL_SYMBOLS` is five symbols; `binance_panel.FROZEN_EUR_SYMBOLS`
+is ten (`gridlab/src/gridlab/data/binance_panel.py:30`). The five are exactly the
+first five of the ten. Decide explicitly whether panel breadth should be measured
+over the five-symbol research panel or over all ten archived symbols, and record
+the reasoning in the ticket Answer. Arguments exist both ways: ten gives more
+breadth evidence and uses data already synchronized, but doubles an already
+durable-job-sized computation, and the thinner tail (`PEPEEUR`, `XLMEUR`) may not
+have 60 months of verified coverage at all — in which case fail-closed would
+reject them and the effective panel would be the five anyway. Measure before
+choosing.

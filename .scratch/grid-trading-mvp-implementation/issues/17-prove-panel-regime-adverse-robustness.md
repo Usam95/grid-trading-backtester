@@ -65,7 +65,7 @@ acceptance criteria are now *computed and tested* rather than asserted:
    returns `computed: false` with `panel.symbol_results` unverified and candidate
    selection refuses eligibility. That fail-closed behaviour is correct, but the
    first acceptance criterion cannot be checked until the backend resolves the
-   frozen ten-symbol EUR production panel itself. Tracked as Ticket 45 Stage 6.
+   frozen five-symbol EUR research panel (`panel_robustness.PANEL_SYMBOLS`, a subset of the ten-symbol `FROZEN_EUR_SYMBOLS` archive) itself. Tracked as Ticket 45 Stage 6.
 2. **The gates are not currently passing on the evidence available.** They are now
    capable of failing, and a test proves it; whether a given candidate passes them
    is a research finding, not an implementation milestone.
