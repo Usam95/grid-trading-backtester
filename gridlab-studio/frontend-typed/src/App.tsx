@@ -26,6 +26,9 @@ import type {
 } from "./research/port";
 
 type Workspace = "research" | "operations";
+
+/** The common allocation denominator every Ticket 16 walk-forward fold is measured against. */
+const COMMON_ALLOCATION_USDT = 250;
 type ResearchMode = "production" | "synthetic";
 type ResearchStage = "setup" | "results";
 type ResearchView = "experiments" | "runs" | "compare" | "data" | "research-jobs" | "evidence-audit" | "candidate-selection";
@@ -726,7 +729,9 @@ function EvidenceAuditView({
     setBusy("walk-forward"); setError(undefined);
     try {
       onWalkForward(await research.runWalkForwardEvidence({
-        base: { ...base, symbol: draft?.symbol ?? base.symbol },
+        // Ticket 16 evidence is defined on the common 250 USDT validation allocation, so the
+        // request states it explicitly rather than inheriting an unrelated preset's cash.
+        base: { ...base, symbol: draft?.symbol ?? base.symbol, initial_cash: COMMON_ALLOCATION_USDT },
         space: { "grid.levels": [draft?.levels ?? 12] },
         objective: "deflated_sharpe",
       }));
@@ -2116,6 +2121,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
         selectedSymbol,
         selectedVerifiedRangeIndex,
         selectedVerifiedRangeKey,
+        { allowMissingSymbol: true },
       );
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Production archive refresh failed");
@@ -2141,7 +2147,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
 
   const handoffSelectedDataset = useCallback(
     (symbol: string, preferredRangeKey?: string) => {
-      if (panel) syncSelectedDataset(panel, symbol, undefined, preferredRangeKey);
+      if (panel) syncSelectedDataset(panel, symbol, undefined, preferredRangeKey, { allowMissingSymbol: true });
       else {
         setSelectedSymbol(symbol);
         setSelectedVerifiedRangeKey(preferredRangeKey);
@@ -2318,7 +2324,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     // arbitrary synthetic-mode symbol string is not a valid seam request, and firing
     // before the production archive has resolved a real symbol would send an invalid
     // request. Synthetic mode keeps the original fixed illustrative BTCEUR/100 example.
-    if (mode === "production" && !selected?.symbol) return;
+    if (mode === "production" && !selected?.symbol) { setCanonicalAdaptive(undefined); return; }
     const symbolForSeam = mode === "production" ? selected!.symbol : "BTCEUR";
     const rawReplayStartPrice = mode === "production" && selectedRange
       ? Number(selectedRange.start_open_price)

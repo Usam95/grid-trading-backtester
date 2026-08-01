@@ -192,6 +192,13 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
     if isinstance(space, dict):
         space = ParamSpace(space)
     base = _spec_dict(base_spec)
+    initial_cash = Decimal(str(base.get("initial_cash", 10_000.0)))
+    required_allocation = Decimal(str(COMMON_ALLOCATION_USDT))
+    if initial_cash != required_allocation:
+        raise ValueError(
+            f"walk_forward_evidence requires initial_cash to equal {COMMON_ALLOCATION_USDT} "
+            f"USDT; received {float(initial_cash)}"
+        )
     source = _build_data(BacktestSpec.from_dict(base))
     candles = list(source.candles())
     windows = _fold_windows(candles)

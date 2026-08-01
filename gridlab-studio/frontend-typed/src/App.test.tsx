@@ -1354,6 +1354,21 @@ describe("typed Studio shell", () => {
     expect(research.runPanelRobustnessEvidence).toHaveBeenCalledOnce();
   });
 
+  it("requests Ticket 16 evidence on the common 250 USDT allocation the backend enforces", async () => {
+    const research = researchPort();
+    vi.mocked(research.getConfiguration).mockResolvedValue(evidenceReadyConfiguration);
+    render(<App research={research} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run Ticket 16 evidence" }));
+    await screen.findByText("8 chronological folds");
+
+    // The backend fails closed unless initial_cash equals the declared 250 USDT common
+    // denominator, so the Studio must state it rather than inherit the preset's 10,000.
+    const [body] = vi.mocked(research.runWalkForwardEvidence).mock.calls[0];
+    expect(body.base?.initial_cash).toBe(250);
+  });
+
   it("renders Candidate selection as a separate read-only backend handoff", async () => {
     const research = researchPort();
     vi.mocked(research.getConfiguration).mockResolvedValue(evidenceReadyConfiguration);
@@ -1719,6 +1734,31 @@ describe("typed Studio shell", () => {
     expect(screen.getByRole("button", { name: "Run production-history backtest" })).toHaveProperty("disabled", true);
   });
 
+  it("preserves an archive-pending selection across refreshPanel when the refreshed archive still lacks the symbol", async () => {
+    const research = researchPort();
+    const refreshedPanel: FrozenProductionPanel = {
+      ...panel,
+      retrieved_at: "2026-07-26T12:00:00Z",
+    };
+    vi.mocked(research.getProductionArchive)
+      .mockResolvedValueOnce(panel)
+      .mockResolvedValue(refreshedPanel);
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Filter EUR symbols"), { target: { value: "AVAX" } });
+    fireEvent.change(screen.getByLabelText("EUR production symbol"), { target: { value: "AVAXEUR" } });
+
+    expect((screen.getByLabelText("EUR production symbol") as HTMLSelectElement).value).toBe("AVAXEUR");
+    expect(await screen.findByText(/AVAXEUR isn.t downloaded locally yet/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh local archive status" }));
+
+    await waitFor(() => expect(research.getProductionArchive).toHaveBeenCalledTimes(2));
+    expect((screen.getByLabelText("EUR production symbol") as HTMLSelectElement).value).toBe("AVAXEUR");
+    expect(await screen.findByText(/AVAXEUR isn.t downloaded locally yet/i)).toBeTruthy();
+  });
+
   it("keeps the Market & data Symbol field read-only and synchronized with the authoritative selector in production mode", async () => {
     const research = researchPort();
     render(<App research={research} />);
@@ -1746,6 +1786,22 @@ describe("typed Studio shell", () => {
     await waitFor(() => expect(research.characterizeCanonicalAdaptive).toHaveBeenCalledWith(
       expect.objectContaining({ symbol: "ETHEUR", reference_price: "110.00", activation_price: "110.00" }),
     ));
+  });
+
+  it("clears the Decision Insight card when the operator switches from a ready symbol to an archive-pending symbol", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    expect(await screen.findByText("Why this starting grid was suggested")).toBeTruthy();
+    expect(screen.getByText(/This card explains the adaptive read for your currently selected/i)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Filter EUR symbols"), { target: { value: "AVAX" } });
+    fireEvent.change(screen.getByLabelText("EUR production symbol"), { target: { value: "AVAXEUR" } });
+
+    expect(await screen.findByText(/AVAXEUR isn.t downloaded locally yet/i)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("Why this starting grid was suggested")).toBeNull());
+    expect(screen.queryByText(/This card explains the adaptive read for your currently selected/i)).toBeNull();
   });
 
   it("reconnects to an in-progress adaptive research job's live progress after mount, without restarting it", async () => {
