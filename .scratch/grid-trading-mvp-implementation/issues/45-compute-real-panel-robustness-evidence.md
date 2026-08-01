@@ -4,7 +4,7 @@
 
 **Blocked by:** 44 — Fix walk-forward return denominator and Experiments symbol-desync regressions (Ticket 44 fixes `flow_adjusted_return`, which this ticket's per-cell and per-stress aggregation will reuse; building on the broken denominator would bake the same error into every regime cell).
 
-**Status:** in-progress — Stage 1 landed 2026-08-01; Stages 2–5 outstanding
+**Status:** in-progress — Stages 1–5 landed (2026-08-01, 2026-08-02); Stage 6 outstanding, tracked as Ticket 46
 
 ## Background
 
@@ -46,18 +46,18 @@ Compute `max_symbol_share` and `max_interval_share` from the actual distribution
 
 ## Acceptance criteria
 
-- [ ] No numeric result in the `panel-regime-adverse-evidence/v1` artifact is a hardcoded literal. Every `flow_adjusted_return`, `max_drawdown`, stress `result`, concentration share, buy-and-hold value, and gate outcome is derived from an executed backtest or a computed classification over real candle data.
-- [ ] Running the evidence for two materially different strategy configurations produces materially different artifacts. A regression test asserts this directly — it is the single most important test in this ticket, because it is the property that shape-only tests failed to check.
-- [ ] The nine regime cells are populated by past-only trend/volatility classification with no lookahead; a test proves a cell's classification for a given month cannot change when future candles are appended.
-- [ ] Cells or symbols with insufficient calendar coverage are reported honestly as insufficient, and fail closed, rather than being filled with a default or omitted silently.
-- [ ] The breadth rule, the positive-cell gate, the concentration gate, the adverse-cells-within-risk gate, and the combined-stress gate can each actually fail. A test constructs an input for each gate that makes it fail, proving the gate is live.
-- [ ] The nine analytical regime cells remain structurally distinct from the five trading adaptation states, and buy-and-hold attribution remains a separate visible field from realized paired-cycle economics — both currently correct and must not regress.
-- [ ] The five adverse-execution settings are applied as real cost/latency/participation/queue assumptions to actual re-runs, not as post-hoc adjustments to a single result.
-- [ ] The evidence run respects an explicit declared execution budget and, if it exceeds a short synchronous window, runs as a durable resumable job reusing the existing Ticket 15/41 job machinery with progress, cancellation, and restart-resume.
-- [ ] The artifact's schema identity and the Studio seam remain compatible, so Ticket 18's consumption and the Evidence & audit view need no breaking change.
-- [~] `method.fixture` is removed once the values are genuinely computed; while any part remains fixture-backed, that fact is explicit in both the typed contract and the Studio UI.
-- [ ] Ticket 17's acceptance criteria are re-verified against the new implementation and its Answer section corrected to describe what is actually computed.
-- [ ] Full verification passes: backend pytest, targeted gridlab pytest, frontend typecheck/unit/build/browser suites.
+- [x] No numeric result in the `panel-regime-adverse-evidence/v1` artifact is a hardcoded literal. Every `flow_adjusted_return`, `max_drawdown`, stress `result`, concentration share, buy-and-hold value, and gate outcome is derived from an executed backtest or a computed classification over real candle data.
+- [x] Running the evidence for two materially different strategy configurations produces materially different artifacts. A regression test asserts this directly — it is the single most important test in this ticket, because it is the property that shape-only tests failed to check.
+- [x] The nine regime cells are populated by past-only trend/volatility classification with no lookahead; a test proves a cell's classification for a given month cannot change when future candles are appended.
+- [x] Cells or symbols with insufficient calendar coverage are reported honestly as insufficient, and fail closed, rather than being filled with a default or omitted silently.
+- [x] The breadth rule, the positive-cell gate, the concentration gate, the adverse-cells-within-risk gate, and the combined-stress gate can each actually fail. A test constructs an input for each gate that makes it fail, proving the gate is live.
+- [x] The nine analytical regime cells remain structurally distinct from the five trading adaptation states, and buy-and-hold attribution remains a separate visible field from realized paired-cycle economics — both currently correct and must not regress.
+- [x] The five adverse-execution settings are applied as real cost/latency/participation/queue assumptions to actual re-runs, not as post-hoc adjustments to a single result.
+- [~] The evidence run respects an explicit declared execution budget and, if it exceeds a short synchronous window, runs as a durable resumable job reusing the existing Ticket 15/41 job machinery with progress, cancellation, and restart-resume. **Partial:** the budget is measured and declared (`execution_budget.classification = "durable_job_required"`, 139 s on daily bars), and the producer accepts `progress`/`should_cancel` and raises `EvidenceCancelled` — but the Ticket 15/41 wiring itself is not built. Ticket 46.
+- [x] The artifact's schema identity and the Studio seam remain compatible, so Ticket 18's consumption and the Evidence & audit view need no breaking change.
+- [x] `method.fixture` is removed once the values are genuinely computed; while any part remains fixture-backed, that fact is explicit in both the typed contract and the Studio UI.
+- [x] Ticket 17's acceptance criteria are re-verified against the new implementation and its Answer section corrected to describe what is actually computed.
+- [x] Full verification passes: backend pytest, targeted gridlab pytest, frontend typecheck/unit/build/browser suites.
 
 ## Definition of done
 
