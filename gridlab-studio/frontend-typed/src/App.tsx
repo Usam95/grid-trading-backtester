@@ -6,6 +6,7 @@ import type {
   BinanceDatasetPreview,
   DatasetManifest,
   CanonicalAdaptivePresentation,
+  CanonicalAdaptiveRequest,
   FrozenProductionPanel,
   ArchiveSyncJob,
   DatasetBrowserResponse,
@@ -209,6 +210,48 @@ function anchorDraftToReplayStart(
   };
 }
 
+// Builds the illustrative canonical-adaptive seam request for the Decision Insight card.
+// `symbol` and `referencePrice`/`activationPrice` are the only fields anchored to the
+// operator's actual selection (selected symbol + real replay-start price in production
+// mode); the remaining venue-rule-ish fields are generic placeholders because per-symbol
+// venue rules are not yet exposed to the frontend (see Ticket 42).
+function canonicalAdaptiveRequestFor(symbol: string, referencePrice: number): CanonicalAdaptiveRequest {
+  const price = Number.isFinite(referencePrice) && referencePrice > 0 ? referencePrice : 100;
+  const formatted = price.toFixed(price < 1 ? 8 : 2);
+  return {
+    symbol,
+    decision_time: "2025-01-02T00:00:00Z",
+    trend: "0.0000",
+    volatility: "0.0100",
+    reference_price: formatted,
+    activation_price: formatted,
+    event_time: null,
+    observed_count: 24,
+    sequence_end: 24,
+    spacing: "GEOMETRIC",
+    venue_environment: "production",
+    tick_size: "0.01",
+    step_size: "0.00001",
+    minimum_price: "0.01",
+    maximum_price: null,
+    minimum_quantity: "0.00010",
+    maximum_quantity: null,
+    minimum_notional: "5.00",
+    maximum_notional: null,
+    max_open_orders: null,
+    foreign_open_orders: 0,
+    symbol_status: "TRADING",
+    spot_trading_allowed: true,
+    limit_maker_supported: true,
+    contradictory_rules: false,
+    bootstrap_complete: false,
+    bootstrap_confirmed_base: "0",
+    bootstrap_evidence_id: null,
+    complete: true,
+    evidence_quality: "ADMITTED",
+  };
+}
+
 function isMidnightUtc(iso: string): boolean {
   const value = new Date(iso);
   return value.getUTCHours() === 0 && value.getUTCMinutes() === 0 && value.getUTCSeconds() === 0;
@@ -265,6 +308,10 @@ function activeExperimentsJob(job?: ExperimentsJob): boolean {
   return job !== undefined && !["COMPLETED", "CANCELLED", "FAILED"].includes(job.status);
 }
 
+function activeResearchJob(job?: ResearchJob): boolean {
+  return job !== undefined && !["COMPLETED", "CANCELLED", "FAILED"].includes(job.status);
+}
+
 function NumberField({
   label,
   value,
@@ -280,18 +327,58 @@ function NumberField({
   max?: number;
   step?: number;
 }) {
+  // Native `<input type="number">` renders its displayed value using the OS/browser locale
+  // (e.g. a comma decimal separator), even though every other price on this page always uses
+  // a dot. A plain text input under our own control keeps the dot separator consistent
+  // everywhere, while still tolerating a pasted/typed comma as a decimal separator.
+  const [text, setText] = useState(() => String(value));
+
+  useEffect(() => {
+    setText((current) => (Number(current.replace(",", ".")) === value ? current : String(value)));
+  }, [value]);
+
+  function commit(raw: string) {
+    setText(raw);
+    const normalized = raw.trim().replace(",", ".");
+    if (normalized === "") return;
+    const parsed = Number(normalized);
+    if (Number.isFinite(parsed)) onChange(parsed);
+  }
+
   return (
     <label>
       {label}
       <input
-        type="number"
-        value={value}
-        min={min}
-        max={max}
-        step={step}
-        onChange={(event) => onChange(event.currentTarget.valueAsNumber)}
+        type="text"
+        inputMode="decimal"
+        value={text}
+        onChange={(event) => commit(event.currentTarget.value)}
+        onBlur={() => setText(String(value))}
       />
     </label>
+  );
+}
+
+function IdentityValue({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard unavailable (e.g. insecure context) — the value remains fully visible and selectable.
+    }
+  }
+
+  return (
+    <span className="identity-value">
+      <code className="identity-hash" title={value}>{value}</code>
+      <button type="button" className="copy-identity" onClick={() => void copy()} aria-label={`Copy full identity ${value}`}>
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </span>
   );
 }
 
@@ -349,11 +436,11 @@ function ModeSelector({
   );
 }
 
-function WorkflowSteps({ stage }: { stage: ResearchStage }) {
+function WorkflowSteps({ stage, setupBlocked }: { stage: ResearchStage; setupBlocked?: boolean }) {
   return (
     <ol className="workflow-steps" aria-label="Experiment workflow">
-      <li className={stage === "setup" ? "active" : "complete"}>
-        <span>1</span><div><strong>Set up</strong><small>Choose data and strategy inputs</small></div>
+      <li className={stage === "setup" ? (setupBlocked ? "active blocked" : "active") : "complete"}>
+        <span>1</span><div><strong>Set up</strong><small>{setupBlocked ? "Blocked — choose a locally synchronized symbol and verified range before running" : "Choose data and strategy inputs"}</small></div>
       </li>
       <li className={stage === "results" ? "active" : "next"}>
         <span>2</span><div><strong>Review result</strong><small>Understand outcome and evidence</small></div>
@@ -380,13 +467,20 @@ function StrategyFields({
     <div className="sections cleaner">
       <fieldset>
         <legend><b>01</b> Market {mode === "synthetic" ? "& scenario" : "& data"}</legend>
-        <label>Symbol<input aria-label="Symbol" value={draft.symbol} onChange={(e) => update("symbol", e.currentTarget.value.toUpperCase())} /></label>
+        <label>Symbol<input
+          aria-label="Symbol"
+          value={draft.symbol}
+          disabled={mode === "production"}
+          readOnly={mode === "production"}
+          title={mode === "production" ? "Change the symbol using the EUR production symbol selector above." : undefined}
+          onChange={(e) => update("symbol", e.currentTarget.value.toUpperCase())}
+        /></label>
         {mode === "synthetic" && <>
           <label>Scenario<select value={draft.regime} onChange={(e) => update("regime", e.currentTarget.value as Draft["regime"])}>{configuration.data_regimes.map((item) => <option key={item}>{item}</option>)}</select></label>
           <NumberField label="Synthetic bars" min={50} value={draft.bars} onChange={(v) => update("bars", v)} />
           <NumberField label="Deterministic seed" value={draft.seed} onChange={(v) => update("seed", v)} />
         </>}
-        {mode === "production" && <p className="note">The verified symbol and replay window are selected above from the local EUR archive.</p>}
+        {mode === "production" && <p className="note">The verified symbol and replay window are selected above from the local EUR archive; this field mirrors that selection and cannot be edited directly.</p>}
       </fieldset>
       <fieldset>
         <legend><b>02</b> Grid setup</legend>
@@ -416,16 +510,12 @@ function StrategyFields({
 
 function ProductionSetupGuidance({
   draft,
-  selected,
   selectedCatalogSymbol,
   selectedRange,
-  catalogRetrievedAt,
 }: {
   draft: Draft;
-  selected?: FrozenProductionPanel["datasets"][number];
   selectedCatalogSymbol?: BinanceEurResearchCatalog["symbols"][number];
   selectedRange?: FrozenProductionPanel["datasets"][number]["verified_ranges"][number];
-  catalogRetrievedAt?: string;
 }) {
   const centerPrice = (draft.lower + draft.upper) / 2;
   const replayStartPrice = selectedRange ? Number(selectedRange.start_open_price) : null;
@@ -556,26 +646,6 @@ function ProductionSetupGuidance({
         </div>
       </div>
 
-      {selected?.symbol && (
-        <div className="symbol-detail-grid setup-detail-grid">
-          <article>
-            <span>Archive availability</span>
-            <strong>{selected.coverage.first_date} → {selected.coverage.last_date}</strong>
-          </article>
-          <article>
-            <span>Active partitions</span>
-            <strong>{selected.partitions.filter((item) => item.active).length}</strong>
-          </article>
-          <article>
-            <span>Stored locally</span>
-            <strong>{formatBytes(selected.stored_bytes)}</strong>
-          </article>
-          <article>
-            <span>Catalog snapshot</span>
-            <strong>{catalogRetrievedAt ? formatUtcDateTime(catalogRetrievedAt) : "Unavailable"}</strong>
-          </article>
-        </div>
-      )}
     </section>
   );
 }
@@ -1645,11 +1715,11 @@ function Results({ run }: { run: StudioBacktestRun }) {
               <div><strong>TESTNET HISTORY NOT USED</strong><span>Testnet is not profitability evidence</span></div>
               <div><strong>{run.provenance.symbol}</strong><span>{rangeLabel({ start: run.provenance.requested_start, end: run.provenance.requested_end })} · {run.provenance.candle_count.toLocaleString("en-US")} candles</span></div>
               <div><strong>Coverage</strong><span>{new Date(run.provenance.coverage.first_verified_open_time).toISOString()} → {new Date(run.provenance.coverage.last_verified_open_time).toISOString()}</span></div>
-              {run.provenance.catalog_identity && <><span>Catalog identity</span><code>{run.provenance.catalog_identity}</code></>}
-              <span>Dataset identity</span><code>{run.provenance.dataset_id}</code>
-              <span>Manifest identity</span><code>{run.provenance.manifest_identity}</code>
+              {run.provenance.catalog_identity && <><span>Catalog identity</span><IdentityValue value={run.provenance.catalog_identity} /></>}
+              <span>Dataset identity</span><IdentityValue value={run.provenance.dataset_id} />
+              <span>Manifest identity</span><IdentityValue value={run.provenance.manifest_identity} />
               <span>Partition identities</span><code>{run.provenance.partition_identities.join(", ")}</code>
-              <span>Deterministic backtest fingerprint</span><code>{run.provenance.backtest_fingerprint}</code>
+              <span>Deterministic backtest fingerprint</span><IdentityValue value={run.provenance.backtest_fingerprint} />
             </div>
           </ExpandableInfo>
         </>
@@ -1721,8 +1791,10 @@ function ResearchJobCard({ job, onCancel }: { job: ResearchJob; onCancel(): void
 
 function CanonicalAdaptiveCard({
   presentation,
+  reflectsCurrentSelection,
 }: {
   presentation: CanonicalAdaptivePresentation;
+  reflectsCurrentSelection: boolean;
 }) {
   const plan = presentation.derived_plan;
   const blockedGates = presentation.activation.gates.filter((gate) => gate.outcome !== "PASSED");
@@ -1734,7 +1806,9 @@ function CanonicalAdaptiveCard({
           <p className="eyebrow">Decision insight</p>
           <h2 id="adaptive-seam-heading">Why this starting grid was suggested</h2>
           <p className="section-copy">
-            This card explains the current adaptive read in plain language. It does not place orders; it only explains the configuration the canonical seam would accept.
+            {reflectsCurrentSelection
+              ? <>This card explains the adaptive read for your currently selected {presentation.configuration.base_asset}/{presentation.configuration.quote_asset} symbol and replay-start price in plain language. It does not place orders; it only explains the configuration the canonical seam would accept.</>
+              : <>This card explains the adaptive read for an illustrative {presentation.configuration.base_asset}/{presentation.configuration.quote_asset} example in plain language — it does not track the synthetic scenario above. It does not place orders; it only explains the configuration the canonical seam would accept.</>}
           </p>
         </div>
         <span className="scope">{presentation.activation.lifecycle}</span>
@@ -1853,11 +1927,26 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     requestedSymbol?: string,
     requestedRangeIndex?: number,
     requestedVerifiedRangeKey?: string,
+    options?: { allowMissingSymbol?: boolean },
   ) {
     const ordered = nextPanel.datasets
       .slice()
       .sort((left, right) => left.display_order - right.display_order);
-    const preferred = ordered.find((dataset) => dataset.symbol === requestedSymbol) ?? ordered[0];
+    const requestedMatch = requestedSymbol
+      ? ordered.find((dataset) => dataset.symbol === requestedSymbol)
+      : undefined;
+    if (requestedSymbol && !requestedMatch && options?.allowMissingSymbol) {
+      // The operator explicitly picked a catalog symbol with no local dataset yet.
+      // Keep their choice visible instead of silently reverting to another symbol;
+      // downstream sections already render an explicit "not synchronized" state
+      // when `selected` resolves to undefined.
+      setSelectedSymbol(requestedSymbol);
+      setSelectedVerifiedRangeIndex(0);
+      setSelectedVerifiedRangeKey(undefined);
+      setDraft((current) => current ? { ...current, symbol: requestedSymbol } : current);
+      return;
+    }
+    const preferred = requestedMatch ?? ordered[0];
     if (!preferred) return;
     const matchedRangeIndex = requestedVerifiedRangeKey
       ? preferred.verified_ranges.findIndex((range) => rangeKey(range) === requestedVerifiedRangeKey)
@@ -1897,41 +1986,6 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       if (!current) return;
       setExperimentsBrowser(value);
     }).catch(() => undefined);
-    research.characterizeCanonicalAdaptive({
-      symbol: "BTCEUR",
-      decision_time: "2025-01-02T00:00:00Z",
-      trend: "0.0000",
-      volatility: "0.0100",
-      reference_price: "100.00",
-      activation_price: "100.00",
-      event_time: null,
-      observed_count: 24,
-      sequence_end: 24,
-      spacing: "GEOMETRIC",
-      venue_environment: "production",
-      tick_size: "0.01",
-      step_size: "0.00001",
-      minimum_price: "0.01",
-      maximum_price: null,
-      minimum_quantity: "0.00010",
-      maximum_quantity: null,
-      minimum_notional: "5.00",
-      maximum_notional: null,
-      max_open_orders: null,
-      foreign_open_orders: 0,
-      symbol_status: "TRADING",
-      spot_trading_allowed: true,
-      limit_maker_supported: true,
-      contradictory_rules: false,
-      bootstrap_complete: false,
-      bootstrap_confirmed_base: "0",
-      bootstrap_evidence_id: null,
-      complete: true,
-      evidence_quality: "ADMITTED",
-    }).then((value) => current && setCanonicalAdaptive(value))
-      .catch((reason: unknown) => current && setError(
-        reason instanceof Error ? reason.message : "Canonical adaptive seam unavailable",
-      ));
     const experimentsJobId = window.location.hash.match(/experiments\/jobs\/([^/]+)$/)?.[1];
     if (experimentsJobId && research.getExperimentsJob) {
       research.getExperimentsJob(experimentsJobId)
@@ -1989,6 +2043,33 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     };
   }, [experimentsJob, research]);
 
+  const activeResearchJobIds = researchJobs.filter(activeResearchJob).map((job) => job.id).join(",");
+
+  useEffect(() => {
+    if (!research.getResearchJob || !activeResearchJobIds) return;
+    let current = true;
+    const jobIds = activeResearchJobIds.split(",");
+    const pollOne = async (jobId: string) => {
+      while (current) {
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
+        if (!current) return;
+        let latest: ResearchJob;
+        try {
+          latest = await research.getResearchJob!(jobId);
+        } catch {
+          return;
+        }
+        if (!current) return;
+        setResearchJobs((existing) => existing.map((item) => item.id === latest.id ? latest : item));
+        if (!activeResearchJob(latest)) return;
+      }
+    };
+    jobIds.forEach((jobId) => void pollOne(jobId));
+    return () => {
+      current = false;
+    };
+  }, [activeResearchJobIds, research]);
+
   async function refreshCatalog() {
     setCatalogBusy(true);
     setError(undefined);
@@ -2008,7 +2089,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       setDraft((current) => current ? { ...current, symbol } : current);
       return;
     }
-    syncSelectedDataset(panel, symbol, 0);
+    syncSelectedDataset(panel, symbol, 0, undefined, { allowMissingSymbol: true });
   }
 
   function selectVerifiedRange(rangeIndex: number) {
@@ -2183,7 +2264,20 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   const visibleSymbols = panel?.datasets
     .filter((item) => item.symbol.includes(symbolFilter.trim().toUpperCase()))
     .sort((left, right) => left.display_order - right.display_order) ?? [];
-  const symbolOptions = visibleSymbols.length > 0 ? visibleSymbols : catalogOptions;
+  const readySymbolSet = new Set(panel?.datasets.map((item) => item.symbol) ?? []);
+  const baseSymbolOptions = visibleSymbols.length > 0 ? visibleSymbols : catalogOptions;
+  // Guarantee the currently selected symbol always appears as an option — even if it is
+  // an archive-pending catalog symbol filtered out by the "Find a symbol" text — so the
+  // dropdown never silently displays a different symbol than what is actually selected.
+  const selectedIsListed = baseSymbolOptions.some((item) => item.symbol === selectedSymbol);
+  const selectedPendingCatalogEntry = selectedSymbol && !selectedIsListed
+    ? catalog?.symbols.find((item) => item.symbol === selectedSymbol)
+    : undefined;
+  const symbolOptions = selectedPendingCatalogEntry
+    ? [{ symbol: selectedPendingCatalogEntry.symbol, display_order: selectedPendingCatalogEntry.liquidity_rank }, ...baseSymbolOptions]
+    : baseSymbolOptions;
+  const readySymbolOptions = symbolOptions.filter((item) => readySymbolSet.has(item.symbol));
+  const pendingSymbolOptions = symbolOptions.filter((item) => !readySymbolSet.has(item.symbol));
   const selectedRange = selected?.verified_ranges[selectedVerifiedRangeIndex]
     ?? selected?.verified_ranges[0];
   const replayBoundaryDetail = selected
@@ -2217,6 +2311,30 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     });
   }, [selected?.symbol, selectedRange?.start, selectedRange?.end, selectedRange?.start_open_price]);
 
+  useEffect(() => {
+    // Decision Insight ("Why this starting grid was suggested") must reflect the
+    // operator's real production selection instead of a fixed BTCEUR/100 example.
+    // Only recompute once a concrete, verified production dataset is selected — an
+    // arbitrary synthetic-mode symbol string is not a valid seam request, and firing
+    // before the production archive has resolved a real symbol would send an invalid
+    // request. Synthetic mode keeps the original fixed illustrative BTCEUR/100 example.
+    if (mode === "production" && !selected?.symbol) return;
+    const symbolForSeam = mode === "production" ? selected!.symbol : "BTCEUR";
+    const rawReplayStartPrice = mode === "production" && selectedRange
+      ? Number(selectedRange.start_open_price)
+      : NaN;
+    const referencePrice = Number.isFinite(rawReplayStartPrice) && rawReplayStartPrice > 0
+      ? rawReplayStartPrice
+      : 100;
+    let current = true;
+    research.characterizeCanonicalAdaptive(canonicalAdaptiveRequestFor(symbolForSeam, referencePrice))
+      .then((value) => current && setCanonicalAdaptive(value))
+      .catch((reason: unknown) => current && setError(
+        reason instanceof Error ? reason.message : "Canonical adaptive seam unavailable",
+      ));
+    return () => { current = false; };
+  }, [research, mode, selected?.symbol, selectedRange?.start_open_price]);
+
   if (!draft || !configuration) {
     return <main className="workspace"><p>{error ?? "Loading canonical configuration…"}</p></main>;
   }
@@ -2249,7 +2367,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       </div>
 
       <ModeSelector mode={mode} onChange={changeMode} />
-      <WorkflowSteps stage={stage} />
+      <WorkflowSteps stage={stage} setupBlocked={mode === "production" && (!selected || !selectedRange)} />
 
       {stage === "setup" && <section className="run-dock setup-dock" aria-label="Setup guidance">
         <div><span className="eyebrow">Configure before running</span><strong>{mode === "production" ? `${selected?.symbol ?? draft.symbol} · ${selectedRangeDays || "—"} day verified replay` : `${draft.symbol} · ${draft.levels} rungs · seed ${draft.seed}`}</strong><small>{mode === "production" ? "Confirm the market, grid, costs, and safety settings below. The run action is at the end of the configuration." : "Adjust the synthetic scenario, grid, costs, and safety settings below. Submit only after reviewing the configuration."}</small></div>
@@ -2273,7 +2391,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
           <Results run={run} />
           {canonicalAdaptive && (
             <ExpandableInfo title="Show the starting-grid decision evidence" defaultOpen>
-              <CanonicalAdaptiveCard presentation={canonicalAdaptive} />
+              <CanonicalAdaptiveCard presentation={canonicalAdaptive} reflectsCurrentSelection={mode === "production"} />
             </ExpandableInfo>
           )}
         </section>
@@ -2290,7 +2408,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
                 Choose a verified local EUR dataset, keep the grid settings visible in the same section, then run an exact replay over stored production candles.
               </p>
             </div>
-            <span className="scope">{panel?.status?.toUpperCase() ?? "PENDING"}</span>
+            <span className="scope">{panel ? `Archive ${panel.status.toUpperCase()}` : "Archive status loading…"}</span>
           </div>
 
           <div className="summary-grid">
@@ -2317,11 +2435,24 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
                 value={selectedSymbol}
                 onChange={(event) => selectProductionSymbol(event.currentTarget.value)}
               >
-                {symbolOptions.map((item) => (
-                  <option key={item.symbol} value={item.symbol}>
-                    #{item.display_order} · {item.symbol}{visibleSymbols.length === 0 ? " · local archive pending" : ""}
-                  </option>
-                ))}
+                {readySymbolOptions.length > 0 && (
+                  <optgroup label="Ready locally">
+                    {readySymbolOptions.map((item) => (
+                      <option key={item.symbol} value={item.symbol}>
+                        #{item.display_order} · {item.symbol}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {pendingSymbolOptions.length > 0 && (
+                  <optgroup label="Needs synchronization">
+                    {pendingSymbolOptions.map((item) => (
+                      <option key={item.symbol} value={item.symbol}>
+                        #{item.display_order} · {item.symbol} · local archive pending
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </label>
             <label>
@@ -2371,6 +2502,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
                   <p><strong>Official archive availability:</strong> {selected.coverage.first_date} → {selected.coverage.last_date}</p>
                   <p><strong>Verified local range:</strong> {rangeLabel(selectedRange)}</p>
                   <p>{friendlyRangeExplanation(selectedRange)}</p>
+                  <p><strong>Catalog snapshot:</strong> {catalog?.retrieved_at ? formatUtcDateTime(catalog.retrieved_at) : "Unavailable"}</p>
                   <p><strong>Safety note:</strong> production-history and synthetic scenarios remain separate. These EUR backtests read only verified local production partitions.</p>
                 </div>
               </ExpandableInfo>
@@ -2389,10 +2521,8 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
             </div>
             <ProductionSetupGuidance
               draft={draft}
-              selected={selected}
               selectedCatalogSymbol={selectedCatalogSymbol}
               selectedRange={selectedRange}
-              catalogRetrievedAt={catalog?.retrieved_at}
             />
             <StrategyFields configuration={configuration} draft={draft} update={update} mode="production" />
             <div className="review">
@@ -2413,14 +2543,27 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
 
           {canonicalAdaptive && (
             <ExpandableInfo title="See why the system suggests a certain starting grid">
-              <CanonicalAdaptiveCard presentation={canonicalAdaptive} />
+              <CanonicalAdaptiveCard presentation={canonicalAdaptive} reflectsCurrentSelection />
             </ExpandableInfo>
           )}
 
           {!selected && catalog && (
-            <div className="archive-empty-state">
-              <p><strong>Official catalog loaded:</strong> {catalog.symbols.length} EUR symbols are available, but no verified local dataset is synchronized yet.</p>
+            <div className="archive-empty-state" role="status">
+              {selectedSymbol && totalLocalDatasets > 0 ? (
+                <p>
+                  <strong>{selectedSymbol} isn&apos;t downloaded locally yet.</strong> Your selection is kept
+                  as {selectedSymbol} — nothing below reflects a different symbol — but a verified replay
+                  can&apos;t run until this symbol&apos;s local archive is synchronized.
+                </p>
+              ) : (
+                <p><strong>Official catalog loaded:</strong> {catalog.symbols.length} EUR symbols are available, but no verified local dataset is synchronized yet.</p>
+              )}
               <div className="action-row">
+                {selectedSymbol && totalLocalDatasets > 0 && (
+                  <button disabled={panelBusy || experimentsJobActive || catalogBusy} type="button" onClick={() => void startArchiveSync(selectedSymbol)}>
+                    {`Synchronize ${selectedSymbol}`}
+                  </button>
+                )}
                 <button disabled={catalogBusy || experimentsJobActive} type="button" onClick={refreshCatalog}>
                   {catalogBusy ? "Refreshing…" : "Refresh official market list"}
                 </button>
@@ -2461,12 +2604,12 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
                 <div className="production-provenance">
                   {catalog && <>
                     <span>Catalog identity</span>
-                    <code>{catalog.catalog_id}</code>
+                    <IdentityValue value={catalog.catalog_id} />
                   </>}
                   <span>Archive identity</span>
-                  <code>{panel?.archive_id}</code>
+                  <IdentityValue value={panel?.archive_id ?? ""} />
                   <span>Dataset identity</span>
-                  <code>{selected.dataset_id}</code>
+                  <IdentityValue value={selected.dataset_id} />
                   <span>Latest partition identities</span>
                   <code>{selected.partitions.filter((item) => item.active).slice(-3).map((partition) => partition.partition_id).join(", ")}</code>
                   <div><strong>Acquisition preview</strong><span>{panel?.preview.pending_partitions ?? 0} pending partitions · {panel ? formatBytes(panel.preview.estimated_download_bytes) : "—"} estimated download</span></div>
@@ -2509,7 +2652,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
 
           {canonicalAdaptive && (
             <ExpandableInfo title="See why the system suggests a certain starting grid">
-              <CanonicalAdaptiveCard presentation={canonicalAdaptive} />
+              <CanonicalAdaptiveCard presentation={canonicalAdaptive} reflectsCurrentSelection={false} />
             </ExpandableInfo>
           )}
 

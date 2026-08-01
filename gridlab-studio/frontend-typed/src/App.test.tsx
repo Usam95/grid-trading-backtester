@@ -9,6 +9,7 @@ import type {
   ExperimentsJob,
   FrozenProductionPanel,
   OperatorControlsPresentation,
+  ResearchJob,
   ResearchPort,
   SafetyPosturePresentation,
   StudioBacktestRun,
@@ -492,6 +493,79 @@ const cancelledProductionJob: ExperimentsJob = {
   phase: "CANCELLED",
   checkpoint: "cancelled",
   completed_at: "2026-07-25T12:00:02Z",
+};
+
+const runningResearchJob: ResearchJob = {
+  id: "research-job-001",
+  status: "RUNNING",
+  created_at: "2026-07-25T12:00:00Z",
+  updated_at: "2026-07-25T12:00:01Z",
+  progress: 40,
+  phase: "SIMULATING",
+  checkpoint: "mid-replay",
+  worker_history: [{ phase: "SIMULATING", checkpoint: "mid-replay" }],
+  error: null,
+  request: {
+    spec: {
+      symbol: "BTCUSDT",
+      market_type: "spot",
+      initial_cash: 10000,
+      grid: {
+        levels: 12,
+        lower: 92,
+        upper: 108,
+        spacing: "arithmetic",
+        direction: "neutral",
+        adaptive: true,
+        stop_loss_frac: 0.12,
+      },
+      sizing: { mode: "fixed_quote", value: 80 },
+      fees: { maker: 0.001, taker: 0.001 },
+      data: { kind: "synthetic", n: 300, start_price: 100, seed: 7, regime: "range" },
+      n_trials: 1,
+    },
+    dataset_identity: "admitted-production:BTCUSDT",
+    venue_rules_identity: "binance-spot-rules/v1",
+    fee_identity: "maker:0.001;taker:0.001",
+    execution_model_identity: "candle-conservative/v1",
+    schema_identity: "studio-research-job/v1",
+    seed: 7,
+  },
+  identity: {
+    code: "gridlab/ticket-15/research-job/v1",
+    configuration: "research-job-001-configuration",
+    dataset: "research-job-001-dataset",
+    venue_rules: "binance-spot-rules/v1",
+    fees: "maker:0.001;taker:0.001",
+    execution_model: "candle-conservative/v1",
+    schema: "studio-research-job/v1",
+    seed: "7",
+    job: "research-job-001",
+  },
+  result: null,
+};
+
+const completedResearchJob: ResearchJob = {
+  ...runningResearchJob,
+  status: "COMPLETED",
+  progress: 100,
+  phase: "SEALED",
+  checkpoint: "sealed-result",
+  result: {
+    net_return: 0.042,
+    final_equity: 10420,
+    max_drawdown: 0.03,
+    fees_paid: 12.5,
+    completed_cycles: 6,
+    gates: [{ name: "correctness", outcome: "PASSED", reason: "Deterministic canonical result and invariant checks completed.", blocking: true }],
+    visualization: {
+      price: [],
+      overlays: [{ event_id: "fill-1", kind: "fill", timestamp: "2026-07-25T12:00:00Z", label: "Cumulative execution fill", causal_event_ids: [], details: {} }],
+      selected_event_id: null,
+    },
+    inventory_basis: "Grid inventory is allocation-owned net-long base exposure",
+    capital_note: "250 USDT Azure MVP is a validation/learning vehicle",
+  },
 };
 
 const configuration: StudioConfiguration = {
@@ -1626,5 +1700,124 @@ describe("typed Studio shell", () => {
     expect(screen.getByRole("option", { name: /ADAEUR · local archive pending/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Synchronize local archive" })).toBeTruthy();
     expect(screen.getByText(/No verified local range is available until the archive is synchronized/i)).toBeTruthy();
+  });
+
+  it("keeps the operator's archive-pending symbol selection visible instead of silently reverting to another symbol", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    expect((screen.getByLabelText("EUR production symbol") as HTMLSelectElement).value).toBe("BTCEUR");
+
+    fireEvent.change(screen.getByLabelText("Filter EUR symbols"), { target: { value: "AVAX" } });
+    expect(screen.getByRole("option", { name: /AVAXEUR · local archive pending/i })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("EUR production symbol"), { target: { value: "AVAXEUR" } });
+
+    expect((screen.getByLabelText("EUR production symbol") as HTMLSelectElement).value).toBe("AVAXEUR");
+    expect(await screen.findByText(/AVAXEUR isn.t downloaded locally yet/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Synchronize AVAXEUR" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run production-history backtest" })).toHaveProperty("disabled", true);
+  });
+
+  it("keeps the Market & data Symbol field read-only and synchronized with the authoritative selector in production mode", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    const symbolField = screen.getByLabelText("Symbol") as HTMLInputElement;
+    expect(symbolField.value).toBe("BTCEUR");
+    expect(symbolField).toHaveProperty("disabled", true);
+
+    fireEvent.change(screen.getByLabelText("EUR production symbol"), { target: { value: "ETHEUR" } });
+    expect((screen.getByLabelText("Symbol") as HTMLInputElement).value).toBe("ETHEUR");
+  });
+
+  it("recomputes Decision Insight for the operator's currently selected symbol and replay-start price", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    await waitFor(() => expect(research.characterizeCanonicalAdaptive).toHaveBeenCalledWith(
+      expect.objectContaining({ symbol: "BTCEUR", reference_price: "100.00", activation_price: "100.00" }),
+    ));
+
+    fireEvent.change(screen.getByLabelText("EUR production symbol"), { target: { value: "ETHEUR" } });
+
+    await waitFor(() => expect(research.characterizeCanonicalAdaptive).toHaveBeenCalledWith(
+      expect.objectContaining({ symbol: "ETHEUR", reference_price: "110.00", activation_price: "110.00" }),
+    ));
+  });
+
+  it("reconnects to an in-progress adaptive research job's live progress after mount, without restarting it", async () => {
+    const research: ResearchPort = {
+      ...researchPort(),
+      getResearchJobs: vi.fn().mockResolvedValue([runningResearchJob]),
+      getResearchJob: vi.fn().mockResolvedValue(completedResearchJob),
+      createResearchJob: vi.fn(),
+      cancelResearchJob: vi.fn(),
+    };
+    render(<App research={research} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Research jobs" }));
+
+    expect(await screen.findByText("RUNNING · SIMULATING")).toBeTruthy();
+
+    await waitFor(() => expect(screen.getByText("COMPLETED · SEALED")).toBeTruthy());
+    expect(research.getResearchJob).toHaveBeenCalledWith(runningResearchJob.id);
+    expect(research.createResearchJob).not.toHaveBeenCalled();
+  });
+
+  it("marks the Set up workflow step as blocked while no locally synchronized symbol is selected", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    expect(screen.getByText("Choose data and strategy inputs")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Find a symbol"), { target: { value: "AVAX" } });
+    fireEvent.change(screen.getByLabelText("EUR production symbol"), { target: { value: "AVAXEUR" } });
+
+    expect(await screen.findByText("Blocked — choose a locally synchronized symbol and verified range before running")).toBeTruthy();
+  });
+
+  it("labels the archive status badge unambiguously instead of a bare job-like PENDING word", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    expect(screen.getByText(`Archive ${panel.status.toUpperCase()}`)).toBeTruthy();
+    expect(screen.queryByText("PENDING", { exact: true })).toBeNull();
+  });
+
+  it("keeps numeric grid inputs dot-formatted and editable regardless of locale-style comma input", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    const lowerBound = screen.getByLabelText("Lower bound") as HTMLInputElement;
+    expect(lowerBound.type).toBe("text");
+
+    fireEvent.change(lowerBound, { target: { value: "102,5" } });
+    expect(lowerBound.value).toBe("102,5");
+    await waitFor(() => expect(screen.getAllByText(/102\.50/).length).toBeGreaterThan(0));
+  });
+
+  it("truncates long identity hashes with a copy affordance while keeping the full value accessible", async () => {
+    const research = researchPort();
+    const originalClipboard = navigator.clipboard;
+    Object.assign(navigator, { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    fireEvent.click(screen.getByText("Show archive maintenance and technical evidence"));
+
+    const archiveIdentity = await screen.findByTitle(panel.archive_id);
+    expect(archiveIdentity.classList.contains("identity-hash")).toBe(true);
+    const copyButton = screen.getByRole("button", { name: `Copy full identity ${panel.archive_id}` });
+    fireEvent.click(copyButton);
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(panel.archive_id);
+    await waitFor(() => expect(copyButton.textContent).toBe("Copied"));
+
+    Object.assign(navigator, { clipboard: originalClipboard });
   });
 });

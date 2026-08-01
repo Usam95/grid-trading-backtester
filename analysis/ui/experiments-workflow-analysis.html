@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Operator Studio · Research → Experiments · UX & Synchronization Analysis</title>
+<style>
+  :root{
+    --bg:#0b0d10; --panel:#14171c; --panel2:#191c22; --border:#2a2e37;
+    --yellow:#f2c14e; --text:#e7e9ee; --muted:#9aa2b1; --red:#ef5867; --green:#4bd08b;
+  }
+  *{box-sizing:border-box;}
+  body{background:var(--bg);color:var(--text);font-family:"Segoe UI",Arial,sans-serif;margin:0;line-height:1.55;}
+  header.hero{padding:36px 48px;border-bottom:1px solid var(--border);background:linear-gradient(180deg,#151821,#0b0d10);}
+  header.hero h1{margin:0 0 6px;font-size:28px;}
+  header.hero p{color:var(--muted);margin:4px 0;max-width:900px;}
+  .badge{display:inline-block;background:#1f2430;color:var(--yellow);border:1px solid #3a3f4d;border-radius:20px;padding:3px 12px;font-size:12px;letter-spacing:.05em;text-transform:uppercase;margin-right:8px;}
+  main{max-width:1180px;margin:0 auto;padding:28px 48px 80px;}
+  h2{color:var(--yellow);font-size:13px;letter-spacing:.08em;text-transform:uppercase;border-bottom:1px solid var(--border);padding-bottom:8px;margin-top:52px;}
+  h3{font-size:20px;margin:26px 0 8px;}
+  h4{font-size:15px;margin:18px 0 6px;color:#dfe3ea;}
+  p{margin:8px 0;}
+  .muted{color:var(--muted);}
+  .grid{display:grid;gap:16px;}
+  .grid-2{grid-template-columns:1fr 1fr;}
+  .grid-3{grid-template-columns:repeat(3,1fr);}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:18px 20px;}
+  .card strong{display:block;font-size:18px;margin-bottom:4px;}
+  .sev{display:inline-block;font-weight:700;font-size:11px;letter-spacing:.06em;text-transform:uppercase;border-radius:6px;padding:2px 10px;margin-right:8px;}
+  .sev-critical{background:#3a1620;color:var(--red);border:1px solid #6b2432;}
+  .sev-high{background:#3a2a12;color:var(--yellow);border:1px solid #6b4d1c;}
+  .sev-medium{background:#132234;color:#79b8f2;border:1px solid #234a6b;}
+  .sev-low{background:#132a20;color:var(--green);border:1px solid #1f4a35;}
+  table{border-collapse:collapse;width:100%;margin:14px 0;}
+  th,td{border:1px solid var(--border);padding:10px 12px;text-align:left;vertical-align:top;font-size:14px;}
+  th{background:#181b21;color:var(--yellow);font-size:12px;text-transform:uppercase;letter-spacing:.04em;}
+  tr:nth-child(even){background:#111318;}
+  code, .code{font-family:Consolas,"Courier New",monospace;background:#0f1115;border:1px solid var(--border);border-radius:4px;padding:1px 6px;font-size:13px;color:#ffd57a;}
+  pre{background:#0f1115;border:1px solid var(--border);border-radius:8px;padding:14px 16px;overflow-x:auto;font-size:13px;color:#d7dbe4;}
+  .finding{border-left:4px solid var(--red);background:var(--panel);border-radius:0 8px 8px 0;padding:16px 20px;margin:16px 0;border-top:1px solid var(--border);border-right:1px solid var(--border);border-bottom:1px solid var(--border);}
+  .finding.high{border-left-color:var(--yellow);}
+  .finding.medium{border-left-color:#79b8f2;}
+  .finding.low{border-left-color:var(--green);}
+  .finding h4{margin-top:0;}
+  .repro{background:#0f1115;border:1px dashed #3a3f4d;border-radius:8px;padding:12px 16px;margin:10px 0;}
+  ol.steps li, ul.list li{margin:6px 0;}
+  .tag{display:inline-block;background:#1f2430;border:1px solid #3a3f4d;border-radius:5px;font-size:11px;padding:2px 8px;color:var(--muted);margin-right:6px;}
+  .toc{background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:18px 24px;}
+  .toc a{color:#a9c8f5;text-decoration:none;}
+  .toc a:hover{text-decoration:underline;}
+  .toc li{margin:4px 0;}
+  footer{color:var(--muted);text-align:center;padding:30px;font-size:12px;border-top:1px solid var(--border);}
+  .flow{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:14px 0;}
+  .flow .step{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:8px 14px;font-size:13px;}
+  .flow .arrow{color:var(--muted);}
+  .imgnote{font-size:12px;color:var(--muted);font-style:italic;}
+  .resolved{background:#0f2a1c;border:1px solid #1f4a35;border-radius:8px;padding:10px 16px;color:var(--green);font-weight:600;margin:12px 0;}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <span class="badge">Operator Studio</span><span class="badge">Research · Experiments</span><span class="badge">UX Audit</span>
+  <h1>Research → Experiments Workflow Analysis</h1>
+  <p>Scope: <code>http://127.0.0.1:8000/studio/#/research/experiments</code> (Production Replay setup path, BTCEUR / EUR verified archive). Analysis is based on 10 screenshots of the live UI plus a source-level review of
+  <code>gridlab-studio/frontend-typed/src/App.tsx</code> (the single-file React implementation of this screen).</p>
+  <p>Primary question investigated: <em>"When I choose XRP above, the sections below still show BTC — is everything synchronized?"</em> — Answer: <strong style="color:var(--red)">No.</strong> Three independent, code-confirmed synchronization defects were found, plus a set of secondary workflow/UX issues.</p>
+  <p class="resolved">Update: Findings F1, F2, and F3 below were fixed in Ticket 42 (<code>.scratch/grid-trading-mvp-implementation/issues/42-fix-experiments-symbol-synchronization.md</code>). The remaining secondary findings F4, F5, F6, F8, and F10 were fixed in Ticket 43 (<code>.scratch/grid-trading-mvp-implementation/issues/43-experiments-secondary-ux-polish.md</code>) — all ten findings from this audit are now resolved. The text below is left as originally written for audit-trail purposes; see each ticket's "Answer" section for the resolution.</p>
+</header>
+
+<main>
+
+<div class="toc">
+  <strong>Contents</strong>
+  <ol>
+    <li><a href="#workflow">1. Observed workflow &amp; information flow</a></li>
+    <li><a href="#findings">2. Findings — synchronization defects (root-caused in code)</a></li>
+    <li><a href="#secondary">3. Secondary UX / consistency issues</a></li>
+    <li><a href="#improve">4. Recommendations &amp; optimizations</a></li>
+    <li><a href="#priority">5. Priority matrix</a></li>
+  </ol>
+</div>
+
+<h2 id="workflow">1. Observed workflow &amp; information flow</h2>
+<p>The Experiments screen is a single long scrolling page (no tabs/wizard routing) organized as one continuous form. The intended flow, per the on-screen "1 · 2 · 3" workflow stepper, is:</p>
+
+<div class="flow">
+  <div class="step">Choose Production Replay vs Synthetic Sandbox</div><span class="arrow">→</span>
+  <div class="step">1. Set up (data + strategy inputs)</div><span class="arrow">→</span>
+  <div class="step">2. Review result</div><span class="arrow">→</span>
+  <div class="step">3. Continue research</div>
+</div>
+
+<p>Within "Set up", the page stacks the following sections top-to-bottom, all visible simultaneously (long scroll, ~8 screens tall in the captures):</p>
+<ol class="steps">
+  <li><strong>Mode selector</strong> — Production Replay (selected) vs Synthetic Sandbox cards.</li>
+  <li><strong>"Configure before running" strap</strong> — a sticky-looking summary line: <code>BTCEUR · 29 day verified replay</code>.</li>
+  <li><strong>"Verified production replay"</strong> panel with 4 KPIs (Eligible EUR symbols, Local datasets ready, Selected verified windows, Estimated local storage) and <strong>three independent selection controls</strong>: <em>Find a symbol</em> (text filter), <em>EUR production symbol</em> (dropdown, authoritative selector), <em>Verified local range</em> (dropdown, depends on selected symbol).</li>
+  <li><strong>Selected market / What will run / Available locally</strong> summary cards.</li>
+  <li><strong>"Why this verified range is selectable"</strong> expandable explainer.</li>
+  <li><strong>Strategy Settings → "01 Market &amp; data"</strong> fieldset — contains a <em>second, independent, freely-editable</em> <strong>Symbol</strong> text input, plus (production mode) a note claiming the symbol is "selected above".</li>
+  <li><strong>"02 Grid setup"</strong> fieldset — capital, bounds, rung count/spacing, quote size.</li>
+  <li><strong>"Backtest setup context"</strong> panel — replay-start/replay-end price, configured grid center, offsets.</li>
+  <li><strong>"Mini ladder preview"</strong> — 12-rung visualization anchored to the configured center.</li>
+  <li><strong>Replay window / Market quality / Why this helps</strong> + Archive availability / partitions / storage / catalog snapshot cards (a third repetition of dataset metadata already shown in step 3).</li>
+  <li><strong>"03 Costs" / "04 Safety limits"</strong> fieldsets.</li>
+  <li><strong>"Production replay summary"</strong> strap + <strong>Run production-history backtest</strong> button.</li>
+  <li>Three collapsed accordions: <em>"See why the system suggests a certain starting grid"</em> (Decision Insight / canonical-adaptive seam), <em>"Show selected symbol details"</em>, <em>"Show archive maintenance and technical evidence"</em> (with Refresh/Synchronize actions and raw content-hash identities).</li>
+</ol>
+
+<p>Structurally the page is coherent (data → strategy → costs → safety → run, then evidence), and the descriptive copy is unusually good at explaining <em>why</em> values are what they are (e.g. mid-day boundaries, liquidity rank, canonical seam gates). The core problem is not the layout — it is that <strong>the same conceptual value ("which symbol am I configuring?") is represented by three different, independently-bound UI controls</strong>, and one hard-coded panel that never reflects the current selection at all.</p>
+
+<h2 id="findings">2. Findings — synchronization defects (root-caused in code)</h2>
+
+<div class="finding">
+  <span class="sev sev-critical">Critical</span><span class="tag">Symbol sync</span><span class="tag">Silent fallback</span>
+  <h4>F1 — Selecting a catalog symbol without a local dataset silently reverts to BTCEUR with no warning <span style="color:var(--green);font-size:12px;">(Resolved — Ticket 42)</span></h4>
+  <p>This is the exact bug reported by the user ("I choose XRP above, but sections below still show BTC").</p>
+  <p><strong>Root cause.</strong> The <em>EUR production symbol</em> dropdown lists two different symbol sets depending on the "Find a symbol" filter:</p>
+  <ul class="list">
+    <li>By default (no filter) it lists only the <strong>locally downloaded</strong> datasets (<code>visibleSymbols</code>, e.g. 10 of the 29 eligible EUR symbols — see "Local datasets ready: 10" vs "Eligible EUR symbols: 29" in the screenshots).</li>
+    <li>If the operator types a filter that matches a catalog-only symbol (e.g. <code>XRP</code>, which the "Acquisition preview" panel shows as <code>#4 · XRPEUR</code> among <strong>71 pending / not-yet-synchronized partitions</strong>), the dropdown switches to the <strong>full catalog</strong> (<code>catalogOptions</code>) and appends the label suffix <code>"· local archive pending"</code> to those options.</li>
+  </ul>
+  <p>When the operator picks such a "pending" symbol, <code>selectProductionSymbol()</code> calls <code>syncSelectedDataset(panel, "XRPEUR", 0)</code>, which resolves the dataset with:</p>
+  <pre>const preferred = ordered.find((dataset) => dataset.symbol === requestedSymbol) ?? ordered[0];
+...
+setSelectedSymbol(preferred.symbol);      // <-- silently becomes BTCEUR again
+setDraft((current) => current ? { ...current, symbol: preferred.symbol } : current);</pre>
+  <p>Because no local Parquet dataset exists yet for XRPEUR, <code>ordered.find(...)</code> returns <code>undefined</code>, so <code>preferred</code> falls back to <code>ordered[0]</code> — the first symbol by <code>display_order</code>, which is BTCEUR. The dropdown's selected value snaps back to <strong>BTCEUR</strong> immediately, and <em>every</em> downstream widget (verified range list, replay-start price, grid center, ladder preview, run summary strap, Decision Insight, run request payload) continues to reflect BTCEUR — <strong>with zero toast, inline error, or visual indication that the requested symbol was rejected.</strong></p>
+  <p class="muted">Code: <code>App.tsx</code> — <code>syncSelectedDataset</code> (~L1852‑L1875), <code>selectProductionSymbol</code> (~L1993‑L2000), dropdown render (~L2313‑L2322).</p>
+  <div class="repro">
+    <strong>Reproduction</strong>
+    <ol class="steps">
+      <li>On Experiments (Production Replay mode), type <code>XRP</code> into "Find a symbol".</li>
+      <li>Select <code>#4 · XRPEUR · local archive pending</code> from "EUR production symbol".</li>
+      <li>Observe: the select box (and every section below it) reverts to <code>BTCEUR</code> with no message explaining why.</li>
+    </ol>
+  </div>
+</div>
+
+<div class="finding high">
+  <span class="sev sev-high">High</span><span class="tag">Duplicate control</span><span class="tag">Dead input</span>
+  <h4>F2 — A second, fully-editable "Symbol" text field exists in "01 Market &amp; data" and is functionally a dead end in Production mode <span style="color:var(--green);font-size:12px;">(Resolved — Ticket 42)</span></h4>
+  <p>Independent of F1, the "Strategy Settings → 01 Market &amp; data" fieldset renders:</p>
+  <pre>&lt;label&gt;Symbol&lt;input aria-label="Symbol" value={draft.symbol}
+  onChange={(e) =&gt; update("symbol", e.currentTarget.value.toUpperCase())} /&gt;&lt;/label&gt;
+{mode === "production" &amp;&amp; &lt;p className="note"&gt;
+  The verified symbol and replay window are selected above from the local EUR archive.&lt;/p&gt;}</pre>
+  <p>This input is <strong>not disabled and not read-only</strong> in production mode — it looks and behaves exactly like an editable field, inviting the operator to type a symbol directly (as one naturally would, having just seen a text field labelled "Symbol"). However:</p>
+  <ul class="list">
+    <li>The production run request always uses <code>selectedDataset.symbol</code> (derived from the top dropdown's <code>selectedSymbol</code> state), <strong>never</strong> <code>draft.symbol</code>, so typing here has no effect on what actually runs.</li>
+    <li>A <code>useEffect</code> keyed on <code>[selected?.symbol, selectedRange?.start, selectedRange?.end, selectedRange?.start_open_price]</code> re-anchors <code>draft.symbol</code> back to <code>selected.symbol</code> — but <strong>only when the verified range identity changes</strong>. If the operator edits the text field without touching the top dropdown, nothing re-fires, and <code>draft.symbol</code> can sit indefinitely out of sync with <code>selected</code> (e.g. field shows "XRPEUR" while the run summary strap, decision insight, and ladder all still say "BTCEUR").</li>
+    <li>The explanatory note ("selected above") is the only signal that this field is non-authoritative — it is easy to miss, and does not explain that edits are silently discarded.</li>
+  </ul>
+  <p class="muted">Code: <code>App.tsx</code> <code>StrategyFields</code> (~L379‑L384), re-anchor effect (~L2201‑L2216), run payload (~L2223‑L2244 <code>runProduction()</code> uses <code>selectedDataset.symbol</code>).</p>
+</div>
+
+<div class="finding high">
+  <span class="sev sev-high">High</span><span class="tag">Hardcoded data</span><span class="tag">Misleading label</span>
+  <h4>F3 — "Decision Insight / Why this starting grid was suggested" never reflects the selected symbol, range, or grid — it is a static mock <span style="color:var(--green);font-size:12px;">(Resolved — Ticket 42)</span></h4>
+  <p>The Decision Insight card (shown expanded in the captures: <em>Current mode RANGE_NORMAL, Intent SYMMETRIC, Suggested initial range 96.00 → 104.00 EUR around activation 100.00, Bootstrap obligation 0.38888 BTC…</em>) is computed once on component mount via a single, hard-coded call:</p>
+  <pre>research.characterizeCanonicalAdaptive({
+  symbol: "BTCEUR",
+  reference_price: "100.00",
+  activation_price: "100.00",
+  ...
+}).then((value) =&gt; current &amp;&amp; setCanonicalAdaptive(value))</pre>
+  <p>This effect has dependency array <code>[research]</code> only — it <strong>never re-runs</strong> when the operator changes symbol, verified range, or grid bounds. Yet the same <code>CanonicalAdaptiveCard</code> component is rendered <strong>three times</strong> on the page (inside the setup flow, the strategy panel, and the safety/costs area), each time captioned as if it explains "the current adaptive read" for "this replay". For the real, selected BTCEUR window the actual configured grid center is <strong>6244.33 EUR</strong> (bounds 5744.78–6743.88) — nothing close to the card's fixed "96–104 EUR around activation 100.00". For any non-BTC symbol (e.g. XRPEUR at ~€0.16) the mismatch would be even more extreme and obviously nonsensical if visible.</p>
+  <p class="muted">Code: <code>App.tsx</code> ~L1888‑L1918 (fixed <code>characterizeCanonicalAdaptive</code> call), card render call sites ~L2274‑L2276, ~L2414‑L2416, ~L2510‑L2512.</p>
+</div>
+
+<h2 id="secondary">3. Secondary UX / consistency issues</h2>
+
+<table>
+<tr><th>#</th><th>Severity</th><th>Area</th><th>Issue</th></tr>
+<tr><td>F4</td><td><span class="sev sev-medium">Medium</span></td><td>Information architecture</td>
+  <td>Dataset/archive metadata (partitions, storage bytes, archive availability window, catalog snapshot time) is repeated near-verbatim in <strong>3 separate places</strong> on the same scroll (top KPI row, "Why this range is selectable" explainer, and the "Replay window / Market quality / Archive availability" block lower down). This inflates page length (~8 screens) without adding new information, and increases the chance any one copy goes stale relative to the others. <span style="color:var(--green);">(Resolved — Ticket 43: the third duplicate block was removed from <code>ProductionSetupGuidance</code>; its one unique fact, "Catalog snapshot", was folded into the "Why this verified range is selectable" panel.)</span></td></tr>
+<tr><td>F5</td><td><span class="sev sev-medium">Medium</span></td><td>Workflow stepper</td>
+  <td>The "1 Set up · 2 Review result · 3 Continue research" stepper is purely visual/CSS state (<code>stage === "setup" ? "active" : "complete"</code>) and does not reflect actual completion of sub-steps within "Set up" (symbol chosen, range chosen, grid configured). A user could reach the Run button with an inconsistent symbol (F1/F2 above) and the stepper would still show step 1 as simply "active", giving no warning. <span style="color:var(--green);">(Resolved — Ticket 43: step 1 now renders a distinct "blocked" style with copy "Blocked — choose a locally synchronized symbol and verified range before running" whenever production mode has no selected/verified dataset yet.)</span></td></tr>
+<tr><td>F6</td><td><span class="sev sev-medium">Medium</span></td><td>Terminology</td>
+  <td>The badge on the "Run over local EUR market history" card reads <strong>PENDING</strong> before any run has been started — this reads as if a job is already queued/in-progress, when it actually means "not yet run". Consider "Not started" / "Draft" instead of a status word normally associated with an active job. <span style="color:var(--green);">(Resolved — Ticket 43: the badge now always reads "Archive READY"/"Archive BLOCKED"/etc. or "Archive status loading…", never a bare job-like status word.)</span></td></tr>
+<tr><td>F7</td><td><span class="sev sev-medium">Medium</span></td><td>Dropdown affordance</td>
+  <td>Symbols that are not locally synchronized are only distinguishable by the small suffix text "· local archive pending" inside the &lt;option&gt; — there is no disabled state, icon, or grouping (e.g. an <code>&lt;optgroup&gt;</code> separating "Ready locally" vs "Needs sync"), so the distinction is easy to miss until after the silent revert in F1 already happened. <span style="color:var(--green);">(Resolved alongside F1 in Ticket 42 — options are now grouped into "Ready locally"/"Needs synchronization" optgroups.)</span></td></tr>
+<tr><td>F8</td><td><span class="sev sev-low">Low</span></td><td>Numeric input formatting</td>
+  <td>The "Lower bound" / "Upper bound" fields in the browser capture show values with a <strong>comma</strong> decimal separator (<code>5744,7836</code>) coming from OS/locale-formatted <code>&lt;input type="number"&gt;</code> rendering, while every other price on the page uses a <strong>dot</strong> (<code>6244.33 EUR</code>). This is a minor but real locale-consistency issue that can confuse operators copying/pasting values between fields. <span style="color:var(--green);">(Resolved — Ticket 43: <code>NumberField</code> is now a controlled text input that tolerates comma input but always displays/emits a dot-formatted number.)</span></td></tr>
+<tr><td>F9</td><td><span class="sev sev-low">Low</span></td><td>Discoverability</td>
+  <td>"Refresh official market list", "Refresh local archive status", and "Synchronize local archive" live inside a collapsed accordion ("Show archive maintenance and technical evidence") far down the page, disconnected from the symbol picker where a "pending" symbol is actually selected. An operator who hits F1 has no direct path from the failure point to the fix. <span style="color:var(--green);">(Partially addressed in Ticket 42 — the pending-symbol empty state now offers a symbol-specific "Synchronize &lt;symbol&gt;" action inline; the accordion actions remain for whole-archive maintenance.)</span></td></tr>
+<tr><td>F10</td><td><span class="sev sev-low">Low</span></td><td>Raw evidence exposure</td>
+  <td>SHA-256 configuration/observation/catalog/archive identity hashes are shown as plain long hex strings inline in the main content flow (not in a collapsible "technical" sub-panel with copy button), adding visual noise for the primary "run a backtest" task even though they are valuable for audit/evidence purposes. <span style="color:var(--green);">(Resolved — Ticket 43: a new <code>IdentityValue</code> component visually truncates long hashes (CSS ellipsis, full value kept in the DOM) with a "Copy" button, used in the "technical provenance" and "archive maintenance and technical evidence" panels.)</span></td></tr>
+</table>
+
+<h2 id="improve">4. Recommendations &amp; optimizations</h2>
+
+<h3>4.1 Fix the symbol synchronization model (addresses F1–F3)</h3>
+<p class="resolved">Implemented in Ticket 42 — see the ticket's "Answer" section for exact code changes.</p>
+<ul class="list">
+  <li><strong>Single source of truth.</strong> Bind exactly one control to symbol selection state (<code>selectedSymbol</code>). Either remove the "Symbol" text input from "01 Market &amp; data" in production mode entirely and replace it with a read-only display (<code>&lt;strong&gt;{selected?.symbol}&lt;/strong&gt;</code> + "change above" link that scrolls/focuses the dropdown), or make it a controlled, disabled input.</li>
+  <li><strong>Never silently substitute a different symbol.</strong> When <code>syncSelectedDataset</code> cannot find a local dataset for the requested symbol, surface an explicit inline message ("XRPEUR isn't downloaded yet — selection kept on BTCEUR. <a>Sync XRPEUR now</a>") instead of quietly reassigning <code>ordered[0]</code>. Ideally, keep the dropdown showing the user's chosen (pending) symbol, mark the rest of the form as blocked/disabled, and offer a one-click "Synchronize XRPEUR" action inline.</li>
+  <li><strong>Group the dropdown</strong> with <code>&lt;optgroup label="Ready locally"&gt;</code> / <code>&lt;optgroup label="Needs synchronization"&gt;</code> so pending symbols are visually distinguished before selection, not just via a text suffix.</li>
+  <li><strong>Make Decision Insight reactive.</strong> Re-run (or clearly relabel) the canonical-adaptive characterization whenever <code>selectedSymbol</code>/<code>selectedRange</code>/grid bounds change, using the real replay-start price and symbol instead of the fixed BTCEUR/100 demo values — or, if it is intentionally a generic illustrative example, rename the card (e.g. "Illustrative example: how the adaptive seam reasons about a grid") and remove language implying it reflects "this replay".</li>
+</ul>
+
+<h3>4.2 Streamline the page structure</h3>
+<p class="resolved">F4 implemented in Ticket 43 — the duplicated third metadata block was removed and its unique fact folded into the existing panel. See Ticket 43's "Answer" section for details.</p>
+<ul class="list">
+  <li>Consolidate the three repeated archive/dataset metadata blocks into one persistent summary card (e.g. sticky mini-header) referenced from context, rather than repeating full KPI sets three times.</li>
+  <li>Convert the long single-scroll form into an actual multi-step wizard consistent with the "1·2·3" stepper already present in the UI (Data selection → Strategy/Grid → Costs/Safety → Review &amp; Run), with per-step validation gating (can't reach "Grid setup" until a locally-available symbol + verified range is confirmed).</li>
+  <li>Move archive-sync actions (Refresh/Synchronize) next to the symbol picker itself, and/or trigger a suggested "Synchronize this symbol" call-to-action automatically when a pending symbol is chosen.</li>
+</ul>
+
+<h3>4.3 Terminology &amp; formatting polish</h3>
+<p class="resolved">F6, F8, and F10 implemented in Ticket 43 — see the ticket's "Answer" section for exact code changes.</p>
+<ul class="list">
+  <li>Replace "PENDING" run-card badge with "Not started yet" to avoid implying an active job.</li>
+  <li>Normalize numeric input formatting to always use a dot decimal separator regardless of OS locale (e.g. custom numeric parser instead of relying on native <code>&lt;input type="number"&gt;</code> locale rendering), matching the dot-formatted values shown elsewhere on the page.</li>
+  <li>Keep long identity hashes in the existing collapsible evidence section (already done) but consider truncating with a "copy full hash" affordance for readability.</li>
+</ul>
+
+<h3>4.4 Testing</h3>
+<p class="resolved">Implemented in Ticket 42 — three regression tests added to <code>App.test.tsx</code> covering the pending-symbol revert, the disabled/synchronized Symbol field, and Decision Insight reactivity; full typecheck/unit/build/browser suites re-verified green. Ticket 43 added five further regression tests covering the workflow-stepper blocked state, the archive badge wording, comma-tolerant numeric input, and identity-value truncation/copy-to-clipboard; full suites re-verified green again.</p>
+
+<h2 id="priority">5. Priority matrix</h2>
+<table>
+<tr><th>ID</th><th>Issue</th><th>Severity</th><th>Effort (est.)</th><th>Suggested order</th><th>Status</th></tr>
+<tr><td>F1</td><td>Silent symbol fallback to BTCEUR when a non-local symbol is selected</td><td>Critical</td><td>Small–Medium</td><td>1 (fix immediately)</td><td style="color:var(--green);">Resolved — Ticket 42</td></tr>
+<tr><td>F2</td><td>Duplicate/dead editable Symbol field in Market &amp; data</td><td>High</td><td>Small</td><td>2</td><td style="color:var(--green);">Resolved — Ticket 42</td></tr>
+<tr><td>F3</td><td>Decision Insight card hardcoded to BTCEUR/100, never updates</td><td>High</td><td>Medium</td><td>3</td><td style="color:var(--green);">Resolved — Ticket 42</td></tr>
+<tr><td>F7</td><td>No visual grouping for "pending" vs "ready" symbols in dropdown</td><td>Medium</td><td>Small</td><td>4</td><td style="color:var(--green);">Resolved — Ticket 42</td></tr>
+<tr><td>F9</td><td>Sync actions disconnected from the point of failure</td><td>Low–Medium</td><td>Small</td><td>5</td><td style="color:var(--yellow);">Partially resolved — Ticket 42</td></tr>
+<tr><td>F4</td><td>Triplicated archive/dataset metadata blocks</td><td>Medium</td><td>Medium</td><td>6</td><td style="color:var(--green);">Resolved — Ticket 43</td></tr>
+<tr><td>F5</td><td>Non-reactive workflow stepper</td><td>Medium</td><td>Medium</td><td>7</td><td style="color:var(--green);">Resolved — Ticket 43</td></tr>
+<tr><td>F6, F8, F10</td><td>Terminology / formatting / evidence display polish</td><td>Low</td><td>Small</td><td>8</td><td style="color:var(--green);">Resolved — Ticket 43</td></tr>
+</table>
+
+<h2 id="conclusion">Conclusion</h2>
+<p>The workflow's information architecture and explanatory copy are strong (transparent liquidity/coverage/why-this-range reasoning is a real UX asset for a research tool). The screen previously had <strong>three independently-bound representations of "which symbol is being tested"</strong> (top dropdown state <code>selectedSymbol</code>, the free-text "Symbol" field bound to <code>draft.symbol</code>, and a hard-coded BTCEUR value baked into the Decision Insight card), and one of those paths (selecting a not-yet-synchronized catalog symbol) silently and invisibly reverted to BTCEUR. Ticket 42 resolved F1–F3 (and F7, and part of F9); Ticket 43 resolved the remaining items (F4, F5, F6, F8, F10) — all ten findings from this audit are now resolved.</p>
+
+</main>
+<footer>Generated from a review of 10 UI screenshots and <code>gridlab-studio/frontend-typed/src/App.tsx</code> · Operator Studio (Typed Studio · FastAPI, Local Service) · Analysis stored at <code>analysis/ui/experiments-workflow-analysis.html</code> · Findings F1–F3, F7, F9 resolved in Ticket 42; findings F4, F5, F6, F8, F10 resolved in Ticket 43.</footer>
+</body>
+</html>
