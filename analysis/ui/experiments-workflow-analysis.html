@@ -64,7 +64,7 @@
   <p>Scope: <code>http://127.0.0.1:8000/studio/#/research/experiments</code> (Production Replay setup path, BTCEUR / EUR verified archive). Analysis is based on 10 screenshots of the live UI plus a source-level review of
   <code>gridlab-studio/frontend-typed/src/App.tsx</code> (the single-file React implementation of this screen).</p>
   <p>Primary question investigated: <em>"When I choose XRP above, the sections below still show BTC — is everything synchronized?"</em> — Answer: <strong style="color:var(--red)">No.</strong> Three independent, code-confirmed synchronization defects were found, plus a set of secondary workflow/UX issues.</p>
-  <p class="resolved">Update: Findings F1, F2, and F3 below were fixed in Ticket 42 (<code>.scratch/grid-trading-mvp-implementation/issues/42-fix-experiments-symbol-synchronization.md</code>). The remaining secondary findings F4, F5, F6, F8, and F10 were fixed in Ticket 43 (<code>.scratch/grid-trading-mvp-implementation/issues/43-experiments-secondary-ux-polish.md</code>) — all ten findings from this audit are now resolved. The text below is left as originally written for audit-trail purposes; see each ticket's "Answer" section for the resolution.</p>
+  <p class="resolved">Update: Findings F1, F2, and F3 below were fixed in Ticket 42 (<code>.scratch/grid-trading-mvp-implementation/issues/42-fix-experiments-symbol-synchronization.md</code>). The remaining secondary findings F4, F5, F6, F8, and F10 were fixed in Ticket 43 (<code>.scratch/grid-trading-mvp-implementation/issues/43-experiments-secondary-ux-polish.md</code>). A subsequent research-workflow audit (<code>analysis-reports/research-workflow-audit.md</code>, 2026-08-01) found Ticket 42's fixes for F1 and F3 to be <strong>incomplete</strong> — see defects CD-1 and CD-2 and the corrections inline below; Ticket 44 closes both. With Ticket 44 applied, all ten findings from this audit are resolved. The text below is left as originally written for audit-trail purposes; see each ticket's "Answer" section for the resolution.</p>
 </header>
 
 <main>
@@ -113,7 +113,8 @@
 
 <div class="finding">
   <span class="sev sev-critical">Critical</span><span class="tag">Symbol sync</span><span class="tag">Silent fallback</span>
-  <h4>F1 — Selecting a catalog symbol without a local dataset silently reverts to BTCEUR with no warning <span style="color:var(--green);font-size:12px;">(Resolved — Ticket 42)</span></h4>
+  <h4>F1 — Selecting a catalog symbol without a local dataset silently reverts to BTCEUR with no warning <span style="color:var(--green);font-size:12px;">(Resolved — Ticket 42, completed in Ticket 44)</span></h4>
+  <p style="border-left:3px solid var(--amber);padding-left:10px;"><strong>Correction (2026-08-01 research-workflow audit, defect CD-1):</strong> Ticket 42's fix was incomplete. It added an <code>allowMissingSymbol</code> option to <code>syncSelectedDataset</code> but only passed it from <code>selectProductionSymbol</code>. Two other call sites — the archive <em>refresh</em> path (<code>refreshPanel</code>) and the Data&nbsp;&rarr;&nbsp;Experiments <em>handoff</em> (<code>handoffSelectedDataset</code>) — still omitted it, so the original silent revert to BTCEUR remained reachable through those triggers. Ticket 44 passes the option from both remaining call sites, closing the finding fully.</p>
   <p>This is the exact bug reported by the user ("I choose XRP above, but sections below still show BTC").</p>
   <p><strong>Root cause.</strong> The <em>EUR production symbol</em> dropdown lists two different symbol sets depending on the "Find a symbol" filter:</p>
   <ul class="list">
@@ -156,7 +157,8 @@ setDraft((current) => current ? { ...current, symbol: preferred.symbol } : curre
 
 <div class="finding high">
   <span class="sev sev-high">High</span><span class="tag">Hardcoded data</span><span class="tag">Misleading label</span>
-  <h4>F3 — "Decision Insight / Why this starting grid was suggested" never reflects the selected symbol, range, or grid — it is a static mock <span style="color:var(--green);font-size:12px;">(Resolved — Ticket 42)</span></h4>
+  <h4>F3 — "Decision Insight / Why this starting grid was suggested" never reflects the selected symbol, range, or grid — it is a static mock <span style="color:var(--green);font-size:12px;">(Resolved — Ticket 42, completed in Ticket 44)</span></h4>
+  <p style="border-left:3px solid var(--amber);padding-left:10px;"><strong>Correction (2026-08-01 research-workflow audit, defect CD-2):</strong> Ticket 42 made the card reactive, but the effect that recomputes it early-returns when the selected production symbol is unavailable <em>without clearing the previously computed state</em>, while the card is rendered with <code>reflectsCurrentSelection</code> hard-coded to true. Switching directly from a ready symbol to an archive-pending one therefore left the previous symbol's grid on screen under copy claiming it reflects the current selection. Ticket 44 clears the state on that path so the card hides instead of misrepresenting the selection.</p>
   <p>The Decision Insight card (shown expanded in the captures: <em>Current mode RANGE_NORMAL, Intent SYMMETRIC, Suggested initial range 96.00 → 104.00 EUR around activation 100.00, Bootstrap obligation 0.38888 BTC…</em>) is computed once on component mount via a single, hard-coded call:</p>
   <pre>research.characterizeCanonicalAdaptive({
   symbol: "BTCEUR",
@@ -221,9 +223,9 @@ setDraft((current) => current ? { ...current, symbol: preferred.symbol } : curre
 <h2 id="priority">5. Priority matrix</h2>
 <table>
 <tr><th>ID</th><th>Issue</th><th>Severity</th><th>Effort (est.)</th><th>Suggested order</th><th>Status</th></tr>
-<tr><td>F1</td><td>Silent symbol fallback to BTCEUR when a non-local symbol is selected</td><td>Critical</td><td>Small–Medium</td><td>1 (fix immediately)</td><td style="color:var(--green);">Resolved — Ticket 42</td></tr>
+<tr><td>F1</td><td>Silent symbol fallback to BTCEUR when a non-local symbol is selected</td><td>Critical</td><td>Small–Medium</td><td>1 (fix immediately)</td><td style="color:var(--green);">Resolved — Ticket 42, completed in Ticket 44 (audit CD-1: refresh and handoff paths were still affected)</td></tr>
 <tr><td>F2</td><td>Duplicate/dead editable Symbol field in Market &amp; data</td><td>High</td><td>Small</td><td>2</td><td style="color:var(--green);">Resolved — Ticket 42</td></tr>
-<tr><td>F3</td><td>Decision Insight card hardcoded to BTCEUR/100, never updates</td><td>High</td><td>Medium</td><td>3</td><td style="color:var(--green);">Resolved — Ticket 42</td></tr>
+<tr><td>F3</td><td>Decision Insight card hardcoded to BTCEUR/100, never updates</td><td>High</td><td>Medium</td><td>3</td><td style="color:var(--green);">Resolved — Ticket 42, completed in Ticket 44 (audit CD-2: stale card on pending symbol)</td></tr>
 <tr><td>F7</td><td>No visual grouping for "pending" vs "ready" symbols in dropdown</td><td>Medium</td><td>Small</td><td>4</td><td style="color:var(--green);">Resolved — Ticket 42</td></tr>
 <tr><td>F9</td><td>Sync actions disconnected from the point of failure</td><td>Low–Medium</td><td>Small</td><td>5</td><td style="color:var(--yellow);">Partially resolved — Ticket 42</td></tr>
 <tr><td>F4</td><td>Triplicated archive/dataset metadata blocks</td><td>Medium</td><td>Medium</td><td>6</td><td style="color:var(--green);">Resolved — Ticket 43</td></tr>
@@ -232,7 +234,7 @@ setDraft((current) => current ? { ...current, symbol: preferred.symbol } : curre
 </table>
 
 <h2 id="conclusion">Conclusion</h2>
-<p>The workflow's information architecture and explanatory copy are strong (transparent liquidity/coverage/why-this-range reasoning is a real UX asset for a research tool). The screen previously had <strong>three independently-bound representations of "which symbol is being tested"</strong> (top dropdown state <code>selectedSymbol</code>, the free-text "Symbol" field bound to <code>draft.symbol</code>, and a hard-coded BTCEUR value baked into the Decision Insight card), and one of those paths (selecting a not-yet-synchronized catalog symbol) silently and invisibly reverted to BTCEUR. Ticket 42 resolved F1–F3 (and F7, and part of F9); Ticket 43 resolved the remaining items (F4, F5, F6, F8, F10) — all ten findings from this audit are now resolved.</p>
+<p>The workflow's information architecture and explanatory copy are strong (transparent liquidity/coverage/why-this-range reasoning is a real UX asset for a research tool). The screen previously had <strong>three independently-bound representations of "which symbol is being tested"</strong> (top dropdown state <code>selectedSymbol</code>, the free-text "Symbol" field bound to <code>draft.symbol</code>, and a hard-coded BTCEUR value baked into the Decision Insight card), and one of those paths (selecting a not-yet-synchronized catalog symbol) silently and invisibly reverted to BTCEUR. Ticket 42 resolved F1–F3 (and F7, and part of F9); Ticket 43 resolved the remaining items (F4, F5, F6, F8, F10); Ticket 44 closed the two incomplete fixes the 2026-08-01 research-workflow audit found in F1 (the refresh and Data→Experiments handoff paths still reverted a pending symbol) and F3 (the card could show a stale symbol's grid while claiming to reflect the current selection). With Ticket 44 applied, all ten findings from this audit are resolved.</p>
 
 </main>
 <footer>Generated from a review of 10 UI screenshots and <code>gridlab-studio/frontend-typed/src/App.tsx</code> · Operator Studio (Typed Studio · FastAPI, Local Service) · Analysis stored at <code>analysis/ui/experiments-workflow-analysis.html</code> · Findings F1–F3, F7, F9 resolved in Ticket 42; findings F4, F5, F6, F8, F10 resolved in Ticket 43.</footer>

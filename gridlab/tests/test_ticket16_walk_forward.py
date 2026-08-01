@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import pytest
 
@@ -37,7 +38,7 @@ def test_ticket16_rejects_missing_calendar_months() -> None:
 def test_ticket16_separates_primary_and_expanding_paths() -> None:
     spec = {
         "symbol": "T",
-        "initial_cash": 10_000.0,
+        "initial_cash": 250.0,
         "grid": {"levels": 8, "lower": 85.0, "upper": 115.0, "direction": "neutral"},
         "sizing": {"mode": "fixed_quote", "value": 50.0},
         "data": {"kind": "dataframe", "records": [
@@ -56,3 +57,22 @@ def test_ticket16_separates_primary_and_expanding_paths() -> None:
         assert fold["reset_proof"]["cross_fold_state_carried"] is False
         assert fold["cycle_accounting"]["open_or_unfinalized_excluded"] is True
         assert fold["allocation_denominator"]["value"] == 250
+        final_equity = Decimal(str(fold["results"]["final_equity"]))
+        flow_adjusted_return = Decimal(str(fold["results"]["flow_adjusted_return"]))
+        assert flow_adjusted_return == (final_equity - Decimal("250")) / Decimal("250")
+
+
+def test_ticket16_requires_common_allocation_denominator() -> None:
+    spec = {
+        "symbol": "T",
+        "initial_cash": 10_000.0,
+        "grid": {"levels": 8, "lower": 85.0, "upper": 115.0, "direction": "neutral"},
+        "sizing": {"mode": "fixed_quote", "value": 50.0},
+        "data": {"kind": "dataframe", "records": [
+            {"timestamp": c.timestamp.isoformat(), "open": c.open, "high": c.high,
+             "low": c.low, "close": c.close, "volume": c.volume}
+            for c in _monthly_candles()
+        ]},
+    }
+    with pytest.raises(ValueError, match=r"requires initial_cash to equal 250\.0 USDT; received 10000\.0"):
+        walk_forward_evidence(spec, {"grid.levels": [8]})
