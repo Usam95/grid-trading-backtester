@@ -4,7 +4,7 @@
 
 **Blocked by:** 44 — Fix walk-forward return denominator and Experiments symbol-desync regressions (Ticket 44 fixes `flow_adjusted_return`, which this ticket's per-cell and per-stress aggregation will reuse; building on the broken denominator would bake the same error into every regime cell).
 
-**Status:** ready-for-agent
+**Status:** in-progress — Stage 1 landed 2026-08-01; Stages 2–5 outstanding
 
 ## Background
 
@@ -55,7 +55,7 @@ Compute `max_symbol_share` and `max_interval_share` from the actual distribution
 - [ ] The five adverse-execution settings are applied as real cost/latency/participation/queue assumptions to actual re-runs, not as post-hoc adjustments to a single result.
 - [ ] The evidence run respects an explicit declared execution budget and, if it exceeds a short synchronous window, runs as a durable resumable job reusing the existing Ticket 15/41 job machinery with progress, cancellation, and restart-resume.
 - [ ] The artifact's schema identity and the Studio seam remain compatible, so Ticket 18's consumption and the Evidence & audit view need no breaking change.
-- [ ] `method.fixture` is removed once the values are genuinely computed; while any part remains fixture-backed, that fact is explicit in both the typed contract and the Studio UI.
+- [~] `method.fixture` is removed once the values are genuinely computed; while any part remains fixture-backed, that fact is explicit in both the typed contract and the Studio UI.
 - [ ] Ticket 17's acceptance criteria are re-verified against the new implementation and its Answer section corrected to describe what is actually computed.
 - [ ] Full verification passes: backend pytest, targeted gridlab pytest, frontend typecheck/unit/build/browser suites.
 
@@ -72,3 +72,20 @@ Compute `max_symbol_share` and `max_interval_share` from the actual distribution
 Source: `analysis-reports/research-workflow-audit.md`, defect D2 (Critical). Split out from Ticket 44 because it is a large, design-heavy body of work whereas Ticket 44's three defects are small and mechanical.
 
 Note for whoever picks this up: the audit's "Working correctly" section records several properties of the current `panel_robustness.py` that are genuinely correct despite the fixture problem — the nine-cell / five-state structural separation, the separate buy-and-hold attribution field, and the content-addressed artifact identity. Preserve these while replacing the values beneath them.
+
+
+## Stage 1 progress — 2026-08-01
+
+Stage 1 ("make the fixture honest before making it real") is complete and merged. Stages 2–5 are unchanged and outstanding.
+
+**Artifact.** `panel_regime_adverse_evidence` now emits a first-class top-level `provenance` block — `computed: false`, `kind: "FIXTURE"`, a plain-language headline and detail, the list of `unverified_claims` (the six sections a reader would otherwise take as measured results), and `tracking_ticket: "45"`. This replaces the buried, easily-missed `method.fixture` string as the authoritative signal. The module and function docstrings now open with an explicit warning rather than describing the fixture as "reproducible evidence".
+
+**Contrast.** The genuinely computed Ticket 16 artifact gained `provenance: {computed: true, kind: "COMPUTED"}`, so the field is uniform across evidence artifacts and its absence on one artifact cannot be mistaken for a claim of correctness. The Studio never infers provenance — artifacts declare it.
+
+**Studio.** A new `EvidenceProvenanceWarning` component renders a red alert (`role="alert"`) wherever a non-computed artifact is displayed or consumed: the Evidence & audit "Panel & regime robustness" card, and the Candidate selection view, which passes the Ticket 17 artifact into the bounded search and publishes a "Ticket 20 eligible" verdict from it. Both were places an operator could otherwise read fixture constants as findings.
+
+**Tests.** `test_ticket17_evidence_declares_itself_a_non_computed_placeholder` asserts the provenance contract. `test_ticket17_evidence_is_currently_blind_to_the_strategy_configuration` deliberately pins the defect: it asserts that a 4-level/10-unit configuration and a 64-level/5000-unit configuration produce byte-identical evidence. **This test is written to be broken by Stage 2+ and must then be replaced by its inverse** — it exists so the fixture's blindness is visible in CI rather than silently passing. A frontend test asserts the warning appears for Ticket 17 and does *not* appear for the computed Ticket 16 artifact.
+
+**Ticket 17** has been reopened (status `reopened — superseded by Ticket 45`) with all nine acceptance criteria unchecked and a correction section explaining which of its claims are structurally true and which are unsupported.
+
+**Deliberately not done in Stage 1.** Candidate selection still *accepts* fixture-backed Ticket 17 evidence rather than refusing it. Hard-failing would break the existing development workflow with no computed alternative available yet; the warning makes the situation visible in the meantime. Making the gate fail closed belongs with Stage 2, once real evidence can actually be produced.

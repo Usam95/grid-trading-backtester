@@ -1,4 +1,11 @@
-"""Bounded, reproducible Ticket 17 robustness evidence.
+"""Bounded Ticket 17 robustness evidence.
+
+.. warning::
+   **This module currently returns a hardcoded fixture, not computed evidence.**
+   Every numeric result is a literal constant, so the artifact is identical for
+   every input and cannot distinguish a robust candidate from a poor one. The
+   artifact says so explicitly in its ``provenance`` block, which the Studio
+   surfaces as a warning. Ticket 45 replaces these values with real computation.
 
 This module deliberately reports analytical evidence rather than selecting or
 mutating a trading grid.  Regime cells are market classifications; adaptation
@@ -55,6 +62,11 @@ def _cells() -> list[dict[str, Any]]:
 def panel_regime_adverse_evidence(base: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return a deterministic, bounded Ticket 17 evidence bundle.
 
+    .. warning::
+       The returned values are a fixture, not computed results. See the module
+       docstring and the artifact's ``provenance`` block. Ticket 45 replaces
+       them with real per-symbol, per-regime and per-stress computation.
+
     The fixture represents the non-duplicated development panel and carries
     stable identities so a future Studio audit view can consume it directly.
     """
@@ -88,6 +100,27 @@ def panel_regime_adverse_evidence(base: dict[str, Any] | None = None) -> dict[st
     ]
     core = {
         "schema": "panel-regime-adverse-evidence/v1",
+        "provenance": {
+            "computed": False,
+            "kind": "FIXTURE",
+            "fixture": "ticket17-bounded-panel-v1",
+            "headline": "Placeholder evidence — not computed from a backtest",
+            "detail": (
+                "Every regime cell, symbol result, stress outcome, concentration share and gate "
+                "verdict below is a hardcoded constant. This artifact is identical for every "
+                "input, so it cannot distinguish a robust candidate from a poor one and must not "
+                "be used to judge, promote or reject a candidate."
+            ),
+            "unverified_claims": [
+                "panel.symbol_results",
+                "regimes.cells",
+                "economics",
+                "gates",
+                "concentration",
+                "stress",
+            ],
+            "tracking_ticket": "45",
+        },
         "method": {
             "fixture": "ticket17-bounded-panel-v1",
             "seed": 17017,

@@ -702,6 +702,35 @@ function evidenceArray(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.map(evidenceRecord) : [];
 }
 
+/**
+ * Warns when a backend evidence artifact is a placeholder rather than a computed
+ * result. Artifacts declare this themselves via `provenance.computed`; the Studio
+ * never infers it.
+ */
+function EvidenceProvenanceWarning({ artifact }: { artifact?: EvidenceArtifact }) {
+  const provenance = evidenceRecord(evidenceRecord(artifact).provenance);
+  if (provenance.computed !== false) return null;
+  const claims = Array.isArray(provenance.unverified_claims)
+    ? provenance.unverified_claims.map(String)
+    : [];
+  return (
+    <div className="evidence-placeholder" role="alert">
+      <strong>{evidenceText(provenance.headline, "Placeholder evidence — not computed from a backtest")}</strong>
+      <p>{evidenceText(provenance.detail)}</p>
+      {claims.length > 0 && (
+        <p className="evidence-placeholder-claims">
+          Placeholder sections: {claims.join(", ")}
+        </p>
+      )}
+      {provenance.tracking_ticket !== undefined && (
+        <p className="evidence-placeholder-claims">
+          Tracked by Ticket {evidenceText(provenance.tracking_ticket)}.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function EvidenceAuditView({
   research,
   configuration,
@@ -780,6 +809,7 @@ function EvidenceAuditView({
         <div className="result-heading"><div><p className="eyebrow">Ticket 17 · cross-symbol and adverse execution</p><h2 id="panel-robustness-heading">Panel & regime robustness</h2><p>Ticket 17 requires a selected Ticket 16 artifact before it can run.</p></div><button type="button" disabled={!walkForward || !evidenceReady || busy !== undefined} onClick={() => void runPanel()}>{busy === "panel" ? "Running…" : "Run Ticket 17 robustness"}</button></div>
         {!panelRobustness && <p className="note">Run Ticket 16 first. No panel gate can be evaluated independently of the chronological development artifact.</p>}
         {panelRobustness && <>
+          <EvidenceProvenanceWarning artifact={panelRobustness} />
           <div className="summary-grid"><article><span>Panel</span><strong>{evidenceText(panel.symbols && Array.isArray(panel.symbols) ? panel.symbols.length : 0)} symbols</strong></article><article><span>Proposed symbol</span><strong>{evidenceText(panel.proposed_symbol)}</strong></article><article><span>Regime cells</span><strong>Nine analytical regime cells</strong></article><article><span>Adaptation</span><strong>Five trading adaptation states</strong></article></div>
           <div className="production-provenance"><div><strong>Breadth gate</strong><span>{evidenceText(evidenceRecord(panel.breadth_rule).symbols_passing)} / {evidenceText(evidenceRecord(panel.breadth_rule).required_symbols)} symbols · {evidenceRecord(panel.breadth_rule).passed ? "PASSED" : "FAILED"}</span></div><div><strong>Regime/adaptation boundary</strong><span>{regimes.analytical_cells_separate_from_adaptation_states ? "Analytical cells remain separate from trading adaptation states" : "Boundary unavailable"}</span></div><div><strong>Adaptation coverage</strong><span>{states.join(" · ")}</span></div></div>
           <details><summary>Show nine regime cells</summary><div className="production-provenance">{cells.map((cell) => <div key={evidenceText(cell.cell_id)}><strong>{evidenceText(cell.cell_id)}</strong><span>flow-adjusted return {evidenceText(cell.flow_adjusted_return)} · risk {evidenceRecord(cell.risk).within_limits ? "within limits" : "failed"}</span></div>)}</div></details>
@@ -833,6 +863,7 @@ function CandidateSelectionView({
     {error && <p className="error" role="alert">{error}</p>}
     <section className="focus-card"><div className="result-heading"><div><h2>Ticket 20 handoff status</h2><p>Results are visibly development-only, non-holdout, and non-promotion evidence.</p></div><button type="button" disabled={!base || !research.runCandidateSelection || !ticket16Artifact || !ticket17Artifact} onClick={() => void run()}>Run bounded search</button></div>
       {(!ticket16Artifact || !ticket17Artifact) && <p className="note">Run and review Ticket 16 and Ticket 17 in Evidence &amp; audit before candidate selection. The browser will pass those exact backend artifacts into the bounded search.</p>}
+      <EvidenceProvenanceWarning artifact={ticket17Artifact} />
       <div className="summary-grid"><article><span>Status</span><strong>{value("status", "NOT RUN")}</strong></article><article><span>Seed / budget</span><strong>{artifact ? `${value("seed")} / ${value("trial_budget")}` : "—"}</strong></article><article><span>Trial family</span><strong><code>{value("trial_family_identity")}</code></strong></article><article><span>Ticket 20 eligible</span><strong>{artifact?.ticket20_handoff_eligible ? "YES" : "NO"}</strong></article></div>
     </section>
     <section className="focus-card"><h2>Backend-owned evidence and search dimensions</h2><div className="summary-grid"><article><span>Ticket 16 upstream</span><strong><code>{String(upstream?.ticket16_artifact_id ?? "—")}</code></strong></article><article><span>Ticket 17 upstream</span><strong><code>{String(upstream?.ticket17_artifact_id ?? "—")}</code></strong></article><article><span>DSR confidence</span><strong>{String(dsr?.threshold ?? "0.95 threshold")}</strong></article><article><span>Dimensions</span><strong>{dimensions}</strong></article></div><p>Fixed assumptions, gates, DSR, ranking, and rejection reasons are calculated by the backend. The browser cannot change thresholds, search space, or finalist selection.</p>{artifact && <details><summary>Show trial outcomes ({trials.length})</summary><div className="production-provenance">{trials.map((trial) => <div key={String(trial.ordinal)}><strong>{String(trial.outcome)}</strong><span>{JSON.stringify(trial.parameters)} · {(trial.failure_reasons as string[] | undefined)?.join(", ") || "no failure"}</span></div>)}</div></details>}</section>

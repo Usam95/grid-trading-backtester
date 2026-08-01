@@ -1364,3 +1364,37 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
 }
+
+/* Ticket 45 Stage 1 — placeholder (non-computed) evidence warning. */
+.evidence-placeholder {
+  grid-column: 1 / -1;
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  border: 1px solid rgba(255, 149, 168, 0.42);
+  border-left: 4px solid rgba(255, 106, 136, 0.9);
+  border-radius: 8px;
+  background: rgba(255, 106, 136, 0.09);
+  color: #ffd3dc;
+}
+
+.evidence-placeholder strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 14px;
+  letter-spacing: 0.01em;
+}
+
+.evidence-placeholder p {
+  margin: 0 0 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.evidence-placeholder p:last-child {
+  margin-bottom: 0;
+}
+
+.evidence-placeholder-claims {
+  opacity: 0.82;
+  font-size: 12px;
+}
