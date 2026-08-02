@@ -15,10 +15,10 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "gridlab" / "src"), str(ROOT / "gridlab-studio")]
 
-from fastapi.testclient import TestClient
+from fastapi.testclient import TestClient  # noqa: E402
 
-from backend.app import app
-from backend.service import read_synchronized_production_archive
+from backend.app import app  # noqa: E402
+from backend.service import read_synchronized_production_archive  # noqa: E402
 
 
 def _parse_args() -> argparse.Namespace:
@@ -57,12 +57,18 @@ def _phase_history(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for item in events:
         phase = item.get("phase")
         checkpoint = item.get("checkpoint")
-        if not history or history[-1]["phase"] != phase or history[-1]["checkpoint"] != checkpoint:
+        if (
+            not history
+            or history[-1]["phase"] != phase
+            or history[-1]["checkpoint"] != checkpoint
+        ):
             history.append({"phase": phase, "checkpoint": checkpoint})
     return history
 
 
-def _request_body(dataset: dict[str, Any], verified_range: dict[str, Any]) -> dict[str, Any]:
+def _request_body(
+    dataset: dict[str, Any], verified_range: dict[str, Any]
+) -> dict[str, Any]:
     start_open = float(verified_range["start_open_price"])
     end_close = float(verified_range["end_close_price"])
     lower = round(min(start_open, end_close) * 0.8, 2)
@@ -104,7 +110,9 @@ def main() -> None:
 
     archive = read_synchronized_production_archive(archive_root)
     dataset = next(
-        item for item in archive["datasets"] if str(item["symbol"]).upper() == args.symbol.upper()
+        item
+        for item in archive["datasets"]
+        if str(item["symbol"]).upper() == args.symbol.upper()
     )
     verified_range = _latest_verified_range(dataset)
     body = _request_body(dataset, verified_range)

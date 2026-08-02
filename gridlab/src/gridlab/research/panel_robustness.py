@@ -476,7 +476,9 @@ def _adaptation(
     }
 
 
-def _invariants(out: dict[str, Any], spec: dict[str, Any], trades: list[dict[str, Any]]) -> dict[str, Any]:
+def _invariants(
+    out: dict[str, Any], spec: dict[str, Any], trades: list[dict[str, Any]]
+) -> dict[str, Any]:
     """Check each invariant against the real ledger, so each one can fail."""
     replay = _run(copy.deepcopy(spec))
     return {
@@ -510,7 +512,9 @@ def _invariants(out: dict[str, Any], spec: dict[str, Any], trades: list[dict[str
     }
 
 
-def _stress(spec: dict[str, Any], records: Records, baseline: dict[str, Any]) -> list[dict[str, Any]]:
+def _stress(
+    spec: dict[str, Any], records: Records, baseline: dict[str, Any]
+) -> list[dict[str, Any]]:
     """Re-run the engine once per adverse setting over transformed inputs."""
     baseline_return = _metric(baseline, "total_return")
     baseline_identity = _execution_identity(spec)
@@ -735,7 +739,7 @@ def panel_regime_adverse_evidence(
         cells = _insufficient_regime_cells(reason)
         adaptation = _insufficient_adaptation(reason)
         stress_items = _insufficient_stress(base, reason)
-        artifact: dict[str, Any] = {
+        incomplete_artifact: dict[str, Any] = {
             "schema": "panel-regime-adverse-evidence/v1",
             "provenance": {
                 "computed": False,
@@ -889,20 +893,18 @@ def panel_regime_adverse_evidence(
                     "adaptation_state",
                     "stress",
                 ],
-                "failure_reasons": [
-                    item["reason"] for item in symbol_results if item.get("reason")
-                ]
+                "failure_reasons": [item["reason"] for item in symbol_results if item.get("reason")]
                 + [reason],
             },
         }
-        artifact["identity"] = {
-            "artifact_id": _identity("sha256", artifact),
-            "report_id": _identity("sha256", artifact),
+        incomplete_artifact["identity"] = {
+            "artifact_id": _identity("sha256", incomplete_artifact),
+            "report_id": _identity("sha256", incomplete_artifact),
             "schema_identity": _identity("schema", "panel-regime-adverse-evidence/v1"),
             "configuration_identity": _configuration_identity(base),
             "execution_configuration_identity": _execution_identity(base),
         }
-        return artifact
+        return incomplete_artifact
     primary_spec = _spec_for(base, proposed, primary_records)
     initial_cash = float(primary_spec["initial_cash"])
     primary = _run(primary_spec)
@@ -981,18 +983,18 @@ def panel_regime_adverse_evidence(
     )
     unattributed_realized = realized_total - attributed_realized
     buy_and_hold = float(
-        ((primary.get("benchmarks") or {}).get("buy_and_hold") or {}).get("total_return", 0.0) or 0.0
+        ((primary.get("benchmarks") or {}).get("buy_and_hold") or {}).get("total_return", 0.0)
+        or 0.0
     )
 
     verified_returns = [
         item["flow_adjusted_return"]
         for item in symbol_results
-        if item["status"] == "VERIFIED" and isinstance(item.get("flow_adjusted_return"), (int, float))
+        if item["status"] == "VERIFIED"
+        and isinstance(item.get("flow_adjusted_return"), (int, float))
     ]
 
-    positive_cells = [
-        cell for cell in verified_cells if (cell["flow_adjusted_return"] or 0.0) > 0
-    ]
+    positive_cells = [cell for cell in verified_cells if (cell["flow_adjusted_return"] or 0.0) > 0]
     sideways = [cell for cell in verified_cells if cell["trend"] == "SIDEWAYS"]
     sideways_value = sum(cell["flow_adjusted_return"] for cell in sideways) if sideways else None
     panel_passing = [
@@ -1040,7 +1042,9 @@ def panel_regime_adverse_evidence(
                     else "durable_job_required"
                 ),
                 "engine_runs": len(symbols) + len(STRESS_NAMES) + 2,
-                "walk_forward_runs": sum(1 for item in symbol_results if item["status"] == "VERIFIED"),
+                "walk_forward_runs": sum(
+                    1 for item in symbol_results if item["status"] == "VERIFIED"
+                ),
                 "supports_progress_and_cancellation": True,
             },
         },
@@ -1067,8 +1071,7 @@ def panel_regime_adverse_evidence(
                 "passed": (
                     len(panel_passing) >= REQUIRED_PANEL_SYMBOLS
                     and bool(
-                        proposed_result["rolling_passed"]
-                        and proposed_result["expanding_passed"]
+                        proposed_result["rolling_passed"] and proposed_result["expanding_passed"]
                     )
                 ),
             },
@@ -1182,9 +1185,7 @@ def panel_regime_adverse_evidence(
         "studio_seam": {
             "evidence_artifact": "ticket17/panel-regime-adverse-evidence.json",
             "stable_dimensions": ["symbol", "regime_cell", "adaptation_state", "stress"],
-            "failure_reasons": [
-                item["reason"] for item in symbol_results if item.get("reason")
-            ]
+            "failure_reasons": [item["reason"] for item in symbol_results if item.get("reason")]
             + [cell["reason"] for cell in cells if cell.get("reason")],
         },
     }

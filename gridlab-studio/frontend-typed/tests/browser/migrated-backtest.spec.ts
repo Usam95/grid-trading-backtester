@@ -136,6 +136,12 @@ test("operator completes and reloads the migrated typed backtest while legacy st
 }) => {
   await routeEurCatalog(page);
   await routeProductionPanel(page);
+  await page.route("**/api/studio/experiments/jobs", (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ contentType: "application/json", body: "[]" });
+    }
+    return route.fallback();
+  });
   const consoleErrors: string[] = [];
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text());

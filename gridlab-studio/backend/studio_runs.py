@@ -188,9 +188,7 @@ class SqliteStudioRunStore:
         )
         self._connection.commit()
 
-    def get_panel_robustness_job(
-        self, job_id: str
-    ) -> PanelRobustnessJob | None:
+    def get_panel_robustness_job(self, job_id: str) -> PanelRobustnessJob | None:
         row = self._connection.execute(
             "SELECT payload_json FROM studio_panel_robustness_jobs WHERE job_id = ?",
             (job_id,),
@@ -205,9 +203,7 @@ class SqliteStudioRunStore:
         rows = self._connection.execute(
             "SELECT payload_json FROM studio_panel_robustness_jobs ORDER BY updated_at DESC"
         ).fetchall()
-        return [
-            PanelRobustnessJob.model_validate(json.loads(row[0])) for row in rows
-        ]
+        return [PanelRobustnessJob.model_validate(json.loads(row[0])) for row in rows]
 
     def latest_panel_robustness_job_by_cache_key(
         self, cache_key: str

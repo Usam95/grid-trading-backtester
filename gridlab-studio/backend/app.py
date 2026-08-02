@@ -81,7 +81,6 @@ from backend.experiments_jobs import (
     synthetic_dataset_identity,
 )
 from backend.panel_robustness_jobs import (
-    ResolvedPanelRobustnessExecution,
     build_panel_robustness_base,
     identity_for as panel_robustness_identity_for,
     resolve_panel_robustness_request,
@@ -1052,7 +1051,9 @@ def _execute_panel_robustness_job(
             )
         repository = studio_production_panel_repository()
         archive = repository.get(refresh=False)
-        resolved = resolve_panel_robustness_request(request, cast(dict[str, Any], archive))
+        resolved = resolve_panel_robustness_request(
+            request, cast(dict[str, Any], archive)
+        )
         _update_panel_robustness_progress(
             database,
             job_id,
@@ -1499,9 +1500,7 @@ def create_panel_robustness_job(
     return job
 
 
-@app.get(
-    "/api/studio/panel-robustness/jobs", response_model=list[PanelRobustnessJob]
-)
+@app.get("/api/studio/panel-robustness/jobs", response_model=list[PanelRobustnessJob])
 def list_panel_robustness_jobs(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> list[PanelRobustnessJob]:

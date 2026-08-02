@@ -14,6 +14,10 @@ import math
 from copy import deepcopy
 from typing import Any, Callable
 
+from gridlab.research.panel_robustness import (
+    REQUIRED_SECTIONS as TICKET17_REQUIRED_SECTIONS,
+)
+
 
 APPROVED_SEARCH_PARAMETERS = (
     "grid.initial_width",
@@ -57,7 +61,6 @@ DSR_THRESHOLD = 0.95
 #: published as Ticket 20 eligible. Imported from the producer so the two can
 #: never drift apart into a gate that silently checks fewer sections than the
 #: artifact actually declares.
-from gridlab.research.panel_robustness import REQUIRED_SECTIONS as TICKET17_REQUIRED_SECTIONS
 
 
 def _identity(value: Any, prefix: str) -> str:
@@ -197,13 +200,17 @@ def select_candidates(
             result = evaluator(spec, unique_count) if evaluator else {}
             metrics = result.get("metrics", result)
             dsr = metrics.get("deflated_sharpe")
-            gates = _gate_values(ticket16 or {}, "ticket16") + _gate_values(ticket17 or {}, "ticket17")
+            gates = _gate_values(ticket16 or {}, "ticket16") + _gate_values(
+                ticket17 or {}, "ticket17"
+            )
             # Ticket 17 provenance fails closed. Absent, fixture-backed, or
             # partially computed evidence must never yield Ticket 20 eligibility:
             # missing provenance is unknown, and unknown is not safe.
             provenance = (ticket17 or {}).get("provenance")
             verified_sections = (
-                set(provenance.get("computed_sections") or []) if isinstance(provenance, dict) else set()
+                set(provenance.get("computed_sections") or [])
+                if isinstance(provenance, dict)
+                else set()
             )
             ticket17_computed = (
                 isinstance(provenance, dict)
@@ -212,12 +219,14 @@ def select_candidates(
                 and not provenance.get("unverified_sections")
                 and set(TICKET17_REQUIRED_SECTIONS).issubset(verified_sections)
             )
-            gates.append(_gate(
-                "ticket17_computed_provenance",
-                ticket17_computed,
-                "Ticket 17 must declare every required section as computed before Ticket 20 handoff",
-                source="ticket17",
-            ))
+            gates.append(
+                _gate(
+                    "ticket17_computed_provenance",
+                    ticket17_computed,
+                    "Ticket 17 must declare every required section as computed before Ticket 20 handoff",
+                    source="ticket17",
+                )
+            )
             gates.append(
                 _gate(
                     "dsr_credibility",

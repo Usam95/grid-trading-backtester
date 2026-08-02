@@ -201,6 +201,13 @@ async function routeDatasetBrowser(page: import("@playwright/test").Page) {
   }));
 }
 
+async function routeEmptyExperimentsJobs(page: import("@playwright/test").Page) {
+  await page.route("**/api/studio/experiments/jobs", (route) => route.fulfill({
+    contentType: "application/json",
+    body: "[]",
+  }));
+}
+
 function runningPanelRobustnessJob(overrides: Record<string, unknown> = {}) {
   return {
     id: "panel-job-001",
@@ -269,6 +276,7 @@ test("creates a durable Ticket 17 panel-robustness job, reattaches after reload 
   await routeCatalog(page);
   await routePanel(page);
   await routeDatasetBrowser(page);
+  await routeEmptyExperimentsJobs(page);
 
   let createCount = 0;
   let jobReads = 0;
@@ -307,6 +315,7 @@ test("cancels an in-progress Ticket 17 panel-robustness job in place", async ({ 
   await routeCatalog(page);
   await routePanel(page);
   await routeDatasetBrowser(page);
+  await routeEmptyExperimentsJobs(page);
 
   await page.route("**/api/studio/panel-robustness/jobs", async (route) => {
     if (route.request().method() !== "POST") {

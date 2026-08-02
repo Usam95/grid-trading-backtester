@@ -55,9 +55,7 @@ def _add_months(value: datetime, count: int) -> datetime:
     return datetime(index // 12, index % 12 + 1, 1, tzinfo=timezone.utc)
 
 
-def _range_covers(
-    item: dict[str, Any], start: datetime, end: datetime
-) -> bool:
+def _range_covers(item: dict[str, Any], start: datetime, end: datetime) -> bool:
     return (
         datetime.fromisoformat(str(item["start"])) <= start
         and datetime.fromisoformat(str(item["end"])) >= end
@@ -85,10 +83,14 @@ def resolve_panel_robustness_request(
     datasets = {
         str(dataset["dataset_id"]): dataset for dataset in archive.get("datasets", [])
     }
-    symbols = {str(dataset["symbol"]): dataset for dataset in archive.get("datasets", [])}
+    symbols = {
+        str(dataset["symbol"]): dataset for dataset in archive.get("datasets", [])
+    }
     proposed_dataset = datasets.get(request.dataset_id)
     if proposed_dataset is None:
-        raise ValueError(f"production dataset {request.dataset_id} is not available locally")
+        raise ValueError(
+            f"production dataset {request.dataset_id} is not available locally"
+        )
 
     proposed_symbol = str(proposed_dataset["symbol"]).upper()
     window_end = _month_start(request.end)
@@ -111,9 +113,7 @@ def resolve_panel_robustness_request(
         "window_end": window_end.isoformat(),
     }
 
-    evaluation_symbols = tuple(
-        dict.fromkeys((*PANEL_SYMBOLS, proposed_symbol))
-    )
+    evaluation_symbols = tuple(dict.fromkeys((*PANEL_SYMBOLS, proposed_symbol)))
     resolved_symbols: list[ResolvedPanelSymbol] = []
     for symbol in evaluation_symbols:
         dataset = symbols.get(symbol)
@@ -129,10 +129,13 @@ def resolve_panel_robustness_request(
             )
             continue
         verified_ranges = dataset.get("verified_ranges", [])
-        if not any(_range_covers(item, window_start, window_end) for item in verified_ranges):
-            available = ", ".join(
-                f"{item['start']}..{item['end']}" for item in verified_ranges
-            ) or "none"
+        if not any(
+            _range_covers(item, window_start, window_end) for item in verified_ranges
+        ):
+            available = (
+                ", ".join(f"{item['start']}..{item['end']}" for item in verified_ranges)
+                or "none"
+            )
             resolved_symbols.append(
                 ResolvedPanelSymbol(
                     symbol=symbol,
@@ -255,27 +258,30 @@ def resample_panel_minutes(
         by_bucket.setdefault(bucket, []).append(candle)
 
     for bucket_start in expected_bucket_starts:
-        bucket = by_bucket.get(bucket_start, [])
+        bucket_candles = by_bucket.get(bucket_start, [])
         expected_minutes = int(bucket_size.total_seconds() // 60)
-        if not bucket:
+        if not bucket_candles:
             missing_bucket_starts.append(bucket_start.isoformat())
             continue
-        if len(bucket) < expected_minutes:
-            if bucket_start + bucket_size >= end and FINAL_PARTIAL_BUCKET_POLICY == "drop":
+        if len(bucket_candles) < expected_minutes:
+            if (
+                bucket_start + bucket_size >= end
+                and FINAL_PARTIAL_BUCKET_POLICY == "drop"
+            ):
                 dropped_partial_bucket_start = bucket_start.isoformat()
                 continue
             missing_bucket_starts.append(bucket_start.isoformat())
             continue
-        first = bucket[0]
-        last = bucket[-1]
+        first = bucket_candles[0]
+        last = bucket_candles[-1]
         records.append(
             {
                 "timestamp": bucket_start.isoformat(),
                 "open": float(first.open),
-                "high": max(float(item.high) for item in bucket),
-                "low": min(float(item.low) for item in bucket),
+                "high": max(float(item.high) for item in bucket_candles),
+                "low": min(float(item.low) for item in bucket_candles),
                 "close": float(last.close),
-                "volume": sum(float(item.volume) for item in bucket),
+                "volume": sum(float(item.volume) for item in bucket_candles),
             }
         )
 
@@ -367,7 +373,9 @@ def build_panel_robustness_base(
         snapshot = panel_repository.create_snapshot(
             item.dataset_id, resolved.window_start, resolved.window_end
         )
-        minute_candles = load_production_snapshot_candles(Path(snapshot["manifest_path"]))
+        minute_candles = load_production_snapshot_candles(
+            Path(snapshot["manifest_path"])
+        )
         panel_data[item.symbol] = resample_panel_minutes(
             symbol=item.symbol,
             source_dataset_id=item.dataset_id,

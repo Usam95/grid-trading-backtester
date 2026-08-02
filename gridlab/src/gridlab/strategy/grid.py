@@ -13,6 +13,7 @@ appear only after a buy fills) and for neutral grids (seeded both sides from
 bootstrap inventory). All order placement goes through EngineActions, so the
 engine remains the single authority over cash and order state.
 """
+
 from __future__ import annotations
 
 from typing import Optional
@@ -22,18 +23,22 @@ from gridlab.core.actions import EngineAction
 from gridlab.core.enums import Side
 from gridlab.strategy.base import Strategy, StrategyContext
 from gridlab.strategy.policies.base import (
-    ExitPolicy, FilterPolicy, GridPlan, RangePolicy, RecenterPolicy,
-    SizingPolicy, SpacingPolicy,
+    ExitPolicy,
+    FilterPolicy,
+    GridPlan,
+    RangePolicy,
+    RecenterPolicy,
+    SizingPolicy,
+    SpacingPolicy,
 )
 from gridlab.strategy.policies.filters import NoFilter
 from gridlab.strategy.policies.range import StaticRange, ATRRange, RollingRange
 from gridlab.strategy.policies.recenter import DriftRecenter, NoRecenter
 from gridlab.strategy.policies.sltp import NoExit, StopTakeExit
-from gridlab.strategy.policies.sizing import (
-    FixedBaseSizing, FixedQuoteSizing, MartingaleSizing, PercentEquitySizing,
-)
 from gridlab.strategy.policies.spacing import (
-    ArithmeticSpacing, ATRSpacing, GeometricSpacing,
+    ArithmeticSpacing,
+    ATRSpacing,
+    GeometricSpacing,
 )
 
 _EPS = 1e-9
@@ -75,9 +80,14 @@ class GridStrategy(Strategy):
     # ---------------------------------------------------------------- factory
 
     @classmethod
-    def from_config(cls, gc: GridConfig, sizing_policy: SizingPolicy,
-                    *, filter_policy: Optional[FilterPolicy] = None,
-                    exit_policy: Optional[ExitPolicy] = None) -> "GridStrategy":
+    def from_config(
+        cls,
+        gc: GridConfig,
+        sizing_policy: SizingPolicy,
+        *,
+        filter_policy: Optional[FilterPolicy] = None,
+        exit_policy: Optional[ExitPolicy] = None,
+    ) -> "GridStrategy":
         # Range policy
         if gc.adaptive:
             if gc.range_policy is not None:
@@ -88,16 +98,17 @@ class GridStrategy(Strategy):
                 # any non-zero atr_mult, implies an ATR range.
                 policy_name = "atr" if (gc.spacing == "atr" or gc.atr_mult) else "rolling"
             if policy_name == "atr":
-                range_policy: RangePolicy = ATRRange(
-                    atr_mult=gc.atr_mult, atr_period=gc.atr_period)
+                range_policy: RangePolicy = ATRRange(atr_mult=gc.atr_mult, atr_period=gc.atr_period)
             else:
                 range_policy = RollingRange(lookback=gc.lookback)
-            recenter: RecenterPolicy = DriftRecenter(
-                drift_frac=gc.recenter_drift_frac or 0.25)
+            recenter: RecenterPolicy = DriftRecenter(drift_frac=gc.recenter_drift_frac or 0.25)
         else:
             range_policy = StaticRange(gc.lower, gc.upper)
-            recenter = (DriftRecenter(gc.recenter_drift_frac)
-                        if gc.recenter_drift_frac > 0 else NoRecenter())
+            recenter = (
+                DriftRecenter(gc.recenter_drift_frac)
+                if gc.recenter_drift_frac > 0
+                else NoRecenter()
+            )
 
         # Spacing policy
         if gc.spacing == "geometric":
@@ -109,13 +120,16 @@ class GridStrategy(Strategy):
 
         # Exit policy
         if exit_policy is None and (gc.stop_loss_frac > 0 or gc.take_profit_frac > 0):
-            exit_policy = StopTakeExit(stop_frac=gc.stop_loss_frac,
-                                       take_frac=gc.take_profit_frac)
+            exit_policy = StopTakeExit(stop_frac=gc.stop_loss_frac, take_frac=gc.take_profit_frac)
 
         return cls(
-            range_policy=range_policy, spacing_policy=spacing,
-            sizing_policy=sizing_policy, levels=gc.levels, direction=gc.direction,
-            filter_policy=filter_policy, exit_policy=exit_policy,
+            range_policy=range_policy,
+            spacing_policy=spacing,
+            sizing_policy=sizing_policy,
+            levels=gc.levels,
+            direction=gc.direction,
+            filter_policy=filter_policy,
+            exit_policy=exit_policy,
             recenter_policy=recenter,
         )
 
@@ -132,13 +146,10 @@ class GridStrategy(Strategy):
             reason = "initial" if self.plan is None else "recenter"
             cancelled_tags: list[str] = []
             if self.plan is not None:
-                cancelled_tags = sorted(
-                    o.client_tag for o in ctx.open_orders if o.client_tag
-                )
+                cancelled_tags = sorted(o.client_tag for o in ctx.open_orders if o.client_tag)
                 actions.append(EngineAction.cancel_all())
                 self._seeded = False
-            actions += self._maybe_build_and_seed(ctx, reason=reason,
-                                                  cancelled_tags=cancelled_tags)
+            actions += self._maybe_build_and_seed(ctx, reason=reason, cancelled_tags=cancelled_tags)
             # After a rebuild we still process this bar's fills below.
 
         if self.plan is None:
@@ -160,11 +171,15 @@ class GridStrategy(Strategy):
     # -------------------------------------------------------------- internals
 
     def _level_price(self, i: int) -> float:
-        return self.plan.levels[i]
+        plan = self.plan
+        assert plan is not None
+        return plan.levels[i]
 
     def _nearest_index_below(self, price: float) -> int:
+        plan = self.plan
+        assert plan is not None
         idx = 0
-        for i, lv in enumerate(self.plan.levels):
+        for i, lv in enumerate(plan.levels):
             if lv <= price + _EPS:
                 idx = i
             else:
@@ -172,7 +187,10 @@ class GridStrategy(Strategy):
         return idx
 
     def _maybe_build_and_seed(
-        self, ctx: StrategyContext, *, reason: str = "initial",
+        self,
+        ctx: StrategyContext,
+        *,
+        reason: str = "initial",
         cancelled_tags: Optional[list[str]] = None,
     ) -> list[EngineAction]:
         bounds = self.range_policy.compute(ctx)
@@ -189,28 +207,31 @@ class GridStrategy(Strategy):
         self.plan = GridPlan(lower=lower, upper=upper, levels=levels)
         self._stop_price = None
         self._take_price = None
-        self.epochs.append({
-            "epoch_index": len(self.epochs),
-            "bar_index": ctx.bar_index,
-            "timestamp": ctx.candle.timestamp,
-            "reason": reason,
-            "lower": lower,
-            "upper": upper,
-            "levels": len(self.plan.levels),
-            "previous_lower": previous.lower if previous is not None else None,
-            "previous_upper": previous.upper if previous is not None else None,
-            "cancelled_order_tags": list(cancelled_tags or []),
-        })
+        self.epochs.append(
+            {
+                "epoch_index": len(self.epochs),
+                "bar_index": ctx.bar_index,
+                "timestamp": ctx.candle.timestamp,
+                "reason": reason,
+                "lower": lower,
+                "upper": upper,
+                "levels": len(self.plan.levels),
+                "previous_lower": previous.lower if previous is not None else None,
+                "previous_upper": previous.upper if previous is not None else None,
+                "cancelled_order_tags": list(cancelled_tags or []),
+            }
+        )
         return self._seed(ctx)
 
     def _seed(self, ctx: StrategyContext) -> list[EngineAction]:
         """Place the initial ladder of resting orders straddling current price."""
+        plan = self.plan
+        assert plan is not None
         actions: list[EngineAction] = []
         price = ctx.candle.close
-        split = self._nearest_index_below(price)
-        center = len(self.plan.levels) // 2
+        center = len(plan.levels) // 2
 
-        for i, lv in enumerate(self.plan.levels):
+        for i, lv in enumerate(plan.levels):
             if abs(lv - price) <= _EPS:
                 continue
             below = lv < price
@@ -228,15 +249,16 @@ class GridStrategy(Strategy):
             qty = self.sizing_policy.size(lv, abs(i - center), ctx)
             if qty <= 0:
                 continue
-            actions.append(EngineAction.place_limit(
-                side, lv, qty, client_tag=f"grid:{i}"))
+            actions.append(EngineAction.place_limit(side, lv, qty, client_tag=f"grid:{i}"))
         self._seeded = True
         return actions
 
     def _react_to_fills(self, ctx: StrategyContext) -> list[EngineAction]:
+        plan = self.plan
+        assert plan is not None
         actions: list[EngineAction] = []
         active_tags = {o.client_tag for o in ctx.open_orders if o.client_tag}
-        top = len(self.plan.levels) - 1
+        top = len(plan.levels) - 1
 
         for fill in ctx.fills_this_bar:
             tag = fill.client_tag
@@ -254,24 +276,30 @@ class GridStrategy(Strategy):
                     if self.filter_policy.allow(Side.SELL, ctx):
                         price = self._level_price(j)
                         qty = fill.qty
-                        actions.append(EngineAction.place_limit(
-                            Side.SELL, price, qty, client_tag=f"grid:{j}"))
+                        actions.append(
+                            EngineAction.place_limit(Side.SELL, price, qty, client_tag=f"grid:{j}")
+                        )
                         active_tags.add(f"grid:{j}")
             else:
                 # Sold at rung i -> place a re-buy BUY one rung down.
                 j = i - 1
                 if j >= 0 and f"grid:{j}" not in active_tags:
-                    allow_buy = self.direction != "short" and self.filter_policy.allow(Side.BUY, ctx)
+                    allow_buy = self.direction != "short" and self.filter_policy.allow(
+                        Side.BUY, ctx
+                    )
                     if allow_buy:
                         price = self._level_price(j)
-                        qty = self.sizing_policy.size(price, abs(j - len(self.plan.levels) // 2), ctx)
-                        actions.append(EngineAction.place_limit(
-                            Side.BUY, price, qty, client_tag=f"grid:{j}"))
+                        qty = self.sizing_policy.size(price, abs(j - len(plan.levels) // 2), ctx)
+                        actions.append(
+                            EngineAction.place_limit(Side.BUY, price, qty, client_tag=f"grid:{j}")
+                        )
                         active_tags.add(f"grid:{j}")
         return actions
 
     def _manage_exits(self, ctx: StrategyContext) -> list[EngineAction]:
-        stop, take = self.exit_policy.stop_take_prices(self.plan, ctx)
+        plan = self.plan
+        assert plan is not None
+        stop, take = self.exit_policy.stop_take_prices(plan, ctx)
         if stop is None and take is None:
             return []
         actions: list[EngineAction] = []
@@ -286,14 +314,16 @@ class GridStrategy(Strategy):
             for o in ctx.open_orders:
                 if o.client_tag == "grid:stop":
                     actions.append(EngineAction.cancel(o.id))
-            actions.append(EngineAction.place_stop(
-                side, stop, qty, reduce_only=True, client_tag="grid:stop"))
+            actions.append(
+                EngineAction.place_stop(side, stop, qty, reduce_only=True, client_tag="grid:stop")
+            )
             self._stop_price = stop
         if take is not None and (self._take_price is None or abs(take - self._take_price) > _EPS):
             for o in ctx.open_orders:
                 if o.client_tag == "grid:take":
                     actions.append(EngineAction.cancel(o.id))
-            actions.append(EngineAction.place_limit(
-                side, take, qty, reduce_only=True, client_tag="grid:take"))
+            actions.append(
+                EngineAction.place_limit(side, take, qty, reduce_only=True, client_tag="grid:take")
+            )
             self._take_price = take
         return actions

@@ -112,7 +112,7 @@ def realized_volatility(past_closes: Sequence[float], window: int) -> float | No
     """Mean absolute log-free return over the trailing ``window`` closes."""
     if len(past_closes) < window + 1:
         return None
-    tail = past_closes[-(window + 1):]
+    tail = past_closes[-(window + 1) :]
     returns = []
     for index in range(1, len(tail)):
         previous = float(tail[index - 1])
