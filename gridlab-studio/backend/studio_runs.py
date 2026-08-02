@@ -12,6 +12,7 @@ from types import TracebackType
 from backend.schemas import (
     ArchiveSyncJob,
     ExperimentsJob,
+    PanelRobustnessJob,
     ResearchJob,
     StudioBacktestRun,
 )
@@ -72,6 +73,23 @@ class SqliteStudioRunStore:
             """
             CREATE INDEX IF NOT EXISTS studio_experiments_jobs_cache_idx
             ON studio_experiments_jobs (cache_key, updated_at DESC)
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_panel_robustness_jobs (
+                job_id TEXT PRIMARY KEY,
+                updated_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                cache_key TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_panel_robustness_jobs_cache_idx
+            ON studio_panel_robustness_jobs (cache_key, updated_at DESC)
             """
         )
         self._connection.commit()
@@ -155,6 +173,59 @@ class SqliteStudioRunStore:
         ).fetchone()
         return (
             None if row is None else ExperimentsJob.model_validate(json.loads(row[0]))
+        )
+
+    def save_panel_robustness_job(self, job: PanelRobustnessJob) -> None:
+        self._connection.execute(
+            "INSERT OR REPLACE INTO studio_panel_robustness_jobs VALUES (?, ?, ?, ?, ?)",
+            (
+                job.id,
+                job.updated_at.isoformat(),
+                job.status,
+                job.identity.cache_key,
+                job.model_dump_json(),
+            ),
+        )
+        self._connection.commit()
+
+    def get_panel_robustness_job(
+        self, job_id: str
+    ) -> PanelRobustnessJob | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_panel_robustness_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        return (
+            None
+            if row is None
+            else PanelRobustnessJob.model_validate(json.loads(row[0]))
+        )
+
+    def list_panel_robustness_jobs(self) -> list[PanelRobustnessJob]:
+        rows = self._connection.execute(
+            "SELECT payload_json FROM studio_panel_robustness_jobs ORDER BY updated_at DESC"
+        ).fetchall()
+        return [
+            PanelRobustnessJob.model_validate(json.loads(row[0])) for row in rows
+        ]
+
+    def latest_panel_robustness_job_by_cache_key(
+        self, cache_key: str
+    ) -> PanelRobustnessJob | None:
+        row = self._connection.execute(
+            """
+            SELECT payload_json
+            FROM studio_panel_robustness_jobs
+            WHERE cache_key = ?
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (cache_key,),
+        ).fetchone()
+        return (
+            None
+            if row is None
+            else PanelRobustnessJob.model_validate(json.loads(row[0]))
         )
 
     def save_archive_job(self, job: ArchiveSyncJob) -> None:

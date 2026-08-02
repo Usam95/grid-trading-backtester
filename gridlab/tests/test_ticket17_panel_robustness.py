@@ -213,6 +213,25 @@ def test_ticket17_unobserved_regime_cells_are_reported_not_filled(evidence: dict
     )
 
 
+def test_ticket17_resampled_calendar_gaps_fail_regime_coverage_without_downgrading_provenance() -> None:
+    base = panel_base()
+    proposed = str(base["symbol"])
+    calendar = {
+        "coverage_complete": False,
+        "coverage_note": "resampled 1d calendar contains missing bucket(s): 2020-01-15T00:00:00+00:00",
+    }
+    base["panel_data"][proposed]["calendar"] = calendar
+    base["data"]["calendar"] = dict(calendar)
+
+    artifact = panel_regime_adverse_evidence(base)
+
+    assert artifact["provenance"]["computed"] is True
+    assert artifact["regimes"]["calendar_coverage_complete"] is False
+    assert artifact["regimes"]["coverage_complete"] is False
+    assert "missing bucket" in artifact["regimes"]["coverage_note"]
+    assert artifact["gates"]["regime_coverage_complete"]["passed"] is False
+
+
 def test_ticket17_missing_proposed_symbol_data_raises() -> None:
     base = panel_base()
     base["panel_data"] = {}

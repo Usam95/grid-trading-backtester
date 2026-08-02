@@ -66,6 +66,8 @@ from backend.schemas import (
     WalkForwardBody,
     WalkForwardEvidenceBody,
     PanelRobustnessEvidenceBody,
+    PanelRobustnessJob,
+    PanelRobustnessJobRequest,
     CandidateSelectionBody,
     CandidateSelectionArtifact,
 )
@@ -78,6 +80,12 @@ from backend.experiments_jobs import (
     production_dataset_identity,
     synthetic_dataset_identity,
 )
+from backend.panel_robustness_jobs import (
+    ResolvedPanelRobustnessExecution,
+    build_panel_robustness_base,
+    identity_for as panel_robustness_identity_for,
+    resolve_panel_robustness_request,
+)
 from backend.studio_catalogs import StudioCatalogRepository, studio_catalog_repository
 from backend.studio_datasets import StudioDatasetRepository, studio_dataset_repository
 from backend.studio_panels import (
@@ -87,6 +95,7 @@ from backend.studio_panels import (
 from backend.studio_analysis import DatasetAnalysisService
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
 from backend.research_jobs import build_result, identity_for
+from gridlab.research.panel_robustness import EvidenceCancelled
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 TYPED_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend-typed-dist"
@@ -143,6 +152,18 @@ def resume_local_research_jobs() -> None:
         threading.Thread(
             target=_execute_archive_sync_job,
             args=(archive_job.id, database),
+            daemon=True,
+        ).start()
+    with SqliteStudioRunStore(database) as store:
+        panel_jobs = [
+            job
+            for job in store.list_panel_robustness_jobs()
+            if job.status in {"QUEUED", "RUNNING", "RESUMABLE"}
+        ]
+    for panel_job in panel_jobs:
+        threading.Thread(
+            target=_execute_panel_robustness_job,
+            args=(panel_job.id, panel_job.request, database),
             daemon=True,
         ).start()
 
@@ -863,6 +884,189 @@ def _materialize_experiments_job(job: ExperimentsJob) -> ExperimentsJob:
     )
 
 
+def _apply_panel_robustness_job_updates(
+    current: PanelRobustnessJob, **updates: object
+) -> PanelRobustnessJob:
+    now = datetime.now(timezone.utc)
+    started_at = cast(datetime | None, updates.get("started_at", current.started_at))
+    next_status = cast(str, updates.get("status", current.status))
+    if next_status == "RUNNING" and started_at is None:
+        started_at = now
+    completed_at = cast(
+        datetime | None, updates.get("completed_at", current.completed_at)
+    )
+    if next_status in {"COMPLETED", "CANCELLED", "FAILED"} and completed_at is None:
+        completed_at = now
+    reference_end = completed_at or now
+    elapsed_seconds = (
+        max(int((reference_end - started_at).total_seconds()), 0)
+        if started_at is not None
+        else 0
+    )
+    return current.model_copy(
+        update={
+            "updated_at": now,
+            "started_at": started_at,
+            "completed_at": completed_at,
+            "elapsed_seconds": elapsed_seconds,
+            "progress": max(
+                current.progress, cast(int, updates.get("progress", current.progress))
+            ),
+            **updates,
+        }
+    )
+
+
+def _materialize_panel_robustness_job(
+    job: PanelRobustnessJob,
+) -> PanelRobustnessJob:
+    if job.started_at is None or job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
+        return job
+    return job.model_copy(
+        update={
+            "elapsed_seconds": max(
+                int((datetime.now(timezone.utc) - job.started_at).total_seconds()), 0
+            )
+        }
+    )
+
+
+def _active_panel_job_is_cancelled(database: Path, job_id: str) -> bool:
+    with SqliteStudioRunStore(database) as store:
+        current = store.get_panel_robustness_job(job_id)
+    return current is None or current.status == "CANCELLED"
+
+
+def _update_panel_robustness_progress(
+    database: Path, job_id: str, *, phase: str, checkpoint: str, progress: int
+) -> None:
+    with SqliteStudioRunStore(database) as store:
+        current = store.get_panel_robustness_job(job_id)
+        if current is None or current.status == "CANCELLED":
+            raise EvidenceCancelled(f"cancelled during {checkpoint}")
+        store.save_panel_robustness_job(
+            _apply_panel_robustness_job_updates(
+                current,
+                status="RUNNING",
+                phase=phase,
+                progress=progress,
+                checkpoint=checkpoint,
+                worker_history=[
+                    *current.worker_history,
+                    {"phase": phase, "checkpoint": checkpoint},
+                ],
+            )
+        )
+
+
+def _execute_panel_robustness_job(
+    job_id: str, request: PanelRobustnessJobRequest, database: Path | None = None
+) -> None:
+    database = database or _research_store_path()
+    try:
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_panel_robustness_job(job_id)
+            if current is None or current.status == "CANCELLED":
+                return
+            store.save_panel_robustness_job(
+                _apply_panel_robustness_job_updates(
+                    current,
+                    status="RUNNING",
+                    phase="ADMITTING",
+                    progress=5,
+                    checkpoint="validated-request",
+                    worker_history=[
+                        *current.worker_history,
+                        {"phase": "ADMITTING", "checkpoint": "validated-request"},
+                    ],
+                )
+            )
+        repository = studio_production_panel_repository()
+        archive = repository.get(refresh=False)
+        resolved = resolve_panel_robustness_request(request, cast(dict[str, Any], archive))
+        _update_panel_robustness_progress(
+            database,
+            job_id,
+            phase="RESOLVING_PANEL",
+            checkpoint="panel-window-resolved",
+            progress=10,
+        )
+        base = build_panel_robustness_base(
+            resolved,
+            repository,
+            progress=lambda stage, fraction: _update_panel_robustness_progress(
+                database,
+                job_id,
+                phase="RESAMPLING" if stage.startswith("resolve:") else "REPLAYING",
+                checkpoint=stage,
+                progress=min(95, max(10, int(round(10 + 80 * fraction)))),
+            ),
+            should_cancel=lambda: _active_panel_job_is_cancelled(database, job_id),
+        )
+        artifact = service.run_panel_robustness_evidence(
+            base,
+            progress=lambda stage, fraction: _update_panel_robustness_progress(
+                database,
+                job_id,
+                phase="REPLAYING",
+                checkpoint=stage,
+                progress=min(99, max(45, int(round(45 + 50 * fraction)))),
+            ),
+            should_cancel=lambda: _active_panel_job_is_cancelled(database, job_id),
+        )
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_panel_robustness_job(job_id)
+            if current is None or current.status == "CANCELLED":
+                return
+            store.save_panel_robustness_job(
+                _apply_panel_robustness_job_updates(
+                    current,
+                    status="COMPLETED",
+                    phase="SEALED",
+                    progress=100,
+                    checkpoint="sealed-result",
+                    result=artifact,
+                    worker_history=[
+                        *current.worker_history,
+                        {"phase": "SEALED", "checkpoint": "sealed-result"},
+                    ],
+                )
+            )
+    except EvidenceCancelled:
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_panel_robustness_job(job_id)
+            if current is not None and current.status != "CANCELLED":
+                store.save_panel_robustness_job(
+                    _apply_panel_robustness_job_updates(
+                        current,
+                        status="CANCELLED",
+                        phase="CANCELLED",
+                        checkpoint="cancelled",
+                        worker_history=[
+                            *current.worker_history,
+                            {"phase": "CANCELLED", "checkpoint": "cancelled"},
+                        ],
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_panel_robustness_job(job_id)
+            if current is not None:
+                store.save_panel_robustness_job(
+                    _apply_panel_robustness_job_updates(
+                        current,
+                        status="RESUMABLE",
+                        phase="FAILED",
+                        checkpoint="failure",
+                        error=f"{type(exc).__name__}: {exc}",
+                        worker_history=[
+                            *current.worker_history,
+                            {"phase": "FAILED", "checkpoint": "failure"},
+                        ],
+                    )
+                )
+
+
 def _execute_experiments_job(
     job_id: str, request: ExperimentsJobRequest, database: Path | None = None
 ) -> None:
@@ -1139,6 +1343,121 @@ def cancel_research_job(
     )
     store.save_job(cancelled)
     return cancelled
+
+
+@app.post(
+    "/api/studio/panel-robustness/jobs",
+    response_model=PanelRobustnessJob,
+    status_code=202,
+)
+def create_panel_robustness_job(
+    body: PanelRobustnessJobRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+    archives: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> PanelRobustnessJob:
+    resolved = resolve_panel_robustness_request(
+        body, cast(dict[str, Any], archives.get(refresh=False))
+    )
+    identity = panel_robustness_identity_for(resolved)
+    existing = store.latest_panel_robustness_job_by_cache_key(identity.cache_key)
+    now = datetime.now(timezone.utc)
+    if existing is not None and existing.status in {"QUEUED", "RUNNING", "RESUMABLE"}:
+        return _materialize_panel_robustness_job(existing)
+    if (
+        existing is not None
+        and existing.status == "COMPLETED"
+        and existing.result is not None
+    ):
+        cached = PanelRobustnessJob(
+            id=str(uuid4()),
+            status="COMPLETED",
+            created_at=now,
+            updated_at=now,
+            started_at=now,
+            completed_at=now,
+            elapsed_seconds=0,
+            progress=100,
+            phase="CACHED",
+            checkpoint="cached-result",
+            worker_history=[{"phase": "CACHED", "checkpoint": "cached-result"}],
+            request=body,
+            identity=identity,
+            cache_hit=True,
+            cached_from_job_id=existing.id,
+            result=existing.result,
+        )
+        store.save_panel_robustness_job(cached)
+        return cached
+    job = PanelRobustnessJob(
+        id=str(uuid4()),
+        status="QUEUED",
+        created_at=now,
+        updated_at=now,
+        progress=0,
+        phase="QUEUED",
+        request=body,
+        identity=identity,
+    )
+    store.save_panel_robustness_job(job)
+    threading.Thread(
+        target=_execute_panel_robustness_job,
+        args=(job.id, body, store.database),
+        daemon=True,
+    ).start()
+    return job
+
+
+@app.get(
+    "/api/studio/panel-robustness/jobs", response_model=list[PanelRobustnessJob]
+)
+def list_panel_robustness_jobs(
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> list[PanelRobustnessJob]:
+    return [
+        _materialize_panel_robustness_job(job)
+        for job in store.list_panel_robustness_jobs()
+    ]
+
+
+@app.get(
+    "/api/studio/panel-robustness/jobs/{job_id}",
+    response_model=PanelRobustnessJob,
+)
+def get_panel_robustness_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> PanelRobustnessJob:
+    job = store.get_panel_robustness_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Panel robustness job not found")
+    return _materialize_panel_robustness_job(job)
+
+
+@app.post(
+    "/api/studio/panel-robustness/jobs/{job_id}/cancel",
+    response_model=PanelRobustnessJob,
+)
+def cancel_panel_robustness_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> PanelRobustnessJob:
+    job = store.get_panel_robustness_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Panel robustness job not found")
+    if job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
+        return _materialize_panel_robustness_job(job)
+    cancelled = _apply_panel_robustness_job_updates(
+        job,
+        status="CANCELLED",
+        phase="CANCELLED",
+        checkpoint="cancelled",
+        worker_history=[
+            *job.worker_history,
+            {"phase": "CANCELLED", "checkpoint": "cancelled"},
+        ],
+    )
+    store.save_panel_robustness_job(cancelled)
+    return _materialize_panel_robustness_job(cancelled)
 
 
 @app.post(
