@@ -86,9 +86,39 @@ So ten symbols would not collapse back to five in practice; it would expand brea
 
 **Production path clarification.** The shipped durable job / route code is fully real: it calls `StudioProductionPanelRepository.get()` and `create_snapshot()`, then `load_production_snapshot_candles()`, then the declared `1m -> 1d` resampling contract in `build_panel_robustness_base()`, and finally the real `panel_regime_adverse_evidence()` / `walk_forward_evidence()` producer. There is no production shortcut or mock in the implementation.
 
-**Test strategy.** The repository now contains both:
+**Test strategy — precisely, three different levels, not to be conflated:**
 
-1. fast durable-job route tests that replace `build_panel_robustness_base()` only to keep CI runtime bounded while still proving lifecycle, polling, cancellation, restart resume, and configuration sensitivity; and
-2. an exact real-path route test that leaves the production functions unmodified and runs the full chain `StudioProductionPanelRepository -> create_production_snapshot_manifest() -> load_production_snapshot_candles() -> resample_panel_minutes() -> panel_regime_adverse_evidence()` against a realistically fixtured production archive. For runtime, that test reduces only the calendar constants at test time (`TRAIN_MONTHS=1`, `TEST_MONTHS=1`, `ROLLING_FOLDS=1`, `REQUIRED_MONTHS=14`) so the same production code can finish quickly.
+1. **Fast fixture-substituted route tests** (`test_ticket46_production_job_completes_with_computed_true`,
+   `test_ticket46_production_path_distinguishes_materially_different_configs`) monkeypatch
+   `build_panel_robustness_base` itself with a fixture. These prove job lifecycle,
+   HTTP polling, cancellation, restart-resume, and configuration-sensitivity of the
+   *evidence producer*, but they do **not** exercise panel resolution, the
+   production snapshot loader, or the resampling contract at all.
+2. **A real-path route test** (`test_ticket46_real_production_loader_path_yields_computed_true`)
+   that leaves `StudioProductionPanelRepository`, `create_production_snapshot_manifest()`,
+   `load_production_snapshot_candles()`, `resample_panel_minutes()`, and
+   `panel_regime_adverse_evidence()` unmodified and runs the real chain end to end.
+   This is genuine evidence that the wiring is correct. **However**, to keep CI runtime
+   bounded it monkeypatches the *walk-forward calendar constants themselves*
+   (`TRAIN_MONTHS=1`, `TEST_MONTHS=1`, `ROLLING_FOLDS=1`, `REQUIRED_MONTHS=14`) and uses
+   a short (≈14-month) fixtured archive window — it is **not** a run against the
+   declared production `REQUIRED_MONTHS = 60` window or against ~2.6M real minute
+   bars per symbol.
+3. **No test in this repository has executed the full, declared 60-month /
+   ~2.6M-bar-per-symbol production computation end to end**, and none has measured its
+   real wall-clock cost through this new durable-job wiring (Ticket 45's ~139 s figure
+   was measured for the evidence producer alone, on daily bars supplied directly, before
+   this ticket's loader/resampling path existed). That full-scale timing run has not
+   been performed and is an open follow-up, not a blocker to the plumbing being correct.
+4. **No browser/live-backend verification has been performed for this ticket.**
+   `pnpm run test:browser` requires a live Studio backend on `127.0.0.1:8000`, which was
+   not available in this environment; it was not run, and no claim is made that the
+   Studio UI has been exercised against a live backend for this feature.
 
-On that basis, Ticket 46 is resolved.
+**Implementation-level status:** the backend-owned panel resolution, resampling
+contract with distinct deterministic identity, fail-closed coverage handling, durable
+job wiring (progress/cancel/resume/reattach), and Studio polling/provenance display are
+implemented and covered by tests at levels 1–2 above. On that basis Ticket 46's
+plumbing acceptance criteria are met. Full-scale (60-month) production timing and
+browser/live-backend verification remain unverified and are called out explicitly so
+this is not mistaken for end-to-end production-scale proof.

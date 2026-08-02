@@ -150,10 +150,22 @@ currently and correctly declares `durable_job_required`.
 **Verification.** 433 gridlab tests, 57 backend tests, 32 frontend unit tests,
 10 browser tests, frontend typecheck and production build all pass.
 
-### Remaining before Ticket 17 can be resolved — Stage 6
+### Stage 6 — completed 2026-08-02 (Ticket 46)
 
-Ticket 46 completed the missing backend-owned panel-resolution and durable-job seam.
-The repository now includes an exact real-path route test through
+Ticket 46 completed the missing backend-owned panel-resolution and durable-job seam:
+backend-owned resolution of the canonical five-symbol EUR research panel plus the
+proposed symbol, a declared deterministic `1m -> 1d` resampling contract with its own
+identity, fail-closed coverage handling, and durable job wiring with Studio polling.
+
+**Scope of what is actually proven, stated precisely (do not overstate this):** the
+repository includes an exact real-path route test through
 `create_production_snapshot_manifest()` + `load_production_snapshot_candles()` +
-`resample_panel_minutes()` + `panel_regime_adverse_evidence()`. Faster route tests
-remain for CI practicality, but they no longer carry the whole proof burden.
+`resample_panel_minutes()` + `panel_regime_adverse_evidence()`, but that test runs
+with reduced walk-forward calendar constants (`REQUIRED_MONTHS=14`, not the declared
+production `60`) against a short fixtured archive window, to keep CI runtime bounded.
+No test has executed the full 60-month / ~2.6M-bar-per-symbol production computation,
+and no browser/live-backend verification has been performed against a running Studio
+instance. Faster route tests (which fully replace `build_panel_robustness_base`)
+remain for CI practicality and prove lifecycle/polling/cancellation/restart-resume
+rather than the loader/resampling path. See Ticket 46's Answer section for the full
+three-level breakdown of what each test actually covers.

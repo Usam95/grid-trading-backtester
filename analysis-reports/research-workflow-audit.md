@@ -437,3 +437,64 @@ suite now also includes an exact real-path route proof through those same functi
 using a realistically fixtured archive and reduced test-only calendar constants so CI
 runtime stays bounded. Ticket 46 is therefore resolved; remaining Ticket 17 questions
 are research outcomes, not plumbing or provenance defects.
+
+## Ticket 46 finalization pass — 2026-08-02 (append-only)
+
+A finalization/handoff pass was done on branch `ticket-46-panel-dataset-backend`
+(commit `51da592`, still unmerged into `main`, which remains at `00ad306`) to remove
+ambiguity from the note above before this ticket is treated as closed. Nothing in the
+implementation changed; only the documentation and its precision.
+
+**Independently re-verified in this pass:** `git status --short` shows only the
+pre-existing untracked `agentic_outputs/` (untouched); branch is
+`ticket-46-panel-dataset-backend`; `git var GIT_AUTHOR_IDENT` and
+`GIT_COMMITTER_IDENT` both report `Sersultanov, Usam <usam.sersultanov@gmail.com>`;
+`AGENTS.md` was not touched by the Ticket 46 commit. Re-ran
+`gridlab-studio/tests/test_ticket46_panel_robustness_jobs.py` and
+`gridlab/tests/test_ticket17_panel_robustness.py` directly (not trusting the prior
+subagent's report alone): **41 passed in 279.34 s**.
+
+**The one place the note above was imprecise, corrected here:** "the shipped route is
+fully real" is true of the *code path* (no shortcut/mock in production code), but the
+test suite that proves it operates at **reduced scale**, not full declared scale.
+Three distinct levels exist and must not be conflated:
+
+1. Fast fixture-substituted route tests (`build_panel_robustness_base` fully
+   replaced) — prove job lifecycle, HTTP polling, cancellation, and restart-resume
+   only; they do not touch panel resolution, the snapshot loader, or resampling.
+2. One real-path route test
+   (`test_ticket46_real_production_loader_path_yields_computed_true`) — runs the
+   genuine, unmodified chain (`StudioProductionPanelRepository` →
+   `create_production_snapshot_manifest()` → `load_production_snapshot_candles()` →
+   `resample_panel_minutes()` → `panel_regime_adverse_evidence()`), but with
+   `REQUIRED_MONTHS` monkeypatched to `14` (not the declared production `60`),
+   `TRAIN_MONTHS=1`, `TEST_MONTHS=1`, `ROLLING_FOLDS=1`, and a short fixtured archive
+   window. This is real proof the wiring is correct; it is not a full-scale run.
+3. **No test anywhere in this repository has executed the full declared 60-month,
+   ~2.6M-bar-per-symbol production computation through this path, and its real
+   wall-clock cost through the new durable-job wiring has not been measured.**
+   Ticket 45's ~139 s figure was measured for the evidence producer alone, fed daily
+   bars directly, before this ticket's loader/resampling path existed — it is not a
+   measurement of the new end-to-end path at declared scale. Also, **no
+   browser/live-Studio verification has been performed for this feature**;
+   `pnpm run test:browser` requires a live backend on `127.0.0.1:8000`, which was not
+   available in this sandboxed environment, and was not run.
+
+**Restated status, precisely:**
+
+- **Ticket 46** — the backend-owned panel resolution, resampling contract with its
+  own deterministic identity and gap propagation, fail-closed coverage handling, and
+  durable job (progress/cancel/resume/reattach) plus Studio polling are implemented
+  and proven correct at the reduced scale described above. On that basis Ticket 46's
+  acceptance criteria, as written, are satisfied. Full 60-month timing and
+  browser/live-backend verification are open follow-ups, not defects in the
+  plumbing, and are called out so they are not mistaken for having been done.
+- **Ticket 17 remains unresolved**, as it was before this pass, and this pass makes
+  no change to that. Its nine acceptance criteria are checks against a specific
+  candidate's evidence; no candidate's full-scale evidence has been produced through
+  this path and checked against those gates. `provenance.computed = true` reachability
+  is a plumbing/provenance property, not a candidate passing Ticket 17's robustness
+  gates — the two must not be conflated, and this ticket file and Ticket 17's file
+  have been edited in this pass to make that distinction explicit rather than implicit.
+- The branch has not been merged into `main` and this pass does not authorize that;
+  merging remains a separate, explicit decision.

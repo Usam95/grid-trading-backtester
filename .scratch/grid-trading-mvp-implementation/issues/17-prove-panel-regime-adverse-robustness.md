@@ -75,7 +75,10 @@ are real but the panel is incomplete, and the artifact declares this itself.
 
 ## Update — 2026-08-02 (Ticket 46 implementation)
 
-Ticket 46 has now landed the missing **backend-owned panel-resolution seam**:
+**Ticket 17 remains unresolved.** All nine acceptance criteria above stay unchecked:
+they are checks against a specific candidate's evidence, and no candidate's evidence
+has been produced through this path and evaluated against the gates yet. What Ticket
+46 changed is the *plumbing*, not the research outcome:
 
 - the backend resolves the canonical five-symbol EUR research panel from the
   synchronized production archive rather than from caller-supplied symbol names;
@@ -85,10 +88,24 @@ Ticket 46 has now landed the missing **backend-owned panel-resolution seam**:
 - the Studio uses a durable Ticket 17 job with progress, cancellation, restart
   resume, and polling.
 
-That means the artifact is now **fully computed in the product**, not only by
-caller-supplied `panel_data`. The repository also now contains an exact real-path
-route test through the production snapshot loader and declared resampling contract
-(with only test-time calendar constants reduced so CI stays practical). Ticket 17's
-numbers are therefore real both in implementation and in route-level proof; whether a
-given candidate *passes* the gates remains a research finding rather than an
-implementation milestone.
+**What is proven, and at what scale — do not conflate these:**
+
+1. Fast route tests (evidence producer replaced by a fixture) prove job
+   lifecycle/polling/cancellation/restart-resume.
+2. One real-path route test proves the actual chain — production panel repository,
+   snapshot loader, resampling contract, evidence producer — is wired correctly and
+   can return `provenance.computed = true` with `unverified_sections` empty. It runs
+   with reduced walk-forward calendar constants (`REQUIRED_MONTHS=14`, not the
+   declared production `60`) against a short fixtured archive, purely to keep CI
+   runtime bounded.
+3. **No test has run the full declared 60-month / ~2.6M-bar-per-symbol production
+   computation**, and no browser/live-Studio verification has been performed. Both
+   remain open before this can be called a demonstrated end-to-end production
+   capability at full scale, as distinct from a correctness proof of the wiring.
+
+So: the artifact can now be genuinely computed in the product rather than only via
+caller-supplied `panel_data`, and the route-level wiring is proven correct at
+reduced scale. Whether a given candidate's evidence, produced at full declared scale,
+*passes* Ticket 17's nine gates is a research outcome that has not yet been produced
+or evaluated, and this ticket stays unresolved until that evidence exists and is
+checked against each criterion above.
