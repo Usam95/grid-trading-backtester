@@ -615,6 +615,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/panel-robustness/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Panel Robustness Jobs */
+        get: operations["list_panel_robustness_jobs_api_studio_panel_robustness_jobs_get"];
+        put?: never;
+        /** Create Panel Robustness Job */
+        post: operations["create_panel_robustness_job_api_studio_panel_robustness_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/panel-robustness/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Panel Robustness Job */
+        get: operations["get_panel_robustness_job_api_studio_panel_robustness_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/panel-robustness/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Panel Robustness Job */
+        post: operations["cancel_panel_robustness_job_api_studio_panel_robustness_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/jobs": {
         parameters: {
             query?: never;
@@ -2571,6 +2623,100 @@ export interface components {
         PanelRobustnessEvidenceBody: {
             base?: components["schemas"]["BacktestRequest"];
         };
+        /** PanelRobustnessJob */
+        PanelRobustnessJob: {
+            /**
+             * Cache Hit
+             * @default false
+             */
+            cache_hit: boolean;
+            /** Cached From Job Id */
+            cached_from_job_id?: string | null;
+            /** Checkpoint */
+            checkpoint?: string | null;
+            /** Completed At */
+            completed_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Elapsed Seconds
+             * @default 0
+             */
+            elapsed_seconds: number;
+            /** Error */
+            error?: string | null;
+            /** Id */
+            id: string;
+            identity: components["schemas"]["PanelRobustnessJobIdentity"];
+            /** Phase */
+            phase: string;
+            /** Progress */
+            progress: number;
+            request: components["schemas"]["PanelRobustnessJobRequest"];
+            /** Result */
+            result?: {
+                [key: string]: unknown;
+            } | null;
+            /** Started At */
+            started_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "QUEUED" | "RUNNING" | "RESUMABLE" | "COMPLETED" | "CANCELLED" | "FAILED";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Worker History */
+            worker_history?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** PanelRobustnessJobIdentity */
+        PanelRobustnessJobIdentity: {
+            /** Cache Key */
+            cache_key: string;
+            /** Code */
+            code: string;
+            /** Configuration */
+            configuration: string;
+            /** Contract */
+            contract: string;
+            /** Proposed Dataset */
+            proposed_dataset: string;
+            /** Request */
+            request: string;
+        };
+        /**
+         * PanelRobustnessJobRequest
+         * @description Backend-owned durable Ticket 17 production evidence command.
+         */
+        PanelRobustnessJobRequest: {
+            /**
+             * Analysis Interval
+             * @default 1d
+             * @constant
+             */
+            analysis_interval: "1d";
+            base?: components["schemas"]["BacktestRequest"];
+            /** Dataset Id */
+            dataset_id: string;
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+        };
         /** ParquetField */
         ParquetField: {
             /** Name */
@@ -3433,7 +3579,9 @@ export interface operations {
     backtest_api_backtest_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3468,7 +3616,9 @@ export interface operations {
     grid_preview_api_grid_preview_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3503,7 +3653,9 @@ export interface operations {
     health_api_health_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3518,6 +3670,15 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -3525,7 +3686,9 @@ export interface operations {
     meta_api_meta_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3542,12 +3705,23 @@ export interface operations {
                     };
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     report_api_report_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3580,7 +3754,9 @@ export interface operations {
     research_candidate_selection_api_research_candidate_selection_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3613,7 +3789,9 @@ export interface operations {
     research_grid_search_api_research_grid_search_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3648,7 +3826,9 @@ export interface operations {
     research_monte_carlo_api_research_monte_carlo_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3683,7 +3863,9 @@ export interface operations {
     research_panel_robustness_evidence_api_research_panel_robustness_evidence_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3718,7 +3900,9 @@ export interface operations {
     research_robustness_api_research_robustness_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3753,7 +3937,9 @@ export interface operations {
     research_walk_forward_api_research_walk_forward_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3788,7 +3974,9 @@ export interface operations {
     research_walk_forward_evidence_api_research_walk_forward_evidence_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3825,7 +4013,9 @@ export interface operations {
             query?: {
                 refresh?: boolean;
             };
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3854,7 +4044,9 @@ export interface operations {
     synchronize_production_archive_api_studio_archives_binance_eur_synchronize_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3869,12 +4061,23 @@ export interface operations {
                     "application/json": components["schemas"]["FrozenProductionPanel"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     list_archive_sync_jobs_api_studio_archives_binance_eur_synchronize_jobs_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3889,6 +4092,15 @@ export interface operations {
                     "application/json": components["schemas"]["ArchiveSyncJob"][];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     create_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs_post: {
@@ -3896,7 +4108,9 @@ export interface operations {
             query?: {
                 symbol?: string | null;
             };
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3925,7 +4139,9 @@ export interface operations {
     get_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs__job_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path: {
                 job_id: string;
             };
@@ -3956,7 +4172,9 @@ export interface operations {
     create_studio_backtest_api_studio_backtests_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3989,7 +4207,9 @@ export interface operations {
     create_manifested_studio_backtest_api_studio_backtests_manifested_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4022,7 +4242,9 @@ export interface operations {
     create_production_archive_backtest_api_studio_backtests_production_archive_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4055,7 +4277,9 @@ export interface operations {
     get_studio_backtest_api_studio_backtests__run_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path: {
                 run_id: string;
             };
@@ -4086,7 +4310,9 @@ export interface operations {
     canonical_adaptive_api_studio_canonical_adaptive_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4121,7 +4347,9 @@ export interface operations {
             query?: {
                 refresh?: boolean;
             };
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4150,7 +4378,9 @@ export interface operations {
     studio_configuration_api_studio_configuration_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4165,12 +4395,23 @@ export interface operations {
                     "application/json": components["schemas"]["StudioConfiguration"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     list_studio_datasets_api_studio_datasets_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4185,12 +4426,23 @@ export interface operations {
                     "application/json": components["schemas"]["DatasetBrowserResponse"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     import_binance_dataset_api_studio_datasets_binance_import_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4223,7 +4475,9 @@ export interface operations {
     preview_binance_dataset_api_studio_datasets_binance_preview_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4256,7 +4510,9 @@ export interface operations {
     get_studio_dataset_api_studio_datasets__dataset_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path: {
                 dataset_id: string;
             };
@@ -4287,7 +4543,9 @@ export interface operations {
     analyze_studio_dataset_api_studio_datasets__dataset_id__analysis_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path: {
                 dataset_id: string;
             };
@@ -4324,7 +4582,9 @@ export interface operations {
             query?: {
                 scenario?: string;
             };
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4353,7 +4613,9 @@ export interface operations {
     list_experiments_jobs_api_studio_experiments_jobs_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4368,12 +4630,23 @@ export interface operations {
                     "application/json": components["schemas"]["ExperimentsJob"][];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     create_experiments_job_api_studio_experiments_jobs_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4406,7 +4679,9 @@ export interface operations {
     get_experiments_job_api_studio_experiments_jobs__job_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path: {
                 job_id: string;
             };
@@ -4437,7 +4712,9 @@ export interface operations {
     cancel_experiments_job_api_studio_experiments_jobs__job_id__cancel_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path: {
                 job_id: string;
             };
@@ -4468,7 +4745,9 @@ export interface operations {
     operator_controls_api_studio_operator_controls_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4483,12 +4762,155 @@ export interface operations {
                     "application/json": components["schemas"]["OperatorControlsPresentation"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_panel_robustness_jobs_api_studio_panel_robustness_jobs_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PanelRobustnessJob"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_panel_robustness_job_api_studio_panel_robustness_jobs_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PanelRobustnessJobRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PanelRobustnessJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_panel_robustness_job_api_studio_panel_robustness_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PanelRobustnessJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_panel_robustness_job_api_studio_panel_robustness_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PanelRobustnessJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     list_research_jobs_api_studio_research_jobs_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4503,12 +4925,23 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchJob"][];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     create_research_job_api_studio_research_jobs_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4541,7 +4974,9 @@ export interface operations {
     get_research_job_api_studio_research_jobs__job_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path: {
                 job_id: string;
             };
@@ -4572,7 +5007,9 @@ export interface operations {
     cancel_research_job_api_studio_research_jobs__job_id__cancel_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path: {
                 job_id: string;
             };
@@ -4603,7 +5040,9 @@ export interface operations {
     safety_posture_api_studio_safety_posture_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                authorization?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4616,6 +5055,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SafetyPosturePresentation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

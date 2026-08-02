@@ -393,6 +393,15 @@ class PanelRobustnessJobRequest(_Block):
     end: datetime
     analysis_interval: Literal["1d"] = "1d"
 
+    @model_validator(mode="after")
+    def end_after_start(self) -> "PanelRobustnessJobRequest":
+        if self.end <= self.start:
+            raise ValueError(
+                f"end ({self.end.isoformat()}) must be strictly after "
+                f"start ({self.start.isoformat()})"
+            )
+        return self
+
 
 class PanelRobustnessJobIdentity(_Block):
     code: str

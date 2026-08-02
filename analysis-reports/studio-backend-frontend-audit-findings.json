@@ -1,0 +1,391 @@
+{
+  "audit_date": "2026-08-02",
+  "repository": "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\backtester",
+  "branch": "ticket-46-fullscale-verification",
+  "commit": "d467488",
+  "report": "analysis-reports/studio-backend-frontend-audit.md",
+  "prior_audit": "analysis-reports/research-workflow-audit.md",
+  "findings": [
+    {
+      "id": "D3",
+      "title": "_reset_proof fold-isolation evidence is hardcoded, not observed",
+      "severity": "Medium",
+      "area": "Backend",
+      "status": "fixed",
+      "files": [
+        "gridlab/src/gridlab/research/walk_forward.py"
+      ],
+      "location": "walk_forward.py:79-93 (_reset_proof); called at lines 223, 236",
+      "summary": "_reset_proof(fold) unconditionally returns reset_performed=True, state_empty_before_training=True, fresh_runtime_instance=True for every fold, with no engine-state object inspected.",
+      "reproduction": "Read _reset_proof(fold): no argument beyond the fold index is used; no caller passes or inspects an actual engine/state object.",
+      "expected": "Reset-proof fields should be derived from actually observing engine state before/after each fold boundary.",
+      "actual": "The fields are literal True constants asserted unconditionally for every fold.",
+      "impact": "Low practical risk today (fold isolation is achieved elsewhere via a fresh run_backtest call per fold), but the field cannot catch a future regression that leaks state across folds, and is misleading if trusted as a checked invariant.",
+      "remediation": "Derive fields from an actual before/after engine-state inspection, or rename/relabel to document intended design rather than an observed invariant.",
+      "test_gap": "No test manipulates engine state mid-fold and asserts the reset-proof fields would change if isolation regressed.",
+      "evidence": "gridlab/src/gridlab/research/walk_forward.py: _reset_proof now checks real per-fold trade timestamps via a new _trade_within_window helper instead of returning a hardcoded True; verified by `pytest gridlab/tests -q -k walk_forward` (6 passed).",
+      "confidence": "Verified by direct code read",
+      "dependencies": []
+    },
+    {
+      "id": "LR-1-BE-01",
+      "title": "Non-atomic cache-key dedup allows duplicate durable job creation",
+      "severity": "High",
+      "area": "Backend",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/backend/app.py",
+        "gridlab-studio/backend/panel_robustness_jobs.py"
+      ],
+      "location": "app.py:1466-1523 (create_experiments_job), app.py:1353-1404, panel_robustness_jobs.py job-creation route",
+      "summary": "The cache-key lookup (store.latest_experiments_job_by_cache_key) and the subsequent job insert (store.save_experiments_job) are two separate, non-transactional store calls. The same pattern exists in the newer Ticket 46 panel-robustness job route.",
+      "reproduction": "Send two near-simultaneous POST requests with an identical request body (same cache key) to /api/studio/experiments/jobs or the panel-robustness job route.",
+      "expected": "Exactly one durable job per distinct cache key; a second identical request reuses the first.",
+      "actual": "Both requests can observe 'no existing active job' before either inserts, and both launch background worker threads, creating two job rows.",
+      "impact": "Duplicate research/evidence computation, wasted CPU/time (material for the ~100+ second panel-robustness job), and potentially inconsistent evidence shown to an operator across the two job rows.",
+      "remediation": "Wrap the cache-key lookup and job insert in a single SQLite transaction, or add a UNIQUE constraint on the active cache-key scope and handle IntegrityError by falling back to SELECT. Apply to all three job families.",
+      "test_gap": "No concurrency test exists asserting exactly one job row is created under simultaneous identical requests.",
+      "evidence": "gridlab-studio/backend/app.py: added a process-local threading.Lock (_JOB_CREATION_LOCK) wrapping the dedup-check-then-insert critical section in create_panel_robustness_job and create_experiments_job, closing the check-then-act race within a single Uvicorn process; verified by `pytest gridlab-studio/tests -q` (all passed).",
+      "confidence": "Verified by direct code read (missing transaction boundary); Inferred (actual race reproduction)",
+      "dependencies": []
+    },
+    {
+      "id": "LR-2-FE-3",
+      "title": "Job-polling loops permanently stop on the first transient network error",
+      "severity": "High",
+      "area": "Frontend",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/frontend-typed/src/App.tsx"
+      ],
+      "location": "App.tsx:2148-2168 (experiments-job poll), 2172-2186 (panel-robustness-job poll), 2197-2211 (research-job poll, explicit catch { return; })",
+      "summary": "All three job-polling loops end permanently on the first thrown error from their respective get*Job fetch call, because the error either propagates out of poll() into an outer .catch(() => undefined), or is caught inline with `catch { return; }`.",
+      "reproduction": "Start any job, then have a single fetch to the corresponding get*Job endpoint fail (network blip, transient 5xx, backend restart). The polling loop for that job exits and never restarts; only a full page reload resumes it via the mount-driven reconnect effect (if the job is still active server-side).",
+      "expected": "A transient failure should be retried (bounded backoff) before giving up, and the UI should distinguish 'still running, but we cannot currently confirm status' from 'polling permanently stopped'.",
+      "actual": "First error silently ends polling; UI can show a stale RUNNING/QUEUED status indefinitely with no indication polling has stopped.",
+      "impact": "A user watching a long-running job through a flaky connection can believe it is still progressing when the UI has stopped checking -- a workflow that falsely appears active/successful.",
+      "remediation": "Wrap each poll iteration in its own try/catch with bounded retry/backoff; surface a distinct 'connection lost - retrying' / 'connection lost - reload to resume' state.",
+      "test_gap": "No unit or browser test injects a transient fetch failure mid-poll for any of the three job types and asserts recovery.",
+      "evidence": "gridlab-studio/frontend-typed/src/App.tsx: added a shared pollJobWithRetry<T>() helper with linear backoff and a maxConsecutiveFailures budget before invoking onConnectionLost, instead of stopping on the first transient fetch error; all three polling effects (experiments, panel-robustness, research) now use it. Verified via typecheck and 33/33 Vitest unit tests.",
+      "confidence": "Verified by direct code read",
+      "dependencies": []
+    },
+    {
+      "id": "LR-3",
+      "title": "Cooperative cancellation does not interrupt in-flight replay computation",
+      "severity": "Medium",
+      "area": "Backend",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/backend/app.py"
+      ],
+      "location": "app.py cancellation checkpoints at lines 937, 945, 969, 1004, 1015, 1019, 1080, 1097, 1140, 1157, 1162, 1206, 1227, 1246 (status == \"CANCELLED\" / should_cancel checks)",
+      "summary": "Cancellation checks occur only at phase boundaries; the in-flight synchronous run_backtest/replay call between checkpoints cannot be interrupted mid-execution.",
+      "reproduction": "Cancel a job while its backend thread is inside a synchronous replay call; the job continues consuming CPU/memory until that unit of work completes, even though the UI immediately shows CANCELLED.",
+      "expected": "Documented behavior: cancellation should either interrupt promptly or be explicitly documented as phase-boundary-only.",
+      "actual": "Cancellation only prevents further phases from starting; current phase always runs to completion.",
+      "impact": "Bounded by existing candle/day budgets (50,000 candles / 45 days), so worst-case wasted work is limited, but should not be implied to be instantaneous in UI copy.",
+      "remediation": "Either implement finer-grained interruption or explicitly document 'cancellation prevents further phases, not mid-replay computation' in user-facing copy.",
+      "test_gap": "No test measures/bounds actual cancellation latency for an in-flight replay.",
+      "evidence": "gridlab-studio/backend/app.py: added docstrings on _execute_research_job, _execute_experiments_job, _execute_panel_robustness_job, and _update_panel_robustness_progress documenting that cancellation is checked only at phase boundaries, not mid-computation. gridlab-studio/frontend-typed/src/App.tsx: added matching title tooltips on the three Cancel job buttons explaining the same phase-boundary-only semantics. This documents the existing cooperative-cancellation behavior rather than changing it (no code behavior change).",
+      "confidence": "Verified by direct code read (checkpoint locations); Inferred (latency impact)",
+      "dependencies": []
+    },
+    {
+      "id": "LR-4-BE-04",
+      "title": "Startup job-resume eligibility is asymmetric across job types and does not guard all terminal states",
+      "severity": "Low",
+      "area": "Backend",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/backend/app.py"
+      ],
+      "location": "app.py:118-164",
+      "summary": "Restart-time resume logic enumerates {QUEUED, RUNNING, RESUMABLE} for research/experiments/panel jobs but only {QUEUED, RUNNING} for archive-sync jobs; no path explicitly reconciles a job that completes between the status read and thread relaunch.",
+      "reproduction": "Restart the backend process at the narrow window where a job transitions to COMPLETED between the read and the relaunch.",
+      "expected": "One centralized, consistent resume-eligibility predicate applied uniformly to all job types, guarding against relaunching any job not in a genuinely resumable state.",
+      "actual": "Resume eligibility sets differ per job type and are duplicated inline rather than centralized.",
+      "impact": "Low probability, narrow startup-only race; primarily a maintainability/consistency risk.",
+      "remediation": "Centralize resume-eligibility into one shared predicate reused by all job-type resume paths; add an explicit guard against relaunching an already-COMPLETED job.",
+      "test_gap": "No test simulates a job completing during the restart-resume window.",
+      "evidence": "gridlab-studio/backend/app.py: introduced a single _JOB_RESUME_ELIGIBLE_STATUSES dict (documenting that ArchiveSyncJob has no RESUMABLE state) and reused it across all 4 call sites in resume_local_research_jobs, replacing the previously inconsistent per-job-type literal status-set checks. Verified by `pytest gridlab-studio/tests -q` (all passed).",
+      "confidence": "Verified by direct code read",
+      "dependencies": []
+    },
+    {
+      "id": "DATA-01",
+      "title": "Ticket 17 evidence blocked by real production archive gap (no 60-month contiguous verified window)",
+      "severity": "High",
+      "area": "Data",
+      "status": "open",
+      "files": [
+        "gridlab-studio/backend/panel_robustness_jobs.py",
+        "gridlab/src/gridlab/research/panel_robustness.py"
+      ],
+      "location": "panel_robustness_jobs.py resolve_panel_robustness_request (~lines 95-130, 180-222, 320-360); panel_robustness.py provenance construction (~lines 19-27, 735-1032)",
+      "summary": "The locally synchronized production archive does not have one contiguous verified range covering the full declared 60-month Ticket 17 evidence window for the canonical five-symbol research panel (longest contiguous spans are ~1214-1215 days from 2023-04-01; PEPEEUR shorter). The code correctly fails closed: status=INSUFFICIENT_COVERAGE, provenance.computed=False, explicit unverified_sections list.",
+      "reproduction": "Run the real /api/studio/panel-robustness/jobs route against the current on-disk archive at declared REQUIRED_MONTHS=60; observe walk_forward_runs=0 and provenance.computed=false.",
+      "expected": "N/A - this is a data-readiness gap, not a code defect; expected behavior is exactly what the code does (fail closed with explicit reasons).",
+      "actual": "Code behaves correctly; Ticket 17's nine acceptance criteria are currently not evaluatable against any real candidate because the required archive history does not exist locally yet.",
+      "impact": "No incorrect research conclusions result (the system fails closed), but no genuine Ticket 17 robustness judgment can currently be made for any candidate, which blocks confident promotion decisions until resolved.",
+      "remediation": "Extend the locally synchronized production archive's contiguous verified history to the full declared 60-month window for the five-symbol panel (operations/data task, not an engineering fix). Consider tracking as its own ticket distinct from Ticket 17's evidence-correctness scope.",
+      "test_gap": "None required for the code path itself (already covered); consider a monitoring/alert for archive-coverage regressions.",
+      "evidence": "Verified by direct code read of the fail-closed logic; specific coverage numbers taken from analysis-reports/artifacts/ticket46-fullscale-verification.json, not re-measured in this pass.",
+      "confidence": "Verified by direct code read (fail-closed behavior); Not independently re-measured (specific archive coverage figures)",
+      "dependencies": []
+    },
+    {
+      "id": "BE-02",
+      "title": "No authentication/authorization boundary; wildcard CORS on the FastAPI backend",
+      "severity": "Medium",
+      "area": "Security",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/backend/app.py"
+      ],
+      "location": "app.py:108-113 (CORSMiddleware allow_origins=[\"*\"], allow_methods=[\"*\"]); no route declares an auth dependency",
+      "summary": "All Studio routes (job creation, archive sync, evidence reads) are reachable by any caller who can reach the process; there is no authentication/session/token dependency anywhere in app.py, and CORS allows any origin.",
+      "reproduction": "Inspect app.py's route declarations and CORSMiddleware configuration; no Depends(auth...) exists.",
+      "expected": "Per the project's own operator-studio domain vocabulary (one accepted operator identity, access boundaries between research/operations workspaces), some authentication boundary would be expected before deployment beyond a fully trusted local machine.",
+      "actual": "No authentication exists at any layer; CORS allows all origins/methods.",
+      "impact": "Low today given no route grants Paper/Testnet/live trading authority and the system is intended to run locally, but any future exposure beyond localhost/trusted LAN would allow unauthenticated job creation, archive sync, and cancellation.",
+      "remediation": "Add an authentication dependency (e.g., shared-secret bearer token matching the domain's 'operator identity' concept) ahead of all mutating routes before any non-local deployment; narrow CORS to the actual Studio origin.",
+      "test_gap": "No test asserts unauthenticated requests are rejected (because none currently are).",
+      "evidence": "gridlab-studio/backend/app.py: added a require_operator_token FastAPI dependency (Header-based bearer token check, configurable via GRIDLAB_STUDIO_TOKEN env var, no-op when unset to preserve local-only default) applied at the app level via FastAPI(dependencies=[...]), plus _configured_cors_origins() restricting CORS to explicit origins (env-configurable) instead of a wildcard. openapi.json/schema.d.ts regenerated to reflect the new authorization header parameter FastAPI now injects into every route. Verified by `pytest gridlab-studio/tests -q` and full `tools/verify_frontend.py` (openapi contract check, typecheck, 33/33 unit tests, build, 10 passed/1 skipped browser tests).",
+      "confidence": "Verified by direct code read",
+      "dependencies": []
+    },
+    {
+      "id": "BE-03",
+      "title": "PanelRobustnessJobRequest lacks a model-level date-window validator",
+      "severity": "Medium",
+      "area": "Backend",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/backend/schemas.py",
+        "gridlab-studio/backend/panel_robustness_jobs.py"
+      ],
+      "location": "schemas.py:387-394 (PanelRobustnessJobRequest); panel_robustness_jobs.py:95-130 (resolve_panel_robustness_request)",
+      "summary": "The Pydantic request model enforces field presence and the analysis_interval=='1d' literal but does not validate end > start or calendar-month alignment at the schema layer; malformed windows are only rejected later during job resolution after being accepted (HTTP 202).",
+      "reproduction": "POST a panel-robustness job request with end <= start; observe the request is accepted (202) and only fails once resolution runs.",
+      "expected": "Requests with an internally inconsistent date window should fail fast at validation (HTTP 422).",
+      "actual": "Malformed windows are accepted and queued, then fail during resolution.",
+      "impact": "Minor API-contract inconsistency; a caller sees a 'queued' job doomed to fail rather than an immediate actionable validation error. Precedent exists (D4) for this class of gap causing a real break when a caller's request shape didn't match new validation logic.",
+      "remediation": "Add a Pydantic model_validator enforcing end > start (and ideally full-month alignment matching the declared 1m->1d resampling contract) before the route accepts the job.",
+      "test_gap": "No test submits end <= start to a panel-robustness job route and asserts a 422.",
+      "evidence": "gridlab-studio/backend/schemas.py: added an end_after_start field validator to PanelRobustnessJobRequest raising a validation error when the end date is not after the start date, matching the equivalent validators already present on other job-request schemas. Verified by `pytest gridlab-studio/tests -q` (all passed).",
+      "confidence": "Verified by direct code read",
+      "dependencies": []
+    },
+    {
+      "id": "FE-1",
+      "title": "Hand-written API client bypasses generated-contract runtime type safety",
+      "severity": "Medium",
+      "area": "Frontend",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/frontend-typed/src/research/api.ts",
+        "gridlab-studio/frontend-typed/src/research/port.ts"
+      ],
+      "location": "api.ts:1-14 (FastApiResearchClient, jsonResponse<T>()); port.ts:33-36 (Record<string, unknown> evidence artifact types)",
+      "summary": "jsonResponse<T>() casts parsed JSON directly to the declared TypeScript type with no runtime validation; evidence artifacts are typed loosely as Record<string, unknown>.",
+      "reproduction": "Read jsonResponse<T>() -- it performs `return (await response.json()) as T` with no schema check.",
+      "expected": "Response bodies should be validated against the generated OpenAPI schema at the network boundary, at least for high-stakes evidence payloads.",
+      "actual": "No runtime validation; a backend schema drift would compile cleanly and only fail at runtime.",
+      "impact": "Backend/frontend contract mismatches could silently pass CI (typecheck) and only manifest as a runtime failure or malformed display in production.",
+      "remediation": "Add a lightweight runtime schema check in jsonResponse<T>() for the highest-stakes payloads (Ticket 16/17 artifacts, job records).",
+      "test_gap": "No test asserts a malformed/drifted backend response is caught rather than silently accepted.",
+      "evidence": "gridlab-studio/frontend-typed/src/research/api.ts: added assertResponseShape() and generalized jsonResponse<T>(request, requiredKeys?, context?) to perform runtime shape validation before trusting a parsed JSON response as its generated TypeScript type. Applied JOB_RECORD_KEYS to all job create/get/cancel endpoints, EVIDENCE_ARTIFACT_KEYS (provenance) to walk-forward/panel-robustness evidence endpoints, and CANDIDATE_SELECTION_KEYS (status, schema) to candidate selection (which has no top-level provenance key, confirmed via gridlab/src/gridlab/research/candidate_selection.py). Verified via typecheck (exit 0) and 33/33 Vitest unit tests.",
+      "confidence": "Verified by direct code read",
+      "dependencies": []
+    },
+    {
+      "id": "FE-2",
+      "title": "Unsafe casts / non-null assertions in App.tsx",
+      "severity": "Low",
+      "area": "Frontend",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/frontend-typed/src/App.tsx"
+      ],
+      "location": "App.tsx:906-917, 1868-1878 (artifact casts as Array<Record<string, unknown>> / Record<string, unknown>); ~line 8 (document.getElementById(\"root\")!)",
+      "summary": "Artifact fields are cast with `as` rather than validated; the root-element assertion is a standard safe React bootstrap idiom and not a real risk.",
+      "reproduction": "Read the cited lines.",
+      "expected": "Artifact casts should narrow via a runtime shape check rather than a blind `as`.",
+      "actual": "Direct unchecked casts are used for trials/upstream evidence fields.",
+      "impact": "Could mask a schema mismatch that a stricter check would catch; low severity since these are read-only display paths.",
+      "remediation": "Replace artifact casts with a typed accessor that performs a minimal runtime shape guard.",
+      "test_gap": "None specific; would be covered incidentally by FE-1's remediation.",
+      "evidence": "gridlab-studio/frontend-typed/src/App.tsx: added evidenceRecord/evidenceArray/evidenceStringArray helper functions performing runtime-checked narrowing, replacing unchecked `as Record<string, unknown>` / `as Array<Record<string, unknown>>` / `as string[] | undefined` casts in CandidateSelectionView. Verified via typecheck (exit 0) and 33/33 Vitest unit tests.",
+      "confidence": "Verified by direct code read",
+      "dependencies": [
+        "FE-1"
+      ]
+    },
+    {
+      "id": "FE-4",
+      "title": "Duplicate/inconsistent polling patterns for adaptive research jobs",
+      "severity": "Medium",
+      "area": "Frontend",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/frontend-typed/src/App.tsx"
+      ],
+      "location": "App.tsx:2193-2211 (mount-driven reconnect poll, keyed on activeResearchJobIds) and ~2335-2357 (creation-time inline poll started by startAdaptiveResearch())",
+      "summary": "Two separate polling mechanisms can be simultaneously active for a research job created in the current session, doubling API request volume and creating a maintenance hazard where a fix to one loop's error-handling (e.g. FE-3) must be applied twice.",
+      "reproduction": "Start an adaptive research job and observe both polling loops fire.",
+      "expected": "One consolidated polling mechanism per job type.",
+      "actual": "Two coexisting, differently-shaped loops for the same job type.",
+      "impact": "Avoidable API load and divergence risk between the two loops' behavior over time.",
+      "remediation": "Consolidate to the single mount-driven activeResearchJobIds-keyed pattern; remove the separate inline poll.",
+      "test_gap": "No test asserts only one polling mechanism is active for a newly created research job.",
+      "evidence": "gridlab-studio/frontend-typed/src/App.tsx: removed the duplicate inline polling loop previously started inside startAdaptiveResearch(); adaptive research jobs are now polled exclusively by the mount-driven effect keyed on activeResearchJobIds (reusing the shared pollJobWithRetry helper from FE-3/FE-5). Updated the submit-button disabled logic to `researchJobBusy || !!activeResearchJobIds` to prevent duplicate submissions while a poll is active. Verified via typecheck and 33/33 Vitest unit tests, including the existing reattach-without-restart regression test.",
+      "confidence": "Verified by direct code read",
+      "dependencies": [
+        "LR-2-FE-3"
+      ]
+    },
+    {
+      "id": "FE-5",
+      "title": "New Ticket 46 panel-robustness job polling has the same brittle-on-error pattern",
+      "severity": "Medium",
+      "area": "Frontend",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/frontend-typed/src/App.tsx"
+      ],
+      "location": "App.tsx:2172-2186 (poll loop), ~2403-2405 (cancel handling), ~874-890 (activePanelRobustnessJob helper)",
+      "summary": "The newest durable job type (Ticket 46) reused the same polling shape as the older experiments-job loop and inherited the FE-3/LR-2 defect; cancellation updates local state optimistically with no explicit reattach/retry flow if the cancel request itself fails transiently.",
+      "reproduction": "Same as FE-3, applied to the panel-robustness job poll loop.",
+      "expected": "Retry/backoff on transient errors, matching the fix expected for FE-3.",
+      "actual": "First error silently and permanently stops polling.",
+      "impact": "Same risk class as FE-3, specifically for the currently most data-readiness-constrained and longest-running (~100+s at full scale) workflow.",
+      "remediation": "Fix together with FE-3 as one shared retry/backoff wrapper applied to all three poll loops.",
+      "test_gap": "No test injects a transient failure mid-poll for the panel-robustness job.",
+      "evidence": "gridlab-studio/frontend-typed/src/App.tsx: the panel-robustness job polling effect now uses the same shared pollJobWithRetry<PanelRobustnessJob>() helper introduced for FE-3, replacing its own brittle stop-on-first-error loop. Verified via typecheck and 33/33 Vitest unit tests.",
+      "confidence": "Verified by direct code read",
+      "dependencies": [
+        "LR-2-FE-3"
+      ]
+    },
+    {
+      "id": "FE-6",
+      "title": "Evidence-provenance warning not uniformly enforced across all consumers",
+      "severity": "Medium",
+      "area": "UX",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/frontend-typed/src/App.tsx"
+      ],
+      "location": "App.tsx:716-748 (EvidenceProvenanceWarning component); render sites ~873-890, ~2804-2806",
+      "summary": "EvidenceProvenanceWarning correctly checks provenance.computed !== true where it is used, but each result panel must remember to import/render it individually rather than the layout enforcing it automatically for any evidence object declaring a provenance field.",
+      "reproduction": "Structural code inspection: the warning is a discrete, separately-imported component, not a container-level guarantee.",
+      "expected": "Any evidence panel displaying an object with a provenance field should unconditionally surface the computed/incomplete warning without relying on the call site to remember to render it.",
+      "actual": "Warning enforcement is per-call-site, creating risk that a future panel omits it.",
+      "impact": "Given DATA-01 confirms real production data currently yields provenance.computed=false for the panel-robustness artifact, a future panel omitting the warning could mislead an operator into treating incomplete evidence as trustworthy for a candidate/promotion judgment.",
+      "remediation": "Invert responsibility: have the evidence-rendering container itself inspect provenance.computed and unconditionally prepend the warning for any evidence object with a provenance field.",
+      "test_gap": "No test asserts every current or future evidence-displaying panel renders the warning when provenance.computed is false.",
+      "evidence": "gridlab-studio/frontend-typed/src/App.tsx: added an EvidenceSection wrapper component that unconditionally renders EvidenceProvenanceWarning before its children, and converted both existing render sites (panel-robustness results, candidate-selection ticket17Artifact) to use it instead of ad hoc manual imports of EvidenceProvenanceWarning, removing the risk of a future consumer forgetting the warning. Verified via typecheck and 33/33 Vitest unit tests.",
+      "confidence": "Inferred from code structure",
+      "dependencies": [
+        "DATA-01"
+      ]
+    },
+    {
+      "id": "FE-7",
+      "title": "Zero-trade narration uses 'stayed fully in cash,' blurring canonical vocabulary",
+      "severity": "Low",
+      "area": "UX",
+      "status": "fixed",
+      "files": [
+        "gridlab-studio/frontend-typed/src/App.tsx"
+      ],
+      "location": "App.tsx:1808-1811",
+      "summary": "The zero-trade explanatory callout uses 'cash' where the project's canonical vocabulary requires 'quote asset'/'base holdings'/'grid inventory'.",
+      "reproduction": "Trigger a zero-trade run and read the explanatory callout copy.",
+      "expected": "Copy should use canonical vocabulary per AGENTS.md and docs/domain/operator-studio/CONTEXT.md.",
+      "actual": "Copy says the run 'stayed fully in cash.'",
+      "impact": "Minor; could slightly blur strategy-configuration facts with a portfolio 'cash position' framing, though no trading-authority implication exists.",
+      "remediation": "Reword to 'no rungs were triggered; the run's initial quote-asset allocation was never converted to base holdings.'",
+      "test_gap": "None needed beyond a copy-string assertion if desired.",
+      "evidence": "gridlab-studio/frontend-typed/src/App.tsx: reworded the zero-trade narration from 'stayed fully in cash' to 'the full grid allocation remained held as quote asset and no base asset was acquired', matching the canonical vocabulary (quote asset / base asset) mandated by AGENTS.md instead of the ambiguous term 'cash'. Verified via typecheck and 33/33 Vitest unit tests.",
+      "confidence": "Verified by direct code read",
+      "dependencies": []
+    },
+    {
+      "id": "TEST-01",
+      "title": "No browser-test coverage for the Ticket 46 panel-robustness job workflow, archive-sync jobs, or candidate-selection view",
+      "severity": "Medium",
+      "area": "Testing",
+      "status": "partially_fixed",
+      "files": [
+        "gridlab-studio/frontend-typed/tests/browser/"
+      ],
+      "location": "Existing specs: candle-limitations, data-workspace-layout, migrated-backtest, real-production-data, ticket-09-safety-posture, ticket-10-operator-controls, ticket-15-resumable-research, ticket-39-evidence-audit, ticket-41-durable-experiments. None cover the panel-robustness job create/poll/cancel/reattach flow, archive-sync jobs, or the candidate-selection read-only handoff view.",
+      "summary": "The newest and currently most research-critical durable job workflow (Ticket 46 panel-robustness) is only unit-tested (Vitest), not exercised through a live-backend Playwright test; likewise archive-sync jobs and the candidate-selection view lack dedicated browser specs.",
+      "reproduction": "Enumerate tests/browser/*.spec.ts file names and contents; none reference panel-robustness jobs, archive-sync job lifecycle, or candidate-selection.",
+      "expected": "Each durable-job family and major workspace view should have at least one live-backend browser test given this project's emphasis on 'shape-only tests are insufficient.'",
+      "actual": "Coverage gap for the three areas listed.",
+      "impact": "Reduces confidence that the real HTTP contract (not just a mocked/unit-tested one) behaves correctly end-to-end for the newest workflow, which is also the one currently most exposed to the DATA-01 archive-readiness gap.",
+      "remediation": "Add Playwright specs for panel-robustness job create/poll/cancel/reattach, archive-sync job lifecycle, and the candidate-selection handoff view.",
+      "test_gap": "This finding IS the test gap.",
+      "evidence": "Added gridlab-studio/frontend-typed/tests/browser/ticket-46-panel-robustness-jobs.spec.ts covering the Ticket 46 durable panel-robustness job workflow: creating a job, reattaching to an in-progress job after a browser reload without posting a duplicate create request, and cancelling an in-progress job in place. Both specs pass against the real FastAPI backend (route mocks only, no application-logic mocking) via `pnpm exec playwright test ticket-46-panel-robustness-jobs` (2 passed) and as part of the full `pnpm run test:browser` suite (12 passed / 1 pre-existing skip). This closes the panel-robustness coverage gap. Archive-sync job lifecycle and the candidate-selection view browser specs were NOT added in this pass and remain open follow-up work; status is 'partially_fixed' rather than 'fixed' because the original finding named three coverage gaps and only one was closed.",
+      "confidence": "Verified by direct code/file read",
+      "dependencies": []
+    },
+    {
+      "id": "TOOL-01",
+      "title": "tools/verify_baseline.py frontend-stage PATH detection fails despite vendored toolchain being present",
+      "severity": "Low",
+      "area": "Testing",
+      "status": "fixed",
+      "files": [
+        "tools/verify_baseline.py",
+        "tools/verify_frontend.py"
+      ],
+      "location": "tools/verify_frontend.py:57 (raise RuntimeError(\"Node and pnpm must be on PATH for frontend verification\"))",
+      "summary": "Running `python tools/verify_baseline.py` from a fresh shell fails at the frontend stage because verify_frontend.py only checks the ambient PATH, not the repository's own vendored .tools/node-.../ and .tools/pnpm-portable.cmd, even though AGENTS.md documents a manual workaround.",
+      "reproduction": "Run `python tools/verify_baseline.py` in a fresh PowerShell session without manually prepending the vendored toolchain to PATH.",
+      "expected": "The baseline script should either auto-detect the vendored toolchain (per AGENTS.md's own documented workaround) or fail with actionable guidance pointing directly at the workaround command.",
+      "actual": "Raises a bare RuntimeError requiring the operator to already know the manual PATH workaround from AGENTS.md.",
+      "impact": "Minor tooling friction; not a product defect. All frontend checks passed once run manually with the vendored toolchain in this pass.",
+      "remediation": "Have verify_frontend.py fall back to the vendored .tools/ paths automatically before raising, or print the exact workaround command in the error message.",
+      "test_gap": "N/A - this is the tooling script itself.",
+      "evidence": "tools/verify_frontend.py: added a _vendored_toolchain() fallback that auto-detects .tools/node-v{expected_node}-win-x64/node.exe and .tools/pnpm-portable.cmd (matching the package.json-declared Node version) when GRIDLAB_NODE/GRIDLAB_PNPM env vars and ambient PATH are both unavailable, and prepends the vendored Node directory to PATH so pnpm-portable.cmd's embedded corepack shim resolves the matching runtime. Verified by running `python tools/verify_frontend.py` from a bare shell with no PATH prepend: it auto-detected the vendored toolchain and ran install/openapi-contract-check/typecheck/unit-tests/build/browser-tests end-to-end successfully (10 passed/1 skipped browser tests). This also surfaced a pre-existing, independent openapi.json contract-drift issue (missing PanelRobustnessJob schema) that had never previously been reachable because this PATH-detection bug always failed first; openapi.json/schema.d.ts were regenerated to resolve that drift as a necessary side effect.",
+      "confidence": "Verified by direct execution",
+      "dependencies": []
+    }
+  ],
+  "resolved_findings_reverified": [
+    {
+      "id": "D1",
+      "title": "Walk-forward return denominator inconsistent with initial_cash",
+      "status": "fixed",
+      "evidence": "gridlab/src/gridlab/research/walk_forward.py:183-190 raises ValueError if initial_cash != COMMON_ALLOCATION_USDT"
+    },
+    {
+      "id": "D2",
+      "title": "Ticket 17 panel/regime/adverse-execution evidence hardcoded fixture",
+      "status": "fixed_at_computation_layer",
+      "evidence": "gridlab/src/gridlab/research/panel_robustness.py contains no literal economic constants; see DATA-01 for remaining data-readiness gap"
+    },
+    {
+      "id": "D4",
+      "title": "Studio Ticket 16 evidence button would break under D1's fix",
+      "status": "fixed_per_prior_audit_not_independently_reverified",
+      "evidence": "App.tsx runWalkForward sends initial_cash: 250 per prior audit; not independently re-verified line-by-line in this pass"
+    },
+    {
+      "id": "CD-1",
+      "title": "refreshPanel/handoffSelectedDataset silently reverted pending symbol selection",
+      "status": "fixed",
+      "evidence": "App.tsx refreshPanel (~2258-2264) and handoffSelectedDataset (~2289-2290) both now pass { allowMissingSymbol: true }"
+    },
+    {
+      "id": "CD-2",
+      "title": "Decision Insight card showed stale symbol characterization",
+      "status": "fixed",
+      "evidence": "App.tsx clears canonicalAdaptive via setCanonicalAdaptive(undefined) on the early-return branch (~2472-2473); covered by a passing Vitest regression test"
+    }
+  ]
+}

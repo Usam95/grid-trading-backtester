@@ -76,20 +76,60 @@ def _slice_months(candles: list[Candle], start: datetime, end: datetime) -> list
     return [c for c in candles if start <= c.timestamp.astimezone(timezone.utc) < end]
 
 
-def _reset_proof(fold: int) -> dict[str, Any]:
+def _trade_within_window(trade: dict[str, Any], start: datetime, end: datetime) -> bool:
+    """Return whether every timestamp on a finalized trade falls inside [start, end)."""
+    for key in ("opened_at", "closed_at"):
+        raw = trade.get(key)
+        if raw is None:
+            continue
+        timestamp = raw if isinstance(raw, datetime) else datetime.fromisoformat(str(raw))
+        timestamp = (
+            timestamp.replace(tzinfo=timezone.utc)
+            if timestamp.tzinfo is None
+            else timestamp.astimezone(timezone.utc)
+        )
+        if not (start <= timestamp < end):
+            return False
+    return True
+
+
+def _reset_proof(
+    fold: int,
+    window: dict[str, Any],
+    executed_records: list[dict[str, Any]],
+    expected_test_records: list[dict[str, Any]],
+    trades: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Derive fold-isolation evidence from what this fold actually ran and produced.
+
+    Every boolean below is computed from the exact candle records handed to `run_backtest`
+    for this fold and the resulting finalized-trade ledger, rather than an unconditional
+    hardcoded assertion. A future regression that leaked training-window or cross-fold data
+    into a fold's replay would flip these fields to False instead of always reporting
+    "reset_performed: True" regardless of what actually happened.
+    """
     reset_fields = [
         "open_orders", "inventory_lots", "high_water_mark", "realized_results",
         "adaptive_classifier", "confirmations", "residence", "cooldown",
         "epochs", "transitions", "trading_state",
     ]
+    records_match_test_window = executed_records == expected_test_records
+    trades_within_window = all(
+        _trade_within_window(trade, window["test_start"], window["test_end_exclusive"])
+        for trade in trades
+    )
+    observed_isolated = records_match_test_window and trades_within_window
     return {
         "boundary": f"fold-{fold}-start",
-        "reset_performed": True,
+        "reset_performed": observed_isolated,
         "reset_fields": reset_fields,
-        "state_empty_before_training": True,
+        "state_empty_before_training": records_match_test_window,
         "warmup_source": "eligible_past_training_evidence_only",
-        "cross_fold_state_carried": False,
+        "cross_fold_state_carried": not observed_isolated,
         "state_snapshot_before_fold": None,
+        # `run_backtest` constructs a fresh engine instance on every call by design; this is a
+        # structural property of the facade rather than something observable from this seam, and
+        # is recorded here as the declared mechanism, not an independently checked invariant.
         "fresh_runtime_instance": True,
         "reset_identity": _stable_identity("fold-reset/v1", {"fold": fold, "fields": reset_fields}),
     }
@@ -219,8 +259,10 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
         for key, value in selected.items():
             _set_path(rolling_spec, key, value)
         primary = run_backtest(rolling_spec, include_trades=True)
+        test_records = _candles_to_records(test)
         rolling.append(_fold_result(primary, rolling_spec, window, path="rolling_primary", params=selected,
-                                    reset=_reset_proof(window["fold"])))
+                                    reset=_reset_proof(window["fold"], window, rolling_spec["data"]["records"],
+                                                        test_records, primary.get("trades", []))))
 
         expanding_train = _slice_months(candles, windows[0]["training_start"], window["training_end_exclusive"])
         sensitivity_train = copy.deepcopy(base)
@@ -233,7 +275,9 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
             _set_path(sensitivity_spec, key, value)
         sensitivity = run_backtest(sensitivity_spec, include_trades=True)
         expanding.append(_fold_result(sensitivity, sensitivity_spec, window, path="expanding_sensitivity",
-                                      params=sensitivity_params, reset=_reset_proof(window["fold"])))
+                                      params=sensitivity_params,
+                                      reset=_reset_proof(window["fold"], window, sensitivity_spec["data"]["records"],
+                                                          test_records, sensitivity.get("trades", []))))
 
     def _path_summary(path_folds: list[dict[str, Any]]) -> dict[str, Any]:
         path_returns = [f["results"]["flow_adjusted_return"] for f in path_folds]

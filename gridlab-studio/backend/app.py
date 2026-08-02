@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -100,18 +100,71 @@ from gridlab.research.panel_robustness import EvidenceCancelled
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 TYPED_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend-typed-dist"
 
+
+# BE-02: this Studio is designed to run on one operator's own machine
+# (docs/domain/operator-studio/CONTEXT.md's "operator workstation"). By default
+# no token is configured and every request is allowed, matching the existing
+# local-only usage model with no test changes required. Setting
+# GRIDLAB_STUDIO_API_TOKEN opts into requiring a matching
+# `Authorization: Bearer <token>` header on every API route, for anyone who
+# exposes this backend beyond a fully trusted local machine.
+def require_operator_token(authorization: str | None = Header(default=None)) -> None:
+    expected = os.environ.get("GRIDLAB_STUDIO_API_TOKEN")
+    if not expected:
+        return
+    provided = None
+    if authorization and authorization.lower().startswith("bearer "):
+        provided = authorization[len("bearer ") :].strip()
+    if provided != expected:
+        raise HTTPException(status_code=401, detail="Missing or invalid operator token")
+
+
+def _configured_cors_origins() -> list[str]:
+    configured = os.environ.get("GRIDLAB_STUDIO_CORS_ORIGINS")
+    if configured:
+        return [origin.strip() for origin in configured.split(",") if origin.strip()]
+    # Default to the known local Studio origins (Vite dev server + same-origin
+    # static host) instead of a wildcard, since the SPA and API are normally
+    # served from the same trusted local machine.
+    return [
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+    ]
+
+
 app = FastAPI(
     title="gridlab studio",
     version=__version__,
     description="A beautiful, informative studio for the gridlab grid-trading backtester.",
+    dependencies=[Depends(require_operator_token)],
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_configured_cors_origins(),
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# BE-04: centralizes each job kind's resumable-status set in one place instead
+# of repeating the literal set at every call site. archive_sync intentionally
+# has no "RESUMABLE" entry: ArchiveSyncJob.status (schemas.py) is a narrower
+# Literal["QUEUED", "RUNNING", "COMPLETED", "FAILED"] with no resumable state.
+_JOB_RESUME_ELIGIBLE_STATUSES: dict[str, frozenset[str]] = {
+    "research": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
+    "experiments": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
+    "archive_sync": frozenset({"QUEUED", "RUNNING"}),
+    "panel_robustness": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
+}
+
+# BE-01: serializes the cache-key-lookup-through-insert critical section of
+# create_panel_robustness_job/create_experiments_job within this process, so
+# two near-simultaneous requests for the same identity cannot both observe
+# "no existing job" and each create a duplicate job.
+_JOB_CREATION_LOCK = threading.Lock()
 
 
 @app.on_event("startup")
@@ -122,7 +175,7 @@ def resume_local_research_jobs() -> None:
         unfinished = [
             job
             for job in store.list_jobs()
-            if job.status in {"QUEUED", "RUNNING", "RESUMABLE"}
+            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["research"]
         ]
     for research_job in unfinished:
         threading.Thread(
@@ -134,7 +187,7 @@ def resume_local_research_jobs() -> None:
         experiments_jobs = [
             job
             for job in store.list_experiments_jobs()
-            if job.status in {"QUEUED", "RUNNING", "RESUMABLE"}
+            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["experiments"]
         ]
     for experiments_job in experiments_jobs:
         threading.Thread(
@@ -146,7 +199,7 @@ def resume_local_research_jobs() -> None:
         archive_jobs = [
             job
             for job in store.list_archive_jobs()
-            if job.status in {"QUEUED", "RUNNING"}
+            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["archive_sync"]
         ]
     for archive_job in archive_jobs:
         threading.Thread(
@@ -158,7 +211,7 @@ def resume_local_research_jobs() -> None:
         panel_jobs = [
             job
             for job in store.list_panel_robustness_jobs()
-            if job.status in {"QUEUED", "RUNNING", "RESUMABLE"}
+            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["panel_robustness"]
         ]
     for panel_job in panel_jobs:
         threading.Thread(
@@ -940,6 +993,13 @@ def _active_panel_job_is_cancelled(database: Path, job_id: str) -> bool:
 def _update_panel_robustness_progress(
     database: Path, job_id: str, *, phase: str, checkpoint: str, progress: int
 ) -> None:
+    """Checkpoint callback invoked by the panel-robustness producer between sub-runs.
+
+    This is the only point at which a "CANCELLED" status raises
+    `EvidenceCancelled` and actually stops the job. It is called between
+    per-symbol/per-regime/per-stress-setting sub-runs, never mid-sub-run, so
+    cancellation always finishes the in-flight sub-run before taking effect.
+    """
     with SqliteStudioRunStore(database) as store:
         current = store.get_panel_robustness_job(job_id)
         if current is None or current.status == "CANCELLED":
@@ -962,6 +1022,15 @@ def _update_panel_robustness_progress(
 def _execute_panel_robustness_job(
     job_id: str, request: PanelRobustnessJobRequest, database: Path | None = None
 ) -> None:
+    """Run the Ticket 17 panel-robustness job outside the request lifecycle.
+
+    Cancellation semantics: `should_cancel` (see `_active_panel_job_is_cancelled`
+    and `_update_panel_robustness_progress` above) is polled between the
+    producer's own internal sub-runs (per panel symbol / regime cell / stress
+    setting), not inside any single sub-run. A cancel request takes effect at
+    the next such checkpoint, not instantly -- the sub-run in progress when
+    cancellation is requested always completes first.
+    """
     database = database or _research_store_path()
     try:
         with SqliteStudioRunStore(database) as store:
@@ -1070,6 +1139,14 @@ def _execute_panel_robustness_job(
 def _execute_experiments_job(
     job_id: str, request: ExperimentsJobRequest, database: Path | None = None
 ) -> None:
+    """Run one Experiments job's phases outside the request lifecycle.
+
+    Cancellation semantics: identical to `_execute_research_job` below --
+    cancellation is only observed at phase boundaries (before/after each store
+    update), not mid-computation. The synchronous backtest execution call is
+    one call that cannot be interrupted once started; a cancel request during
+    that call always lets it finish before the job actually stops.
+    """
     database = database or _research_store_path()
     try:
         resolved = _resolve_experiments_request(request)
@@ -1198,7 +1275,16 @@ def _execute_experiments_job(
 def _execute_research_job(
     job_id: str, request: ResearchJobRequest, database: Path | None = None
 ) -> None:
-    """Run outside the request/browser lifecycle and checkpoint each phase."""
+    """Run outside the request/browser lifecycle and checkpoint each phase.
+
+    Cancellation semantics: ``status == "CANCELLED"`` is only checked between
+    phases (before/after each store update below). It cannot interrupt an
+    in-flight synchronous engine call -- once a phase's computation has
+    started, it always runs to completion before the next cancellation check
+    is reached. This is bounded by the existing candle/day replay budgets, so
+    worst-case wasted work is limited, but cancellation should not be presented
+    to an operator as instantaneous.
+    """
     database = database or _research_store_path()
     try:
         with SqliteStudioRunStore(database) as store:
@@ -1361,46 +1447,50 @@ def create_panel_robustness_job(
         body, cast(dict[str, Any], archives.get(refresh=False))
     )
     identity = panel_robustness_identity_for(resolved)
-    existing = store.latest_panel_robustness_job_by_cache_key(identity.cache_key)
     now = datetime.now(timezone.utc)
-    if existing is not None and existing.status in {"QUEUED", "RUNNING", "RESUMABLE"}:
-        return _materialize_panel_robustness_job(existing)
-    if (
-        existing is not None
-        and existing.status == "COMPLETED"
-        and existing.result is not None
-    ):
-        cached = PanelRobustnessJob(
+    with _JOB_CREATION_LOCK:
+        existing = store.latest_panel_robustness_job_by_cache_key(identity.cache_key)
+        if (
+            existing is not None
+            and existing.status in _JOB_RESUME_ELIGIBLE_STATUSES["panel_robustness"]
+        ):
+            return _materialize_panel_robustness_job(existing)
+        if (
+            existing is not None
+            and existing.status == "COMPLETED"
+            and existing.result is not None
+        ):
+            cached = PanelRobustnessJob(
+                id=str(uuid4()),
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+                started_at=now,
+                completed_at=now,
+                elapsed_seconds=0,
+                progress=100,
+                phase="CACHED",
+                checkpoint="cached-result",
+                worker_history=[{"phase": "CACHED", "checkpoint": "cached-result"}],
+                request=body,
+                identity=identity,
+                cache_hit=True,
+                cached_from_job_id=existing.id,
+                result=existing.result,
+            )
+            store.save_panel_robustness_job(cached)
+            return cached
+        job = PanelRobustnessJob(
             id=str(uuid4()),
-            status="COMPLETED",
+            status="QUEUED",
             created_at=now,
             updated_at=now,
-            started_at=now,
-            completed_at=now,
-            elapsed_seconds=0,
-            progress=100,
-            phase="CACHED",
-            checkpoint="cached-result",
-            worker_history=[{"phase": "CACHED", "checkpoint": "cached-result"}],
+            progress=0,
+            phase="QUEUED",
             request=body,
             identity=identity,
-            cache_hit=True,
-            cached_from_job_id=existing.id,
-            result=existing.result,
         )
-        store.save_panel_robustness_job(cached)
-        return cached
-    job = PanelRobustnessJob(
-        id=str(uuid4()),
-        status="QUEUED",
-        created_at=now,
-        updated_at=now,
-        progress=0,
-        phase="QUEUED",
-        request=body,
-        identity=identity,
-    )
-    store.save_panel_robustness_job(job)
+        store.save_panel_robustness_job(job)
     threading.Thread(
         target=_execute_panel_robustness_job,
         args=(job.id, body, store.database),
@@ -1476,50 +1566,54 @@ def create_experiments_job(
     )
     identity = experiments_identity_for(resolved)
     budget = performance_budget(resolved)
-    existing = store.latest_experiments_job_by_cache_key(identity.cache_key)
-    if existing is not None and existing.status in {"QUEUED", "RUNNING", "RESUMABLE"}:
-        return _materialize_experiments_job(existing)
     now = datetime.now(timezone.utc)
-    if (
-        existing is not None
-        and existing.status == "COMPLETED"
-        and existing.result is not None
-    ):
-        cached = ExperimentsJob(
+    with _JOB_CREATION_LOCK:
+        existing = store.latest_experiments_job_by_cache_key(identity.cache_key)
+        if (
+            existing is not None
+            and existing.status in _JOB_RESUME_ELIGIBLE_STATUSES["experiments"]
+        ):
+            return _materialize_experiments_job(existing)
+        if (
+            existing is not None
+            and existing.status == "COMPLETED"
+            and existing.result is not None
+        ):
+            cached = ExperimentsJob(
+                id=str(uuid4()),
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+                started_at=now,
+                completed_at=now,
+                elapsed_seconds=0,
+                progress=100,
+                phase="CACHED",
+                checkpoint="cached-result",
+                worker_history=[{"phase": "CACHED", "checkpoint": "cached-result"}],
+                run_kind=body.run_kind,
+                request=body,
+                identity=identity,
+                performance_budget=budget,
+                cache_hit=True,
+                cached_from_job_id=existing.id,
+                result=existing.result,
+            )
+            store.save_experiments_job(cached)
+            return cached
+        job = ExperimentsJob(
             id=str(uuid4()),
-            status="COMPLETED",
+            status="QUEUED",
             created_at=now,
             updated_at=now,
-            started_at=now,
-            completed_at=now,
-            elapsed_seconds=0,
-            progress=100,
-            phase="CACHED",
-            checkpoint="cached-result",
-            worker_history=[{"phase": "CACHED", "checkpoint": "cached-result"}],
+            progress=0,
+            phase="QUEUED",
             run_kind=body.run_kind,
             request=body,
             identity=identity,
             performance_budget=budget,
-            cache_hit=True,
-            cached_from_job_id=existing.id,
-            result=existing.result,
         )
-        store.save_experiments_job(cached)
-        return cached
-    job = ExperimentsJob(
-        id=str(uuid4()),
-        status="QUEUED",
-        created_at=now,
-        updated_at=now,
-        progress=0,
-        phase="QUEUED",
-        run_kind=body.run_kind,
-        request=body,
-        identity=identity,
-        performance_budget=budget,
-    )
-    store.save_experiments_job(job)
+        store.save_experiments_job(job)
     threading.Thread(
         target=_execute_experiments_job,
         args=(job.id, body, store.database),

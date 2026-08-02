@@ -704,6 +704,10 @@ function evidenceRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function evidenceStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.map(String) : [];
+}
+
 function evidenceText(value: unknown, fallback = "—"): string {
   return value === undefined || value === null ? fallback : String(value);
 }
@@ -761,6 +765,28 @@ function EvidenceProvenanceWarning({ artifact }: { artifact?: EvidenceArtifact }
         </p>
       )}
     </div>
+  );
+}
+
+/**
+ * Enforces FE-6: any panel rendering evidence with a `provenance` field must
+ * wrap its content in `EvidenceSection` so the computed/incomplete warning is
+ * never left out by an individual call site remembering (or forgetting) to
+ * import `EvidenceProvenanceWarning` directly. New evidence panels should use
+ * this wrapper instead of rendering `EvidenceProvenanceWarning` standalone.
+ */
+function EvidenceSection({
+  artifact,
+  children,
+}: {
+  artifact?: EvidenceArtifact;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <EvidenceProvenanceWarning artifact={artifact} />
+      {children}
+    </>
   );
 }
 
@@ -872,16 +898,15 @@ function EvidenceAuditView({
       <section className="focus-card" aria-labelledby="panel-robustness-heading">
         <div className="result-heading"><div><p className="eyebrow">Ticket 17 · cross-symbol and adverse execution</p><h2 id="panel-robustness-heading">Panel & regime robustness</h2><p>{useProductionPanelJob ? "Production replay uses a durable backend job over the selected verified range and backend-owned panel resolution." : "Ticket 17 requires a selected Ticket 16 artifact before it can run."}</p></div><button type="button" disabled={(!useProductionPanelJob && !walkForward) || !evidenceReady || busy !== undefined} onClick={() => void runPanel()}>{busy === "panel" ? "Running…" : "Run Ticket 17 robustness"}</button></div>
         {!panelRobustness && <p className="note">{useProductionPanelJob ? "The backend will resolve the frozen production panel from the selected verified replay range and run Ticket 17 as a durable job." : "Run Ticket 16 first. No panel gate can be evaluated independently of the chronological development artifact."}</p>}
-        {panelRobustnessJob && <section className="focus-card"><div className="result-heading"><div><p className="eyebrow">Durable Ticket 17 job</p><h3>{panelRobustnessJob.status} · {panelRobustnessJob.phase}</h3><p>{selectedDataset?.symbol ?? draft?.symbol ?? "Selected symbol"} · {panelRobustnessJob.progress}% · {panelRobustnessJob.elapsed_seconds}s elapsed</p></div>{activePanelRobustnessJob(panelRobustnessJob) && <button type="button" onClick={() => onCancelPanelRobustness(panelRobustnessJob.id)}>Cancel job</button>}</div>{panelRobustnessJob.error && <p className="error" role="alert">{panelRobustnessJob.error}</p>}{panelRobustnessJob.cache_hit && <p className="note">Cached computed artifact reused from job {panelRobustnessJob.cached_from_job_id}.</p>}</section>}
-        {panelRobustness && <>
-          <EvidenceProvenanceWarning artifact={panelRobustness} />
+        {panelRobustnessJob && <section className="focus-card"><div className="result-heading"><div><p className="eyebrow">Durable Ticket 17 job</p><h3>{panelRobustnessJob.status} · {panelRobustnessJob.phase}</h3><p>{selectedDataset?.symbol ?? draft?.symbol ?? "Selected symbol"} · {panelRobustnessJob.progress}% · {panelRobustnessJob.elapsed_seconds}s elapsed</p></div>{activePanelRobustnessJob(panelRobustnessJob) && <button type="button" title="Cancellation takes effect at the next phase checkpoint, not instantly — any in-flight sub-run finishes first." onClick={() => onCancelPanelRobustness(panelRobustnessJob.id)}>Cancel job</button>}</div>{panelRobustnessJob.error && <p className="error" role="alert">{panelRobustnessJob.error}</p>}{panelRobustnessJob.cache_hit && <p className="note">Cached computed artifact reused from job {panelRobustnessJob.cached_from_job_id}.</p>}</section>}
+        {panelRobustness && <EvidenceSection artifact={panelRobustness}>
           <div className="summary-grid"><article><span>Panel</span><strong>{evidenceText(panel.symbols && Array.isArray(panel.symbols) ? panel.symbols.length : 0)} symbols</strong></article><article><span>Proposed symbol</span><strong>{evidenceText(panel.proposed_symbol)}</strong></article><article><span>Regime cells</span><strong>Nine analytical regime cells</strong></article><article><span>Adaptation</span><strong>Five trading adaptation states</strong></article></div>
           <div className="production-provenance"><div><strong>Breadth gate</strong><span>{evidenceText(evidenceRecord(panel.breadth_rule).symbols_passing)} / {evidenceText(evidenceRecord(panel.breadth_rule).required_symbols)} symbols · {evidenceRecord(panel.breadth_rule).passed ? "PASSED" : "FAILED"}</span></div><div><strong>Regime/adaptation boundary</strong><span>{regimes.analytical_cells_separate_from_adaptation_states ? "Analytical cells remain separate from trading adaptation states" : "Boundary unavailable"}</span></div><div><strong>Adaptation coverage</strong><span>{states.join(" · ")}</span></div></div>
           <details><summary>Show nine regime cells</summary><div className="production-provenance">{cells.map((cell) => <div key={evidenceText(cell.cell)}><strong>{evidenceText(cell.cell)}</strong><span>{cell.status === "VERIFIED" ? <>flow-adjusted return {evidenceText(cell.flow_adjusted_return)} · {evidenceText(cell.calendar_months)} month(s) · drawdown {evidenceText(evidenceRecord(cell.risk).max_drawdown)}</> : <>not observed · {evidenceText(cell.reason)}</>}</span></div>)}</div><p className="note">{regimes.coverage_complete ? "Every analytical cell was observed in the declared calendar." : evidenceText(regimes.coverage_note)}</p></details>
           <details><summary>Show adverse execution settings</summary><div className="production-provenance">{stresses.map((item) => <div key={evidenceText(item.name)}><strong>{evidenceText(item.name)}</strong><span>{evidenceText(evidenceRecord(item.assumption).description)} · result {evidenceText(item.result)} vs baseline {evidenceText(item.baseline_result)} · {item.within_risk === false ? "FAILED RISK" : "within risk"}{item.changed_execution_path === false ? " · SETTING DID NOT BIND" : ""}</span></div>)}</div><p><strong>{evidenceRecord(stress.combined).positive && evidenceRecord(stress.combined).terminal_stop === false ? "Combined stress remains positive · no terminal stop" : "Combined stress gate failed"}</strong></p></details>
           <div className="summary-grid"><article><span>Flow-adjusted total result</span><strong>{evidenceText(evidenceRecord(economics.flow_adjusted_total_result).value)}</strong></article><article><span>Realized paired-cycle evidence</span><strong>{evidenceText(evidenceRecord(economics.positive_realized_paired_cycle_evidence).value)}</strong></article><article><span>Buy-and-hold base appreciation</span><strong>{evidenceText(evidenceRecord(economics.buy_and_hold_base_appreciation).value)}</strong></article></div>
           <p className="note">Buy-and-hold base appreciation is reported beside, never inside, realized grid economics: a net-long grid inherits that exposure and it is not attributable to the strategy.</p>
-        </>}
+        </EvidenceSection>}
       </section>
     </section>
   );
@@ -921,18 +946,19 @@ function CandidateSelectionView({
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Candidate selection failed"); }
   };
   const value = (key: string, fallback = "—") => artifact?.[key] == null ? fallback : String(artifact[key]);
-  const trials = Array.isArray(artifact?.trials) ? artifact.trials as Array<Record<string, unknown>> : [];
-  const upstream = artifact?.upstream as Record<string, unknown> | undefined;
-  const dsr = artifact?.dsr as Record<string, unknown> | undefined;
+  const trials = evidenceArray(artifact?.trials);
+  const upstream = evidenceRecord(artifact?.upstream);
+  const dsr = evidenceRecord(artifact?.dsr);
   const dimensions = Array.isArray(artifact?.searchable_parameters) ? artifact.searchable_parameters.map(String).join(" · ") : "—";
   return <section className="candidate-selection">
     {error && <p className="error" role="alert">{error}</p>}
     <section className="focus-card"><div className="result-heading"><div><h2>Ticket 20 handoff status</h2><p>Results are visibly development-only, non-holdout, and non-promotion evidence.</p></div><button type="button" disabled={!base || !research.runCandidateSelection || !ticket16Artifact || !ticket17Artifact} onClick={() => void run()}>Run bounded search</button></div>
       {(!ticket16Artifact || !ticket17Artifact) && <p className="note">Run and review Ticket 16 and Ticket 17 in Evidence &amp; audit before candidate selection. The browser will pass those exact backend artifacts into the bounded search.</p>}
-      <EvidenceProvenanceWarning artifact={ticket17Artifact} />
-      <div className="summary-grid"><article><span>Status</span><strong>{value("status", "NOT RUN")}</strong></article><article><span>Seed / budget</span><strong>{artifact ? `${value("seed")} / ${value("trial_budget")}` : "—"}</strong></article><article><span>Trial family</span><strong><code>{value("trial_family_identity")}</code></strong></article><article><span>Ticket 20 eligible</span><strong>{artifact?.ticket20_handoff_eligible ? "YES" : "NO"}</strong></article></div>
+      <EvidenceSection artifact={ticket17Artifact}>
+        <div className="summary-grid"><article><span>Status</span><strong>{value("status", "NOT RUN")}</strong></article><article><span>Seed / budget</span><strong>{artifact ? `${value("seed")} / ${value("trial_budget")}` : "—"}</strong></article><article><span>Trial family</span><strong><code>{value("trial_family_identity")}</code></strong></article><article><span>Ticket 20 eligible</span><strong>{artifact?.ticket20_handoff_eligible ? "YES" : "NO"}</strong></article></div>
+      </EvidenceSection>
     </section>
-    <section className="focus-card"><h2>Backend-owned evidence and search dimensions</h2><div className="summary-grid"><article><span>Ticket 16 upstream</span><strong><code>{String(upstream?.ticket16_artifact_id ?? "—")}</code></strong></article><article><span>Ticket 17 upstream</span><strong><code>{String(upstream?.ticket17_artifact_id ?? "—")}</code></strong></article><article><span>DSR confidence</span><strong>{String(dsr?.threshold ?? "0.95 threshold")}</strong></article><article><span>Dimensions</span><strong>{dimensions}</strong></article></div><p>Fixed assumptions, gates, DSR, ranking, and rejection reasons are calculated by the backend. The browser cannot change thresholds, search space, or finalist selection.</p>{artifact && <details><summary>Show trial outcomes ({trials.length})</summary><div className="production-provenance">{trials.map((trial) => <div key={String(trial.ordinal)}><strong>{String(trial.outcome)}</strong><span>{JSON.stringify(trial.parameters)} · {(trial.failure_reasons as string[] | undefined)?.join(", ") || "no failure"}</span></div>)}</div></details>}</section>
+    <section className="focus-card"><h2>Backend-owned evidence and search dimensions</h2><div className="summary-grid"><article><span>Ticket 16 upstream</span><strong><code>{String(upstream?.ticket16_artifact_id ?? "—")}</code></strong></article><article><span>Ticket 17 upstream</span><strong><code>{String(upstream?.ticket17_artifact_id ?? "—")}</code></strong></article><article><span>DSR confidence</span><strong>{String(dsr?.threshold ?? "0.95 threshold")}</strong></article><article><span>Dimensions</span><strong>{dimensions}</strong></article></div><p>Fixed assumptions, gates, DSR, ranking, and rejection reasons are calculated by the backend. The browser cannot change thresholds, search space, or finalist selection.</p>{artifact && <details><summary>Show trial outcomes ({trials.length})</summary><div className="production-provenance">{trials.map((trial) => <div key={String(trial.ordinal)}><strong>{String(trial.outcome)}</strong><span>{JSON.stringify(trial.parameters)} · {evidenceStringArray(trial.failure_reasons).join(", ") || "no failure"}</span></div>)}</div></details>}</section>
     {artifact && <section className="focus-card" aria-labelledby="candidate-handoff-heading">
       <div className="result-heading">
         <div>
@@ -1807,7 +1833,7 @@ function Results({ run }: { run: StudioBacktestRun }) {
         <div className="production-provenance zero-trade-callout">
           <div>
             <strong>NO ORDER FILLS WERE RECORDED</strong>
-            <span>This submitted grid never executed a fill during the selected replay window, so the backtest stayed fully in cash.</span>
+            <span>This submitted grid never executed a fill during the selected replay window, so the full grid allocation remained held as quote asset and no base asset was acquired.</span>
           </div>
           <div>
             <strong>SUBMITTED GRID FACTS</strong>
@@ -1879,7 +1905,7 @@ function ExperimentsJobCard({ job, onCancel }: { job: ExperimentsJob; onCancel()
           <article><span>Run record</span><strong>{job.result.id}</strong></article>
         </div>
       )}
-      {active && <button type="button" onClick={onCancel}>Cancel job</button>}
+      {active && <button type="button" title="Cancellation takes effect at the next phase checkpoint, not instantly — the in-flight phase always finishes first." onClick={onCancel}>Cancel job</button>}
     </section>
   );
 }
@@ -1899,7 +1925,7 @@ function ResearchJobCard({ job, onCancel }: { job: ResearchJob; onCancel(): void
       <div className="job-gates" aria-label="Non-compensating research gates">{result.gates.map((gate) => <div key={gate.name} className={gate.outcome === "PASSED" ? "gate-pass" : "gate-fail"}><strong>{gate.outcome}</strong><span>{gate.name} · {gate.reason}</span></div>)}</div>
       <div className="job-visualization"><div><strong>Price and causal overlays</strong><span>Past-only adaptation, epoch, transition, fill, cycle, and safety evidence</span></div><div className="job-events">{result.visualization.overlays.map((item) => <button type="button" key={item.event_id} className={item.event_id === selected ? "selected" : ""} onClick={() => setSelected(item.event_id)}><strong>{item.kind}</strong><span>{item.label}</span></button>)}</div>{event && <div className="causal-detail"><strong>Selected evidence · {event.kind}</strong><span>{event.label}</span><code>{event.event_id}</code><span>Causal inputs: {(event.causal_event_ids ?? []).join(", ") || "none"}</span></div>}</div>
     </>}
-    {!['COMPLETED', 'CANCELLED'].includes(job.status) && <button type="button" onClick={onCancel}>Cancel and preserve checkpoint</button>}
+    {!['COMPLETED', 'CANCELLED'].includes(job.status) && <button type="button" title="Cancellation takes effect at the next phase checkpoint, not instantly — the in-flight phase always finishes first." onClick={onCancel}>Cancel and preserve checkpoint</button>}
   </section>;
 }
 
@@ -2009,6 +2035,58 @@ function CanonicalAdaptiveCard({
       </ExpandableInfo>
     </section>
   );
+}
+
+/**
+ * FE-3/FE-5: shared retry/backoff wrapper for job-status polling loops.
+ *
+ * A single transient network failure no longer silently ends the polling
+ * loop (which previously left the UI stuck showing a stale "RUNNING" status
+ * forever). Up to `maxConsecutiveFailures` consecutive failures are retried
+ * with linear backoff; only after that budget is exhausted does the loop
+ * stop and report a visible "connection lost" message via `onConnectionLost`.
+ */
+async function pollJobWithRetry<T>(options: {
+  isCurrent(): boolean;
+  fetchLatest(): Promise<T>;
+  isActive(latest: T): boolean;
+  onUpdate(latest: T): void;
+  onConnectionLost(message: string): void;
+  intervalMs?: number;
+  maxConsecutiveFailures?: number;
+}): Promise<void> {
+  const {
+    isCurrent,
+    fetchLatest,
+    isActive,
+    onUpdate,
+    onConnectionLost,
+    intervalMs = 250,
+    maxConsecutiveFailures = 3,
+  } = options;
+  let active = true;
+  let consecutiveFailures = 0;
+  while (isCurrent() && active) {
+    await new Promise((resolve) => window.setTimeout(resolve, intervalMs * (consecutiveFailures + 1)));
+    if (!isCurrent()) return;
+    try {
+      const latest = await fetchLatest();
+      consecutiveFailures = 0;
+      if (!isCurrent()) return;
+      onUpdate(latest);
+      active = isActive(latest);
+    } catch (reason) {
+      consecutiveFailures += 1;
+      if (consecutiveFailures >= maxConsecutiveFailures) {
+        onConnectionLost(
+          reason instanceof Error
+            ? `Lost connection to the job status endpoint: ${reason.message}`
+            : "Lost connection to the job status endpoint after repeated retries.",
+        );
+        return;
+      }
+    }
+  }
 }
 
 function ResearchWorkspace({ research, view }: { research: ResearchPort; view: ResearchView }) {
@@ -2148,21 +2226,20 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   useEffect(() => {
     if (!experimentsJob || !research.getExperimentsJob || !activeExperimentsJob(experimentsJob)) return;
     let current = true;
-    const poll = async () => {
-      let latest = experimentsJob;
-      while (current && activeExperimentsJob(latest)) {
-        await new Promise((resolve) => window.setTimeout(resolve, 250));
-        latest = await research.getExperimentsJob!(latest.id);
-        if (!current) return;
+    void pollJobWithRetry<ExperimentsJob>({
+      isCurrent: () => current,
+      fetchLatest: () => research.getExperimentsJob!(experimentsJob.id),
+      isActive: activeExperimentsJob,
+      onUpdate: (latest) => {
         setExperimentsJob(latest);
         if (latest.result) {
           setRun(latest.result);
           setStage("results");
           setMode(latest.run_kind === "production_archive" ? "production" : "synthetic");
         }
-      }
-    };
-    void poll().catch(() => undefined);
+      },
+      onConnectionLost: (message) => setError(message),
+    });
     return () => {
       current = false;
     };
@@ -2171,17 +2248,16 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   useEffect(() => {
     if (!panelRobustnessJob || !research.getPanelRobustnessJob || !activePanelRobustnessJob(panelRobustnessJob)) return;
     let current = true;
-    const poll = async () => {
-      let latest = panelRobustnessJob;
-      while (current && activePanelRobustnessJob(latest)) {
-        await new Promise((resolve) => window.setTimeout(resolve, 250));
-        latest = await research.getPanelRobustnessJob!(latest.id);
-        if (!current) return;
+    void pollJobWithRetry<PanelRobustnessJob>({
+      isCurrent: () => current,
+      fetchLatest: () => research.getPanelRobustnessJob!(panelRobustnessJob.id),
+      isActive: activePanelRobustnessJob,
+      onUpdate: (latest) => {
         setPanelRobustnessJob(latest);
         if (latest.result) setPanelRobustnessEvidence(latest.result);
-      }
-    };
-    void poll().catch(() => undefined);
+      },
+      onConnectionLost: (message) => setError(message),
+    });
     return () => {
       current = false;
     };
@@ -2193,22 +2269,17 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     if (!research.getResearchJob || !activeResearchJobIds) return;
     let current = true;
     const jobIds = activeResearchJobIds.split(",");
-    const pollOne = async (jobId: string) => {
-      while (current) {
-        await new Promise((resolve) => window.setTimeout(resolve, 250));
-        if (!current) return;
-        let latest: ResearchJob;
-        try {
-          latest = await research.getResearchJob!(jobId);
-        } catch {
-          return;
-        }
-        if (!current) return;
-        setResearchJobs((existing) => existing.map((item) => item.id === latest.id ? latest : item));
-        if (!activeResearchJob(latest)) return;
-      }
-    };
-    jobIds.forEach((jobId) => void pollOne(jobId));
+    jobIds.forEach((jobId) => {
+      void pollJobWithRetry<ResearchJob>({
+        isCurrent: () => current,
+        fetchLatest: () => research.getResearchJob!(jobId),
+        isActive: activeResearchJob,
+        onUpdate: (latest) => {
+          setResearchJobs((existing) => existing.map((item) => item.id === latest.id ? latest : item));
+        },
+        onConnectionLost: (message) => setError(message),
+      });
+    });
     return () => {
       current = false;
     };
@@ -2346,14 +2417,10 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
         schema_identity: "studio-research-job/v1",
         seed: draft.seed,
       };
+      // FE-4: creation only registers the job; the mount-driven activeResearchJobIds-keyed
+      // effect below owns all polling for it, so there is exactly one polling loop per job.
       const created = await research.createResearchJob(request);
       setResearchJobs((current) => [created, ...current.filter((item) => item.id !== created.id)]);
-      let latest = created;
-      while (!["COMPLETED", "CANCELLED", "FAILED", "RESUMABLE"].includes(latest.status)) {
-        await new Promise((resolve) => window.setTimeout(resolve, 50));
-        latest = await research.getResearchJob(created.id);
-        setResearchJobs((current) => current.map((item) => item.id === latest.id ? latest : item));
-      }
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Adaptive research job failed"); }
     finally { setResearchJobBusy(false); }
   }
@@ -2491,7 +2558,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   }
 
   if (view !== "experiments") {
-    return <ResearchViewPanel view={view} run={run} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} archiveJobs={archiveJobs} onStartArchive={(symbol) => void startArchiveSync(symbol)} onSelectDatasetForExperiments={handoffSelectedDataset} walkForwardEvidence={walkForwardEvidence} panelRobustnessEvidence={panelRobustnessEvidence} onWalkForwardEvidence={setWalkForwardEvidence} onPanelRobustnessEvidence={setPanelRobustnessEvidence} datasetIdentities={selected ? [selected.dataset_id] : []} mode={mode} selectedDataset={selected} selectedRange={selectedRange} panelRobustnessJob={panelRobustnessJob} onPanelRobustnessJob={setPanelRobustnessJob} onCancelPanelRobustness={(jobId) => void cancelPanelRobustness(jobId)} />;
+    return <ResearchViewPanel view={view} run={run} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy || !!activeResearchJobIds} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} archiveJobs={archiveJobs} onStartArchive={(symbol) => void startArchiveSync(symbol)} onSelectDatasetForExperiments={handoffSelectedDataset} walkForwardEvidence={walkForwardEvidence} panelRobustnessEvidence={panelRobustnessEvidence} onWalkForwardEvidence={setWalkForwardEvidence} onPanelRobustnessEvidence={setPanelRobustnessEvidence} datasetIdentities={selected ? [selected.dataset_id] : []} mode={mode} selectedDataset={selected} selectedRange={selectedRange} panelRobustnessJob={panelRobustnessJob} onPanelRobustnessJob={setPanelRobustnessJob} onCancelPanelRobustness={(jobId) => void cancelPanelRobustness(jobId)} />;
   }
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft({ ...draft, [key]: value });
