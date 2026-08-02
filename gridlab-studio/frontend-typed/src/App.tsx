@@ -96,6 +96,22 @@ function draftFrom(configuration: StudioConfiguration): Draft {
  * `GridSpec._validate_adaptive_combination`) — this only gives faster,
  * field-level feedback. It is not a substitute for backend enforcement.
  */
+// Validates fields that apply regardless of grid mode. `NumberField` clamps its own
+// min/max on every keystroke (see below), so this mainly guards state that can still
+// reach an invalid value some other way (e.g. a stale draft carried across a mode
+// switch) and drives the inline error shown under the field itself.
+function validateCommonDraft(draft: Draft): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (
+    !Number.isFinite(draft.bootstrapBasePercent)
+    || draft.bootstrapBasePercent < 0
+    || draft.bootstrapBasePercent > 100
+  ) {
+    errors.bootstrapBasePercent = "Seed base inventory must be between 0% and 100%.";
+  }
+  return errors;
+}
+
 function validateAdaptiveDraft(draft: Draft): Record<string, string> {
   const errors: Record<string, string> = {};
   if (draft.gridMode !== "adaptive") return errors;
@@ -419,7 +435,16 @@ function NumberField({
     const normalized = raw.trim().replace(",", ".");
     if (normalized === "") return;
     const parsed = Number(normalized);
-    if (Number.isFinite(parsed)) onChange(parsed);
+    if (!Number.isFinite(parsed)) return;
+    // `min`/`max` are declared contracts (e.g. a 0-100 percent field), not decoration —
+    // clamp here so an out-of-range value (a typo, a stray digit, a pasted number) can
+    // never reach the request builder and only be discovered later as a raw backend
+    // validation error. The `text` state resyncs to the clamped value via the effect
+    // above once `value` changes.
+    let clamped = parsed;
+    if (typeof min === "number") clamped = Math.max(min, clamped);
+    if (typeof max === "number") clamped = Math.min(max, clamped);
+    onChange(clamped);
   }
 
   return (
@@ -545,6 +570,7 @@ function StrategyFields({
   update: <K extends keyof Draft>(key: K, value: Draft[K]) => void;
   mode: ResearchMode;
 }) {
+  const commonErrors = validateCommonDraft(draft);
   return (
     <div className="sections cleaner">
       <fieldset>
@@ -567,7 +593,15 @@ function StrategyFields({
       <fieldset>
         <legend><b>02</b> Grid setup</legend>
         <NumberField label="Initial quote capital" min={1} value={draft.initialCash} onChange={(v) => update("initialCash", v)} />
-        <NumberField label="Seed base inventory (%)" min={0} max={100} step={5} value={draft.bootstrapBasePercent} onChange={(v) => update("bootstrapBasePercent", v)} />
+        <NumberField
+          label="Seed base inventory (%)"
+          min={0}
+          max={100}
+          step={5}
+          value={draft.bootstrapBasePercent}
+          onChange={(v) => update("bootstrapBasePercent", v)}
+          error={commonErrors.bootstrapBasePercent}
+        />
         <div
           className="grid-mode-toggle"
           role="radiogroup"
@@ -609,8 +643,8 @@ function StrategyFields({
       </fieldset>
       <fieldset>
         <legend><b>03</b> Costs</legend>
-        <NumberField label="Maker fee fraction" min={0} step={0.0001} value={draft.makerFee} onChange={(v) => update("makerFee", v)} />
-        <NumberField label="Taker fee fraction" min={0} step={0.0001} value={draft.takerFee} onChange={(v) => update("takerFee", v)} />
+        <NumberField label="Maker fee fraction" min={0} max={0.05} step={0.0001} value={draft.makerFee} onChange={(v) => update("makerFee", v)} />
+        <NumberField label="Taker fee fraction" min={0} max={0.05} step={0.0001} value={draft.takerFee} onChange={(v) => update("takerFee", v)} />
         <p className="note">The backend applies costs and execution semantics. This view still uses simulated candle execution, not live venue evidence.</p>
       </fieldset>
       <fieldset>
@@ -2705,14 +2739,13 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
 
   async function runSynthetic() {
     if (!draft) return;
-    if (draft.gridMode === "adaptive") {
-      const errors = validateAdaptiveDraft(draft);
-      if (Object.keys(errors).length > 0) {
-        setError("Fix the adaptive grid configuration before running: " + Object.values(errors).join("; "));
-        return;
-      }
+    const errors = { ...validateCommonDraft(draft), ...validateAdaptiveDraft(draft) };
+    if (Object.keys(errors).length > 0) {
+      setError("Fix the configuration before running: " + Object.values(errors).join("; "));
+      return;
     }
     setRun(undefined);
+    setExperimentsJob(undefined);
     setStage("setup");
     await startExperimentsJob(
       { run_kind: "synthetic", synthetic: requestFrom(draft) },
@@ -2756,18 +2789,17 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
 
   async function runProduction() {
     if (!draft || !panel) return;
-    if (draft.gridMode === "adaptive") {
-      const errors = validateAdaptiveDraft(draft);
-      if (Object.keys(errors).length > 0) {
-        setError("Fix the adaptive grid configuration before running: " + Object.values(errors).join("; "));
-        return;
-      }
+    const errors = { ...validateCommonDraft(draft), ...validateAdaptiveDraft(draft) };
+    if (Object.keys(errors).length > 0) {
+      setError("Fix the configuration before running: " + Object.values(errors).join("; "));
+      return;
     }
     const selectedDataset = panel.datasets.find((item) => item.symbol === selectedSymbol);
     const selectedRange = selectedDataset?.verified_ranges[selectedVerifiedRangeIndex]
       ?? selectedDataset?.verified_ranges[0];
     if (!selectedDataset || !selectedRange) return;
     setRun(undefined);
+    setExperimentsJob(undefined);
     setStage("setup");
     const existing = requestFrom(draft);
     const request: ProductionArchiveBacktestBody = {

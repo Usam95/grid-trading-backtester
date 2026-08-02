@@ -1803,6 +1803,64 @@ describe("typed Studio shell", () => {
     });
   });
 
+  it("clamps an out-of-range seed base inventory percent instead of accepting it verbatim", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    const seedField = screen.getByLabelText("Seed base inventory (%)") as HTMLInputElement;
+    fireEvent.change(seedField, { target: { value: "5000" } });
+    expect(seedField.value).toBe("100");
+
+    fireEvent.change(seedField, { target: { value: "-25" } });
+    expect(seedField.value).toBe("0");
+  });
+
+  it("clamps an out-of-range seed base inventory percent so only a valid fraction is ever submitted", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Seed base inventory (%)"), {
+      target: { value: "5000" },
+    });
+    fireEvent.change(screen.getByLabelText("Verified local range"), {
+      target: { value: "1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
+
+    await waitFor(() => expect(research.createExperimentsJob).toHaveBeenCalledOnce());
+    if (!research.createExperimentsJob) throw new Error("createExperimentsJob missing");
+    const request = vi.mocked(research.createExperimentsJob).mock.calls[0][0] as ExperimentsJobRequest;
+    expect(request.production_archive!.spec.bootstrap).toEqual({ base_fraction: 1, side: "LONG" });
+  });
+
+  it("clears a prior completed job card when a new submission fails, instead of leaving it stuck behind the error", async () => {
+    const research = {
+      ...researchPort(),
+      createExperimentsJob: vi.fn()
+        .mockResolvedValueOnce(completedProductionJob)
+        .mockRejectedValueOnce(new Error("production_archive.spec.bootstrap.base_fraction: Input should be less than or equal to 1")),
+    };
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Verified local range"), {
+      target: { value: "1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
+    expect(await screen.findByText("Show technical provenance")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit setup and run again" }));
+    expect(screen.getByText("COMPLETED · SEALED")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Input should be less than or equal to 1/)).toBeTruthy();
+    });
+    expect(screen.queryByText("COMPLETED · SEALED")).toBeNull();
+  });
+
   it("does not infer adaptive trade rungs from the stale submitted ladder", async () => {
     const adaptiveRun: StudioBacktestRun = {
       ...productionRun,
