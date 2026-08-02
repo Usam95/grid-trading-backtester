@@ -2,6 +2,8 @@
 
 ## Decisions so far
 
+- Ticket 47 — opened as an independent product-integration effort: expose the real adaptive-grid engine through Studio's normal fixed/adaptive workflow, carry validated adaptive configuration through the typed backend contract and durable execution path, record epoch/recenter/order/inventory evidence, and provide polished setup/results/retry/accessibility UX. It does not resolve Ticket 17 or alter Ticket 46's archive/data-readiness boundary.
+
 - Ticket 38 — Studio workflow hierarchy: experiments own setup and result interpretation; Runs, Compare, Data, Research jobs, and Evidence & audit are separate customer-facing research destinations.
 - Ticket 39 — Evidence & audit consumes Ticket 16 walk-forward and Ticket 17 panel/regime/stress artifacts without duplicating backend decisions or granting promotion authority.
 - Ticket 40 — Data becomes a typed, backend-owned dataset browser and analysis workspace with verified symbol/range selection, bounded price analytics, transparent readiness, and a future analytical regime-overlay seam.

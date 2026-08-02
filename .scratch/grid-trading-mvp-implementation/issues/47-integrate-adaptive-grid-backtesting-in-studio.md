@@ -4,7 +4,7 @@
 
 **Blocked by:** None — can start immediately. This is independent of Ticket 17 and Ticket 46 data readiness.
 
-**Status:** implemented (see Answer below for scope delivered vs. the full ticket wishlist)
+**Status:** resolved — 2026-08-02
 
 ## Why this exists
 

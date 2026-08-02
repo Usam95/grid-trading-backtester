@@ -96,12 +96,19 @@ function draftFrom(configuration: StudioConfiguration): Draft {
  * `GridSpec._validate_adaptive_combination`) — this only gives faster,
  * field-level feedback. It is not a substitute for backend enforcement.
  */
-// Validates fields that apply regardless of grid mode. `NumberField` clamps its own
-// min/max on every keystroke (see below), so this mainly guards state that can still
-// reach an invalid value some other way (e.g. a stale draft carried across a mode
-// switch) and drives the inline error shown under the field itself.
-function validateCommonDraft(draft: Draft): Record<string, string> {
+function validateCommonDraft(draft: Draft, mode: ResearchMode): Record<string, string> {
   const errors: Record<string, string> = {};
+  if (mode === "synthetic") {
+    if (!Number.isInteger(draft.bars) || draft.bars < 50 || draft.bars > 200_000) {
+      errors.bars = "Synthetic bars must be a whole number between 50 and 200,000.";
+    }
+    if (!Number.isInteger(draft.seed)) {
+      errors.seed = "Deterministic seed must be a whole number.";
+    }
+  }
+  if (!Number.isFinite(draft.initialCash) || draft.initialCash <= 0) {
+    errors.initialCash = "Initial quote capital must be greater than 0.";
+  }
   if (
     !Number.isFinite(draft.bootstrapBasePercent)
     || draft.bootstrapBasePercent < 0
@@ -109,17 +116,42 @@ function validateCommonDraft(draft: Draft): Record<string, string> {
   ) {
     errors.bootstrapBasePercent = "Seed base inventory must be between 0% and 100%.";
   }
+  if (!Number.isInteger(draft.levels) || draft.levels < 2 || draft.levels > 500) {
+    errors.levels = "Configured rung prices must be a whole number between 2 and 500.";
+  }
+  if (!Number.isFinite(draft.quoteSize) || draft.quoteSize <= 0) {
+    errors.quoteSize = "Fixed quote per order must be greater than 0.";
+  }
+  if (!Number.isFinite(draft.makerFee) || draft.makerFee < 0 || draft.makerFee > 0.05) {
+    errors.makerFee = "Maker fee fraction must be between 0 and 0.05.";
+  }
+  if (!Number.isFinite(draft.takerFee) || draft.takerFee < 0 || draft.takerFee > 0.05) {
+    errors.takerFee = "Taker fee fraction must be between 0 and 0.05.";
+  }
+  if (!Number.isFinite(draft.stopLoss) || draft.stopLoss < 0) {
+    errors.stopLoss = "Global stop-loss fraction cannot be negative.";
+  }
+  if (draft.gridMode === "fixed") {
+    if (!Number.isFinite(draft.lower) || draft.lower <= 0) {
+      errors.lower = "Lower bound must be greater than 0.";
+    }
+    if (!Number.isFinite(draft.upper) || draft.upper <= 0) {
+      errors.upper = "Upper bound must be greater than 0.";
+    } else if (Number.isFinite(draft.lower) && draft.lower >= draft.upper) {
+      errors.upper = "Upper bound must be greater than lower bound.";
+    }
+  }
   return errors;
 }
 
 function validateAdaptiveDraft(draft: Draft): Record<string, string> {
   const errors: Record<string, string> = {};
   if (draft.gridMode !== "adaptive") return errors;
-  if (!Number.isFinite(draft.lookback) || draft.lookback < 2) {
-    errors.lookback = "Lookback must be at least 2 bars.";
+  if (!Number.isInteger(draft.lookback) || draft.lookback < 2) {
+    errors.lookback = "Lookback must be a whole number of at least 2 bars.";
   }
-  if (!Number.isFinite(draft.atrPeriod) || draft.atrPeriod < 2) {
-    errors.atrPeriod = "ATR period must be at least 2 bars.";
+  if (!Number.isInteger(draft.atrPeriod) || draft.atrPeriod < 2) {
+    errors.atrPeriod = "ATR period must be a whole number of at least 2 bars.";
   }
   if (draft.atrPeriod >= draft.lookback) {
     errors.atrPeriod = "ATR period must be less than lookback.";
@@ -131,6 +163,10 @@ function validateAdaptiveDraft(draft: Draft): Record<string, string> {
     errors.recenterDriftFrac = "Recenter threshold cannot be negative.";
   }
   return errors;
+}
+
+function validateDraft(draft: Draft, mode: ResearchMode): Record<string, string> {
+  return { ...validateCommonDraft(draft, mode), ...validateAdaptiveDraft(draft) };
 }
 
 function requestFrom(draft: Draft): RunBacktestBody {
@@ -422,8 +458,14 @@ function NumberField({
   // everywhere, while still tolerating a pasted/typed comma as a decimal separator.
   const [text, setText] = useState(() => String(value));
   const fieldId = id ?? `field-${label.replace(/\s+/g, "-").toLowerCase()}`;
+  const boundaryError = !error && typeof min === "number" && value < min
+    ? `${label} must be at least ${min}.`
+    : !error && typeof max === "number" && value > max
+      ? `${label} must be at most ${max}.`
+      : undefined;
+  const fieldError = error ?? boundaryError;
   const hintId = hint ? `${fieldId}-hint` : undefined;
-  const errorId = error ? `${fieldId}-error` : undefined;
+  const errorId = fieldError ? `${fieldId}-error` : undefined;
   const describedBy = [hintId, errorId].filter(Boolean).join(" ") || undefined;
 
   useEffect(() => {
@@ -436,32 +478,24 @@ function NumberField({
     if (normalized === "") return;
     const parsed = Number(normalized);
     if (!Number.isFinite(parsed)) return;
-    // `min`/`max` are declared contracts (e.g. a 0-100 percent field), not decoration —
-    // clamp here so an out-of-range value (a typo, a stray digit, a pasted number) can
-    // never reach the request builder and only be discovered later as a raw backend
-    // validation error. The `text` state resyncs to the clamped value via the effect
-    // above once `value` changes.
-    let clamped = parsed;
-    if (typeof min === "number") clamped = Math.max(min, clamped);
-    if (typeof max === "number") clamped = Math.min(max, clamped);
-    onChange(clamped);
+    onChange(parsed);
   }
 
   return (
-    <label htmlFor={fieldId} className={error ? "field-invalid" : undefined}>
+    <label htmlFor={fieldId} className={fieldError ? "field-invalid" : undefined}>
       {label}
       <input
         id={fieldId}
         type="text"
         inputMode="decimal"
         aria-describedby={describedBy}
-        aria-invalid={error ? true : undefined}
+        aria-invalid={fieldError ? true : undefined}
         value={text}
         onChange={(event) => commit(event.currentTarget.value)}
         onBlur={() => setText(String(value))}
       />
       {hint && <small id={hintId} className="field-hint">{hint}</small>}
-      {error && <small id={errorId} className="field-error" role="alert">{error}</small>}
+      {fieldError && <small id={errorId} className="field-error" role="alert">{fieldError}</small>}
     </label>
   );
 }
@@ -570,7 +604,7 @@ function StrategyFields({
   update: <K extends keyof Draft>(key: K, value: Draft[K]) => void;
   mode: ResearchMode;
 }) {
-  const commonErrors = validateCommonDraft(draft);
+  const commonErrors = validateCommonDraft(draft, mode);
   return (
     <div className="sections cleaner">
       <fieldset>
@@ -585,14 +619,14 @@ function StrategyFields({
         /></label>
         {mode === "synthetic" && <>
           <label>Scenario<select value={draft.regime} onChange={(e) => update("regime", e.currentTarget.value as Draft["regime"])}>{configuration.data_regimes.map((item) => <option key={item}>{item}</option>)}</select></label>
-          <NumberField label="Synthetic bars" min={50} value={draft.bars} onChange={(v) => update("bars", v)} />
-          <NumberField label="Deterministic seed" value={draft.seed} onChange={(v) => update("seed", v)} />
+          <NumberField label="Synthetic bars" min={50} max={200_000} value={draft.bars} onChange={(v) => update("bars", v)} error={commonErrors.bars} />
+          <NumberField label="Deterministic seed" value={draft.seed} onChange={(v) => update("seed", v)} error={commonErrors.seed} />
         </>}
         {mode === "production" && <p className="note">The verified symbol and replay window are selected above from the local EUR archive; this field mirrors that selection and cannot be edited directly.</p>}
       </fieldset>
       <fieldset>
         <legend><b>02</b> Grid setup</legend>
-        <NumberField label="Initial quote capital" min={1} value={draft.initialCash} onChange={(v) => update("initialCash", v)} />
+        <NumberField label="Initial quote capital" min={0.01} value={draft.initialCash} onChange={(v) => update("initialCash", v)} error={commonErrors.initialCash} />
         <NumberField
           label="Seed base inventory (%)"
           min={0}
@@ -630,26 +664,26 @@ function StrategyFields({
         </div>
         {draft.gridMode === "fixed" ? (
           <>
-            <NumberField label="Lower bound" min={0.01} step={0.01} value={draft.lower} onChange={(v) => update("lower", v)} />
-            <NumberField label="Upper bound" min={0.01} step={0.01} value={draft.upper} onChange={(v) => update("upper", v)} />
+            <NumberField label="Lower bound" min={0.01} step={0.01} value={draft.lower} onChange={(v) => update("lower", v)} error={commonErrors.lower} />
+            <NumberField label="Upper bound" min={0.01} step={0.01} value={draft.upper} onChange={(v) => update("upper", v)} error={commonErrors.upper} />
           </>
         ) : (
           <AdaptiveGridFields draft={draft} update={update} />
         )}
-        <NumberField label="Configured rung prices" min={2} value={draft.levels} onChange={(v) => update("levels", v)} />
+        <NumberField label="Configured rung prices" min={2} max={500} value={draft.levels} onChange={(v) => update("levels", v)} error={commonErrors.levels} />
         <label>Spacing<select value={draft.spacing} onChange={(e) => update("spacing", e.currentTarget.value as Draft["spacing"])}>{configuration.spacing.map((item) => <option key={item}>{item}</option>)}</select></label>
-        <NumberField label="Fixed quote per order" min={0.01} step={0.01} value={draft.quoteSize} onChange={(v) => update("quoteSize", v)} />
+        <NumberField label="Fixed quote per order" min={0.01} step={0.01} value={draft.quoteSize} onChange={(v) => update("quoteSize", v)} error={commonErrors.quoteSize} />
         <p className="note">Seed a share of starting capital into base inventory before placing the ladder. 0% starts flat; a positive value backs sell rungs from the first bar.</p>
       </fieldset>
       <fieldset>
         <legend><b>03</b> Costs</legend>
-        <NumberField label="Maker fee fraction" min={0} max={0.05} step={0.0001} value={draft.makerFee} onChange={(v) => update("makerFee", v)} />
-        <NumberField label="Taker fee fraction" min={0} max={0.05} step={0.0001} value={draft.takerFee} onChange={(v) => update("takerFee", v)} />
+        <NumberField label="Maker fee fraction" min={0} max={0.05} step={0.0001} value={draft.makerFee} onChange={(v) => update("makerFee", v)} error={commonErrors.makerFee} />
+        <NumberField label="Taker fee fraction" min={0} max={0.05} step={0.0001} value={draft.takerFee} onChange={(v) => update("takerFee", v)} error={commonErrors.takerFee} />
         <p className="note">The backend applies costs and execution semantics. This view still uses simulated candle execution, not live venue evidence.</p>
       </fieldset>
       <fieldset>
         <legend><b>04</b> Safety limits</legend>
-        <NumberField label="Global stop-loss fraction" min={0} step={0.01} value={draft.stopLoss} onChange={(v) => update("stopLoss", v)} />
+        <NumberField label="Global stop-loss fraction" min={0} step={0.01} value={draft.stopLoss} onChange={(v) => update("stopLoss", v)} error={commonErrors.stopLoss} />
         <p className="note">
           {draft.gridMode === "adaptive"
             ? "Adaptive Spot only, neutral direction. No leverage, shorting, or live activation is available here. Adaptive re-centring is a range change, not a profit guarantee."
@@ -2739,14 +2773,14 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
 
   async function runSynthetic() {
     if (!draft) return;
-    const errors = { ...validateCommonDraft(draft), ...validateAdaptiveDraft(draft) };
+    setRun(undefined);
+    setExperimentsJob(undefined);
+    setStage("setup");
+    const errors = validateDraft(draft, "synthetic");
     if (Object.keys(errors).length > 0) {
       setError("Fix the configuration before running: " + Object.values(errors).join("; "));
       return;
     }
-    setRun(undefined);
-    setExperimentsJob(undefined);
-    setStage("setup");
     await startExperimentsJob(
       { run_kind: "synthetic", synthetic: requestFrom(draft) },
       "synthetic",
@@ -2789,7 +2823,10 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
 
   async function runProduction() {
     if (!draft || !panel) return;
-    const errors = { ...validateCommonDraft(draft), ...validateAdaptiveDraft(draft) };
+    setRun(undefined);
+    setExperimentsJob(undefined);
+    setStage("setup");
+    const errors = validateDraft(draft, "production");
     if (Object.keys(errors).length > 0) {
       setError("Fix the configuration before running: " + Object.values(errors).join("; "));
       return;
@@ -2798,9 +2835,6 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     const selectedRange = selectedDataset?.verified_ranges[selectedVerifiedRangeIndex]
       ?? selectedDataset?.verified_ranges[0];
     if (!selectedDataset || !selectedRange) return;
-    setRun(undefined);
-    setExperimentsJob(undefined);
-    setStage("setup");
     const existing = requestFrom(draft);
     const request: ProductionArchiveBacktestBody = {
       dataset_id: selectedDataset.dataset_id,

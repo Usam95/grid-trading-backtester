@@ -1803,26 +1803,31 @@ describe("typed Studio shell", () => {
     });
   });
 
-  it("clamps an out-of-range seed base inventory percent instead of accepting it verbatim", async () => {
+  it("preserves and rejects an out-of-range seed base inventory percent", async () => {
     const research = researchPort();
     render(<App research={research} />);
 
     expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
     const seedField = screen.getByLabelText("Seed base inventory (%)") as HTMLInputElement;
     fireEvent.change(seedField, { target: { value: "5000" } });
-    expect(seedField.value).toBe("100");
-
-    fireEvent.change(seedField, { target: { value: "-25" } });
-    expect(seedField.value).toBe("0");
+    expect(seedField.value).toBe("5000");
+    expect(screen.getByText("Seed base inventory must be between 0% and 100%.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
+    expect(research.createExperimentsJob).not.toHaveBeenCalled();
   });
 
-  it("clamps an out-of-range seed base inventory percent so only a valid fraction is ever submitted", async () => {
+  it("submits only after an invalid seed base inventory percent is explicitly corrected", async () => {
     const research = researchPort();
     render(<App research={research} />);
 
     expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Seed base inventory (%)"), {
+    const seedField = screen.getByLabelText("Seed base inventory (%)") as HTMLInputElement;
+    fireEvent.change(seedField, {
       target: { value: "5000" },
+    });
+    expect(research.createExperimentsJob).not.toHaveBeenCalled();
+    fireEvent.change(seedField, {
+      target: { value: "100" },
     });
     fireEvent.change(screen.getByLabelText("Verified local range"), {
       target: { value: "1" },
@@ -1833,6 +1838,44 @@ describe("typed Studio shell", () => {
     if (!research.createExperimentsJob) throw new Error("createExperimentsJob missing");
     const request = vi.mocked(research.createExperimentsJob).mock.calls[0][0] as ExperimentsJobRequest;
     expect(request.production_archive!.spec.bootstrap).toEqual({ base_fraction: 1, side: "LONG" });
+  });
+
+  it("blocks configured rung counts outside the backend integer range", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    const levelsField = screen.getByLabelText("Configured rung prices") as HTMLInputElement;
+    fireEvent.change(levelsField, { target: { value: "500.5" } });
+
+    expect(levelsField.value).toBe("500.5");
+    expect(screen.getByText("Configured rung prices must be a whole number between 2 and 500.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
+    expect(research.createExperimentsJob).not.toHaveBeenCalled();
+  });
+
+  it("clears a prior completed job card before a client-side validation failure", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Verified local range"), {
+      target: { value: "1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
+    expect(await screen.findByText("Show technical provenance")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit setup and run again" }));
+    expect(screen.getByText("COMPLETED · SEALED")).toBeTruthy();
+    const seedField = screen.getByLabelText("Seed base inventory (%)") as HTMLInputElement;
+    fireEvent.change(seedField, {
+      target: { value: "5000" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
+
+    expect((await screen.findAllByText(/Seed base inventory must be between 0% and 100%/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText("COMPLETED · SEALED")).toBeNull();
+    expect(research.createExperimentsJob).toHaveBeenCalledOnce();
   });
 
   it("clears a prior completed job card when a new submission fails, instead of leaving it stuck behind the error", async () => {

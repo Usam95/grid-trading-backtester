@@ -15,6 +15,7 @@ gridlab-studio/.studio/
 **/node_modules/
 *.tsbuildinfo
 **/test-results/
+agentic_outputs/
 
 # Useful legacy repositories are read-only characterization sources. They are
 # deliberately outside the canonical repository and dependency graph.
