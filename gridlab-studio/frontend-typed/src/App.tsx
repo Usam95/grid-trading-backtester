@@ -2514,7 +2514,16 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
         })
         .catch(() => undefined);
     }
-    research.getExperimentsJobs?.().then((value) => current && setExperimentsJob((existing) => existing ?? value[0])).catch(() => undefined);
+    research.getExperimentsJobs?.().then((value) => {
+      if (!current || experimentsJobId || runId) return;
+      const latest = value[0];
+      setExperimentsJob(latest);
+      if (latest?.result) {
+        setRun(latest.result);
+        setMode(latest.run_kind === "production_archive" ? "production" : "synthetic");
+        setStage("results");
+      }
+    }).catch(() => undefined);
     research.getResearchJobs?.().then((value) => current && setResearchJobs(value)).catch(() => undefined);
     research.getArchiveSyncJobs?.().then((value) => current && setArchiveJobs(value)).catch(() => undefined);
     const archiveTimer = window.setInterval(() => {

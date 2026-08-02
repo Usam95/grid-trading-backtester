@@ -1670,6 +1670,18 @@ describe("typed Studio shell", () => {
     expect(research.getExperimentsJob).toHaveBeenCalledWith("job-production-001");
   });
 
+  it("restores the latest completed experiment result after Studio restarts", async () => {
+    const research = researchPort();
+    if (!research.getExperimentsJobs) throw new Error("experiments job list missing");
+    vi.mocked(research.getExperimentsJobs).mockResolvedValue([completedProductionJob]);
+
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Completed experiment")).toBeTruthy();
+    expect(screen.getByText("ETHEUR result")).toBeTruthy();
+    expect(screen.queryByText("Configure before running")).toBeNull();
+  });
+
   it("cancels a durable experiments job from the single progress location", async () => {
     const research = researchPort();
     if (!research.createExperimentsJob || !research.getExperimentsJob || !research.cancelExperimentsJob) {

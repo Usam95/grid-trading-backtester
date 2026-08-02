@@ -1500,13 +1500,12 @@ class ProductionArchiveBacktestBody(_Block):
     options: BacktestOptions = Field(default_factory=BacktestOptions)
 
     @model_validator(mode="after")
-    def enforce_static_neutral_spot(self) -> ProductionArchiveBacktestBody:
+    def enforce_neutral_spot(self) -> ProductionArchiveBacktestBody:
         grid = self.spec.grid
         margin = self.spec.margin
         if (
             self.spec.market_type != "spot"
             or grid.direction not in (None, "neutral")
-            or grid.adaptive is True
             or grid.spacing == "atr"
             or (margin.leverage is not None and margin.leverage != 1)
             or margin.allow_short is True
@@ -1514,7 +1513,7 @@ class ProductionArchiveBacktestBody(_Block):
             or self.end <= self.start
         ):
             raise ValueError(
-                "synchronized production-archive backtests accept only static neutral Spot "
+                "synchronized production-archive backtests accept only neutral Spot "
                 "without leverage or short exposure, over a non-empty UTC range"
             )
         return self

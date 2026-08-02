@@ -50,6 +50,40 @@ def _request() -> dict[str, Any]:
     }
 
 
+def _adaptive_production_request() -> dict[str, Any]:
+    return {
+        "run_kind": "production_archive",
+        "production_archive": {
+            "dataset_id": "a" * 64,
+            "start": "2020-01-03T08:00:00Z",
+            "end": "2020-02-01T00:00:00Z",
+            "spec": {
+                "symbol": "BTCEUR",
+                "market_type": "spot",
+                "initial_cash": 10_000,
+                "bootstrap": {"base_fraction": 0.5, "side": "LONG"},
+                "grid": {
+                    "levels": 12,
+                    "spacing": "geometric",
+                    "direction": "neutral",
+                    "adaptive": True,
+                    "range_policy": "rolling",
+                    "lookback": 1_440,
+                    "atr_period": 14,
+                    "atr_mult": 2.0,
+                    "recenter_drift_frac": 0.25,
+                    "stop_loss_frac": 0.12,
+                },
+                "sizing": {"mode": "fixed_quote", "value": 80},
+                "fees": {"maker": 0.001, "taker": 0.001},
+                "data": {"kind": "manifested_parquet", "dataset_id": "a" * 64},
+                "n_trials": 1,
+            },
+            "options": {"include_trades": True, "with_report": False},
+        },
+    }
+
+
 def _run(run_id: str) -> StudioBacktestRun:
     now = datetime.now(timezone.utc)
     return StudioBacktestRun(
@@ -208,6 +242,36 @@ def test_experiments_job_deduplicates_active_work_caches_results_and_invalidates
                 time.sleep(0.02)
             assert invalidated["result"]["id"] == "run-2"
             assert call_count == 2
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_experiments_job_accepts_adaptive_production_archive_request(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database = tmp_path / "studio.sqlite3"
+    monkeypatch.setattr(
+        app_module,
+        "_resolve_experiments_request",
+        lambda *_args, **_kwargs: _resolved(),
+    )
+    monkeypatch.setattr(
+        app_module,
+        "_make_studio_backtest_run",
+        lambda *_args, **_kwargs: _run("adaptive-production-run"),
+    )
+
+    try:
+        with _client(database) as client:
+            response = client.post(
+                "/api/studio/experiments/jobs",
+                json=_adaptive_production_request(),
+            )
+
+            assert response.status_code == 202, response.text
+            assert response.json()["request"]["production_archive"]["spec"]["grid"][
+                "adaptive"
+            ] is True
     finally:
         app.dependency_overrides.clear()
 

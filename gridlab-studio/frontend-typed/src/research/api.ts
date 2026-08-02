@@ -39,15 +39,48 @@ async function jsonResponse<T>(
   const response = await request;
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as
-      | { detail?: string }
+      | { detail?: unknown }
       | null;
-    throw new Error(body?.detail ?? `Research service returned ${response.status}`);
+    throw new Error(
+      formatApiErrorDetail(body?.detail)
+        ?? `Research service returned ${response.status}`,
+    );
   }
   const parsed: unknown = await response.json();
   if (requiredKeys) {
     assertResponseShape(parsed, requiredKeys, context);
   }
   return parsed as T;
+}
+
+function formatApiErrorDetail(detail: unknown): string | undefined {
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (item === null || typeof item !== "object") return String(item);
+        const record = item as Record<string, unknown>;
+        const message = typeof record.msg === "string" ? record.msg : undefined;
+        const location = Array.isArray(record.loc)
+          ? record.loc.filter((part) => part !== "body").map(String).join(".")
+          : "";
+        if (!message) return undefined;
+        return location ? `${location}: ${message}` : message;
+      })
+      .filter((message): message is string => Boolean(message));
+    return messages.length > 0 ? messages.join("; ") : undefined;
+  }
+  if (detail !== null && typeof detail === "object") {
+    const record = detail as Record<string, unknown>;
+    if (typeof record.message === "string") return record.message;
+    if (typeof record.msg === "string") return record.msg;
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 /**
