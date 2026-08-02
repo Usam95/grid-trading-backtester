@@ -2,6 +2,7 @@ import type { components } from "../api/schema";
 
 export type RunBacktestBody = components["schemas"]["RunBacktestBody"];
 export type StudioBacktestRun = components["schemas"]["StudioBacktestRun"];
+export type StudioBacktestResult = components["schemas"]["StudioBacktestResult"];
 export type ResearchJob = components["schemas"]["ResearchJob"];
 export type ResearchJobRequest = components["schemas"]["ResearchJobRequest"];
 export type ExperimentsJob = components["schemas"]["ExperimentsJob"];

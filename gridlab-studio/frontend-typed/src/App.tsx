@@ -21,6 +21,7 @@ import type {
   RunBacktestBody,
   SafetyPosturePresentation,
   StudioBacktestRun,
+  StudioBacktestResult,
   StudioConfiguration,
   ResearchJob,
   ResearchJobRequest,
@@ -42,6 +43,7 @@ type Draft = {
   seed: number;
   initialCash: number;
   bootstrapBasePercent: number;
+  gridMode: "fixed" | "adaptive";
   lower: number;
   upper: number;
   levels: number;
@@ -50,6 +52,11 @@ type Draft = {
   makerFee: number;
   takerFee: number;
   stopLoss: number;
+  rangePolicy: "rolling" | "atr";
+  lookback: number;
+  atrPeriod: number;
+  atrMult: number;
+  recenterDriftFrac: number;
 };
 
 function number(value: number | null | undefined, fallback: number): number {
@@ -65,6 +72,7 @@ function draftFrom(configuration: StudioConfiguration): Draft {
     seed: number(spec.data?.seed, 7),
     initialCash: number(spec.initial_cash, 10_000),
     bootstrapBasePercent: number(spec.bootstrap?.base_fraction, 0) * 100,
+    gridMode: spec.grid?.adaptive ? "adaptive" : "fixed",
     lower: number(spec.grid?.lower, 92),
     upper: number(spec.grid?.upper, 108),
     levels: number(spec.grid?.levels, 12),
@@ -74,10 +82,43 @@ function draftFrom(configuration: StudioConfiguration): Draft {
     makerFee: number(spec.fees?.maker, 0.001),
     takerFee: number(spec.fees?.taker, 0.001),
     stopLoss: number(spec.grid?.stop_loss_frac, 0.12),
+    rangePolicy: spec.grid?.range_policy === "atr" ? "atr" : "rolling",
+    lookback: number(spec.grid?.lookback, 100),
+    atrPeriod: number(spec.grid?.atr_period, 14),
+    atrMult: number(spec.grid?.atr_mult, 2.0),
+    recenterDriftFrac: number(spec.grid?.recenter_drift_frac, 0.25),
   };
 }
 
+/**
+ * Backend-mirrored pre-submit validation (Ticket 47): every rule here also
+ * exists as a real backend rejection (`GridConfig.__post_init__` /
+ * `GridSpec._validate_adaptive_combination`) — this only gives faster,
+ * field-level feedback. It is not a substitute for backend enforcement.
+ */
+function validateAdaptiveDraft(draft: Draft): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (draft.gridMode !== "adaptive") return errors;
+  if (!Number.isFinite(draft.lookback) || draft.lookback < 2) {
+    errors.lookback = "Lookback must be at least 2 bars.";
+  }
+  if (!Number.isFinite(draft.atrPeriod) || draft.atrPeriod < 2) {
+    errors.atrPeriod = "ATR period must be at least 2 bars.";
+  }
+  if (draft.atrPeriod >= draft.lookback) {
+    errors.atrPeriod = "ATR period must be less than lookback.";
+  }
+  if (!Number.isFinite(draft.atrMult) || draft.atrMult <= 0) {
+    errors.atrMult = "ATR multiplier must be greater than 0.";
+  }
+  if (!Number.isFinite(draft.recenterDriftFrac) || draft.recenterDriftFrac < 0) {
+    errors.recenterDriftFrac = "Recenter threshold cannot be negative.";
+  }
+  return errors;
+}
+
 function requestFrom(draft: Draft): RunBacktestBody {
+  const adaptiveGrid = draft.gridMode === "adaptive";
   return {
     spec: {
       symbol: draft.symbol,
@@ -87,21 +128,34 @@ function requestFrom(draft: Draft): RunBacktestBody {
         base_fraction: draft.bootstrapBasePercent / 100,
         side: "LONG",
       },
-      grid: {
-        levels: draft.levels,
-        lower: draft.lower,
-        upper: draft.upper,
-        spacing: draft.spacing,
-        direction: "neutral",
-        adaptive: false,
-        stop_loss_frac: draft.stopLoss,
-      },
+      grid: adaptiveGrid
+        ? {
+            levels: draft.levels,
+            spacing: draft.spacing,
+            direction: "neutral",
+            adaptive: true,
+            range_policy: draft.rangePolicy,
+            lookback: draft.lookback,
+            atr_period: draft.atrPeriod,
+            atr_mult: draft.atrMult,
+            recenter_drift_frac: draft.recenterDriftFrac,
+            stop_loss_frac: draft.stopLoss,
+          }
+        : {
+            levels: draft.levels,
+            lower: draft.lower,
+            upper: draft.upper,
+            spacing: draft.spacing,
+            direction: "neutral",
+            adaptive: false,
+            stop_loss_frac: draft.stopLoss,
+          },
       sizing: { mode: "fixed_quote", value: draft.quoteSize },
       fees: { maker: draft.makerFee, taker: draft.takerFee },
       data: {
         kind: "synthetic",
         n: draft.bars,
-        start_price: (draft.lower + draft.upper) / 2,
+        ...(adaptiveGrid ? {} : { start_price: (draft.lower + draft.upper) / 2 }),
         seed: draft.seed,
         regime: draft.regime,
       },
@@ -332,6 +386,9 @@ function NumberField({
   min,
   max,
   step = 1,
+  hint,
+  error,
+  id,
 }: {
   label: string;
   value: number;
@@ -339,12 +396,19 @@ function NumberField({
   min?: number;
   max?: number;
   step?: number;
+  hint?: string;
+  error?: string;
+  id?: string;
 }) {
   // Native `<input type="number">` renders its displayed value using the OS/browser locale
   // (e.g. a comma decimal separator), even though every other price on this page always uses
   // a dot. A plain text input under our own control keeps the dot separator consistent
   // everywhere, while still tolerating a pasted/typed comma as a decimal separator.
   const [text, setText] = useState(() => String(value));
+  const fieldId = id ?? `field-${label.replace(/\s+/g, "-").toLowerCase()}`;
+  const hintId = hint ? `${fieldId}-hint` : undefined;
+  const errorId = error ? `${fieldId}-error` : undefined;
+  const describedBy = [hintId, errorId].filter(Boolean).join(" ") || undefined;
 
   useEffect(() => {
     setText((current) => (Number(current.replace(",", ".")) === value ? current : String(value)));
@@ -359,15 +423,20 @@ function NumberField({
   }
 
   return (
-    <label>
+    <label htmlFor={fieldId} className={error ? "field-invalid" : undefined}>
       {label}
       <input
+        id={fieldId}
         type="text"
         inputMode="decimal"
+        aria-describedby={describedBy}
+        aria-invalid={error ? true : undefined}
         value={text}
         onChange={(event) => commit(event.currentTarget.value)}
         onBlur={() => setText(String(value))}
       />
+      {hint && <small id={hintId} className="field-hint">{hint}</small>}
+      {error && <small id={errorId} className="field-error" role="alert">{error}</small>}
     </label>
   );
 }
@@ -499,8 +568,40 @@ function StrategyFields({
         <legend><b>02</b> Grid setup</legend>
         <NumberField label="Initial quote capital" min={1} value={draft.initialCash} onChange={(v) => update("initialCash", v)} />
         <NumberField label="Seed base inventory (%)" min={0} max={100} step={5} value={draft.bootstrapBasePercent} onChange={(v) => update("bootstrapBasePercent", v)} />
-        <NumberField label="Lower bound" min={0.01} step={0.01} value={draft.lower} onChange={(v) => update("lower", v)} />
-        <NumberField label="Upper bound" min={0.01} step={0.01} value={draft.upper} onChange={(v) => update("upper", v)} />
+        <div
+          className="grid-mode-toggle"
+          role="radiogroup"
+          aria-label="Grid range mode"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={draft.gridMode === "fixed"}
+            className={draft.gridMode === "fixed" ? "mode-toggle-option selected" : "mode-toggle-option"}
+            onClick={() => update("gridMode", "fixed")}
+          >
+            <span className="mode-toggle-badge">Fixed grid</span>
+            <small>One lower/upper bound for the whole run.</small>
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={draft.gridMode === "adaptive"}
+            className={draft.gridMode === "adaptive" ? "mode-toggle-option selected" : "mode-toggle-option"}
+            onClick={() => update("gridMode", "adaptive")}
+          >
+            <span className="mode-toggle-badge">Adaptive grid</span>
+            <small>Range is derived and re-centred as the market moves.</small>
+          </button>
+        </div>
+        {draft.gridMode === "fixed" ? (
+          <>
+            <NumberField label="Lower bound" min={0.01} step={0.01} value={draft.lower} onChange={(v) => update("lower", v)} />
+            <NumberField label="Upper bound" min={0.01} step={0.01} value={draft.upper} onChange={(v) => update("upper", v)} />
+          </>
+        ) : (
+          <AdaptiveGridFields draft={draft} update={update} />
+        )}
         <NumberField label="Configured rung prices" min={2} value={draft.levels} onChange={(v) => update("levels", v)} />
         <label>Spacing<select value={draft.spacing} onChange={(e) => update("spacing", e.currentTarget.value as Draft["spacing"])}>{configuration.spacing.map((item) => <option key={item}>{item}</option>)}</select></label>
         <NumberField label="Fixed quote per order" min={0.01} step={0.01} value={draft.quoteSize} onChange={(v) => update("quoteSize", v)} />
@@ -515,8 +616,82 @@ function StrategyFields({
       <fieldset>
         <legend><b>04</b> Safety limits</legend>
         <NumberField label="Global stop-loss fraction" min={0} step={0.01} value={draft.stopLoss} onChange={(v) => update("stopLoss", v)} />
-        <p className="note">Static neutral Spot only. No leverage, shorting, adaptive range shifts, compounding, or live activation is available here.</p>
+        <p className="note">
+          {draft.gridMode === "adaptive"
+            ? "Adaptive Spot only, neutral direction. No leverage, shorting, or live activation is available here. Adaptive re-centring is a range change, not a profit guarantee."
+            : "Static neutral Spot only. No leverage, shorting, compounding, or live activation is available here."}
+        </p>
       </fieldset>
+    </div>
+  );
+}
+
+function AdaptiveGridFields({
+  draft,
+  update,
+}: {
+  draft: Draft;
+  update: <K extends keyof Draft>(key: K, value: Draft[K]) => void;
+}) {
+  const errors = validateAdaptiveDraft(draft);
+  return (
+    <div className="adaptive-grid-fields">
+      <p className="note" id="adaptive-grid-explainer">
+        Adaptive grids rebuild their operating range when market conditions move materially.
+        The first adaptive range is created only after warm-up — future candles never influence
+        an earlier range. Re-centring cancels the old grid epoch and creates a new one; existing
+        inventory is preserved, not reset. Adaptive does not mean safer or more profitable.
+      </p>
+      <label htmlFor="range-policy-select">
+        Range policy
+        <select
+          id="range-policy-select"
+          aria-describedby="adaptive-grid-explainer"
+          value={draft.rangePolicy}
+          onChange={(e) => update("rangePolicy", e.currentTarget.value as Draft["rangePolicy"])}
+        >
+          <option value="rolling">Rolling (Donchian high/low over lookback)</option>
+          <option value="atr">ATR (volatility band around a moving center)</option>
+        </select>
+      </label>
+      <NumberField
+        label="Lookback (bars)"
+        min={2}
+        value={draft.lookback}
+        onChange={(v) => update("lookback", v)}
+        hint="How many past bars the range is derived from."
+        error={errors.lookback}
+      />
+      {draft.rangePolicy === "atr" && (
+        <>
+          <NumberField
+            label="ATR period (bars)"
+            min={2}
+            value={draft.atrPeriod}
+            onChange={(v) => update("atrPeriod", v)}
+            hint="Must be less than lookback."
+            error={errors.atrPeriod}
+          />
+          <NumberField
+            label="ATR multiplier"
+            min={0.01}
+            step={0.1}
+            value={draft.atrMult}
+            onChange={(v) => update("atrMult", v)}
+            hint="Half-width of the range = multiplier × ATR."
+            error={errors.atrMult}
+          />
+        </>
+      )}
+      <NumberField
+        label="Recenter threshold (fraction of range width)"
+        min={0}
+        step={0.01}
+        value={draft.recenterDriftFrac}
+        onChange={(v) => update("recenterDriftFrac", v)}
+        hint="Price must drift this far past a bound before the grid re-centres."
+        error={errors.recenterDriftFrac}
+      />
     </div>
   );
 }
@@ -1764,6 +1939,130 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
   return expanded ? createPortal(visualization, document.body) : visualization;
 }
 
+type AdaptiveEpoch = {
+  epoch_index: number;
+  bar_index: number;
+  timestamp: string | null;
+  reason: "initial" | "recenter";
+  lower: number;
+  upper: number;
+  levels: number;
+  previous_lower: number | null;
+  previous_upper: number | null;
+  cancelled_order_tags: string[];
+};
+
+type AdaptiveEvidence = {
+  adaptive: true;
+  range_policy: "rolling" | "atr";
+  requested_configuration: Record<string, unknown>;
+  effective_configuration: Record<string, unknown>;
+  warm_up: { lookback: number; atr_period: number; first_epoch_bar_index: number | null };
+  initial_epoch: AdaptiveEpoch | null;
+  epochs: AdaptiveEpoch[];
+  recenter_events: AdaptiveEpoch[];
+  recenter_count: number;
+  message: string;
+  provenance: { computed: boolean; source: string; no_lookahead: string };
+  candidate_eligible: boolean;
+  candidate_eligibility_reason: string;
+};
+
+function isAdaptiveEvidence(value: unknown): value is AdaptiveEvidence {
+  return !!value && typeof value === "object" && (value as { adaptive?: unknown }).adaptive === true;
+}
+
+function AdaptiveEvidencePanel({ result, quoteAsset }: { result: StudioBacktestResult; quoteAsset: string }) {
+  const raw = (result as Record<string, unknown>).adaptive_evidence;
+  const evidence = isAdaptiveEvidence(raw) ? raw : null;
+
+  if (!evidence) {
+    return (
+      <div className="focus-card">
+        <div className="result-heading">
+          <div>
+            <p className="eyebrow">Grid mode</p>
+            <h3><span className="adaptive-evidence-badge fixed">Fixed grid</span></h3>
+            <p className="section-copy">This run used a single, unchanging lower/upper bound for the whole replay window. No range policy, warm-up, or re-centring applies.</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="focus-card" aria-label="Adaptive grid evidence">
+      <div className="result-heading">
+        <div>
+          <p className="eyebrow">Grid mode</p>
+          <h3><span className="adaptive-evidence-badge">Adaptive grid · {evidence.range_policy === "atr" ? "ATR range" : "Rolling range"}</span></h3>
+          <p className="section-copy">{evidence.message}</p>
+        </div>
+        <span className={evidence.candidate_eligible ? "verdict" : "verdict caution"}>
+          {evidence.candidate_eligible ? "Candidate-eligible" : "Not candidate-eligible"}
+        </span>
+      </div>
+      <p className="note">{evidence.candidate_eligibility_reason}</p>
+      <div className="summary-grid">
+        <article><span>Warm-up</span><strong>lookback {evidence.warm_up.lookback} · ATR period {evidence.warm_up.atr_period}</strong></article>
+        <article><span>First epoch bar</span><strong>{evidence.warm_up.first_epoch_bar_index ?? "never reached"}</strong></article>
+        <article><span>Total grid-plan epochs</span><strong>{evidence.epochs.length}</strong></article>
+        <article><span>Recenter events</span><strong>{evidence.recenter_count}</strong></article>
+      </div>
+      {evidence.initial_epoch && (
+        <div className="focus-summary">
+          <div>
+            <strong>Initial range</strong>
+            <span>{evidence.initial_epoch.lower.toFixed(2)} → {evidence.initial_epoch.upper.toFixed(2)} {quoteAsset}</span>
+          </div>
+          <div>
+            <strong>Built at bar</strong>
+            <span>{evidence.initial_epoch.bar_index}{evidence.initial_epoch.timestamp ? ` · ${new Date(evidence.initial_epoch.timestamp).toLocaleString()}` : ""}</span>
+          </div>
+        </div>
+      )}
+      {evidence.epochs.length > 0 && (
+        <ExpandableInfo title={`Show grid-plan epoch timeline (${evidence.epochs.length})`}>
+          <ol className="epoch-timeline">
+            {evidence.epochs.map((epoch) => (
+              <li key={epoch.epoch_index} className={epoch.reason === "recenter" ? "epoch-card recenter" : "epoch-card"}>
+                <strong>Epoch {epoch.epoch_index} · {epoch.reason === "recenter" ? "Re-centre" : "Initial"}</strong>
+                <span>Range {epoch.lower.toFixed(2)} → {epoch.upper.toFixed(2)} {quoteAsset} · {epoch.levels} rungs</span>
+                {epoch.reason === "recenter" && epoch.previous_lower !== null && epoch.previous_upper !== null && (
+                  <span>Previous range {epoch.previous_lower.toFixed(2)} → {epoch.previous_upper.toFixed(2)} {quoteAsset} · cancelled {epoch.cancelled_order_tags.length} order tag(s)</span>
+                )}
+                <span>Bar {epoch.bar_index}{epoch.timestamp ? ` · ${new Date(epoch.timestamp).toLocaleString()}` : ""}</span>
+              </li>
+            ))}
+          </ol>
+          <table className="epoch-table">
+            <caption>Grid-plan epoch history (accessible table alternative)</caption>
+            <thead>
+              <tr><th>Epoch</th><th>Reason</th><th>Bar</th><th>Lower</th><th>Upper</th><th>Levels</th><th>Cancelled orders</th></tr>
+            </thead>
+            <tbody>
+              {evidence.epochs.map((epoch) => (
+                <tr key={`row-${epoch.epoch_index}`}>
+                  <td>{epoch.epoch_index}</td>
+                  <td>{epoch.reason}</td>
+                  <td>{epoch.bar_index}</td>
+                  <td>{epoch.lower.toFixed(2)}</td>
+                  <td>{epoch.upper.toFixed(2)}</td>
+                  <td>{epoch.levels}</td>
+                  <td>{epoch.cancelled_order_tags.length}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </ExpandableInfo>
+      )}
+      <p className="note">
+        Provenance: {evidence.provenance.source}. {evidence.provenance.no_lookahead}
+      </p>
+    </div>
+  );
+}
+
 function Results({ run }: { run: StudioBacktestRun }) {
   const result = run.primary_result;
   const quoteAsset = run.provenance?.quote_asset ?? "USDT";
@@ -1829,6 +2128,7 @@ function Results({ run }: { run: StudioBacktestRun }) {
         </div>
       )}
       <ReplayVisualization run={run} />
+      <AdaptiveEvidencePanel result={run.result} quoteAsset={quoteAsset} />
       {zeroTradeRun && (
         <div className="production-provenance zero-trade-callout">
           <div>
@@ -2389,6 +2689,13 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
 
   async function runSynthetic() {
     if (!draft) return;
+    if (draft.gridMode === "adaptive") {
+      const errors = validateAdaptiveDraft(draft);
+      if (Object.keys(errors).length > 0) {
+        setError("Fix the adaptive grid configuration before running: " + Object.values(errors).join("; "));
+        return;
+      }
+    }
     setRun(undefined);
     setStage("setup");
     await startExperimentsJob(
@@ -2433,6 +2740,13 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
 
   async function runProduction() {
     if (!draft || !panel) return;
+    if (draft.gridMode === "adaptive") {
+      const errors = validateAdaptiveDraft(draft);
+      if (Object.keys(errors).length > 0) {
+        setError("Fix the adaptive grid configuration before running: " + Object.values(errors).join("; "));
+        return;
+      }
+    }
     const selectedDataset = panel.datasets.find((item) => item.symbol === selectedSymbol);
     const selectedRange = selectedDataset?.verified_ranges[selectedVerifiedRangeIndex]
       ?? selectedDataset?.verified_ranges[0];
@@ -2873,6 +3187,8 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
               <CanonicalAdaptiveCard presentation={canonicalAdaptive} reflectsCurrentSelection={false} />
             </ExpandableInfo>
           )}
+
+          {error && <p className="error" role="alert">{error}</p>}
 
           <div className="review">
             <div>

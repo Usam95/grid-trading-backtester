@@ -25,17 +25,22 @@ class RollingRange:
 
     Reads precomputed rolling min/max from the candle's `extra` dict
     (`roll_low`, `roll_high`) which the GridStrategy populates from indicators.
-    Falls back to a +/- pct band around price during warmup.
+    Returns ``None`` (warmup) until at least ``lookback`` bars have been seen,
+    so the first adaptive range is only ever built from a full window of
+    genuinely observed history — never a partial/undersized one.
     """
-    __slots__ = ("pct", "low_key", "high_key")
+    __slots__ = ("pct", "low_key", "high_key", "lookback")
 
-    def __init__(self, fallback_pct: float = 0.1,
+    def __init__(self, fallback_pct: float = 0.1, lookback: int = 1,
                  low_key: str = "roll_low", high_key: str = "roll_high") -> None:
         self.pct = fallback_pct
         self.low_key = low_key
         self.high_key = high_key
+        self.lookback = max(1, lookback)
 
     def compute(self, ctx: StrategyContext) -> Optional[tuple[float, float]]:
+        if ctx.bar_index < self.lookback - 1:
+            return None  # warmup: fewer than `lookback` bars observed so far
         lo = ctx.indicator(self.low_key, 0.0)
         hi = ctx.indicator(self.high_key, 0.0)
         if hi > lo > 0:
@@ -48,17 +53,22 @@ class ATRRange:
     """Volatility-adaptive bounds: center +/- atr_mult * ATR.
 
     Center is the current close (or an EMA if provided as `center` in extra).
-    ATR is read from `extra['atr']`. Returns None until ATR is available.
+    ATR is read from `extra['atr']`. Returns ``None`` (warmup) until at least
+    ``atr_period`` bars have been observed and a positive ATR is available —
+    an early low-sample ATR reading is not treated as a valid range.
     """
-    __slots__ = ("atr_mult", "atr_key", "center_key")
+    __slots__ = ("atr_mult", "atr_key", "center_key", "atr_period")
 
-    def __init__(self, atr_mult: float = 2.0, atr_key: str = "atr",
-                 center_key: str = "center") -> None:
+    def __init__(self, atr_mult: float = 2.0, atr_period: int = 1,
+                 atr_key: str = "atr", center_key: str = "center") -> None:
         self.atr_mult = atr_mult
         self.atr_key = atr_key
         self.center_key = center_key
+        self.atr_period = max(1, atr_period)
 
     def compute(self, ctx: StrategyContext) -> Optional[tuple[float, float]]:
+        if ctx.bar_index < self.atr_period:
+            return None  # warmup: ATR needs > atr_period observed bars
         atr = ctx.indicator(self.atr_key, 0.0)
         if atr <= 0:
             return None

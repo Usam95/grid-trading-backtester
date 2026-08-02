@@ -2404,6 +2404,8 @@ export interface components {
             lookback?: number | null;
             /** Lower */
             lower?: number | null;
+            /** Range Policy */
+            range_policy?: ("rolling" | "atr") | null;
             /** Recenter Drift Frac */
             recenter_drift_frac?: number | null;
             /** Spacing */

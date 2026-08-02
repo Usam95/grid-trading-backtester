@@ -4410,6 +4410,21 @@
             ],
             "title": "Lower"
           },
+          "range_policy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rolling",
+                  "atr"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Policy"
+          },
           "recenter_drift_frac": {
             "anyOf": [
               {

@@ -200,6 +200,11 @@ class GridConfig:
     direction: str = "neutral"       # neutral | long | short
     # Adaptive grids: derive range from rolling window / ATR instead of fixed bounds
     adaptive: bool = False
+    # Explicit range-derivation policy for adaptive grids. ``None`` falls back
+    # to "atr" only when spacing is also "atr", and "rolling" otherwise — but
+    # callers that want a specific policy (independent of spacing) should set
+    # this explicitly rather than relying on that inference.
+    range_policy: Optional[str] = None   # "rolling" | "atr" | None (infer)
     lookback: int = 100
     atr_period: int = 14
     atr_mult: float = 2.0
@@ -218,3 +223,19 @@ class GridConfig:
             raise ValueError("direction must be neutral|long|short")
         if self.spacing not in ("arithmetic", "geometric", "atr"):
             raise ValueError("spacing must be arithmetic|geometric|atr")
+        if self.range_policy is not None and self.range_policy not in ("rolling", "atr"):
+            raise ValueError("range_policy must be rolling|atr")
+        if self.adaptive:
+            if self.lookback < 2:
+                raise ValueError("adaptive lookback must be >= 2")
+            if self.atr_period < 2:
+                raise ValueError("adaptive atr_period must be >= 2")
+            if self.atr_period >= self.lookback:
+                raise ValueError(
+                    "adaptive atr_period must be less than lookback "
+                    "(ATR needs a shorter window than the range lookback it feeds)"
+                )
+            if self.atr_mult <= 0:
+                raise ValueError("adaptive atr_mult must be > 0")
+            if self.recenter_drift_frac < 0:
+                raise ValueError("recenter_drift_frac must be >= 0")

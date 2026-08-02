@@ -33,12 +33,26 @@ class GridSpec(_Block):
     spacing: Optional[Literal["arithmetic", "geometric", "atr"]] = None
     direction: Optional[Literal["neutral", "long", "short"]] = None
     adaptive: Optional[bool] = None
+    range_policy: Optional[Literal["rolling", "atr"]] = None
     lookback: Optional[int] = Field(default=None, ge=2)
     atr_period: Optional[int] = Field(default=None, ge=2)
     atr_mult: Optional[float] = Field(default=None, gt=0)
     recenter_drift_frac: Optional[float] = Field(default=None, ge=0)
     take_profit_frac: Optional[float] = Field(default=None, ge=0)
     stop_loss_frac: Optional[float] = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_adaptive_combination(self) -> "GridSpec":
+        if not self.adaptive:
+            return self
+        lookback = self.lookback if self.lookback is not None else 100
+        atr_period = self.atr_period if self.atr_period is not None else 14
+        if atr_period >= lookback:
+            raise ValueError(
+                "adaptive grids require atr_period to be less than lookback "
+                f"(got atr_period={atr_period}, lookback={lookback})"
+            )
+        return self
 
 
 class SizingSpec(_Block):

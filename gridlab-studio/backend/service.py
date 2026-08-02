@@ -1336,6 +1336,7 @@ def compute_grid_levels(spec_dict: dict) -> dict:
     lookback = int(grid.get("lookback", 100) or 100)
     atr_period = int(grid.get("atr_period", 14) or 14)
     atr_mult = float(grid.get("atr_mult", 2.0) or 2.0)
+    range_policy_field = grid.get("range_policy")
 
     source = "static"
     need_derive = adaptive or lower is None or upper is None
@@ -1349,7 +1350,8 @@ def compute_grid_levels(spec_dict: dict) -> dict:
         if closes.size == 0:
             return {"error": "no data to derive grid bounds"}
         win = closes[-lookback:] if closes.size > lookback else closes
-        if adaptive and spacing == "atr":
+        effective_policy = range_policy_field or ("atr" if spacing == "atr" else "rolling")
+        if adaptive and effective_policy == "atr":
             center = float(ema_ind(pd.Series(closes), max(2, lookback)).iloc[-1])
             atr_val = float(
                 atr_ind(
@@ -1390,6 +1392,107 @@ def compute_grid_levels(spec_dict: dict) -> dict:
         "source": source,
         "levels": [float(x) for x in rungs],
         "spacing_pct": float((upper - lower) / lower / max(1, levels_n - 1)),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Adaptive evidence (Ticket 47)
+#
+# Every field below is read off the strategy/engine that actually executed
+# this run — `strategy.epochs` is appended to only by `GridStrategy.on_bar`
+# during real bar-by-bar execution (see gridlab.strategy.grid). Nothing here
+# is a label, an echo of the request, or a fixture.
+# ---------------------------------------------------------------------------
+
+
+def _build_adaptive_evidence(
+    spec: "BacktestSpec", gc: GridConfig, strategy, result: EngineResult
+) -> dict:
+    epochs_raw = list(getattr(strategy, "epochs", []) or [])
+    epochs = [
+        {
+            "epoch_index": e["epoch_index"],
+            "bar_index": e["bar_index"],
+            "timestamp": e["timestamp"].isoformat() if e["timestamp"] else None,
+            "reason": e["reason"],
+            "lower": _f(e["lower"]),
+            "upper": _f(e["upper"]),
+            "levels": e["levels"],
+            "previous_lower": _f(e["previous_lower"]) if e["previous_lower"] is not None else None,
+            "previous_upper": _f(e["previous_upper"]) if e["previous_upper"] is not None else None,
+            "cancelled_order_tags": list(e["cancelled_order_tags"]),
+        }
+        for e in epochs_raw
+    ]
+    recenter_events = [e for e in epochs if e["reason"] == "recenter"]
+    range_policy = gc.range_policy or ("atr" if (gc.spacing == "atr" or gc.atr_mult) else "rolling")
+
+    if not epochs:
+        message = (
+            "Adaptive policy enabled, but warm-up never completed during this "
+            "run — no grid-plan epoch was ever built. Increase the replay "
+            "window or reduce lookback/atr_period."
+        )
+    elif not recenter_events:
+        message = (
+            "Adaptive policy enabled; no recenter trigger occurred. The "
+            "initial range held for the whole run — this is not proof that "
+            "recentering works, only that this run never needed it."
+        )
+    else:
+        message = (
+            f"Adaptive policy enabled; {len(recenter_events)} recenter "
+            f"event(s) occurred, each cancelling the prior grid-plan epoch "
+            f"and replacing it with a new range and orders."
+        )
+
+    return {
+        "adaptive": True,
+        "range_policy": range_policy,
+        "requested_configuration": {
+            "levels": gc.levels,
+            "spacing": gc.spacing,
+            "direction": gc.direction,
+            "lookback": gc.lookback,
+            "atr_period": gc.atr_period,
+            "atr_mult": gc.atr_mult,
+            "recenter_drift_frac": gc.recenter_drift_frac,
+        },
+        "effective_configuration": {
+            "levels": gc.levels,
+            "spacing": gc.spacing,
+            "direction": gc.direction,
+            "lookback": gc.lookback,
+            "atr_period": gc.atr_period,
+            "atr_mult": gc.atr_mult,
+            "recenter_drift_frac": gc.recenter_drift_frac or 0.25,
+        },
+        "warm_up": {
+            "lookback": gc.lookback,
+            "atr_period": gc.atr_period,
+            "first_epoch_bar_index": epochs[0]["bar_index"] if epochs else None,
+        },
+        "initial_epoch": epochs[0] if epochs else None,
+        "epochs": epochs,
+        "recenter_events": recenter_events,
+        "recenter_count": len(recenter_events),
+        "message": message,
+        "provenance": {
+            "computed": True,
+            "source": "gridlab.strategy.grid.GridStrategy (real bar-by-bar execution)",
+            "no_lookahead": (
+                "Range/ATR/rolling indicators are computed from a pandas "
+                "rolling/EMA/ATR window that only reads candles at or before "
+                "the current index; see gridlab.api.facade._enrich_indicators."
+            ),
+        },
+        "candidate_eligible": False,
+        "candidate_eligibility_reason": (
+            "A single ad hoc Studio backtest — fixed or adaptive — is "
+            "exploratory evidence only. Candidate eligibility requires the "
+            "frozen strategy-selection procedure, walk-forward evaluation, "
+            "and promotion gates (Tickets 16/18/20), not one run."
+        ),
     }
 
 
@@ -1536,6 +1639,10 @@ def _run_backtest_with_data(
     engine = BacktestEngine(config)
     result: EngineResult = engine.run(data, strategy)
 
+    adaptive_evidence = (
+        _build_adaptive_evidence(spec, gc, strategy, result) if gc.adaptive else None
+    )
+
     metrics = compute_metrics(result, n_trials=spec.n_trials)
     bh = buy_and_hold(result.close, config.initial_cash, config.fees.taker)
     dca = dca_benchmark(result.close, config.initial_cash, fee=config.fees.taker)
@@ -1607,6 +1714,7 @@ def _run_backtest_with_data(
     payload["insights"] = _build_insights(payload, spec_dict)
     payload["verdict"] = _build_verdict(payload)
     payload["data_source"] = _data_source_summary(spec_dict, result)
+    payload["adaptive_evidence"] = adaptive_evidence
 
     if with_report:
         payload["html_report"] = render_html_report(

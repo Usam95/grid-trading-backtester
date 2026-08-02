@@ -66,6 +66,12 @@ class GridStrategy(Strategy):
         self._stop_price: Optional[float] = None
         self._take_price: Optional[float] = None
 
+        # Grid-plan epoch evidence: one record per (re)build of ``self.plan``,
+        # in execution order. Adaptive Studio evidence and tests read this
+        # directly off the strategy instance after a run — it is never
+        # inferred or reconstructed after the fact.
+        self.epochs: list[dict] = []
+
     # ---------------------------------------------------------------- factory
 
     @classmethod
@@ -74,10 +80,18 @@ class GridStrategy(Strategy):
                     exit_policy: Optional[ExitPolicy] = None) -> "GridStrategy":
         # Range policy
         if gc.adaptive:
-            if gc.spacing == "atr" or gc.atr_mult:
-                range_policy: RangePolicy = ATRRange(atr_mult=gc.atr_mult)
+            if gc.range_policy is not None:
+                policy_name = gc.range_policy
             else:
-                range_policy = RollingRange()
+                # Backward-compatible inference for callers that predate the
+                # explicit ``range_policy`` field (Ticket 47): ATR spacing, or
+                # any non-zero atr_mult, implies an ATR range.
+                policy_name = "atr" if (gc.spacing == "atr" or gc.atr_mult) else "rolling"
+            if policy_name == "atr":
+                range_policy: RangePolicy = ATRRange(
+                    atr_mult=gc.atr_mult, atr_period=gc.atr_period)
+            else:
+                range_policy = RollingRange(lookback=gc.lookback)
             recenter: RecenterPolicy = DriftRecenter(
                 drift_frac=gc.recenter_drift_frac or 0.25)
         else:
@@ -115,10 +129,16 @@ class GridStrategy(Strategy):
 
         # 1) (Re)build the grid if needed (warmup completion or drift).
         if self.plan is None or self.recenter_policy.should_recenter(self.plan, ctx):
+            reason = "initial" if self.plan is None else "recenter"
+            cancelled_tags: list[str] = []
             if self.plan is not None:
+                cancelled_tags = sorted(
+                    o.client_tag for o in ctx.open_orders if o.client_tag
+                )
                 actions.append(EngineAction.cancel_all())
                 self._seeded = False
-            actions += self._maybe_build_and_seed(ctx)
+            actions += self._maybe_build_and_seed(ctx, reason=reason,
+                                                  cancelled_tags=cancelled_tags)
             # After a rebuild we still process this bar's fills below.
 
         if self.plan is None:
@@ -151,7 +171,10 @@ class GridStrategy(Strategy):
                 break
         return idx
 
-    def _maybe_build_and_seed(self, ctx: StrategyContext) -> list[EngineAction]:
+    def _maybe_build_and_seed(
+        self, ctx: StrategyContext, *, reason: str = "initial",
+        cancelled_tags: Optional[list[str]] = None,
+    ) -> list[EngineAction]:
         bounds = self.range_policy.compute(ctx)
         if bounds is None:
             return []  # warmup; try again next bar
@@ -162,9 +185,22 @@ class GridStrategy(Strategy):
         levels = sorted(p for p in levels if p > 0)
         if len(levels) < 2:
             return []
+        previous = self.plan
         self.plan = GridPlan(lower=lower, upper=upper, levels=levels)
         self._stop_price = None
         self._take_price = None
+        self.epochs.append({
+            "epoch_index": len(self.epochs),
+            "bar_index": ctx.bar_index,
+            "timestamp": ctx.candle.timestamp,
+            "reason": reason,
+            "lower": lower,
+            "upper": upper,
+            "levels": len(self.plan.levels),
+            "previous_lower": previous.lower if previous is not None else None,
+            "previous_upper": previous.upper if previous is not None else None,
+            "cancelled_order_tags": list(cancelled_tags or []),
+        })
         return self._seed(ctx)
 
     def _seed(self, ctx: StrategyContext) -> list[EngineAction]:

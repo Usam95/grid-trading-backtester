@@ -1365,6 +1365,130 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
 }
 
+.grid-mode-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 6px 0 4px;
+}
+
+.mode-toggle-option {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.02);
+  color: inherit;
+  cursor: pointer;
+}
+
+.mode-toggle-option.selected {
+  border-color: rgba(240, 185, 11, 0.52);
+  background: rgba(240, 185, 11, 0.1);
+}
+
+.mode-toggle-option .mode-toggle-badge {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.mode-toggle-option.selected .mode-toggle-badge::before {
+  content: "✓ ";
+}
+
+.mode-toggle-option:not(.selected) .mode-toggle-badge::before {
+  content: "○ ";
+}
+
+.mode-toggle-option small {
+  color: var(--muted);
+}
+
+.adaptive-grid-fields {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px dashed rgba(240, 185, 11, 0.3);
+  background: rgba(240, 185, 11, 0.04);
+}
+
+.field-hint {
+  display: block;
+  color: var(--muted);
+}
+
+.field-error {
+  display: block;
+  color: #f8a941;
+  font-weight: 600;
+}
+
+.field-invalid input,
+.field-invalid select {
+  border-color: #f8a941;
+}
+
+.adaptive-evidence-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(240, 185, 11, 0.4);
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+.adaptive-evidence-badge.fixed {
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.epoch-timeline {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.epoch-card {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.epoch-card.recenter {
+  border-color: rgba(240, 185, 11, 0.4);
+}
+
+.verdict.caution {
+  color: #ffb454;
+  border-color: rgba(255, 180, 84, 0.5);
+  background: rgba(255, 180, 84, 0.1);
+}
+
+.epoch-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.epoch-table th,
+.epoch-table td {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 4px 8px;
+  text-align: right;
+}
+
+.epoch-table th:first-child,
+.epoch-table td:first-child {
+  text-align: left;
+}
+
 /* Ticket 45 Stage 1 — placeholder (non-computed) evidence warning. */
 .evidence-placeholder {
   grid-column: 1 / -1;

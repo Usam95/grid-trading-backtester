@@ -7,6 +7,7 @@ import type {
   CanonicalAdaptivePresentation,
   DatasetBrowserResponse,
   ExperimentsJob,
+  ExperimentsJobRequest,
   FrozenProductionPanel,
   OperatorControlsPresentation,
   PanelRobustnessJob,
@@ -2081,5 +2082,58 @@ describe("typed Studio shell", () => {
     await waitFor(() => expect(copyButton.textContent).toBe("Copied"));
 
     Object.assign(navigator, { clipboard: originalClipboard });
+  });
+
+  it("switching to Adaptive grid mode submits adaptive=true with the real range-policy configuration, not a fixed bound", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /experiment quickly with synthetic data/i }));
+    expect(await screen.findByText("Grid setup")).toBeTruthy();
+
+    // Fixed mode is the default: bound fields are present, adaptive fields are not.
+    expect(screen.getByLabelText("Lower bound")).toBeTruthy();
+    expect(screen.getByLabelText("Upper bound")).toBeTruthy();
+    expect(screen.queryByLabelText(/Range policy/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: /Adaptive grid/i }));
+
+    // Adaptive mode reveals range-policy controls and hides the fixed bound inputs.
+    expect(await screen.findByLabelText(/Range policy/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Lookback/i)).toBeTruthy();
+    expect(screen.queryByLabelText("Lower bound")).toBeNull();
+    expect(screen.queryByLabelText("Upper bound")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Run synthetic backtest" }));
+
+    await waitFor(() => expect(research.createExperimentsJob).toHaveBeenCalledOnce());
+    if (!research.createExperimentsJob) throw new Error("createExperimentsJob missing");
+    const call = vi.mocked(research.createExperimentsJob).mock.calls[0][0] as ExperimentsJobRequest;
+    const submittedGrid = (call.synthetic?.spec as { grid?: Record<string, unknown> } | undefined)?.grid;
+    expect(submittedGrid?.adaptive).toBe(true);
+    expect(submittedGrid?.range_policy).toBe("rolling");
+    expect(submittedGrid).not.toHaveProperty("lower");
+    expect(submittedGrid).not.toHaveProperty("upper");
+  });
+
+  it("blocks submission and shows a field-level error for an invalid adaptive configuration (ATR period >= lookback)", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /experiment quickly with synthetic data/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /Adaptive grid/i }));
+
+    const rangePolicyField = await screen.findByLabelText(/Range policy/i);
+    fireEvent.change(rangePolicyField, { target: { value: "atr" } });
+    const atrPeriodField = await screen.findByLabelText(/ATR period/i);
+    const lookbackField = screen.getByLabelText(/^Lookback \(bars\)/i);
+    fireEvent.change(lookbackField, { target: { value: "10" } });
+    fireEvent.change(atrPeriodField, { target: { value: "20" } });
+    fireEvent.blur(atrPeriodField);
+
+    fireEvent.click(screen.getByRole("button", { name: "Run synthetic backtest" }));
+
+    expect((await screen.findAllByRole("alert")).length).toBeGreaterThan(0);
+    expect(research.createExperimentsJob).not.toHaveBeenCalled();
   });
 });
