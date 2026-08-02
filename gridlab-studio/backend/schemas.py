@@ -384,6 +384,47 @@ class ExperimentsJob(_Block):
     result: Optional[StudioBacktestRun] = None
 
 
+class PanelRobustnessJobRequest(_Block):
+    """Backend-owned durable Ticket 17 production evidence command."""
+
+    base: BacktestRequest = Field(default_factory=BacktestRequest)
+    dataset_id: str = Field(min_length=1)
+    start: datetime
+    end: datetime
+    analysis_interval: Literal["1d"] = "1d"
+
+
+class PanelRobustnessJobIdentity(_Block):
+    code: str
+    configuration: str
+    contract: str
+    request: str
+    proposed_dataset: str
+    cache_key: str
+
+
+class PanelRobustnessJob(_Block):
+    id: str
+    status: Literal[
+        "QUEUED", "RUNNING", "RESUMABLE", "COMPLETED", "CANCELLED", "FAILED"
+    ]
+    created_at: datetime
+    updated_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    elapsed_seconds: int = Field(default=0, ge=0)
+    progress: int = Field(ge=0, le=100)
+    phase: str
+    checkpoint: Optional[str] = None
+    worker_history: list[dict[str, Any]] = Field(default_factory=list)
+    error: Optional[str] = None
+    request: PanelRobustnessJobRequest
+    identity: PanelRobustnessJobIdentity
+    cache_hit: bool = False
+    cached_from_job_id: Optional[str] = None
+    result: Optional[dict[str, Any]] = None
+
+
 class ArchiveSyncJob(_Block):
     """A durable archive acquisition job independent of the browser page."""
 

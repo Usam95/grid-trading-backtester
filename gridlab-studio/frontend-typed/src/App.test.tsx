@@ -9,6 +9,7 @@ import type {
   ExperimentsJob,
   FrozenProductionPanel,
   OperatorControlsPresentation,
+  PanelRobustnessJob,
   ResearchJob,
   ResearchPort,
   SafetyPosturePresentation,
@@ -735,6 +736,70 @@ const ticket17Evidence = {
   economics: { flow_adjusted_total_result: { value: 0.019 }, positive_realized_paired_cycle_evidence: { value: 0.011 }, buy_and_hold_base_appreciation: { value: 0.014 } },
   gates: { positive_regime_cells: { actual: 7, required: 5, passed: true }, sideways_aggregate: { passed: true } },
 };
+
+function completedPanelRobustnessJob(): PanelRobustnessJob {
+  return {
+    id: "panel-job-001",
+    status: "COMPLETED",
+    created_at: "2026-07-25T12:00:00Z",
+    updated_at: "2026-07-25T12:00:05Z",
+    started_at: "2026-07-25T12:00:00Z",
+    completed_at: "2026-07-25T12:00:05Z",
+    elapsed_seconds: 5,
+    progress: 100,
+    phase: "SEALED",
+    checkpoint: "sealed-result",
+    worker_history: [{ phase: "SEALED", checkpoint: "sealed-result" }],
+    error: null,
+    request: {
+      base: {
+        symbol: "ETHEUR",
+        market_type: "spot",
+        initial_cash: 250,
+        grid: {
+          levels: 12,
+          lower: 92,
+          upper: 108,
+          spacing: "arithmetic",
+          direction: "neutral",
+          adaptive: false,
+          stop_loss_frac: 0.12,
+        },
+        sizing: { mode: "fixed_quote", value: 80 },
+        fees: { maker: 0.001, taker: 0.001 },
+        data: { kind: "synthetic", n: 300, start_price: 100, seed: 7, regime: "range" },
+        n_trials: 1,
+      },
+      dataset_id: panel.datasets[1].dataset_id,
+      start: "2025-01-01T00:00:00Z",
+      end: "2026-07-22T00:00:00Z",
+      analysis_interval: "1d",
+    },
+    identity: {
+      code: "gridlab/ticket-46/panel-robustness-job/v1",
+      configuration: "sha256:" + "a".repeat(64),
+      contract: "sha256:" + "b".repeat(64),
+      request: "sha256:" + "c".repeat(64),
+      proposed_dataset: panel.datasets[1].dataset_id,
+      cache_key: "sha256:" + "d".repeat(64),
+    },
+    cache_hit: false,
+    cached_from_job_id: null,
+    result: ticket17Evidence,
+  };
+}
+
+function runningPanelRobustnessJob(): PanelRobustnessJob {
+  return {
+    ...completedPanelRobustnessJob(),
+    status: "RUNNING",
+    progress: 55,
+    phase: "REPLAYING",
+    completed_at: null,
+    checkpoint: "stress",
+    result: null,
+  };
+}
 const canonicalAdaptive: CanonicalAdaptivePresentation = {
   configuration: {
     schema_version: "strategy-configuration/v1",
@@ -1199,6 +1264,14 @@ function researchPort(): ResearchPort {
       checkpoint: "cancelled",
       result: null,
     })),
+    createPanelRobustnessJob: vi.fn().mockResolvedValue(completedPanelRobustnessJob()),
+    getPanelRobustnessJob: vi.fn().mockResolvedValue(completedPanelRobustnessJob()),
+    cancelPanelRobustnessJob: vi.fn().mockImplementation(async () => ({
+      ...runningPanelRobustnessJob(),
+      status: "CANCELLED",
+      phase: "CANCELLED",
+      checkpoint: "cancelled",
+    })),
     runWalkForwardEvidence: vi.fn().mockResolvedValue(ticket16Evidence),
     runPanelRobustnessEvidence: vi.fn().mockResolvedValue(ticket17Evidence),
     runCandidateSelection: vi.fn().mockResolvedValue({
@@ -1439,6 +1512,23 @@ describe("typed Studio shell", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("polls the durable production Ticket 17 job and renders the computed artifact", async () => {
+    const research = researchPort();
+    vi.mocked(research.getPanelRobustnessJob!).mockResolvedValueOnce(runningPanelRobustnessJob()).mockResolvedValueOnce(completedPanelRobustnessJob());
+    vi.mocked(research.createPanelRobustnessJob!).mockResolvedValue(runningPanelRobustnessJob());
+    render(<App research={research} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
+    expect(await screen.findByRole("button", { name: "Run Ticket 17 robustness" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run Ticket 17 robustness" }));
+
+    expect(await screen.findByText("Durable Ticket 17 job")).toBeTruthy();
+    expect(await screen.findByText("RUNNING · REPLAYING")).toBeTruthy();
+    expect(await screen.findByText("Nine analytical regime cells")).toBeTruthy();
+    expect(research.createPanelRobustnessJob).toHaveBeenCalledOnce();
+    expect(research.getPanelRobustnessJob).toHaveBeenCalledWith("panel-job-001");
+  });
+
   it("warns that partially computed Ticket 17 evidence is not robustness", async () => {
     const research = researchPort();
     vi.mocked(research.getConfiguration).mockResolvedValue(evidenceReadyConfiguration);
@@ -1533,7 +1623,6 @@ describe("typed Studio shell", () => {
     fireEvent.click(screen.getByRole("link", { name: "Evidence & audit" }));
     expect(await screen.findByText(/unavailable for the current synthetic sandbox/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Run Ticket 16 evidence" })).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Run Ticket 17 robustness" })).toHaveProperty("disabled", true);
     expect(research.runWalkForwardEvidence).not.toHaveBeenCalled();
     expect(research.runPanelRobustnessEvidence).not.toHaveBeenCalled();
   });

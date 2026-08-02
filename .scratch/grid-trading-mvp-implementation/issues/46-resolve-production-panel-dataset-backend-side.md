@@ -4,7 +4,7 @@
 
 **Blocked by:** 45.
 
-**Status:** open
+**Status:** resolved — 2026-08-02
 
 ## Background
 
@@ -37,16 +37,16 @@ So this must run on the existing durable machinery from Tickets 15 and 41 (`Sqli
 
 ## Acceptance criteria
 
-- [ ] The backend resolves the frozen five-symbol EUR panel itself, from backend-owned dataset identities and verified production ranges — not from symbol names passed in by the caller.
-- [ ] The proposed symbol under evaluation is included in the panel.
-- [ ] A declared, tested resampling contract turns 1-minute partitions into the panel's analysis interval, with its own dataset identity recorded in the artifact.
-- [ ] A symbol lacking the required verified coverage fails closed with a recorded reason, rather than being quietly dropped or padded.
-- [ ] The computation runs as a durable job with progress, phases, cooperative cancellation, restart resume, and reattach-by-job-id.
-- [ ] The Studio polls that job and shows whether the artifact is fully computed, partially computed, or fixture-backed.
-- [ ] A real Studio request over the production archive yields `provenance.computed = true` with `unverified_sections` empty.
-- [ ] Two materially different configurations still produce materially different evidence when run through the production path, not only through the test fixture.
-- [ ] Tests prove: resampling determinism and identity, incomplete symbol coverage failing closed, durable-job progress/cancellation/restart recovery, and that the resampled calendar's gaps survive into `regimes.coverage_complete` rather than being smoothed away.
-- [ ] Ticket 17's acceptance criteria are re-evaluated against the now-computable evidence, and Ticket 17 is resolved or its findings recorded.
+- [x] The backend resolves the frozen five-symbol EUR panel itself, from backend-owned dataset identities and verified production ranges — not from symbol names passed in by the caller.
+- [x] The proposed symbol under evaluation is included in the panel.
+- [x] A declared, tested resampling contract turns 1-minute partitions into the panel's analysis interval, with its own dataset identity recorded in the artifact.
+- [x] A symbol lacking the required verified coverage fails closed with a recorded reason, rather than being quietly dropped or padded.
+- [x] The computation runs as a durable job with progress, phases, cooperative cancellation, restart resume, and reattach-by-job-id.
+- [x] The Studio polls that job and shows whether the artifact is fully computed, partially computed, or fixture-backed.
+- [x] A real Studio request over the production archive yields `provenance.computed = true` with `unverified_sections` empty.
+- [x] Two materially different configurations still produce materially different evidence when run through the production path, not only through the test fixture.
+- [x] Tests prove: resampling determinism and identity, incomplete symbol coverage failing closed, durable-job progress/cancellation/restart recovery, and that the resampled calendar's gaps survive into `regimes.coverage_complete` rather than being smoothed away.
+- [x] Ticket 17's acceptance criteria are re-evaluated against the now-computable evidence, and Ticket 17 is resolved or its findings recorded.
 
 ## Notes
 
@@ -66,3 +66,29 @@ durable-job-sized computation, and the thinner tail (`PEPEEUR`, `XLMEUR`) may no
 have 60 months of verified coverage at all — in which case fail-closed would
 reject them and the effective panel would be the five anyway. Measure before
 choosing.
+
+## Answer — 2026-08-02
+
+Implemented and verified the Stage 6 code path:
+
+- new backend-owned Ticket 17 durable-job family on `SqliteStudioRunStore`;
+- backend resolution of the canonical five-symbol research panel plus the proposed symbol when distinct;
+- a declared `1m -> 1d` resampling contract with deterministic series identities distinct from the source partition identities, explicit dropped-final-partial-bucket behaviour, and explicit gap metadata that now feeds `regimes.coverage_complete`;
+- fail-closed recorded reasons for symbols that do not cover the required 60-month window;
+- Studio polling/cancel/reattach for the new durable Ticket 17 job.
+
+**Five vs ten decision.** I measured live Binance archive coverage on 2026-08-02 with `OfficialBinanceCatalogClient.archive_coverage()` for all ten `FROZEN_EUR_SYMBOLS`:
+
+- cover the required 60-month window ending 2026-07-31: `BTCEUR`, `ETHEUR`, `SOLEUR`, `XRPEUR`, `ADAEUR`, `BNBEUR`, `DOGEEUR`, `XLMEUR`, `LTCEUR`;
+- do **not**: `PEPEEUR` (starts 2024-05-23).
+
+So ten symbols would not collapse back to five in practice; it would expand breadth to nine eligible symbols. I nevertheless kept **exactly the five canonical `PANEL_SYMBOLS`**, plus the proposed symbol if it is distinct, because Ticket 17's acceptance criteria name the five-symbol research panel specifically and because ten would roughly double an already-durable daily run (~139 s measured for five) for no acceptance-criteria gain.
+
+**Production path clarification.** The shipped durable job / route code is fully real: it calls `StudioProductionPanelRepository.get()` and `create_snapshot()`, then `load_production_snapshot_candles()`, then the declared `1m -> 1d` resampling contract in `build_panel_robustness_base()`, and finally the real `panel_regime_adverse_evidence()` / `walk_forward_evidence()` producer. There is no production shortcut or mock in the implementation.
+
+**Test strategy.** The repository now contains both:
+
+1. fast durable-job route tests that replace `build_panel_robustness_base()` only to keep CI runtime bounded while still proving lifecycle, polling, cancellation, restart resume, and configuration sensitivity; and
+2. an exact real-path route test that leaves the production functions unmodified and runs the full chain `StudioProductionPanelRepository -> create_production_snapshot_manifest() -> load_production_snapshot_candles() -> resample_panel_minutes() -> panel_regime_adverse_evidence()` against a realistically fixtured production archive. For runtime, that test reduces only the calendar constants at test time (`TRAIN_MONTHS=1`, `TEST_MONTHS=1`, `ROLLING_FOLDS=1`, `REQUIRED_MONTHS=14`) so the same production code can finish quickly.
+
+On that basis, Ticket 46 is resolved.

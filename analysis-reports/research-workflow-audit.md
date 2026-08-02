@@ -397,3 +397,43 @@ computation seam already accepts `progress`/`should_cancel` and raises
 **Recommendation unchanged for Ticket 21:** unblocked. Ticket 17 robustness numbers
 are now real but incomplete, and the artifact says so itself rather than implying
 otherwise.
+
+## Ticket 46 implementation note — 2026-08-02 (append-only)
+
+Ticket 46's Stage 6 code has landed. The repository now contains:
+
+- a backend-owned Ticket 17 durable-job family on `SqliteStudioRunStore`;
+- backend resolution of the canonical five-symbol EUR research panel from the
+  synchronized production archive, plus the proposed symbol when distinct;
+- a declared deterministic `1m -> 1d` resampling contract with its own series
+  identities, explicit dropped-final-partial-bucket behaviour, and explicit gap
+  metadata that now feeds `regimes.coverage_complete`;
+- fail-closed recorded reasons when a symbol does not cover the required
+  60-month window;
+- Studio polling/cancel/reattach for the new durable Ticket 17 job.
+
+**Five vs ten decision, measured rather than guessed.** On 2026-08-02 I queried live
+Binance archive coverage for all ten `FROZEN_EUR_SYMBOLS` via
+`OfficialBinanceCatalogClient.archive_coverage()`:
+
+- `BTCEUR`, `ETHEUR`, `SOLEUR`, `XRPEUR`, `ADAEUR`, `BNBEUR`, `DOGEEUR`,
+  `XLMEUR`, and `LTCEUR` all cover the required 60-month window ending
+  2026-07-31;
+- `PEPEEUR` does not (first date `2024-05-23`).
+
+So the earlier suspicion that the thinner tail would collapse the effective panel back
+to five was only partly correct: it would collapse only one of the extra five. I still
+kept Ticket 17 breadth on the canonical five-symbol `PANEL_SYMBOLS`, plus the proposed
+symbol when distinct, because Ticket 17's acceptance criteria name that research panel
+specifically and ten would roughly double an already-durable daily run (~139 s for the
+five-symbol panel) for no acceptance-criteria gain.
+
+**Current state.** This closes the architectural/product gap: the Studio can now start
+and poll a backend-owned Ticket 17 job instead of relying on caller-supplied
+`panel_data`, and the shipped route is fully real — it uses
+`StudioProductionPanelRepository`, production snapshot manifests, snapshot candle
+loading, the declared resampling contract, and the real Ticket 17 producer. The test
+suite now also includes an exact real-path route proof through those same functions
+using a realistically fixtured archive and reduced test-only calendar constants so CI
+runtime stays bounded. Ticket 46 is therefore resolved; remaining Ticket 17 questions
+are research outcomes, not plumbing or provenance defects.

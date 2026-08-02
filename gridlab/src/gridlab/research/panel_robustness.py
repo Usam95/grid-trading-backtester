@@ -115,13 +115,38 @@ def _month_of(value: Any) -> Month:
 
 
 def _records(base: dict[str, Any], symbol: str) -> Records:
+    data = _series(base, symbol)
+    if not isinstance(data, dict) or data.get("kind") != "dataframe":
+        return []
+    return [dict(row) for row in data.get("records", [])]
+
+
+def _series(base: dict[str, Any], symbol: str) -> dict[str, Any] | None:
     panel = base.get("panel_data")
     data = panel.get(symbol) if isinstance(panel, dict) else None
     if data is None and symbol == str(base.get("symbol") or "").upper():
         data = base.get("data")
-    if not isinstance(data, dict) or data.get("kind") != "dataframe":
-        return []
-    return [dict(row) for row in data.get("records", [])]
+    return data if isinstance(data, dict) else None
+
+
+def _series_dataset_identity(base: dict[str, Any], symbol: str, records: Records) -> str | None:
+    series = _series(base, symbol) or {}
+    identity = series.get("dataset_identity")
+    if isinstance(identity, str) and identity:
+        return identity
+    return _identity("dataset/v1", {"symbol": symbol, "records": _candles(records)})
+
+
+def _series_reason(base: dict[str, Any], symbol: str) -> str | None:
+    series = _series(base, symbol) or {}
+    reason = series.get("reason")
+    return str(reason) if reason else None
+
+
+def _series_calendar(base: dict[str, Any], symbol: str) -> dict[str, Any]:
+    series = _series(base, symbol) or {}
+    calendar = series.get("calendar")
+    return dict(calendar) if isinstance(calendar, dict) else {}
 
 
 def _candles(records: Records) -> Records:
@@ -255,10 +280,11 @@ def _panel_symbol_result(
 ) -> dict[str, Any]:
     """Run the real Ticket 16 machinery for one panel symbol, or fail closed."""
     if not records:
+        reason = _series_reason(base, symbol) or "no declared candles for this panel symbol"
         return {
             "symbol": symbol,
             "status": "INSUFFICIENT_COVERAGE",
-            "reason": "no declared candles for this panel symbol",
+            "reason": reason,
             "calendar_months": 0,
             "required_months": REQUIRED_MONTHS,
             "rolling_passed": False,
@@ -273,7 +299,7 @@ def _panel_symbol_result(
         "calendar_months": len(months),
         "required_months": REQUIRED_MONTHS,
         "calendar_coverage": f"{months[0][0]}-{months[0][1]:02d}..{months[-1][0]}-{months[-1][1]:02d}",
-        "dataset_identity": _identity("dataset/v1", {"symbol": symbol, "records": _candles(records)}),
+        "dataset_identity": _series_dataset_identity(base, symbol, records),
         "configuration_identity": _configuration_identity(spec),
         "execution_configuration_identity": _execution_identity(spec),
     }
@@ -541,7 +567,8 @@ def panel_regime_adverse_evidence(
     base = copy.deepcopy(base or {})
     space = base.get("panel_space") or {}
     proposed = str(base.get("symbol") or PANEL_SYMBOLS[0]).upper()
-    symbols = tuple(dict.fromkeys((proposed, *PANEL_SYMBOLS)))[:PANEL_SIZE]
+    canonical_panel_symbols = tuple(PANEL_SYMBOLS)
+    symbols = tuple(dict.fromkeys((*canonical_panel_symbols, proposed)))
 
     def _tick(stage: str, fraction: float) -> None:
         if should_cancel is not None and should_cancel():
@@ -593,7 +620,9 @@ def panel_regime_adverse_evidence(
     _tick("regimes", 0.7)
     cells = _regime_cells(primary_records, labels, monthly_pnl, initial_cash)
     verified_cells = [cell for cell in cells if cell["status"] == "VERIFIED"]
-    coverage_complete = len(verified_cells) == len(cells)
+    primary_calendar = _series_calendar(base, proposed)
+    calendar_coverage_complete = bool(primary_calendar.get("coverage_complete", True))
+    coverage_complete = len(verified_cells) == len(cells) and calendar_coverage_complete
 
     # --- Adaptation --------------------------------------------------------
     _tick("adaptation", 0.75)
@@ -660,7 +689,13 @@ def panel_regime_adverse_evidence(
     ]
     sideways = [cell for cell in verified_cells if cell["trend"] == "SIDEWAYS"]
     sideways_value = sum(cell["flow_adjusted_return"] for cell in sideways) if sideways else None
-    panel_passing = [item for item in symbol_results if item["rolling_passed"] and item["expanding_passed"]]
+    panel_passing = [
+        item
+        for item in symbol_results
+        if item["symbol"] in canonical_panel_symbols
+        and item["rolling_passed"]
+        and item["expanding_passed"]
+    ]
     proposed_result = next(item for item in symbol_results if item["symbol"] == proposed)
 
     elapsed = time.monotonic() - started
@@ -711,17 +746,24 @@ def panel_regime_adverse_evidence(
                 "volatility": volatility_parameters.as_identity(),
             },
             "attribution_basis": "realized pnl of completed cycles bucketed by real closed_at",
+            "panel_resolution": copy.deepcopy(base.get("panel_contract") or {}),
         },
         "panel": {
             "symbols": list(symbols),
+            "canonical_panel_symbols": list(canonical_panel_symbols),
             "proposed_symbol": proposed,
             "breadth_rule": {
                 "symbols_passing": len(panel_passing),
                 "required_symbols": REQUIRED_PANEL_SYMBOLS,
-                "proposed_symbol_passing": bool(proposed_result["rolling_passed"]),
+                "proposed_symbol_passing": bool(
+                    proposed_result["rolling_passed"] and proposed_result["expanding_passed"]
+                ),
                 "passed": (
                     len(panel_passing) >= REQUIRED_PANEL_SYMBOLS
-                    and bool(proposed_result["rolling_passed"])
+                    and bool(
+                        proposed_result["rolling_passed"]
+                        and proposed_result["expanding_passed"]
+                    )
                 ),
             },
             "symbol_results": symbol_results,
@@ -739,9 +781,14 @@ def panel_regime_adverse_evidence(
             "coverage_note": (
                 "Every analytical cell was observed in the declared calendar."
                 if coverage_complete
-                else "The declared calendar never entered every cell; unobserved cells report "
-                "INSUFFICIENT_COVERAGE rather than a filled-in value."
+                else (
+                    str(primary_calendar.get("coverage_note"))
+                    if not calendar_coverage_complete and primary_calendar.get("coverage_note")
+                    else "The declared calendar never entered every cell; unobserved cells report "
+                    "INSUFFICIENT_COVERAGE rather than a filled-in value."
+                )
             ),
+            "calendar_coverage_complete": calendar_coverage_complete,
             "analytical_cells_separate_from_adaptation_states": True,
             "coverage_is_non_duplicated": True,
         },

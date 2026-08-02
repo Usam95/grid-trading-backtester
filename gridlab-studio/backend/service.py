@@ -2011,9 +2011,16 @@ def run_walk_forward_evidence(base: dict, space: dict, *, objective: str) -> dic
     return walk_forward_evidence(base, ParamSpace(space), objective=objective)
 
 
-def run_panel_robustness_evidence(base: dict) -> dict:
+def run_panel_robustness_evidence(
+    base: dict,
+    *,
+    progress=None,
+    should_cancel=None,
+) -> dict:
     """Run the bounded, reproducible Ticket 17 evidence contract."""
-    return panel_regime_adverse_evidence(base)
+    return panel_regime_adverse_evidence(
+        base, progress=progress, should_cancel=should_cancel
+    )
 
 
 def run_candidate_selection(

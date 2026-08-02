@@ -1,0 +1,394 @@
+"""Backend-owned Ticket 46 panel-resolution and resampling contract."""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from backend.schemas import PanelRobustnessJobIdentity, PanelRobustnessJobRequest
+from gridlab.canonical._identity import content_identity
+from gridlab.data.binance_panel import load_production_snapshot_candles
+from gridlab.research.panel_robustness import (
+    EvidenceCancelled,
+    PANEL_SYMBOLS,
+    REQUIRED_MONTHS,
+)
+
+
+PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = "gridlab/ticket-46/panel-robustness-job/v1"
+TARGET_INTERVAL = "1d"
+SOURCE_INTERVAL = "1m"
+FINAL_PARTIAL_BUCKET_POLICY = "drop"
+
+
+@dataclass(frozen=True)
+class ResolvedPanelSymbol:
+    symbol: str
+    dataset_id: str | None
+    partition_identities: tuple[str, ...]
+    status: str
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedPanelRobustnessExecution:
+    specification: dict[str, Any]
+    proposed_symbol: str
+    canonical_panel_symbols: tuple[str, ...]
+    evaluation_symbols: tuple[str, ...]
+    window_start: datetime
+    window_end: datetime
+    resampling_contract: dict[str, Any]
+    symbols: tuple[ResolvedPanelSymbol, ...]
+
+
+def _month_start(value: datetime) -> datetime:
+    stamp = value.astimezone(timezone.utc)
+    return datetime(stamp.year, stamp.month, 1, tzinfo=timezone.utc)
+
+
+def _add_months(value: datetime, count: int) -> datetime:
+    index = value.year * 12 + value.month - 1 + count
+    return datetime(index // 12, index % 12 + 1, 1, tzinfo=timezone.utc)
+
+
+def _range_covers(
+    item: dict[str, Any], start: datetime, end: datetime
+) -> bool:
+    return (
+        datetime.fromisoformat(str(item["start"])) <= start
+        and datetime.fromisoformat(str(item["end"])) >= end
+    )
+
+
+def _overlapping_partition_identities(
+    dataset: dict[str, Any], start: datetime, end: datetime
+) -> tuple[str, ...]:
+    identities = []
+    for item in dataset.get("partitions", []):
+        if item.get("active") is not True:
+            continue
+        partition_start = datetime.fromisoformat(str(item["coverage_start"]))
+        partition_end = datetime.fromisoformat(str(item["coverage_end"]))
+        if partition_end > start and partition_start < end:
+            identities.append(str(item["partition_id"]))
+    return tuple(sorted(identities))
+
+
+def resolve_panel_robustness_request(
+    request: PanelRobustnessJobRequest,
+    archive: dict[str, Any],
+) -> ResolvedPanelRobustnessExecution:
+    datasets = {
+        str(dataset["dataset_id"]): dataset for dataset in archive.get("datasets", [])
+    }
+    symbols = {str(dataset["symbol"]): dataset for dataset in archive.get("datasets", [])}
+    proposed_dataset = datasets.get(request.dataset_id)
+    if proposed_dataset is None:
+        raise ValueError(f"production dataset {request.dataset_id} is not available locally")
+
+    proposed_symbol = str(proposed_dataset["symbol"]).upper()
+    window_end = _month_start(request.end)
+    if window_end <= request.start.astimezone(timezone.utc):
+        raise ValueError(
+            "the selected verified range does not contain a full closed month for Ticket 17 evidence"
+        )
+    window_start = _add_months(window_end, -REQUIRED_MONTHS)
+    specification = request.base.to_spec()
+    specification["symbol"] = proposed_symbol
+
+    contract = {
+        "kind": "production-panel-resampling/v1",
+        "source_interval": SOURCE_INTERVAL,
+        "target_interval": request.analysis_interval,
+        "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
+        "calendar_gap_policy": "preserve_missing_buckets",
+        "final_partial_bucket_policy": FINAL_PARTIAL_BUCKET_POLICY,
+        "window_start": window_start.isoformat(),
+        "window_end": window_end.isoformat(),
+    }
+
+    evaluation_symbols = tuple(
+        dict.fromkeys((*PANEL_SYMBOLS, proposed_symbol))
+    )
+    resolved_symbols: list[ResolvedPanelSymbol] = []
+    for symbol in evaluation_symbols:
+        dataset = symbols.get(symbol)
+        if dataset is None:
+            resolved_symbols.append(
+                ResolvedPanelSymbol(
+                    symbol=symbol,
+                    dataset_id=None,
+                    partition_identities=(),
+                    status="INSUFFICIENT_COVERAGE",
+                    reason="the frozen production archive has no dataset for this symbol",
+                )
+            )
+            continue
+        verified_ranges = dataset.get("verified_ranges", [])
+        if not any(_range_covers(item, window_start, window_end) for item in verified_ranges):
+            available = ", ".join(
+                f"{item['start']}..{item['end']}" for item in verified_ranges
+            ) or "none"
+            resolved_symbols.append(
+                ResolvedPanelSymbol(
+                    symbol=symbol,
+                    dataset_id=str(dataset["dataset_id"]),
+                    partition_identities=_overlapping_partition_identities(
+                        dataset, window_start, window_end
+                    ),
+                    status="INSUFFICIENT_COVERAGE",
+                    reason=(
+                        f"verified local production coverage does not contain the required "
+                        f"{REQUIRED_MONTHS}-month window {window_start.isoformat()}.."
+                        f"{window_end.isoformat()}; available verified ranges: {available}"
+                    ),
+                )
+            )
+            continue
+        resolved_symbols.append(
+            ResolvedPanelSymbol(
+                symbol=symbol,
+                dataset_id=str(dataset["dataset_id"]),
+                partition_identities=_overlapping_partition_identities(
+                    dataset, window_start, window_end
+                ),
+                status="VERIFIED",
+            )
+        )
+
+    return ResolvedPanelRobustnessExecution(
+        specification=specification,
+        proposed_symbol=proposed_symbol,
+        canonical_panel_symbols=tuple(PANEL_SYMBOLS),
+        evaluation_symbols=evaluation_symbols,
+        window_start=window_start,
+        window_end=window_end,
+        resampling_contract=contract,
+        symbols=tuple(resolved_symbols),
+    )
+
+
+def identity_for(
+    resolved: ResolvedPanelRobustnessExecution,
+) -> PanelRobustnessJobIdentity:
+    configuration = content_identity(
+        "panel-robustness-configuration/v1",
+        {key: value for key, value in resolved.specification.items() if key != "data"},
+    )
+    contract = content_identity(
+        "panel-robustness-contract/v1", resolved.resampling_contract
+    )
+    request = content_identity(
+        "panel-robustness-request/v1",
+        {
+            "configuration": configuration,
+            "contract": contract,
+            "proposed_symbol": resolved.proposed_symbol,
+            "window_start": resolved.window_start.isoformat(),
+            "window_end": resolved.window_end.isoformat(),
+            "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
+            "evaluation_symbols": list(resolved.evaluation_symbols),
+            "datasets": [
+                {
+                    "symbol": item.symbol,
+                    "dataset_id": item.dataset_id,
+                    "status": item.status,
+                    "reason": item.reason,
+                    "partition_identities": list(item.partition_identities),
+                }
+                for item in resolved.symbols
+            ],
+        },
+    )
+    cache_key = content_identity("panel-robustness-cache/v1", {"request": request})
+    proposed_dataset = next(
+        (
+            item.dataset_id
+            for item in resolved.symbols
+            if item.symbol == resolved.proposed_symbol and item.dataset_id
+        ),
+        "missing",
+    )
+    return PanelRobustnessJobIdentity(
+        code=PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+        configuration=configuration,
+        contract=contract,
+        request=request,
+        proposed_dataset=proposed_dataset,
+        cache_key=cache_key,
+    )
+
+
+def _sequence_identity(records: list[dict[str, Any]]) -> str:
+    return content_identity("panel-resampled-sequence/v1", records)
+
+
+def resample_panel_minutes(
+    *,
+    symbol: str,
+    source_dataset_id: str,
+    source_manifest_identity: str,
+    partition_identities: list[str],
+    start: datetime,
+    end: datetime,
+    candles: list[Any],
+    contract: dict[str, Any],
+) -> dict[str, Any]:
+    records: list[dict[str, Any]] = []
+    missing_bucket_starts: list[str] = []
+    dropped_partial_bucket_start: str | None = None
+    bucket_size = timedelta(days=1)
+    expected_bucket_starts: list[datetime] = []
+    cursor = start
+    while cursor < end:
+        expected_bucket_starts.append(cursor)
+        cursor += bucket_size
+
+    by_bucket: dict[datetime, list[Any]] = {}
+    for candle in candles:
+        stamp = candle.timestamp.astimezone(timezone.utc)
+        bucket = datetime(stamp.year, stamp.month, stamp.day, tzinfo=timezone.utc)
+        by_bucket.setdefault(bucket, []).append(candle)
+
+    for bucket_start in expected_bucket_starts:
+        bucket = by_bucket.get(bucket_start, [])
+        expected_minutes = int(bucket_size.total_seconds() // 60)
+        if not bucket:
+            missing_bucket_starts.append(bucket_start.isoformat())
+            continue
+        if len(bucket) < expected_minutes:
+            if bucket_start + bucket_size >= end and FINAL_PARTIAL_BUCKET_POLICY == "drop":
+                dropped_partial_bucket_start = bucket_start.isoformat()
+                continue
+            missing_bucket_starts.append(bucket_start.isoformat())
+            continue
+        first = bucket[0]
+        last = bucket[-1]
+        records.append(
+            {
+                "timestamp": bucket_start.isoformat(),
+                "open": float(first.open),
+                "high": max(float(item.high) for item in bucket),
+                "low": min(float(item.low) for item in bucket),
+                "close": float(last.close),
+                "volume": sum(float(item.volume) for item in bucket),
+            }
+        )
+
+    coverage_complete = not missing_bucket_starts
+    sequence_identity = _sequence_identity(records)
+    series_identity = content_identity(
+        "panel-resampled-series/v1",
+        {
+            "symbol": symbol,
+            "source_dataset_id": source_dataset_id,
+            "source_manifest_identity": source_manifest_identity,
+            "partition_identities": partition_identities,
+            "contract": contract,
+            "sequence_identity": sequence_identity,
+        },
+    )
+    note = (
+        f"resampled {TARGET_INTERVAL} calendar contains missing bucket(s): "
+        + ", ".join(missing_bucket_starts[:5])
+        if missing_bucket_starts
+        else (
+            f"dropped the trailing partial {TARGET_INTERVAL} bucket starting "
+            f"{dropped_partial_bucket_start} by contract"
+            if dropped_partial_bucket_start is not None
+            else f"resampled {TARGET_INTERVAL} calendar is complete"
+        )
+    )
+    return {
+        "kind": "dataframe",
+        "records": records,
+        "dataset_identity": series_identity,
+        "source_dataset_id": source_dataset_id,
+        "source_manifest_identity": source_manifest_identity,
+        "source_partition_identities": partition_identities,
+        "resampling": {
+            **contract,
+            "contract_identity": content_identity(
+                "panel-resampling-contract/v1", contract
+            ),
+            "series_identity": series_identity,
+            "sequence_identity": sequence_identity,
+        },
+        "calendar": {
+            "expected_bucket_count": len(expected_bucket_starts),
+            "observed_bucket_count": len(records),
+            "missing_bucket_starts": missing_bucket_starts,
+            "dropped_partial_bucket_start": dropped_partial_bucket_start,
+            "coverage_complete": coverage_complete,
+            "coverage_note": note,
+        },
+    }
+
+
+def build_panel_robustness_base(
+    resolved: ResolvedPanelRobustnessExecution,
+    panel_repository,
+    *,
+    progress: Callable[[str, float], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    def tick(stage: str, fraction: float) -> None:
+        if should_cancel is not None and should_cancel():
+            raise EvidenceCancelled(f"cancelled during {stage}")
+        if progress is not None:
+            progress(stage, fraction)
+
+    base = copy.deepcopy(resolved.specification)
+    panel_data: dict[str, Any] = {}
+    symbols = list(resolved.symbols)
+    for index, item in enumerate(symbols):
+        tick(
+            f"resolve:{item.symbol}",
+            0.05 + (0.35 * index / max(len(symbols), 1)),
+        )
+        if item.status != "VERIFIED" or item.dataset_id is None:
+            panel_data[item.symbol] = {
+                "kind": "dataframe",
+                "records": [],
+                "status": item.status,
+                "reason": item.reason,
+                "calendar": {
+                    "coverage_complete": False,
+                    "coverage_note": item.reason,
+                    "missing_bucket_starts": [],
+                    "dropped_partial_bucket_start": None,
+                },
+            }
+            continue
+        snapshot = panel_repository.create_snapshot(
+            item.dataset_id, resolved.window_start, resolved.window_end
+        )
+        minute_candles = load_production_snapshot_candles(Path(snapshot["manifest_path"]))
+        panel_data[item.symbol] = resample_panel_minutes(
+            symbol=item.symbol,
+            source_dataset_id=item.dataset_id,
+            source_manifest_identity=str(snapshot["manifest_sha256"]),
+            partition_identities=list(snapshot["partition_identities"]),
+            start=resolved.window_start,
+            end=resolved.window_end,
+            candles=minute_candles,
+            contract=resolved.resampling_contract,
+        )
+
+    base["symbol"] = resolved.proposed_symbol
+    base["panel_data"] = panel_data
+    base["data"] = panel_data[resolved.proposed_symbol]
+    base["panel_contract"] = {
+        **resolved.resampling_contract,
+        "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
+        "evaluation_symbols": list(resolved.evaluation_symbols),
+        "coverage_window": {
+            "start": resolved.window_start.isoformat(),
+            "end": resolved.window_end.isoformat(),
+        },
+    }
+    return base

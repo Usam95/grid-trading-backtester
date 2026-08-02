@@ -13,6 +13,8 @@ import type {
   DatasetAnalysisResponse,
   ExperimentsJob,
   ExperimentsJobRequest,
+  PanelRobustnessJob,
+  PanelRobustnessJobRequest,
   OperatorControlsPresentation,
   ProductionArchiveBacktestBody,
   ResearchPort,
@@ -307,7 +309,15 @@ function experimentJobRoute(jobId: string): string {
   return `#/research/experiments/jobs/${jobId}`;
 }
 
+function panelRobustnessJobRoute(jobId: string): string {
+  return `#/research/evidence-audit/panel-jobs/${jobId}`;
+}
+
 function activeExperimentsJob(job?: ExperimentsJob): boolean {
+  return job !== undefined && !["COMPLETED", "CANCELLED", "FAILED"].includes(job.status);
+}
+
+function activePanelRobustnessJob(job?: PanelRobustnessJob): boolean {
   return job !== undefined && !["COMPLETED", "CANCELLED", "FAILED"].includes(job.status);
 }
 
@@ -758,24 +768,39 @@ function EvidenceAuditView({
   research,
   configuration,
   draft,
+  mode,
+  selectedDataset,
+  selectedRange,
   walkForward,
   panelRobustness,
+  panelRobustnessJob,
   onWalkForward,
   onPanelRobustness,
+  onPanelRobustnessJob,
+  onCancelPanelRobustness,
 }: {
   research: ResearchPort;
   configuration?: StudioConfiguration;
   draft?: Draft;
+  mode: ResearchMode;
+  selectedDataset?: FrozenProductionPanel["datasets"][number];
+  selectedRange?: FrozenProductionPanel["datasets"][number]["verified_ranges"][number];
   walkForward?: EvidenceArtifact;
   panelRobustness?: EvidenceArtifact;
+  panelRobustnessJob?: PanelRobustnessJob;
   onWalkForward(value: EvidenceArtifact): void;
   onPanelRobustness(value: EvidenceArtifact): void;
+  onPanelRobustnessJob(value?: PanelRobustnessJob): void;
+  onCancelPanelRobustness(jobId: string): void;
 }) {
   const [busy, setBusy] = useState<"walk-forward" | "panel" | undefined>();
   const [error, setError] = useState<string>();
 
   const base = configuration?.default_spec;
-  const evidenceReady = base?.data?.kind === "dataframe" && (base.data.records?.length ?? 0) > 0;
+  const directEvidenceReady = base?.data?.kind === "dataframe" && (base.data.records?.length ?? 0) > 0;
+  const productionEvidenceReady = mode === "production" && !!selectedDataset && !!selectedRange;
+  const useProductionPanelJob = productionEvidenceReady && !directEvidenceReady;
+  const evidenceReady = directEvidenceReady || productionEvidenceReady;
   const runWalkForward = async () => {
     if (!base) return;
     setBusy("walk-forward"); setError(undefined);
@@ -792,12 +817,26 @@ function EvidenceAuditView({
     } finally { setBusy(undefined); }
   };
   const runPanel = async () => {
-    if (!walkForward || !base) return;
+    if (!base) return;
     setBusy("panel"); setError(undefined);
     try {
-      onPanelRobustness(await research.runPanelRobustnessEvidence({
-        base: { ...base, symbol: draft?.symbol ?? base.symbol },
-      }));
+      if (useProductionPanelJob && research.createPanelRobustnessJob && selectedDataset && selectedRange) {
+        const created = await research.createPanelRobustnessJob({
+          base: { ...base, symbol: selectedDataset.symbol },
+          dataset_id: selectedDataset.dataset_id,
+          start: selectedRange.start,
+          end: selectedRange.end,
+          analysis_interval: "1d",
+        });
+        onPanelRobustnessJob(created);
+        if (created.result) onPanelRobustness(created.result);
+        window.history.replaceState(null, "", panelRobustnessJobRoute(created.id));
+      } else {
+        if (!walkForward) return;
+        onPanelRobustness(await research.runPanelRobustnessEvidence({
+          base: { ...base, symbol: draft?.symbol ?? base.symbol },
+        }));
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Ticket 17 evidence failed");
     } finally { setBusy(undefined); }
@@ -821,8 +860,8 @@ function EvidenceAuditView({
     <section className="evidence-audit">
       {error && <p className="error" role="alert">{error}</p>}
       <section className="focus-card" aria-labelledby="walk-forward-evidence-heading">
-        <div className="result-heading"><div><p className="eyebrow">Ticket 16 · chronological development</p><h2 id="walk-forward-evidence-heading">Walk-forward evidence</h2><p>Rolling primary evidence is kept separate from expanding sensitivity.</p></div><button type="button" disabled={!evidenceReady || busy !== undefined} onClick={() => void runWalkForward()}>{busy === "walk-forward" ? "Running…" : "Run Ticket 16 evidence"}</button></div>
-        {!evidenceReady && <p className="note">Ticket 16 is unavailable for the current synthetic sandbox. Select or import a calendar-backed evidence dataset before running the 24-month / 8-fold policy; the backend will continue to reject incomplete calendars.</p>}
+        <div className="result-heading"><div><p className="eyebrow">Ticket 16 · chronological development</p><h2 id="walk-forward-evidence-heading">Walk-forward evidence</h2><p>Rolling primary evidence is kept separate from expanding sensitivity.</p></div><button type="button" disabled={!directEvidenceReady || busy !== undefined} onClick={() => void runWalkForward()}>{busy === "walk-forward" ? "Running…" : "Run Ticket 16 evidence"}</button></div>
+        {!directEvidenceReady && <p className="note">Ticket 16 is unavailable for the current synthetic sandbox. Select or import a calendar-backed evidence dataset before running the 24-month / 8-fold policy; the backend will continue to reject incomplete calendars.</p>}
         <div className="summary-grid"><article><span>Policy</span><strong>8 chronological folds</strong></article><article><span>Window</span><strong>24 months → 3 months</strong></article><article><span>Allocation</span><strong>250 common denominator</strong></article><article><span>Random CV</span><strong>DISALLOWED</strong></article></div>
         {walkForward && <>
           <div className="gate-strip"><article className="gate gate-pass"><strong>{evidenceText(walkSummary.fold_count, "8")}</strong><span>Folds completed</span><p>Exact fold identities are preserved in the artifact.</p></article><article className="gate gate-pass"><strong>{evidenceText(walkSummary.linked_annualized_return)}</strong><span>Linked annualized return</span><p>Flow-adjusted result from the backend report.</p></article></div>
@@ -831,8 +870,9 @@ function EvidenceAuditView({
         </>}
       </section>
       <section className="focus-card" aria-labelledby="panel-robustness-heading">
-        <div className="result-heading"><div><p className="eyebrow">Ticket 17 · cross-symbol and adverse execution</p><h2 id="panel-robustness-heading">Panel & regime robustness</h2><p>Ticket 17 requires a selected Ticket 16 artifact before it can run.</p></div><button type="button" disabled={!walkForward || !evidenceReady || busy !== undefined} onClick={() => void runPanel()}>{busy === "panel" ? "Running…" : "Run Ticket 17 robustness"}</button></div>
-        {!panelRobustness && <p className="note">Run Ticket 16 first. No panel gate can be evaluated independently of the chronological development artifact.</p>}
+        <div className="result-heading"><div><p className="eyebrow">Ticket 17 · cross-symbol and adverse execution</p><h2 id="panel-robustness-heading">Panel & regime robustness</h2><p>{useProductionPanelJob ? "Production replay uses a durable backend job over the selected verified range and backend-owned panel resolution." : "Ticket 17 requires a selected Ticket 16 artifact before it can run."}</p></div><button type="button" disabled={(!useProductionPanelJob && !walkForward) || !evidenceReady || busy !== undefined} onClick={() => void runPanel()}>{busy === "panel" ? "Running…" : "Run Ticket 17 robustness"}</button></div>
+        {!panelRobustness && <p className="note">{useProductionPanelJob ? "The backend will resolve the frozen production panel from the selected verified replay range and run Ticket 17 as a durable job." : "Run Ticket 16 first. No panel gate can be evaluated independently of the chronological development artifact."}</p>}
+        {panelRobustnessJob && <section className="focus-card"><div className="result-heading"><div><p className="eyebrow">Durable Ticket 17 job</p><h3>{panelRobustnessJob.status} · {panelRobustnessJob.phase}</h3><p>{selectedDataset?.symbol ?? draft?.symbol ?? "Selected symbol"} · {panelRobustnessJob.progress}% · {panelRobustnessJob.elapsed_seconds}s elapsed</p></div>{activePanelRobustnessJob(panelRobustnessJob) && <button type="button" onClick={() => onCancelPanelRobustness(panelRobustnessJob.id)}>Cancel job</button>}</div>{panelRobustnessJob.error && <p className="error" role="alert">{panelRobustnessJob.error}</p>}{panelRobustnessJob.cache_hit && <p className="note">Cached computed artifact reused from job {panelRobustnessJob.cached_from_job_id}.</p>}</section>}
         {panelRobustness && <>
           <EvidenceProvenanceWarning artifact={panelRobustness} />
           <div className="summary-grid"><article><span>Panel</span><strong>{evidenceText(panel.symbols && Array.isArray(panel.symbols) ? panel.symbols.length : 0)} symbols</strong></article><article><span>Proposed symbol</span><strong>{evidenceText(panel.proposed_symbol)}</strong></article><article><span>Regime cells</span><strong>Nine analytical regime cells</strong></article><article><span>Adaptation</span><strong>Five trading adaptation states</strong></article></div>
@@ -928,8 +968,14 @@ function ResearchViewPanel({
   onSelectDatasetForExperiments,
   walkForwardEvidence,
   panelRobustnessEvidence,
+  mode,
+  selectedDataset,
+  selectedRange,
+  panelRobustnessJob,
   onWalkForwardEvidence,
   onPanelRobustnessEvidence,
+  onPanelRobustnessJob,
+  onCancelPanelRobustness,
   datasetIdentities,
 }: {
   view: Exclude<ResearchView, "experiments">;
@@ -946,8 +992,14 @@ function ResearchViewPanel({
   onSelectDatasetForExperiments(symbol: string, preferredVerifiedRangeKey?: string): void;
   walkForwardEvidence?: EvidenceArtifact;
   panelRobustnessEvidence?: EvidenceArtifact;
+  mode: ResearchMode;
+  selectedDataset?: FrozenProductionPanel["datasets"][number];
+  selectedRange?: FrozenProductionPanel["datasets"][number]["verified_ranges"][number];
+  panelRobustnessJob?: PanelRobustnessJob;
   onWalkForwardEvidence(value: EvidenceArtifact): void;
   onPanelRobustnessEvidence(value: EvidenceArtifact): void;
+  onPanelRobustnessJob(value?: PanelRobustnessJob): void;
+  onCancelPanelRobustness(jobId: string): void;
   datasetIdentities: string[];
 }) {
   const researchRecordDescription = "Move through the research record without mixing setup controls, result interpretation, and long-running jobs.";
@@ -977,7 +1029,7 @@ function ResearchViewPanel({
       {view === "compare" && <section className="focus-card"><h2>Compare completed experiments</h2><p>Comparison belongs after individual runs are complete. Select two or more sealed run records here when they are available.</p><div className="summary-grid"><article><span>Runs available</span><strong>{run ? 1 : 0}</strong></article><article><span>Comparison status</span><strong>{run ? "Needs another run" : "No runs yet"}</strong></article></div></section>}
       {view === "data" && <DatasetAnalysisPanel research={research} archiveJobs={archiveJobs} onStartArchive={onStartArchive} onSelectDatasetForExperiments={onSelectDatasetForExperiments} />}
       {view === "research-jobs" && <section className="production-data"><h2>Adaptive research jobs</h2><p>Long-running adaptive research is separate from one-off experiments. Reconnect to a job identity and sealed evidence here.</p>{archiveJobs.length > 0 && <div className="archive-job-list"><h3>Archive synchronization</h3>{archiveJobs.map((job) => <ArchiveSyncJobCard key={job.id} job={job} />)}</div>}<button type="button" disabled={researchJobBusy} onClick={onStartResearch}>{researchJobBusy ? "Research running…" : "Start adaptive research job"}</button>{researchJobs.length === 0 ? <p>No research jobs have been started.</p> : researchJobs.map((job) => <ResearchJobCard key={job.id} job={job} onCancel={() => onCancelResearch(job.id)} />)}</section>}
-      {view === "evidence-audit" && <EvidenceAuditView research={research} configuration={configuration} draft={draft} walkForward={walkForwardEvidence} panelRobustness={panelRobustnessEvidence} onWalkForward={onWalkForwardEvidence} onPanelRobustness={onPanelRobustnessEvidence} />}
+      {view === "evidence-audit" && <EvidenceAuditView research={research} configuration={configuration} draft={draft} mode={mode} selectedDataset={selectedDataset} selectedRange={selectedRange} walkForward={walkForwardEvidence} panelRobustness={panelRobustnessEvidence} panelRobustnessJob={panelRobustnessJob} onWalkForward={onWalkForwardEvidence} onPanelRobustness={onPanelRobustnessEvidence} onPanelRobustnessJob={onPanelRobustnessJob} onCancelPanelRobustness={onCancelPanelRobustness} />}
       {view === "candidate-selection" && <CandidateSelectionView research={research} configuration={configuration} draft={draft} ticket16Artifact={walkForwardEvidence} ticket17Artifact={panelRobustnessEvidence} datasetIdentities={datasetIdentities} />}
     </main>
   );
@@ -1983,6 +2035,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   const [archiveJobs, setArchiveJobs] = useState<ArchiveSyncJob[]>([]);
   const [walkForwardEvidence, setWalkForwardEvidence] = useState<EvidenceArtifact>();
   const [panelRobustnessEvidence, setPanelRobustnessEvidence] = useState<EvidenceArtifact>();
+  const [panelRobustnessJob, setPanelRobustnessJob] = useState<PanelRobustnessJob>();
 
   function syncSelectedDataset(
     nextPanel: FrozenProductionPanel,
@@ -2049,6 +2102,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       setExperimentsBrowser(value);
     }).catch(() => undefined);
     const experimentsJobId = window.location.hash.match(/experiments\/jobs\/([^/]+)$/)?.[1];
+    const panelJobId = window.location.hash.match(/panel-jobs\/([^/]+)$/)?.[1];
     if (experimentsJobId && research.getExperimentsJob) {
       research.getExperimentsJob(experimentsJobId)
         .then((value) => {
@@ -2059,6 +2113,15 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
             setRun(value.result);
             setStage("results");
           }
+        })
+        .catch(() => undefined);
+    }
+    if (panelJobId && research.getPanelRobustnessJob) {
+      research.getPanelRobustnessJob(panelJobId)
+        .then((value) => {
+          if (!current) return;
+          setPanelRobustnessJob(value);
+          if (value.result) setPanelRobustnessEvidence(value.result);
         })
         .catch(() => undefined);
     }
@@ -2104,6 +2167,25 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       current = false;
     };
   }, [experimentsJob, research]);
+
+  useEffect(() => {
+    if (!panelRobustnessJob || !research.getPanelRobustnessJob || !activePanelRobustnessJob(panelRobustnessJob)) return;
+    let current = true;
+    const poll = async () => {
+      let latest = panelRobustnessJob;
+      while (current && activePanelRobustnessJob(latest)) {
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
+        latest = await research.getPanelRobustnessJob!(latest.id);
+        if (!current) return;
+        setPanelRobustnessJob(latest);
+        if (latest.result) setPanelRobustnessEvidence(latest.result);
+      }
+    };
+    void poll().catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [panelRobustnessJob, research]);
 
   const activeResearchJobIds = researchJobs.filter(activeResearchJob).map((job) => job.id).join(",");
 
@@ -2317,6 +2399,12 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     setExperimentsJob(cancelled);
   }
 
+  async function cancelPanelRobustness(jobId: string) {
+    if (!research.cancelPanelRobustnessJob) return;
+    const cancelled = await research.cancelPanelRobustnessJob(jobId);
+    setPanelRobustnessJob(cancelled);
+  }
+
   const selected = panel?.datasets.find((item) => item.symbol === selectedSymbol);
   const selectedBrowserDataset = experimentsBrowser?.datasets.find((item) => item.symbol === selectedSymbol);
   const selectedCatalogSymbol = catalog?.symbols.find((item) => item.symbol === selectedSymbol);
@@ -2403,7 +2491,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   }
 
   if (view !== "experiments") {
-    return <ResearchViewPanel view={view} run={run} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} archiveJobs={archiveJobs} onStartArchive={(symbol) => void startArchiveSync(symbol)} onSelectDatasetForExperiments={handoffSelectedDataset} walkForwardEvidence={walkForwardEvidence} panelRobustnessEvidence={panelRobustnessEvidence} onWalkForwardEvidence={setWalkForwardEvidence} onPanelRobustnessEvidence={setPanelRobustnessEvidence} datasetIdentities={selected ? [selected.dataset_id] : []} />;
+    return <ResearchViewPanel view={view} run={run} research={research} configuration={configuration} draft={draft} researchJobs={researchJobs} researchJobBusy={researchJobBusy} onStartResearch={() => void startAdaptiveResearch()} onCancelResearch={(jobId) => void cancelAdaptiveResearch(jobId)} archiveJobs={archiveJobs} onStartArchive={(symbol) => void startArchiveSync(symbol)} onSelectDatasetForExperiments={handoffSelectedDataset} walkForwardEvidence={walkForwardEvidence} panelRobustnessEvidence={panelRobustnessEvidence} onWalkForwardEvidence={setWalkForwardEvidence} onPanelRobustnessEvidence={setPanelRobustnessEvidence} datasetIdentities={selected ? [selected.dataset_id] : []} mode={mode} selectedDataset={selected} selectedRange={selectedRange} panelRobustnessJob={panelRobustnessJob} onPanelRobustnessJob={setPanelRobustnessJob} onCancelPanelRobustness={(jobId) => void cancelPanelRobustness(jobId)} />;
   }
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft({ ...draft, [key]: value });

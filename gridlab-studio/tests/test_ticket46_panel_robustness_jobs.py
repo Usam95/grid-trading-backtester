@@ -1,0 +1,772 @@
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from threading import Event
+from typing import Any
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from fastapi.testclient import TestClient
+
+import backend.app as app_module
+from backend import service
+from backend.app import app, resume_local_research_jobs
+from backend.panel_robustness_jobs import (
+    resample_panel_minutes,
+    resolve_panel_robustness_request,
+)
+from backend.studio_panels import studio_production_panel_repository
+from backend.studio_runs import SqliteStudioRunStore, studio_run_store
+from gridlab.core.models import Candle
+from gridlab.research.panel_robustness import (
+    PANEL_SYMBOLS,
+    REQUIRED_MONTHS,
+    panel_regime_adverse_evidence,
+)
+
+
+START = datetime(2020, 1, 1, tzinfo=timezone.utc)
+END = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+
+def _sha256_bytes(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _sha256_json(payload: object) -> str:
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+
+
+def _dataset_id(symbol: str) -> str:
+    return _sha256_json({"symbol": symbol, "interval": "1m", "history": "production"})
+
+
+def _minute_table(
+    symbol: str, seed: int, *, start: datetime = START, end: datetime = END
+) -> pa.Table:
+    timestamps = np.arange(
+        np.datetime64(start.isoformat()),
+        np.datetime64(end.isoformat()),
+        np.timedelta64(1, "m"),
+    )
+    days = int((end - start).total_seconds() // 86400)
+    day_index = np.arange(days)
+    previous_close = 100.0 + seed * 4.0
+    opens = np.empty(days, dtype=np.float64)
+    highs = np.empty(days, dtype=np.float64)
+    lows = np.empty(days, dtype=np.float64)
+    closes = np.empty(days, dtype=np.float64)
+    mids = np.empty(days, dtype=np.float64)
+    for index in day_index:
+        amplitude = 0.010 + 0.006 * np.sin((index + seed * 11) / 29.0)
+        wave = np.sin((index + seed * 5) / 7.0) + 0.45 * np.cos((index + seed) / 31.0)
+        close = max(previous_close * (1.0 + amplitude * wave + 0.0002 * np.cos(index / 91.0)), 1.0)
+        open_price = previous_close * (1.0 + 0.002 * np.sin((index + seed) / 9.0))
+        high = max(open_price, close) * (1.0 + 0.004 + amplitude / 2.0)
+        low = min(open_price, close) * (1.0 - 0.004 - amplitude / 2.0)
+        opens[index] = open_price
+        highs[index] = high
+        lows[index] = low
+        closes[index] = close
+        mids[index] = (open_price + close) / 2.0
+        previous_close = close
+    prices = np.repeat(mids, 1440)
+    prices[0::1440] = opens
+    prices[1::1440] = highs
+    prices[2::1440] = lows
+    prices[1439::1440] = closes
+    rows = len(prices)
+    return pa.Table.from_pydict(
+        {
+            "open_time": pa.array(timestamps.astype("datetime64[us]"), type=pa.timestamp("us", tz="UTC")),
+            "open": prices,
+            "high": prices,
+            "low": prices,
+            "close": prices,
+            "volume": np.full(rows, 1.0 + seed / 10.0, dtype=np.float64),
+            "close_time": pa.array(
+                (timestamps.astype("datetime64[us]") + np.timedelta64(59_000_000, "us")),
+                type=pa.timestamp("us", tz="UTC"),
+            ),
+            "quote_volume": np.full(rows, 2.0 + seed / 10.0, dtype=np.float64),
+            "trade_count": np.full(rows, 1, dtype=np.int64),
+            "taker_buy_base_volume": np.full(rows, 0.5, dtype=np.float64),
+            "taker_buy_quote_volume": np.full(rows, 1.0, dtype=np.float64),
+            "source_sha256": np.full(rows, f"{symbol.lower()}-{seed}", dtype=object),
+            "source_row": np.arange(rows, dtype=np.int32),
+        }
+    )
+
+
+def _panel_fixture_base() -> dict[str, Any]:
+    bars = int((REQUIRED_MONTHS + 2) * 31 / 7)
+
+    def records(seed: int) -> list[dict[str, Any]]:
+        price = 100.0
+        rows: list[dict[str, Any]] = []
+        for index in range(bars):
+            previous = price
+            amplitude = 0.020 + 0.014 * np.sin((index + seed * 7) / 31.0)
+            wave = np.sin((index + seed * 3) / 4.3) + 0.6 * np.cos((index + seed) / 14.0)
+            price = max(price * (1.0 + amplitude * wave), 1.0)
+            open_price = previous * (1.0 + 0.006 * np.sin(index * 1.7 + seed))
+            rows.append(
+                {
+                    "timestamp": (START + timedelta(days=index * 7)).isoformat(),
+                    "open": open_price,
+                    "high": max(open_price, price) * (1.0 + amplitude),
+                    "low": min(open_price, price) * (1.0 - amplitude),
+                    "close": price,
+                    "volume": 40.0 + 10.0 * np.sin(index / 5.0),
+                }
+            )
+        return rows
+
+    panel_data = {
+        symbol: {"kind": "dataframe", "records": records(index + 1)}
+        for index, symbol in enumerate(PANEL_SYMBOLS)
+    }
+    return {
+        "symbol": "BTCEUR",
+        "initial_cash": 250.0,
+        "grid": {"levels": 10, "lower": 70.0, "upper": 150.0},
+        "sizing": {"mode": "fixed_quote", "value": 20.0},
+        "fees": {"maker": 0.0002, "taker": 0.0005},
+        "data": panel_data["BTCEUR"],
+        "panel_data": panel_data,
+        "panel_space": {"grid.levels": [10]},
+    }
+
+
+def _write_fixture_archive(
+    root: Path,
+    *,
+    symbols: tuple[str, ...] = PANEL_SYMBOLS,
+    start: datetime = START,
+    end: datetime = END,
+) -> dict[str, Any]:
+    datasets: list[dict[str, Any]] = []
+    for order, symbol in enumerate(symbols, start=1):
+        dataset_id = _dataset_id(symbol)
+        table = _minute_table(symbol, order, start=start, end=end)
+        directory = root / "symbols" / symbol
+        directory.mkdir(parents=True, exist_ok=True)
+        parquet_path = directory / "full.parquet"
+        pq.write_table(table, parquet_path, compression="zstd", use_dictionary=False)
+        normalized_sha256 = _sha256_bytes(parquet_path.read_bytes())
+        partition_id = _sha256_json(
+            {
+                "dataset_id": dataset_id,
+                "symbol": symbol,
+                "coverage_start": start.isoformat(),
+                "coverage_end": end.isoformat(),
+                "normalized_sha256": normalized_sha256,
+            }
+        )
+        manifest = {
+            "schema_version": "gridlab.production-archive-partition.v1",
+            "archive_id": "fixture-production-archive",
+            "dataset_id": dataset_id,
+            "symbol": symbol,
+            "quote_asset": "EUR",
+            "interval": "1m",
+            "month": start.strftime("%Y-%m"),
+            "coverage_start": start.isoformat(),
+            "coverage_end": end.isoformat(),
+            "source_kind": "fixture",
+            "row_count": table.num_rows,
+            "ordering": ["open_time", "source_sha256", "source_row"],
+            "normalization_identity": "fixture",
+            "normalized_sha256": normalized_sha256,
+            "source_urls": [f"https://fixture.invalid/{symbol}.parquet"],
+            "source_checksums": [f"{symbol.lower()}-checksum"],
+            "timestamp_units": ["microseconds"],
+            "source_evidence": [],
+            "quality": {"duplicates": 0, "out_of_order": 0, "gaps": 0, "invalid_records": 0},
+            "schema": [],
+            "verification_status": "verified",
+            "active": True,
+            "correction_findings": [],
+            "gap_findings": [],
+            "invalid_open_times": [],
+            "sequence_sha256": f"{symbol.lower()}-sequence",
+            "partition_id": partition_id,
+            "path": str(parquet_path.relative_to(root)),
+        }
+        manifest_path = directory / "full.manifest.json"
+        manifest["manifest_path"] = str(manifest_path.relative_to(root))
+        manifest["manifest_sha256"] = _sha256_json(
+            {key: value for key, value in manifest.items() if key != "manifest_sha256"}
+        )
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        datasets.append(
+            {
+                "symbol": symbol,
+                "dataset_id": dataset_id,
+                "quote_asset": "EUR",
+                "display_order": order,
+                "coverage": {
+                    "first_date": START.date().isoformat(),
+                    "last_date": (end - timedelta(days=1)).date().isoformat(),
+                    "intervals": ["1m"],
+                    "known_gap_dates": [],
+                    "evidence_urls": [f"https://fixture.invalid/{symbol}"],
+                },
+                "verified_ranges": [
+                    {
+                        "start": start.isoformat(),
+                        "end": end.isoformat(),
+                        "start_open_price": "100.000000000000000000",
+                        "end_close_price": "120.000000000000000000",
+                    }
+                ],
+                "analysis_ranges": [
+                    {
+                        "start": start.isoformat(),
+                        "end": end.isoformat(),
+                        "start_open_price": "100.000000000000000000",
+                        "end_close_price": "120.000000000000000000",
+                    }
+                ],
+                "total_rows": table.num_rows,
+                "stored_bytes": parquet_path.stat().st_size,
+                "estimated_download_bytes": 0,
+                "estimated_additional_storage_bytes": 0,
+                "partition_identities": [partition_id],
+                "partitions": [
+                    {
+                        "month": start.strftime("%Y-%m"),
+                        "partition_id": partition_id,
+                        "manifest_identity": manifest["manifest_sha256"],
+                        "path": str(parquet_path.relative_to(root)),
+                        "manifest_path": str(manifest_path.relative_to(root)),
+                        "normalized_sha256": normalized_sha256,
+                        "row_count": table.num_rows,
+                        "coverage_start": start.isoformat(),
+                        "coverage_end": end.isoformat(),
+                        "source_kind": "fixture",
+                        "source_urls": [f"https://fixture.invalid/{symbol}.parquet"],
+                        "active": True,
+                        "byte_size": parquet_path.stat().st_size,
+                    }
+                ],
+                "pending_partition_months": [],
+            }
+        )
+    archive = {
+        "archive_id": "fixture-production-archive",
+        "retrieved_at": END.isoformat(),
+        "sources": [],
+        "preview": {"pending_partitions": 0},
+        "blocking_reasons": [],
+        "datasets": datasets,
+    }
+    (root / "index.json").write_text(json.dumps(archive, indent=2) + "\n", encoding="utf-8")
+    return archive
+
+
+def _write_fixture_archive_index_only(
+    root: Path,
+    *,
+    symbols: tuple[str, ...] = PANEL_SYMBOLS,
+    start: datetime = START,
+    end: datetime = END,
+) -> dict[str, Any]:
+    datasets: list[dict[str, Any]] = []
+    for order, symbol in enumerate(symbols, start=1):
+        datasets.append(
+            {
+                "symbol": symbol,
+                "dataset_id": _dataset_id(symbol),
+                "quote_asset": "EUR",
+                "display_order": order,
+                "coverage": {
+                    "first_date": start.date().isoformat(),
+                    "last_date": (end - timedelta(days=1)).date().isoformat(),
+                    "intervals": ["1m"],
+                    "known_gap_dates": [],
+                    "evidence_urls": [f"https://fixture.invalid/{symbol}"],
+                },
+                "verified_ranges": [
+                    {
+                        "start": start.isoformat(),
+                        "end": end.isoformat(),
+                        "start_open_price": "100.000000000000000000",
+                        "end_close_price": "120.000000000000000000",
+                    }
+                ],
+                "analysis_ranges": [
+                    {
+                        "start": start.isoformat(),
+                        "end": end.isoformat(),
+                        "start_open_price": "100.000000000000000000",
+                        "end_close_price": "120.000000000000000000",
+                    }
+                ],
+                "total_rows": 0,
+                "stored_bytes": 0,
+                "estimated_download_bytes": 0,
+                "estimated_additional_storage_bytes": 0,
+                "partition_identities": [f"{symbol}-partition"],
+                "partitions": [
+                    {
+                        "month": start.strftime("%Y-%m"),
+                        "partition_id": f"{symbol}-partition",
+                        "coverage_start": start.isoformat(),
+                        "coverage_end": end.isoformat(),
+                        "source_kind": "fixture",
+                        "active": True,
+                    }
+                ],
+                "pending_partition_months": [],
+            }
+        )
+    archive = {
+        "archive_id": "fixture-production-archive",
+        "retrieved_at": END.isoformat(),
+        "sources": [],
+        "preview": {"pending_partitions": 0},
+        "blocking_reasons": [],
+        "datasets": datasets,
+    }
+    (root / "index.json").write_text(json.dumps(archive, indent=2) + "\n", encoding="utf-8")
+    return archive
+
+
+class FixedRepository:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def get(self, *, refresh: bool = False) -> dict[str, object]:
+        del refresh
+        return service.read_synchronized_production_archive(self.root)
+
+    def create_snapshot(
+        self, dataset_id: str, start: datetime, end: datetime
+    ) -> dict[str, object]:
+        return service.create_production_snapshot_manifest(
+            self.root, dataset_id, start, end, retrieved_at=END
+        )
+
+
+@contextmanager
+def _client(root: Path) -> Iterator[TestClient]:
+    repository = FixedRepository(root)
+
+    def override_store() -> Iterator[SqliteStudioRunStore]:
+        with SqliteStudioRunStore(root / "studio.sqlite3") as store:
+            yield store
+
+    app.dependency_overrides[studio_production_panel_repository] = lambda: repository
+    app.dependency_overrides[studio_run_store] = override_store
+    previous = app_module.studio_production_panel_repository
+    app_module.studio_production_panel_repository = lambda: repository
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        app_module.studio_production_panel_repository = previous
+        app.dependency_overrides.clear()
+
+
+@pytest.fixture(scope="module")
+def production_archive(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("ticket46-production-archive")
+    _write_fixture_archive_index_only(root)
+    return root
+
+
+def _job_request(root: Path, *, symbol: str = "BTCEUR", levels: int = 10, quote_size: float = 20.0) -> dict[str, Any]:
+    archive = service.read_synchronized_production_archive(root)
+    dataset = next(item for item in archive["datasets"] if item["symbol"] == symbol)
+    verified = dataset["verified_ranges"][0]
+    return {
+        "base": {
+            "symbol": symbol,
+            "market_type": "spot",
+            "initial_cash": 250.0,
+            "grid": {"levels": levels, "lower": 70.0, "upper": 150.0},
+            "sizing": {"mode": "fixed_quote", "value": quote_size},
+            "fees": {"maker": 0.0002, "taker": 0.0005},
+            "data": {"kind": "synthetic", "n": 100, "start_price": 100, "seed": 7, "regime": "range"},
+        },
+        "dataset_id": dataset["dataset_id"],
+        "start": verified["start"],
+        "end": verified["end"],
+        "analysis_interval": "1d",
+    }
+
+
+def _wait_for_job(client: TestClient, job_id: str) -> dict[str, Any]:
+    for _ in range(1200):
+        job = client.get(f"/api/studio/panel-robustness/jobs/{job_id}").json()
+        if job["status"] in {"COMPLETED", "FAILED", "CANCELLED", "RESUMABLE"}:
+            return job
+        time.sleep(0.1)
+    raise AssertionError(f"panel job {job_id} did not finish")
+
+
+def _strip_identities(artifact: dict[str, Any]) -> dict[str, Any]:
+    payload = json.loads(json.dumps(artifact))
+    payload.pop("identity", None)
+    payload.get("provenance", {}).pop("dataset_identities", None)
+    payload.get("provenance", {}).pop("execution_budget", None)
+    return payload
+
+
+def test_ticket46_resampling_is_deterministic_and_has_its_own_identity() -> None:
+    minutes = [
+        Candle(
+            timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=index),
+            open=100.0 + index,
+            high=100.0 + index,
+            low=100.0 + index,
+            close=100.0 + index,
+            volume=1.0,
+            index=index,
+        )
+        for index in range(1440 + 720)
+    ]
+    first = resample_panel_minutes(
+        symbol="BTCEUR",
+        source_dataset_id="source-dataset",
+        source_manifest_identity="source-manifest",
+        partition_identities=["partition-a"],
+        start=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        end=datetime(2025, 1, 2, 12, tzinfo=timezone.utc),
+        candles=minutes,
+        contract={
+            "kind": "production-panel-resampling/v1",
+            "source_interval": "1m",
+            "target_interval": "1d",
+            "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
+            "calendar_gap_policy": "preserve_missing_buckets",
+            "final_partial_bucket_policy": "drop",
+        },
+    )
+    second = resample_panel_minutes(
+        symbol="BTCEUR",
+        source_dataset_id="source-dataset",
+        source_manifest_identity="source-manifest",
+        partition_identities=["partition-a"],
+        start=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        end=datetime(2025, 1, 2, 12, tzinfo=timezone.utc),
+        candles=minutes,
+        contract={
+            "kind": "production-panel-resampling/v1",
+            "source_interval": "1m",
+            "target_interval": "1d",
+            "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
+            "calendar_gap_policy": "preserve_missing_buckets",
+            "final_partial_bucket_policy": "drop",
+        },
+    )
+
+    assert first["dataset_identity"] == second["dataset_identity"]
+    assert first["dataset_identity"] != "source-manifest"
+    assert len(first["records"]) == 1
+    assert first["calendar"]["dropped_partial_bucket_start"] == "2025-01-02T00:00:00+00:00"
+
+
+def test_ticket46_gap_metadata_propagates_into_ticket17_regime_coverage() -> None:
+    base = _panel_fixture_base()
+    proposed = str(base["symbol"])
+    base["panel_data"][proposed]["calendar"] = {
+        "coverage_complete": False,
+        "coverage_note": "resampled 1d calendar contains missing bucket(s): 2020-01-15T00:00:00+00:00",
+    }
+    base["data"]["calendar"] = dict(base["panel_data"][proposed]["calendar"])
+
+    artifact = panel_regime_adverse_evidence(base)
+
+    assert artifact["provenance"]["computed"] is True
+    assert artifact["regimes"]["coverage_complete"] is False
+    assert "missing bucket" in artifact["regimes"]["coverage_note"]
+    assert artifact["gates"]["regime_coverage_complete"]["passed"] is False
+
+
+def test_ticket46_resolution_includes_a_distinct_proposed_symbol() -> None:
+    archive = {
+        "datasets": [
+            {
+                "symbol": symbol,
+                "dataset_id": _dataset_id(symbol),
+                "verified_ranges": [{"start": START.isoformat(), "end": END.isoformat()}],
+                "partitions": [
+                    {
+                        "active": True,
+                        "coverage_start": START.isoformat(),
+                        "coverage_end": END.isoformat(),
+                        "partition_id": f"{symbol}-partition",
+                    }
+                ],
+            }
+            for symbol in (*PANEL_SYMBOLS, "DOGEEUR")
+        ]
+    }
+    resolved = resolve_panel_robustness_request(
+        app_module.PanelRobustnessJobRequest(
+            base={"symbol": "DOGEEUR"},
+            dataset_id=_dataset_id("DOGEEUR"),
+            start=START,
+            end=END,
+            analysis_interval="1d",
+        ),
+        archive,
+    )
+
+    assert resolved.proposed_symbol == "DOGEEUR"
+    assert tuple(PANEL_SYMBOLS) == resolved.canonical_panel_symbols
+    assert "DOGEEUR" in resolved.evaluation_symbols
+    assert len(resolved.evaluation_symbols) == len(PANEL_SYMBOLS) + 1
+
+
+def test_ticket46_incomplete_verified_coverage_records_a_fail_closed_reason() -> None:
+    short_end = datetime(2024, 6, 1, tzinfo=timezone.utc)
+    archive = {
+        "datasets": [
+            {
+                "symbol": symbol,
+                "dataset_id": _dataset_id(symbol),
+                "verified_ranges": [{"start": START.isoformat(), "end": (short_end if symbol == "ADAEUR" else END).isoformat()}],
+                "partitions": [
+                    {
+                        "active": True,
+                        "coverage_start": START.isoformat(),
+                        "coverage_end": (short_end if symbol == "ADAEUR" else END).isoformat(),
+                        "partition_id": f"{symbol}-partition",
+                    }
+                ],
+            }
+            for symbol in PANEL_SYMBOLS
+        ]
+    }
+    resolved = resolve_panel_robustness_request(
+        app_module.PanelRobustnessJobRequest(
+            base={"symbol": "BTCEUR"},
+            dataset_id=_dataset_id("BTCEUR"),
+            start=START,
+            end=END,
+            analysis_interval="1d",
+        ),
+        archive,
+    )
+
+    missing = next(item for item in resolved.symbols if item.symbol == "ADAEUR")
+    assert missing.status == "INSUFFICIENT_COVERAGE"
+    assert "required 60-month window" in str(missing.reason)
+
+
+def test_ticket46_panel_job_cancellation_and_resume_are_durable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = tmp_path / "studio.sqlite3"
+    release = Event()
+
+    monkeypatch.setattr(
+        app_module,
+        "resolve_panel_robustness_request",
+        lambda *_args, **_kwargs: type(
+            "Resolved",
+            (),
+            {"specification": {"symbol": "BTCEUR"}, "proposed_symbol": "BTCEUR", "canonical_panel_symbols": tuple(PANEL_SYMBOLS), "evaluation_symbols": tuple(PANEL_SYMBOLS), "window_start": START, "window_end": END, "resampling_contract": {}, "symbols": ()},
+        )(),
+    )
+    monkeypatch.setattr(app_module, "build_panel_robustness_base", lambda *_args, **_kwargs: {"symbol": "BTCEUR", "data": {"kind": "dataframe", "records": []}, "panel_data": {}})
+
+    def fake_run(*_args, **_kwargs):
+        release.wait(2)
+        return {"schema": "panel-regime-adverse-evidence/v1", "provenance": {"computed": True, "unverified_sections": []}}
+
+    monkeypatch.setattr(service, "run_panel_robustness_evidence", fake_run)
+    monkeypatch.setattr(
+        app_module, "studio_production_panel_repository", lambda: type("Repo", (), {"get": lambda *_a, **_k: {"datasets": []}})()
+    )
+
+    def override_store() -> Iterator[SqliteStudioRunStore]:
+        with SqliteStudioRunStore(database) as store:
+            yield store
+
+    app.dependency_overrides[studio_run_store] = override_store
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/api/studio/panel-robustness/jobs",
+                json={
+                    "base": {"symbol": "BTCEUR"},
+                    "dataset_id": "dataset",
+                    "start": START.isoformat(),
+                    "end": END.isoformat(),
+                    "analysis_interval": "1d",
+                },
+            ).json()
+            for _ in range(100):
+                running = client.get(f"/api/studio/panel-robustness/jobs/{created['id']}").json()
+                if running["phase"] in {"REPLAYING", "RESOLVING_PANEL"}:
+                    break
+                time.sleep(0.02)
+            cancelled = client.post(
+                f"/api/studio/panel-robustness/jobs/{created['id']}/cancel"
+            ).json()
+            assert cancelled["status"] == "CANCELLED"
+            release.set()
+        release.clear()
+        with SqliteStudioRunStore(database) as store:
+            resumable = store.get_panel_robustness_job(created["id"])
+            assert resumable is not None
+            store.save_panel_robustness_job(
+                resumable.model_copy(
+                    update={"status": "RESUMABLE", "phase": "FAILED", "checkpoint": "failure"}
+                )
+            )
+        monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(database))
+        release.set()
+        resume_local_research_jobs()
+        for _ in range(100):
+            with SqliteStudioRunStore(database) as store:
+                resumed = store.get_panel_robustness_job(created["id"])
+            if resumed and resumed.status == "COMPLETED":
+                break
+            time.sleep(0.02)
+        assert resumed is not None
+        assert resumed.status == "COMPLETED"
+        assert resumed.result is not None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_ticket46_production_job_completes_with_computed_true(
+    production_archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fast_base(resolved, _repository, **_kwargs):
+        base = _panel_fixture_base()
+        contract = {
+            **resolved.resampling_contract,
+            "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
+            "evaluation_symbols": list(resolved.evaluation_symbols),
+            "coverage_window": {
+                "start": resolved.window_start.isoformat(),
+                "end": resolved.window_end.isoformat(),
+            },
+        }
+        for symbol, payload in base["panel_data"].items():
+            payload["dataset_identity"] = f"resampled:{symbol}"
+            payload["calendar"] = {
+                "coverage_complete": True,
+                "coverage_note": "resampled 1d calendar is complete",
+            }
+            payload["resampling"] = contract
+        base["data"] = base["panel_data"][resolved.proposed_symbol]
+        base["panel_contract"] = contract
+        return base
+
+    monkeypatch.setattr(app_module, "build_panel_robustness_base", fast_base)
+    with _client(production_archive) as client:
+        created = client.post(
+            "/api/studio/panel-robustness/jobs",
+            json=_job_request(production_archive),
+        )
+        assert created.status_code == 202, created.text
+        job = _wait_for_job(client, created.json()["id"])
+
+    assert job["status"] == "COMPLETED"
+    assert job["result"]["provenance"]["computed"] is True
+    assert job["result"]["provenance"]["unverified_sections"] == []
+
+
+def test_ticket46_production_path_distinguishes_materially_different_configs(
+    production_archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fast_base(resolved, _repository, **_kwargs):
+        base = _panel_fixture_base()
+        contract = {
+            **resolved.resampling_contract,
+            "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
+            "evaluation_symbols": list(resolved.evaluation_symbols),
+            "coverage_window": {
+                "start": resolved.window_start.isoformat(),
+                "end": resolved.window_end.isoformat(),
+            },
+        }
+        requested = resolved.specification
+        base["grid"] = dict(requested.get("grid") or base["grid"])
+        base["sizing"] = dict(requested.get("sizing") or base["sizing"])
+        for symbol, payload in base["panel_data"].items():
+            payload["dataset_identity"] = f"resampled:{symbol}"
+            payload["calendar"] = {
+                "coverage_complete": True,
+                "coverage_note": "resampled 1d calendar is complete",
+            }
+            payload["resampling"] = contract
+        base["data"] = base["panel_data"][resolved.proposed_symbol]
+        base["panel_contract"] = contract
+        return base
+
+    monkeypatch.setattr(app_module, "build_panel_robustness_base", fast_base)
+    with _client(production_archive) as client:
+        first = _wait_for_job(
+            client,
+            client.post(
+                "/api/studio/panel-robustness/jobs",
+                json=_job_request(production_archive, levels=10, quote_size=20.0),
+            ).json()["id"],
+        )
+        second = _wait_for_job(
+            client,
+            client.post(
+                "/api/studio/panel-robustness/jobs",
+                json=_job_request(production_archive, levels=16, quote_size=35.0),
+            ).json()["id"],
+        )
+
+    assert first["result"]["provenance"]["computed"] is True
+    assert second["result"]["provenance"]["computed"] is True
+    assert _strip_identities(first["result"]) != _strip_identities(second["result"])
+    assert (
+        first["result"]["economics"]["positive_realized_paired_cycle_evidence"]["value"]
+        != second["result"]["economics"]["positive_realized_paired_cycle_evidence"]["value"]
+    )
+
+
+def test_ticket46_real_production_loader_path_yields_computed_true(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    short_start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    short_end = datetime(2025, 3, 1, tzinfo=timezone.utc)
+    _write_fixture_archive(tmp_path, start=short_start, end=short_end)
+
+    import backend.panel_robustness_jobs as pr_jobs
+
+    panel_module = importlib.import_module("gridlab.research.panel_robustness")
+    wf_module = importlib.import_module("gridlab.research.walk_forward")
+
+    monkeypatch.setattr(wf_module, "TRAIN_MONTHS", 1)
+    monkeypatch.setattr(wf_module, "TEST_MONTHS", 1)
+    monkeypatch.setattr(wf_module, "ROLLING_FOLDS", 1)
+    monkeypatch.setattr(panel_module, "TRAIN_MONTHS", 1)
+    monkeypatch.setattr(panel_module, "TEST_MONTHS", 1)
+    monkeypatch.setattr(panel_module, "ROLLING_FOLDS", 1)
+    monkeypatch.setattr(panel_module, "REQUIRED_MONTHS", 14)
+    monkeypatch.setattr(pr_jobs, "REQUIRED_MONTHS", 14)
+
+    with _client(tmp_path) as client:
+        created = client.post("/api/studio/panel-robustness/jobs", json=_job_request(tmp_path))
+        assert created.status_code == 202, created.text
+        job = _wait_for_job(client, created.json()["id"])
+
+    assert job["status"] == "COMPLETED", job
+    assert job["result"]["provenance"]["computed"] is True
+    assert job["result"]["provenance"]["unverified_sections"] == []

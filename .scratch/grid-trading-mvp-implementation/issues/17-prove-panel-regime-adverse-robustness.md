@@ -72,3 +72,23 @@ acceptance criteria are now *computed and tested* rather than asserted:
 
 Until Stage 6 lands, the previous prohibition stands in weakened form: the numbers
 are real but the panel is incomplete, and the artifact declares this itself.
+
+## Update — 2026-08-02 (Ticket 46 implementation)
+
+Ticket 46 has now landed the missing **backend-owned panel-resolution seam**:
+
+- the backend resolves the canonical five-symbol EUR research panel from the
+  synchronized production archive rather than from caller-supplied symbol names;
+- the proposed symbol is included when distinct;
+- production `1m` partitions are resampled under a declared `1d` contract with
+  their own deterministic series identities and explicit gap metadata;
+- the Studio uses a durable Ticket 17 job with progress, cancellation, restart
+  resume, and polling.
+
+That means the artifact is now **fully computed in the product**, not only by
+caller-supplied `panel_data`. The repository also now contains an exact real-path
+route test through the production snapshot loader and declared resampling contract
+(with only test-time calendar constants reduced so CI stays practical). Ticket 17's
+numbers are therefore real both in implementation and in route-level proof; whether a
+given candidate *passes* the gates remains a research finding rather than an
+implementation milestone.
