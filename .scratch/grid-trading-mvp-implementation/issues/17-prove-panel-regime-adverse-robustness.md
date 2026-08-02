@@ -109,3 +109,56 @@ reduced scale. Whether a given candidate's evidence, produced at full declared s
 *passes* Ticket 17's nine gates is a research outcome that has not yet been produced
 or evaluated, and this ticket stays unresolved until that evidence exists and is
 checked against each criterion above.
+
+## Update — 2026-08-02 (real full-scale production-archive attempt)
+
+A real Ticket 46 durable-job run was executed against the on-disk synchronized
+production archive through the shipped backend route, with no reduction of
+`REQUIRED_MONTHS`, `TRAIN_MONTHS`, `TEST_MONTHS`, or `ROLLING_FOLDS`.
+
+- Proposed symbol: `BTCEUR`
+- Selected local verified range from the archive: `2023-04-01T00:00:00Z .. 2026-07-29T00:00:00Z`
+- Declared Ticket 17 coverage window derived by the backend: `2021-07-01T00:00:00Z .. 2026-07-01T00:00:00Z`
+- Declared contract recorded in the artifact: `1m -> 1d`, `open:first, high:max, low:min, close:last, volume:sum`,
+  `calendar_gap_policy=preserve_missing_buckets`, `final_partial_bucket_policy=drop`
+- Evidence artifact/report saved for this pass:
+  `analysis-reports/artifacts/ticket46-fullscale-verification.json`
+
+**What the real archive actually proved:** none of the five canonical panel symbols
+has one contiguous verified local range that covers the required 60-month window.
+The longest verified contiguous spans in this archive are about `1214-1215` days
+starting `2023-04-01`, which is materially short of the `2021-07-01 .. 2026-07-01`
+window the declared Ticket 17 fold geometry requires. The durable job now therefore
+completes *fail-closed* with an **incomplete** artifact rather than fabricating or
+padding evidence.
+
+Artifact outcome:
+
+- `provenance.computed = false`
+- `provenance.unverified_sections = ["adaptation", "concentration", "economics", "gates", "invariants", "panel.symbol_results", "regimes.cells", "stress"]`
+- `panel.breadth_rule = { symbols_passing: 0, required_symbols: 4, proposed_symbol_passing: false, passed: false }`
+- every `panel.symbol_results[*].status = "INSUFFICIENT_COVERAGE"`
+- `regimes.observed_cells = 0`, `regimes.total_cells = 9`, `regimes.coverage_complete = false`
+
+Criterion-by-criterion against this **real** artifact:
+
+1. **Not met.** `symbols_passing = 0`, `required_symbols = 4`, and the proposed symbol did not pass.
+2. **Not met.** The artifact records threshold identities, but the declared calendar could not be classified at all here: `observed_cells = 0/9`, `coverage_complete = false`.
+3. **Structurally preserved, but not sufficient to resolve the ticket.** The artifact still keeps analytical regime cells separate from adaptation states, but `adaptation` is unverified in this run.
+4. **Not met.** Development evidence does not cover any adaptation state here; the whole `adaptation` section is unverified.
+5. **Not met.** `positive_regime_cells.actual = 0`, `sideways_aggregate.passed = false`, `adverse_cells_within_risk.passed = false`, and concentration is unverified.
+6. **Structurally preserved, but not evidenced here.** The separate flow-adjusted and realized-paired-cycle fields remain present, but the `economics` section is unverified.
+7. **Not met.** The five adverse settings were not legitimately run at declared scale because the primary 60-month proposed-symbol window itself is absent; `stress` is unverified.
+8. **Not met.** Combined stress is not proven positive and invariants are not proven; both sections are unverified in this artifact.
+9. **Structurally preserved, but not evidenced here.** `buy_and_hold_base_appreciation` remains a separate field with `attribution: "benchmark_only"`, but no real value could be computed for this run.
+
+One real bug was exposed during this pass and fixed immediately: when the proposed
+symbol itself failed the 60-month production coverage gate, the durable job was
+raising `ValueError: Ticket 17 requires declared candles for the proposed symbol`
+and ending in `RESUMABLE` instead of sealing an honest incomplete artifact with the
+recorded fail-closed reason. That now behaves correctly and has regression coverage.
+
+**Conclusion:** Ticket 17 remains unresolved. The blocker is no longer a Ticket 46
+panel-resolution plumbing gap; it is the current archive's lack of one contiguous
+verified 60-month window for the canonical five-symbol panel, so the real artifact
+honestly fails closed before any candidate can satisfy the nine robustness gates.

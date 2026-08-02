@@ -240,6 +240,48 @@ def test_ticket17_missing_proposed_symbol_data_raises() -> None:
         panel_regime_adverse_evidence(base)
 
 
+def test_ticket17_missing_production_window_for_proposed_symbol_returns_incomplete_artifact() -> None:
+    base = panel_base()
+    proposed = str(base["symbol"])
+    missing = {
+        "kind": "dataframe",
+        "records": [],
+        "status": "INSUFFICIENT_COVERAGE",
+        "reason": (
+            "verified local production coverage does not contain the required "
+            f"{REQUIRED_MONTHS}-month window"
+        ),
+        "calendar": {
+            "coverage_complete": False,
+            "coverage_note": "verified local production coverage does not contain the required window",
+            "missing_bucket_starts": [],
+            "dropped_partial_bucket_start": None,
+        },
+    }
+    base["panel_data"][proposed] = missing
+    base["data"] = copy.deepcopy(missing)
+
+    artifact = panel_regime_adverse_evidence(base)
+
+    assert artifact["provenance"]["computed"] is False
+    assert artifact["provenance"]["kind"] == "INCOMPLETE"
+    assert set(artifact["provenance"]["unverified_sections"]) == {
+        "adaptation",
+        "concentration",
+        "economics",
+        "gates",
+        "invariants",
+        "panel.symbol_results",
+        "regimes.cells",
+        "stress",
+    }
+    assert artifact["panel"]["breadth_rule"]["passed"] is False
+    assert artifact["regimes"]["coverage_note"].startswith(
+        "verified local production coverage does not contain"
+    )
+    assert artifact["stress"]["combined"]["positive"] is False
+
+
 # --- No lookahead --------------------------------------------------------
 
 

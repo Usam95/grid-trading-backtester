@@ -1,0 +1,942 @@
+{
+  "observed_started_at": "2026-08-02T07:34:17.904358+00:00",
+  "archive_root": "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\backtester\\gridlab-studio\\.studio\\production-archive",
+  "database": "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\backtester\\gridlab-studio\\.studio\\ticket46-fullscale-final.sqlite3",
+  "symbol": "BTCEUR",
+  "dataset_id": "53e99ecb7f4ddfb662a863dd71ebd57cab1dec103c2a395c9ca82c198899ad10",
+  "selected_verified_range": {
+    "end": "2026-07-29T00:00:00+00:00",
+    "end_close_price": "56084.280000000000000000",
+    "start": "2023-04-01T00:00:00+00:00",
+    "start_open_price": "26330.620000000000000000"
+  },
+  "request_body": {
+    "base": {
+      "symbol": "BTCEUR",
+      "market_type": "spot",
+      "initial_cash": 250.0,
+      "bootstrap": {
+        "base_fraction": 0.5,
+        "side": "LONG"
+      },
+      "grid": {
+        "levels": 12,
+        "lower": 21064.5,
+        "upper": 67301.14,
+        "spacing": "arithmetic",
+        "direction": "neutral",
+        "stop_loss_frac": 0.12
+      },
+      "sizing": {
+        "mode": "fixed_quote",
+        "value": 20.0
+      },
+      "fees": {
+        "maker": 0.001,
+        "taker": 0.001
+      },
+      "fill": {
+        "mode": "conservative",
+        "fill_on_touch": true
+      },
+      "n_trials": 1
+    },
+    "dataset_id": "53e99ecb7f4ddfb662a863dd71ebd57cab1dec103c2a395c9ca82c198899ad10",
+    "start": "2023-04-01T00:00:00+00:00",
+    "end": "2026-07-29T00:00:00+00:00",
+    "analysis_interval": "1d"
+  },
+  "wall_clock_seconds": 0.735,
+  "phase_samples": [
+    {
+      "seconds_since_start": 0.0,
+      "status": "QUEUED",
+      "phase": "QUEUED",
+      "checkpoint": null,
+      "progress": 0
+    },
+    {
+      "seconds_since_start": 0.297,
+      "status": "RUNNING",
+      "phase": "ADMITTING",
+      "checkpoint": "validated-request",
+      "progress": 5,
+      "elapsed_seconds": 0
+    },
+    {
+      "seconds_since_start": 0.391,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 0
+    },
+    {
+      "seconds_since_start": 0.453,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 0
+    },
+    {
+      "seconds_since_start": 0.547,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:XRPEUR",
+      "progress": 63,
+      "elapsed_seconds": 0
+    },
+    {
+      "seconds_since_start": 0.735,
+      "status": "COMPLETED",
+      "phase": "SEALED",
+      "checkpoint": "sealed-result",
+      "progress": 100,
+      "elapsed_seconds": 0
+    }
+  ],
+  "phase_history": [
+    {
+      "phase": "QUEUED",
+      "checkpoint": null
+    },
+    {
+      "phase": "ADMITTING",
+      "checkpoint": "validated-request"
+    },
+    {
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR"
+    },
+    {
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR"
+    },
+    {
+      "phase": "REPLAYING",
+      "checkpoint": "panel:XRPEUR"
+    },
+    {
+      "phase": "SEALED",
+      "checkpoint": "sealed-result"
+    }
+  ],
+  "terminal_job": {
+    "id": "2a470984-b871-4b79-bd3c-e0d28c2da987",
+    "status": "COMPLETED",
+    "created_at": "2026-08-02T07:34:18.111621Z",
+    "updated_at": "2026-08-02T07:34:18.519927Z",
+    "started_at": "2026-08-02T07:34:18.150586Z",
+    "completed_at": "2026-08-02T07:34:18.519927Z",
+    "elapsed_seconds": 0,
+    "progress": 100,
+    "phase": "SEALED",
+    "checkpoint": "sealed-result",
+    "worker_history": [
+      {
+        "phase": "ADMITTING",
+        "checkpoint": "validated-request"
+      },
+      {
+        "phase": "RESOLVING_PANEL",
+        "checkpoint": "panel-window-resolved"
+      },
+      {
+        "phase": "RESAMPLING",
+        "checkpoint": "resolve:BTCEUR"
+      },
+      {
+        "phase": "RESAMPLING",
+        "checkpoint": "resolve:ETHEUR"
+      },
+      {
+        "phase": "RESAMPLING",
+        "checkpoint": "resolve:SOLEUR"
+      },
+      {
+        "phase": "RESAMPLING",
+        "checkpoint": "resolve:XRPEUR"
+      },
+      {
+        "phase": "RESAMPLING",
+        "checkpoint": "resolve:ADAEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "panel:BTCEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "panel:ETHEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "panel:SOLEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "panel:XRPEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "panel:ADAEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "primary-run"
+      },
+      {
+        "phase": "SEALED",
+        "checkpoint": "sealed-result"
+      }
+    ],
+    "error": null,
+    "request": {
+      "base": {
+        "symbol": "BTCEUR",
+        "market_type": "spot",
+        "venue": null,
+        "initial_cash": 250.0,
+        "grid": {
+          "levels": 12,
+          "lower": 21064.5,
+          "upper": 67301.14,
+          "spacing": "arithmetic",
+          "direction": "neutral",
+          "adaptive": null,
+          "lookback": null,
+          "atr_period": null,
+          "atr_mult": null,
+          "recenter_drift_frac": null,
+          "take_profit_frac": null,
+          "stop_loss_frac": 0.12
+        },
+        "sizing": {
+          "mode": "fixed_quote",
+          "value": 20.0,
+          "martingale_factor": null,
+          "max_martingale_steps": null
+        },
+        "fees": {
+          "maker": 0.001,
+          "taker": 0.001
+        },
+        "slippage": {
+          "spread_frac": null,
+          "impact_frac": null
+        },
+        "fill": {
+          "mode": "conservative",
+          "fill_on_touch": true,
+          "fill_gaps_at_open": null,
+          "participation": null
+        },
+        "margin": {
+          "leverage": null,
+          "maintenance_margin_frac": null,
+          "liquidation_fee_frac": null,
+          "allow_short": null
+        },
+        "bootstrap": {
+          "base_fraction": 0.5,
+          "side": "LONG"
+        },
+        "constraints": {
+          "max_base_inventory": null,
+          "max_gross_exposure_frac": null,
+          "max_open_orders": null,
+          "min_order_qty": null,
+          "min_notional": null
+        },
+        "exchange_rules": {
+          "enabled": null,
+          "tick_size": null,
+          "step_size": null,
+          "min_qty": null,
+          "min_notional": null
+        },
+        "data": {
+          "kind": null,
+          "dataset_id": null,
+          "n": null,
+          "start_price": null,
+          "seed": null,
+          "sigma": null,
+          "regime": null,
+          "interval_minutes": null,
+          "records": null,
+          "symbol": null,
+          "interval": null,
+          "start": null,
+          "end": null,
+          "max_candles": null,
+          "path": null
+        },
+        "filter": {
+          "kind": null,
+          "adx_threshold": null,
+          "oversold": null,
+          "overbought": null
+        },
+        "n_trials": 1,
+        "periods_per_year": null
+      },
+      "dataset_id": "53e99ecb7f4ddfb662a863dd71ebd57cab1dec103c2a395c9ca82c198899ad10",
+      "start": "2023-04-01T00:00:00Z",
+      "end": "2026-07-29T00:00:00Z",
+      "analysis_interval": "1d"
+    },
+    "identity": {
+      "code": "gridlab/ticket-46/panel-robustness-job/v1",
+      "configuration": "sha256:823e9e5526ddd72c1e3c4dc92bca9840c9d557fc1bbb0208dc0614c7a06008f3",
+      "contract": "sha256:3f996714b147eaf520e834c2a33e28a30fed5cd58a244f7c33acf8313519e710",
+      "request": "sha256:dd7031512f2d9a8c6c522c61535b3f4b8e832fe062c3ee47214b9a73e4ebb788",
+      "proposed_dataset": "53e99ecb7f4ddfb662a863dd71ebd57cab1dec103c2a395c9ca82c198899ad10",
+      "cache_key": "sha256:ba64cd7868b9d427ecb7783ff1eea018828a5c7e6b83159f5e065c5974580579"
+    },
+    "cache_hit": false,
+    "cached_from_job_id": null,
+    "result": {
+      "schema": "panel-regime-adverse-evidence/v1",
+      "provenance": {
+        "computed": false,
+        "kind": "INCOMPLETE",
+        "computed_sections": [],
+        "unverified_sections": [
+          "adaptation",
+          "concentration",
+          "economics",
+          "gates",
+          "invariants",
+          "panel.symbol_results",
+          "regimes.cells",
+          "stress"
+        ],
+        "required_sections": [
+          "panel.symbol_results",
+          "regimes.cells",
+          "adaptation",
+          "economics",
+          "gates",
+          "concentration",
+          "stress",
+          "invariants"
+        ],
+        "headline": "Some required sections could not be computed from the declared data.",
+        "detail": "Sections listed in unverified_sections are not evidence and must not be read as robustness. See each section's reason field.",
+        "tracking_ticket": "45",
+        "dataset_identities": {},
+        "execution_budget": {
+          "measured_seconds": 0.157,
+          "synchronous_budget_seconds": 5.0,
+          "mode": "bounded_synchronous",
+          "engine_runs": 12,
+          "walk_forward_runs": 0,
+          "supports_progress_and_cancellation": true
+        }
+      },
+      "method": {
+        "selection": "frozen-before-outcomes",
+        "non_duplicated": true,
+        "regime_classifiers": {
+          "trend": {
+            "classifier": "ema-slope-v1",
+            "span": 20,
+            "lookback": 20,
+            "flat_band": 0.02,
+            "minimum_observations": 40
+          },
+          "volatility": {
+            "classifier": "expanding-quantile-v1",
+            "window": 20,
+            "lower_quantile": 0.3333333333333333,
+            "upper_quantile": 0.6666666666666666,
+            "minimum_observations": 40
+          }
+        },
+        "attribution_basis": "realized pnl of completed cycles bucketed by real closed_at",
+        "panel_resolution": {
+          "kind": "production-panel-resampling/v1",
+          "source_interval": "1m",
+          "target_interval": "1d",
+          "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
+          "calendar_gap_policy": "preserve_missing_buckets",
+          "final_partial_bucket_policy": "drop",
+          "window_start": "2021-07-01T00:00:00+00:00",
+          "window_end": "2026-07-01T00:00:00+00:00",
+          "canonical_panel_symbols": [
+            "BTCEUR",
+            "ETHEUR",
+            "SOLEUR",
+            "XRPEUR",
+            "ADAEUR"
+          ],
+          "evaluation_symbols": [
+            "BTCEUR",
+            "ETHEUR",
+            "SOLEUR",
+            "XRPEUR",
+            "ADAEUR"
+          ],
+          "coverage_window": {
+            "start": "2021-07-01T00:00:00+00:00",
+            "end": "2026-07-01T00:00:00+00:00"
+          }
+        }
+      },
+      "panel": {
+        "symbols": [
+          "BTCEUR",
+          "ETHEUR",
+          "SOLEUR",
+          "XRPEUR",
+          "ADAEUR"
+        ],
+        "canonical_panel_symbols": [
+          "BTCEUR",
+          "ETHEUR",
+          "SOLEUR",
+          "XRPEUR",
+          "ADAEUR"
+        ],
+        "proposed_symbol": "BTCEUR",
+        "breadth_rule": {
+          "symbols_passing": 0,
+          "required_symbols": 4,
+          "proposed_symbol_passing": false,
+          "passed": false
+        },
+        "symbol_results": [
+          {
+            "symbol": "BTCEUR",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+            "calendar_months": 0,
+            "required_months": 60,
+            "rolling_passed": false,
+            "expanding_passed": false,
+            "flow_adjusted_return": null
+          },
+          {
+            "symbol": "ETHEUR",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-28T00:00:00+00:00",
+            "calendar_months": 0,
+            "required_months": 60,
+            "rolling_passed": false,
+            "expanding_passed": false,
+            "flow_adjusted_return": null
+          },
+          {
+            "symbol": "SOLEUR",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2021-05-28T10:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-28T00:00:00+00:00",
+            "calendar_months": 0,
+            "required_months": 60,
+            "rolling_passed": false,
+            "expanding_passed": false,
+            "flow_adjusted_return": null
+          },
+          {
+            "symbol": "XRPEUR",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+            "calendar_months": 0,
+            "required_months": 60,
+            "rolling_passed": false,
+            "expanding_passed": false,
+            "flow_adjusted_return": null
+          },
+          {
+            "symbol": "ADAEUR",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-28T00:00:00+00:00",
+            "calendar_months": 0,
+            "required_months": 60,
+            "rolling_passed": false,
+            "expanding_passed": false,
+            "flow_adjusted_return": null
+          }
+        ]
+      },
+      "regimes": {
+        "classifier": "past-only-trend-volatility/v1",
+        "threshold_identities": {
+          "trend": {
+            "classifier": "ema-slope-v1",
+            "span": 20,
+            "lookback": 20,
+            "flat_band": 0.02,
+            "minimum_observations": 40
+          },
+          "volatility": {
+            "classifier": "expanding-quantile-v1",
+            "window": 20,
+            "lower_quantile": 0.3333333333333333,
+            "upper_quantile": 0.6666666666666666,
+            "minimum_observations": 40
+          }
+        },
+        "cells": [
+          {
+            "cell": "DOWNTREND:LOW",
+            "trend": "DOWNTREND",
+            "volatility": "LOW",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+            "calendar_months": 0,
+            "flow_adjusted_return": null,
+            "risk": {
+              "max_drawdown": null
+            }
+          },
+          {
+            "cell": "DOWNTREND:NORMAL",
+            "trend": "DOWNTREND",
+            "volatility": "NORMAL",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+            "calendar_months": 0,
+            "flow_adjusted_return": null,
+            "risk": {
+              "max_drawdown": null
+            }
+          },
+          {
+            "cell": "DOWNTREND:HIGH",
+            "trend": "DOWNTREND",
+            "volatility": "HIGH",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+            "calendar_months": 0,
+            "flow_adjusted_return": null,
+            "risk": {
+              "max_drawdown": null
+            }
+          },
+          {
+            "cell": "SIDEWAYS:LOW",
+            "trend": "SIDEWAYS",
+            "volatility": "LOW",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+            "calendar_months": 0,
+            "flow_adjusted_return": null,
+            "risk": {
+              "max_drawdown": null
+            }
+          },
+          {
+            "cell": "SIDEWAYS:NORMAL",
+            "trend": "SIDEWAYS",
+            "volatility": "NORMAL",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+            "calendar_months": 0,
+            "flow_adjusted_return": null,
+            "risk": {
+              "max_drawdown": null
+            }
+          },
+          {
+            "cell": "SIDEWAYS:HIGH",
+            "trend": "SIDEWAYS",
+            "volatility": "HIGH",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+            "calendar_months": 0,
+            "flow_adjusted_return": null,
+            "risk": {
+              "max_drawdown": null
+            }
+          },
+          {
+            "cell": "UPTREND:LOW",
+            "trend": "UPTREND",
+            "volatility": "LOW",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+            "calendar_months": 0,
+            "flow_adjusted_return": null,
+            "risk": {
+              "max_drawdown": null
+            }
+          },
+          {
+            "cell": "UPTREND:NORMAL",
+            "trend": "UPTREND",
+            "volatility": "NORMAL",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+            "calendar_months": 0,
+            "flow_adjusted_return": null,
+            "risk": {
+              "max_drawdown": null
+            }
+          },
+          {
+            "cell": "UPTREND:HIGH",
+            "trend": "UPTREND",
+            "volatility": "HIGH",
+            "status": "INSUFFICIENT_COVERAGE",
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+            "calendar_months": 0,
+            "flow_adjusted_return": null,
+            "risk": {
+              "max_drawdown": null
+            }
+          }
+        ],
+        "observed_cells": 0,
+        "total_cells": 9,
+        "coverage_complete": false,
+        "coverage_note": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+        "calendar_coverage_complete": false,
+        "analytical_cells_separate_from_adaptation_states": true,
+        "coverage_is_non_duplicated": true
+      },
+      "adaptation": {
+        "states": [
+          {
+            "state": "RANGE_NORMAL",
+            "covered": false,
+            "calendar_months": 0,
+            "realized_pnl": null,
+            "flow_adjusted_return": null,
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+          },
+          {
+            "state": "RANGE_HIGH_VOLATILITY",
+            "covered": false,
+            "calendar_months": 0,
+            "realized_pnl": null,
+            "flow_adjusted_return": null,
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+          },
+          {
+            "state": "TREND_UP",
+            "covered": false,
+            "calendar_months": 0,
+            "realized_pnl": null,
+            "flow_adjusted_return": null,
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+          },
+          {
+            "state": "TREND_DOWN",
+            "covered": false,
+            "calendar_months": 0,
+            "realized_pnl": null,
+            "flow_adjusted_return": null,
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+          },
+          {
+            "state": "UNCERTAIN",
+            "covered": false,
+            "calendar_months": 0,
+            "realized_pnl": null,
+            "flow_adjusted_return": null,
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+          }
+        ],
+        "downtrend_no_chase": {
+          "rule": "no entry may fill below the declared grid lower bound during a TREND_DOWN month",
+          "exposure_increasing_buys": null,
+          "passed": false,
+          "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        },
+        "uncertain_evidence_freeze": {
+          "rule": "no cycle may open in a month with insufficient history to classify",
+          "new_exposure_intents": null,
+          "passed": false,
+          "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        },
+        "states_are_separate_from_regime_cells": true
+      },
+      "economics": {
+        "flow_adjusted_total_result": {
+          "value": 0.0,
+          "denominator": 250.0,
+          "per_symbol_allocation": 250.0,
+          "verified_symbols": 0,
+          "currency": "quote",
+          "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        },
+        "positive_realized_paired_cycle_evidence": {
+          "value": 0.0,
+          "flow_adjusted_return": 0.0,
+          "cycles": 0,
+          "separate_gate": true,
+          "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        },
+        "regime_attribution": {
+          "attributed_to_cells": 0.0,
+          "unattributed_warmup": 0.0,
+          "unclassified_months": 0,
+          "note": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        },
+        "buy_and_hold_base_appreciation": {
+          "value": null,
+          "attribution": "benchmark_only",
+          "note": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        }
+      },
+      "gates": {
+        "positive_regime_cells": {
+          "required": 5,
+          "actual": 0,
+          "observed_cells": 0,
+          "passed": false
+        },
+        "sideways_aggregate": {
+          "value": null,
+          "cells": 0,
+          "passed": false
+        },
+        "adverse_cells_within_risk": {
+          "required": true,
+          "actual": false,
+          "passed": false
+        },
+        "regime_coverage_complete": {
+          "required": 9,
+          "actual": 0,
+          "passed": false
+        }
+      },
+      "concentration": {
+        "one_symbol_or_interval_dominates": null,
+        "max_symbol_share": null,
+        "max_interval_share": null,
+        "contributing_symbols": 0,
+        "contributing_intervals": 0,
+        "accepted_limit": 0.35,
+        "passed": false,
+        "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+      },
+      "stress": {
+        "settings": [
+          {
+            "name": "fee",
+            "assumption": {
+              "fees": {
+                "maker": 0.005,
+                "taker": 0.005
+              },
+              "fill": {
+                "mode": "conservative",
+                "fill_on_touch": true
+              },
+              "replay_inputs_transformed": false,
+              "description": "maker and taker fees multiplied by 5.0"
+            },
+            "execution_configuration_identity": null,
+            "changed_execution_configuration": false,
+            "changed_replay_inputs": false,
+            "changed_execution_path": false,
+            "changed_result": false,
+            "baseline_result": null,
+            "result": null,
+            "drawdown": null,
+            "within_risk": false,
+            "terminal_stop": null,
+            "completed_cycles": 0,
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+          },
+          {
+            "name": "aggressive_execution_cost",
+            "assumption": {
+              "fees": {
+                "maker": 0.0025,
+                "taker": 0.001
+              },
+              "fill": {
+                "mode": "conservative",
+                "fill_on_touch": false,
+                "fill_gaps_at_open": false
+              },
+              "replay_inputs_transformed": false,
+              "description": "strict penetration required, no favourable gap fills, and the maker leg charged at the taker rate plus 0.0015 impact"
+            },
+            "execution_configuration_identity": null,
+            "changed_execution_configuration": false,
+            "changed_replay_inputs": false,
+            "changed_execution_path": false,
+            "changed_result": false,
+            "baseline_result": null,
+            "result": null,
+            "drawdown": null,
+            "within_risk": false,
+            "terminal_stop": null,
+            "completed_cycles": 0,
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+          },
+          {
+            "name": "participation_queue",
+            "assumption": {
+              "fees": {
+                "maker": 0.001,
+                "taker": 0.001
+              },
+              "fill": {
+                "mode": "conservative",
+                "fill_on_touch": true,
+                "participation": 0.25
+              },
+              "replay_inputs_transformed": false,
+              "description": "per-bar fill capped at 0.25 of one order's base quantity"
+            },
+            "execution_configuration_identity": null,
+            "changed_execution_configuration": false,
+            "changed_replay_inputs": false,
+            "changed_execution_path": false,
+            "changed_result": false,
+            "baseline_result": null,
+            "result": null,
+            "drawdown": null,
+            "within_risk": false,
+            "terminal_stop": null,
+            "completed_cycles": 0,
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+          },
+          {
+            "name": "latency",
+            "assumption": {
+              "fees": {
+                "maker": 0.001,
+                "taker": 0.001
+              },
+              "fill": {
+                "mode": "conservative",
+                "fill_on_touch": true
+              },
+              "replay_inputs_transformed": false,
+              "description": "only 0.25 of each bar's range remains reachable; wick extremes are missed"
+            },
+            "execution_configuration_identity": null,
+            "changed_execution_configuration": false,
+            "changed_replay_inputs": false,
+            "changed_execution_path": false,
+            "changed_result": false,
+            "baseline_result": null,
+            "result": null,
+            "drawdown": null,
+            "within_risk": false,
+            "terminal_stop": null,
+            "completed_cycles": 0,
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+          },
+          {
+            "name": "combined",
+            "assumption": {
+              "fees": {
+                "maker": 0.006500000000000001,
+                "taker": 0.005
+              },
+              "fill": {
+                "mode": "conservative",
+                "fill_on_touch": false,
+                "fill_gaps_at_open": false,
+                "participation": 0.25
+              },
+              "replay_inputs_transformed": false,
+              "description": "all adverse assumptions applied together"
+            },
+            "execution_configuration_identity": null,
+            "changed_execution_configuration": false,
+            "changed_replay_inputs": false,
+            "changed_execution_path": false,
+            "changed_result": false,
+            "baseline_result": null,
+            "result": null,
+            "drawdown": null,
+            "within_risk": false,
+            "terminal_stop": null,
+            "completed_cycles": 0,
+            "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+          }
+        ],
+        "every_setting_changed_execution_path": false,
+        "settings_without_execution_change": [
+          "fee",
+          "aggressive_execution_cost",
+          "participation_queue",
+          "latency",
+          "combined"
+        ],
+        "settings_without_result_change": [
+          "fee",
+          "aggressive_execution_cost",
+          "participation_queue",
+          "latency",
+          "combined"
+        ],
+        "combined": {
+          "positive": false,
+          "flow_adjusted_total_result": null,
+          "drawdown": null,
+          "terminal_stop": null,
+          "within_risk": false,
+          "event_capable": true,
+          "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        }
+      },
+      "invariants": {
+        "accounting": {
+          "checked": "final equity is finite and non-negative",
+          "passed": false,
+          "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        },
+        "inventory": {
+          "checked": "every completed cycle has a strictly positive quantity",
+          "passed": false,
+          "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        },
+        "cycles": {
+          "checked": "every completed cycle has both an entry and an exit price",
+          "passed": false,
+          "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        },
+        "fees": {
+          "checked": "net pnl never exceeds gross pnl, so fees only ever subtract",
+          "passed": false,
+          "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        },
+        "replay": {
+          "checked": "re-running the identical spec reproduces the identical result",
+          "passed": false,
+          "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        },
+        "safety": {
+          "checked": "the run did not terminate in liquidation",
+          "passed": false,
+          "reason": "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        }
+      },
+      "studio_seam": {
+        "evidence_artifact": "ticket17/panel-regime-adverse-evidence.json",
+        "stable_dimensions": [
+          "symbol",
+          "regime_cell",
+          "adaptation_state",
+          "stress"
+        ],
+        "failure_reasons": [
+          "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+          "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-28T00:00:00+00:00",
+          "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2021-05-28T10:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-28T00:00:00+00:00",
+          "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00",
+          "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-28T00:00:00+00:00",
+          "verified local production coverage does not contain the required 60-month window 2021-07-01T00:00:00+00:00..2026-07-01T00:00:00+00:00; available verified ranges: 2020-01-03T08:00:00+00:00..2020-02-01T00:00:00+00:00, 2020-05-01T00:00:00+00:00..2020-06-01T00:00:00+00:00, 2020-07-01T00:00:00+00:00..2020-11-01T00:00:00+00:00, 2021-01-01T00:00:00+00:00..2021-02-01T00:00:00+00:00, 2021-05-01T00:00:00+00:00..2021-08-01T00:00:00+00:00, 2021-10-01T00:00:00+00:00..2021-12-01T00:00:00+00:00, 2022-01-01T00:00:00+00:00..2023-03-01T00:00:00+00:00, 2023-04-01T00:00:00+00:00..2026-07-29T00:00:00+00:00"
+        ]
+      },
+      "identity": {
+        "artifact_id": "sha256:sha256:e3dcd65b598a1343d8cc4bb57c745ccb3d99686cf9eb36651b62cca468a78363",
+        "report_id": "sha256:sha256:e3dcd65b598a1343d8cc4bb57c745ccb3d99686cf9eb36651b62cca468a78363",
+        "schema_identity": "schema:sha256:65cae70d2742d521bdebf5bc7149d5c9decf6799fc4337f5d2716072e4657709",
+        "configuration_identity": "configuration/v1:sha256:240bad4d255e1ef0b2693cb6c5eb1900c96cab81d55aa2f8c945c4b1c91068d9",
+        "execution_configuration_identity": "execution/v1:sha256:998c2702c77f4b8eef2a45e0ffdb3ea93e5ddc41eb81883c4d259eca51f08706"
+      }
+    }
+  }
+}

@@ -546,6 +546,111 @@ def _stress(spec: dict[str, Any], records: Records, baseline: dict[str, Any]) ->
     return items
 
 
+def _insufficient_regime_cells(reason: str) -> list[dict[str, Any]]:
+    cells: list[dict[str, Any]] = []
+    for trend in REGIME_TRENDS:
+        for volatility in REGIME_VOLATILITIES:
+            cells.append(
+                {
+                    "cell": f"{trend}:{volatility}",
+                    "trend": trend,
+                    "volatility": volatility,
+                    "status": "INSUFFICIENT_COVERAGE",
+                    "reason": reason,
+                    "calendar_months": 0,
+                    "flow_adjusted_return": None,
+                    "risk": {"max_drawdown": None},
+                }
+            )
+    return cells
+
+
+def _insufficient_adaptation(reason: str) -> dict[str, Any]:
+    return {
+        "states": [
+            {
+                "state": state,
+                "covered": False,
+                "calendar_months": 0,
+                "realized_pnl": None,
+                "flow_adjusted_return": None,
+                "reason": reason,
+            }
+            for state in ADAPTATION_STATES
+        ],
+        "downtrend_no_chase": {
+            "rule": "no entry may fill below the declared grid lower bound during a TREND_DOWN month",
+            "exposure_increasing_buys": None,
+            "passed": False,
+            "reason": reason,
+        },
+        "uncertain_evidence_freeze": {
+            "rule": "no cycle may open in a month with insufficient history to classify",
+            "new_exposure_intents": None,
+            "passed": False,
+            "reason": reason,
+        },
+        "states_are_separate_from_regime_cells": True,
+    }
+
+
+def _insufficient_stress(spec: dict[str, Any], reason: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": name,
+            "assumption": assumption_of(name, spec, []),
+            "execution_configuration_identity": None,
+            "changed_execution_configuration": False,
+            "changed_replay_inputs": False,
+            "changed_execution_path": False,
+            "changed_result": False,
+            "baseline_result": None,
+            "result": None,
+            "drawdown": None,
+            "within_risk": False,
+            "terminal_stop": None,
+            "completed_cycles": 0,
+            "reason": reason,
+        }
+        for name in STRESS_NAMES
+    ]
+
+
+def _insufficient_invariants(reason: str) -> dict[str, Any]:
+    return {
+        "accounting": {
+            "checked": "final equity is finite and non-negative",
+            "passed": False,
+            "reason": reason,
+        },
+        "inventory": {
+            "checked": "every completed cycle has a strictly positive quantity",
+            "passed": False,
+            "reason": reason,
+        },
+        "cycles": {
+            "checked": "every completed cycle has both an entry and an exit price",
+            "passed": False,
+            "reason": reason,
+        },
+        "fees": {
+            "checked": "net pnl never exceeds gross pnl, so fees only ever subtract",
+            "passed": False,
+            "reason": reason,
+        },
+        "replay": {
+            "checked": "re-running the identical spec reproduces the identical result",
+            "passed": False,
+            "reason": reason,
+        },
+        "safety": {
+            "checked": "the run did not terminate in liquidation",
+            "passed": False,
+            "reason": reason,
+        },
+    }
+
+
 def panel_regime_adverse_evidence(
     base: dict[str, Any] | None = None,
     *,
@@ -596,7 +701,208 @@ def panel_regime_adverse_evidence(
     _tick("primary-run", 0.6)
     primary_records = _records(base, proposed)
     if not primary_records:
-        raise ValueError(f"Ticket 17 requires declared candles for the proposed symbol {proposed}")
+        primary_reason = _series_reason(base, proposed)
+        if primary_reason is None and proposed not in (base.get("panel_data") or {}):
+            raise ValueError(
+                f"Ticket 17 requires declared candles for the proposed symbol {proposed}"
+            )
+        reason = primary_reason or (
+            f"the proposed symbol {proposed} has no declared candles for the requested "
+            "coverage window"
+        )
+        unverified.extend(
+            [
+                "regimes.cells",
+                "adaptation",
+                "economics",
+                "gates",
+                "concentration",
+                "stress",
+                "invariants",
+            ]
+        )
+        elapsed = time.monotonic() - started
+        trend_parameters = TrendParameters()
+        volatility_parameters = VolatilityParameters()
+        proposed_result = next(item for item in symbol_results if item["symbol"] == proposed)
+        panel_passing = [
+            item
+            for item in symbol_results
+            if item["symbol"] in canonical_panel_symbols
+            and item["rolling_passed"]
+            and item["expanding_passed"]
+        ]
+        cells = _insufficient_regime_cells(reason)
+        adaptation = _insufficient_adaptation(reason)
+        stress_items = _insufficient_stress(base, reason)
+        artifact: dict[str, Any] = {
+            "schema": "panel-regime-adverse-evidence/v1",
+            "provenance": {
+                "computed": False,
+                "kind": "INCOMPLETE",
+                "computed_sections": [s for s in REQUIRED_SECTIONS if s not in unverified],
+                "unverified_sections": sorted(dict.fromkeys(unverified)),
+                "required_sections": list(REQUIRED_SECTIONS),
+                "headline": "Some required sections could not be computed from the declared data.",
+                "detail": "Sections listed in unverified_sections are not evidence and must not be read as robustness. See each section's reason field.",
+                "tracking_ticket": "45",
+                "dataset_identities": dataset_identities,
+                "execution_budget": {
+                    "measured_seconds": round(elapsed, 3),
+                    "synchronous_budget_seconds": SYNCHRONOUS_BUDGET_SECONDS,
+                    "mode": (
+                        "bounded_synchronous"
+                        if elapsed <= SYNCHRONOUS_BUDGET_SECONDS
+                        else "durable_job_required"
+                    ),
+                    "engine_runs": len(symbols) + len(STRESS_NAMES) + 2,
+                    "walk_forward_runs": sum(
+                        1 for item in symbol_results if item["status"] == "VERIFIED"
+                    ),
+                    "supports_progress_and_cancellation": True,
+                },
+            },
+            "method": {
+                "selection": "frozen-before-outcomes",
+                "non_duplicated": True,
+                "regime_classifiers": {
+                    "trend": trend_parameters.as_identity(),
+                    "volatility": volatility_parameters.as_identity(),
+                },
+                "attribution_basis": "realized pnl of completed cycles bucketed by real closed_at",
+                "panel_resolution": copy.deepcopy(base.get("panel_contract") or {}),
+            },
+            "panel": {
+                "symbols": list(symbols),
+                "canonical_panel_symbols": list(canonical_panel_symbols),
+                "proposed_symbol": proposed,
+                "breadth_rule": {
+                    "symbols_passing": len(panel_passing),
+                    "required_symbols": REQUIRED_PANEL_SYMBOLS,
+                    "proposed_symbol_passing": bool(
+                        proposed_result["rolling_passed"] and proposed_result["expanding_passed"]
+                    ),
+                    "passed": (
+                        len(panel_passing) >= REQUIRED_PANEL_SYMBOLS
+                        and bool(
+                            proposed_result["rolling_passed"]
+                            and proposed_result["expanding_passed"]
+                        )
+                    ),
+                },
+                "symbol_results": symbol_results,
+            },
+            "regimes": {
+                "classifier": "past-only-trend-volatility/v1",
+                "threshold_identities": {
+                    "trend": trend_parameters.as_identity(),
+                    "volatility": volatility_parameters.as_identity(),
+                },
+                "cells": cells,
+                "observed_cells": 0,
+                "total_cells": len(cells),
+                "coverage_complete": False,
+                "coverage_note": reason,
+                "calendar_coverage_complete": False,
+                "analytical_cells_separate_from_adaptation_states": True,
+                "coverage_is_non_duplicated": True,
+            },
+            "adaptation": adaptation,
+            "economics": {
+                "flow_adjusted_total_result": {
+                    "value": 0.0,
+                    "denominator": COMMON_ALLOCATION_USDT,
+                    "per_symbol_allocation": COMMON_ALLOCATION_USDT,
+                    "verified_symbols": 0,
+                    "currency": "quote",
+                    "reason": reason,
+                },
+                "positive_realized_paired_cycle_evidence": {
+                    "value": 0.0,
+                    "flow_adjusted_return": 0.0,
+                    "cycles": 0,
+                    "separate_gate": True,
+                    "reason": reason,
+                },
+                "regime_attribution": {
+                    "attributed_to_cells": 0.0,
+                    "unattributed_warmup": 0.0,
+                    "unclassified_months": 0,
+                    "note": reason,
+                },
+                "buy_and_hold_base_appreciation": {
+                    "value": None,
+                    "attribution": "benchmark_only",
+                    "note": reason,
+                },
+            },
+            "gates": {
+                "positive_regime_cells": {
+                    "required": REQUIRED_POSITIVE_CELLS,
+                    "actual": 0,
+                    "observed_cells": 0,
+                    "passed": False,
+                },
+                "sideways_aggregate": {"value": None, "cells": 0, "passed": False},
+                "adverse_cells_within_risk": {
+                    "required": True,
+                    "actual": False,
+                    "passed": False,
+                },
+                "regime_coverage_complete": {
+                    "required": len(cells),
+                    "actual": 0,
+                    "passed": False,
+                },
+            },
+            "concentration": {
+                "one_symbol_or_interval_dominates": None,
+                "max_symbol_share": None,
+                "max_interval_share": None,
+                "contributing_symbols": 0,
+                "contributing_intervals": 0,
+                "accepted_limit": CONCENTRATION_LIMIT,
+                "passed": False,
+                "reason": reason,
+            },
+            "stress": {
+                "settings": stress_items,
+                "every_setting_changed_execution_path": False,
+                "settings_without_execution_change": list(STRESS_NAMES),
+                "settings_without_result_change": list(STRESS_NAMES),
+                "combined": {
+                    "positive": False,
+                    "flow_adjusted_total_result": None,
+                    "drawdown": None,
+                    "terminal_stop": None,
+                    "within_risk": False,
+                    "event_capable": True,
+                    "reason": reason,
+                },
+            },
+            "invariants": _insufficient_invariants(reason),
+            "studio_seam": {
+                "evidence_artifact": "ticket17/panel-regime-adverse-evidence.json",
+                "stable_dimensions": [
+                    "symbol",
+                    "regime_cell",
+                    "adaptation_state",
+                    "stress",
+                ],
+                "failure_reasons": [
+                    item["reason"] for item in symbol_results if item.get("reason")
+                ]
+                + [reason],
+            },
+        }
+        artifact["identity"] = {
+            "artifact_id": _identity("sha256", artifact),
+            "report_id": _identity("sha256", artifact),
+            "schema_identity": _identity("schema", "panel-regime-adverse-evidence/v1"),
+            "configuration_identity": _configuration_identity(base),
+            "execution_configuration_identity": _execution_identity(base),
+        }
+        return artifact
     primary_spec = _spec_for(base, proposed, primary_records)
     initial_cash = float(primary_spec["initial_cash"])
     primary = _run(primary_spec)

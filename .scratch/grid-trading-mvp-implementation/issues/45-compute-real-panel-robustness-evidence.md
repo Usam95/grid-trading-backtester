@@ -169,3 +169,32 @@ instance. Faster route tests (which fully replace `build_panel_robustness_base`)
 remain for CI practicality and prove lifecycle/polling/cancellation/restart-resume
 rather than the loader/resampling path. See Ticket 46's Answer section for the full
 three-level breakdown of what each test actually covers.
+
+## Update — 2026-08-02 (real declared-scale archive run)
+
+This ticket's producer is now exercised once at the **declared** production
+calendar constants through the shipped Ticket 46 route, using the real synchronized
+archive on disk. The key finding is not a profitability result but a data-readiness
+result:
+
+- the canonical five-symbol research panel (`BTCEUR`, `ETHEUR`, `SOLEUR`, `XRPEUR`,
+  `ADAEUR`) currently has **no** contiguous verified 60-month window ending at the
+  archive's latest closed month;
+- the required backend-owned window for the latest `BTCEUR` request was
+  `2021-07-01T00:00:00Z .. 2026-07-01T00:00:00Z`;
+- each panel symbol failed closed with `status = "INSUFFICIENT_COVERAGE"` and a
+  recorded list of its actual verified local ranges;
+- the resulting artifact is therefore honestly incomplete:
+  `provenance.computed = false`, `symbols_passing = 0`, `observed_cells = 0/9`.
+
+This pass also found and fixed a real fail-closed bug in the durable job seam:
+when the proposed symbol itself lacked the required 60-month window, the job was
+terminating in `RESUMABLE` with `ValueError: Ticket 17 requires declared candles for
+the proposed symbol ...` instead of sealing an incomplete artifact with the same
+recorded coverage reason. The job now completes and preserves the fail-closed
+evidence state as intended; regression tests were added in both `gridlab` and
+`gridlab-studio`.
+
+So Ticket 45's central claim remains true and is now strengthened: the artifact is
+real, not fabricated, and when the data is insufficient it now says so honestly all
+the way through the durable Studio route instead of crashing or inventing numbers.

@@ -570,6 +570,25 @@ def test_ticket46_incomplete_verified_coverage_records_a_fail_closed_reason() ->
     assert "required 60-month window" in str(missing.reason)
 
 
+def test_ticket46_production_job_with_insufficient_coverage_completes_incomplete(
+    tmp_path: Path,
+) -> None:
+    short_end = datetime(2024, 6, 1, tzinfo=timezone.utc)
+    _write_fixture_archive_index_only(tmp_path, end=short_end)
+
+    with _client(tmp_path) as client:
+        created = client.post("/api/studio/panel-robustness/jobs", json=_job_request(tmp_path))
+        assert created.status_code == 202, created.text
+        job = _wait_for_job(client, created.json()["id"])
+
+    assert job["status"] == "COMPLETED"
+    assert job["result"]["provenance"]["computed"] is False
+    assert "panel.symbol_results" in job["result"]["provenance"]["unverified_sections"]
+    assert "regimes.cells" in job["result"]["provenance"]["unverified_sections"]
+    assert job["result"]["panel"]["breadth_rule"]["passed"] is False
+    assert job["result"]["studio_seam"]["failure_reasons"]
+
+
 def test_ticket46_panel_job_cancellation_and_resume_are_durable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

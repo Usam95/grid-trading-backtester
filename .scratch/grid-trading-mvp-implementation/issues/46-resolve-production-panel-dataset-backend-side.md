@@ -122,3 +122,69 @@ implemented and covered by tests at levels 1–2 above. On that basis Ticket 46'
 plumbing acceptance criteria are met. Full-scale (60-month) production timing and
 browser/live-backend verification remain unverified and are called out explicitly so
 this is not mistaken for end-to-end production-scale proof.
+
+## Update — 2026-08-02 (full-scale route run + live browser verification)
+
+This ticket has now been exercised in the two exact ways the earlier notes said had
+not yet happened.
+
+### 1. Real declared-scale route run against the on-disk production archive
+
+Executed through `/api/studio/panel-robustness/jobs` with the real synchronized
+archive at `gridlab-studio\.studio\production-archive\`, using `BTCEUR` and the
+archive's latest local verified range (`2023-04-01T00:00:00Z .. 2026-07-29T00:00:00Z`).
+The backend-derived required Ticket 17 window was
+`2021-07-01T00:00:00Z .. 2026-07-01T00:00:00Z`.
+
+Measured timings from `analysis-reports/artifacts/ticket46-fullscale-verification.json`:
+
+- client-observed wall clock (job creation + polling): **0.735 s**
+- job `created_at -> completed_at`: **0.408 s**
+- job `started_at -> completed_at`: **0.369 s**
+- artifact's own `provenance.execution_budget.measured_seconds`: **0.157 s**
+
+This is **not** a contradiction of Ticket 45's earlier `~139 s` figure. The new
+route run never reached the heavy walk-forward/replay path because the archive does
+not currently offer one contiguous verified 60-month window for any of the five
+canonical panel symbols. `walk_forward_runs = 0`, every symbol failed closed on
+coverage, and the artifact sealed as:
+
+- `provenance.computed = false`
+- `unverified_sections = ["adaptation", "concentration", "economics", "gates", "invariants", "panel.symbol_results", "regimes.cells", "stress"]`
+- `panel.breadth_rule.symbols_passing = 0`
+- `regimes.observed_cells = 0 / 9`
+
+During this pass a real bug surfaced and was fixed: when the proposed symbol itself
+was one of the insufficient-coverage symbols, the durable job had been ending in
+`RESUMABLE` with `ValueError: Ticket 17 requires declared candles for the proposed
+symbol ...` instead of sealing the intended incomplete artifact with recorded
+coverage reasons. The route now behaves fail-closed as designed, and regression tests
+cover that case.
+
+### 2. Live Studio browser verification
+
+`pnpm run test:browser` has now been run successfully from
+`gridlab-studio/frontend-typed` with the vendored Node/pnpm toolchain. Playwright's
+configured `webServer` started a real backend on `127.0.0.1:8013` using
+`tools/run_studio_for_browser.py`.
+
+Result:
+
+- **10 passed**
+- **1 skipped**
+- total Playwright runtime: **35.9 s**
+
+I also attempted the user-requested manual backend start on `127.0.0.1:8000`; that
+launch failed with `WinError 10048` because an existing local backend was already
+bound to port `8000`. I then verified the already-running service directly via
+`GET /api/health`, which returned `{"status":"ok","service":"gridlab-studio","version":"1.0.0"}`.
+
+### Status after this pass
+
+Ticket 46 remains **resolved**. The backend-owned panel resolution, resampling
+contract, durable job, and Studio polling/browser seam are now proven not only by
+reduced-scale CI tests but also by one real browser run and one real declared-scale
+archive attempt. Ticket 17 nevertheless still remains unresolved, now for an honest
+research/data-readiness reason: the current local production archive does not provide
+the contiguous verified 60-month panel window that Ticket 17's declared evidence
+contract requires.

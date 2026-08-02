@@ -498,3 +498,124 @@ Three distinct levels exist and must not be conflated:
   have been edited in this pass to make that distinction explicit rather than implicit.
 - The branch has not been merged into `main` and this pass does not authorize that;
   merging remains a separate, explicit decision.
+
+## Ticket 46 real full-scale archive and browser verification — 2026-08-02 (append-only)
+
+Follow-up verification was performed on branch `ticket-46-fullscale-verification`
+after `main` had advanced to `bee2c99` ("Merge Ticket 46: backend-owned panel
+robustness jobs"). This pass did four things:
+
+1. re-read `AGENTS.md`, Tickets 17/45/46, and the finalization section above before
+   touching code;
+2. executed the **real** `/api/studio/panel-robustness/jobs` route against the
+   already-synchronized on-disk production archive at the declared Ticket 17 calendar
+   constants (`REQUIRED_MONTHS = 60`, not reduced);
+3. ran the real browser suite (`pnpm run test:browser`) with Playwright starting a
+   live backend;
+4. re-evaluated Ticket 17's nine acceptance criteria against the actual resulting
+   artifact rather than against reduced-scale CI fixtures.
+
+### Real full-scale route result
+
+The run used `BTCEUR` and the archive's latest local verified range
+`2023-04-01T00:00:00Z .. 2026-07-29T00:00:00Z`. Ticket 46's backend-owned resolver
+correctly derived the required Ticket 17 evidence window
+`2021-07-01T00:00:00Z .. 2026-07-01T00:00:00Z` and the declared
+`1m -> 1d` contract (`open:first, high:max, low:min, close:last, volume:sum`,
+gaps preserved, trailing partial final bucket dropped).
+
+**What the archive actually contains:** no canonical panel symbol has one contiguous
+verified local range covering that full 60-month window. The longest contiguous
+verified spans currently available are about `1214-1215` days beginning
+`2023-04-01`; `PEPEEUR` is shorter still at `795` days. The run therefore never
+reaches a real walk-forward replay:
+
+- `walk_forward_runs = 0`
+- `provenance.computed = false`
+- `unverified_sections = ["adaptation", "concentration", "economics", "gates",
+  "invariants", "panel.symbol_results", "regimes.cells", "stress"]`
+- `panel.breadth_rule = { symbols_passing: 0, required_symbols: 4, proposed_symbol_passing: false, passed: false }`
+- `regimes.observed_cells = 0`, `regimes.total_cells = 9`, `regimes.coverage_complete = false`
+
+Measured times from `analysis-reports/artifacts/ticket46-fullscale-verification.json`:
+
+- client-observed wall clock including polling: **0.735 s**
+- job `created_at -> completed_at`: **0.408 s**
+- job `started_at -> completed_at`: **0.369 s**
+- artifact internal measured compute time: **0.157 s**
+
+This does **not** supersede the earlier `~139 s` Ticket 45 figure; it explains why
+that figure is not observed here. The earlier number described the heavy evidence
+producer once daily bars already existed. This new real-route run fails closed before
+any of those engine replays can legitimately start because the archive lacks the
+declared contiguous verified window.
+
+### Real bug found and fixed in this pass
+
+The first declared-scale run exposed an honest route bug: when the proposed symbol
+itself lacked the required 60-month coverage, the durable job was ending in
+`RESUMABLE` with `ValueError: Ticket 17 requires declared candles for the proposed
+symbol BTCEUR` instead of sealing an incomplete artifact that recorded the real
+coverage reason. That violated Ticket 46's intended fail-closed behaviour.
+
+The bug was fixed in this pass by making the evidence producer return an incomplete
+artifact when the proposed symbol is present in `panel_data` but deliberately empty
+for a recorded production-coverage reason, while preserving the old direct-API
+exception for truly undeclared caller input. Regression coverage was added in both:
+
+- `gridlab/tests/test_ticket17_panel_robustness.py`
+- `gridlab-studio/tests/test_ticket46_panel_robustness_jobs.py`
+
+Re-ran the full focused suites after the fix:
+
+- `gridlab/tests/test_ticket17_panel_robustness.py`
+- `gridlab-studio/tests/test_ticket46_panel_robustness_jobs.py`
+
+Result: **43 passed**.
+
+### Real browser verification
+
+Playwright was then run from `gridlab-studio/frontend-typed` with the vendored
+toolchain. The configured `webServer` command
+`python ../../tools/run_studio_for_browser.py --port 8013` successfully started a
+live backend, and the suite result was:
+
+- **10 passed**
+- **1 skipped**
+- **35.9 s**
+
+I also attempted the user-requested manual backend start on `127.0.0.1:8000`.
+That explicit launch failed with `WinError 10048` because a local backend was already
+bound to port `8000`; `GET http://127.0.0.1:8000/api/health` nevertheless returned
+`{"status":"ok","service":"gridlab-studio","version":"1.0.0"}`, so a real backend
+was already live there.
+
+### Ticket 17 re-evaluated against the real artifact
+
+The nine acceptance criteria are no longer "not yet evaluated"; they are now
+evaluated and mostly **not met** because the archive does not provide the required
+contiguous verified panel window:
+
+1. breadth across at least four of five including the proposed symbol — **not met**
+   (`symbols_passing = 0`);
+2. nine regime cells with required calendar coverage — **not met**
+   (`observed_cells = 0 / 9`, `coverage_complete = false`);
+3. analytical regime cells remain distinct from adaptation states — **structurally
+   preserved**, but not enough to resolve the ticket because `adaptation` is
+   unverified in this run;
+4. all five adaptation states and no-chase/freeze behaviour proven — **not met**;
+5. positive-cell breadth / sideways positivity / adverse-risk / non-dominance —
+   **not met**;
+6. flow-adjusted total versus realized paired-cycle gate remain separate —
+   **structurally preserved**, but the economics section is unverified here;
+7. five adverse settings applied on every applicable scope — **not met**;
+8. combined event-capable stress positive, no terminal stop, invariants preserved —
+   **not met**;
+9. buy-and-hold attribution visible beside realized grid edge — **structurally
+   preserved**, but not computed in this incomplete artifact.
+
+So the decisive conclusion changes in one important way: **Ticket 17 is now blocked
+by a real archive/data-readiness finding, not by the Ticket 46 plumbing gap.**
+Ticket 46's route and Studio seam are real and verified; what they now honestly say
+is that the current local production archive does not yet contain a contiguous
+verified 60-month window for the canonical five-symbol panel.
