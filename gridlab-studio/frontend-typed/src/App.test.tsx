@@ -1764,8 +1764,10 @@ describe("typed Studio shell", () => {
     expect(screen.getByRole("button", { name: "Zoom in replay chart" })).toBeTruthy();
     expect(screen.getByText("Visible points: 6 / 6 · Drag to pan · Wheel to zoom")).toBeTruthy();
     expect(screen.getByText("B1 → S1")).toBeTruthy();
-    expect(screen.getByText(/3 · 111\.00 EUR/)).toBeTruthy();
-    expect(screen.getByText(/4 · 115\.44 EUR/)).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Buy price / time" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Sell price / time" })).toBeTruthy();
+    expect(screen.getByText("109.80 EUR")).toBeTruthy();
+    expect(screen.getByText("117.20 EUR")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open expanded replay chart" }));
     expect(screen.getByRole("dialog")).toBeTruthy();
     const closeExpandedButton = screen.getByRole("button", { name: "Close expanded replay chart" });
@@ -1799,6 +1801,54 @@ describe("typed Studio shell", () => {
         },
       },
     });
+  });
+
+  it("does not infer adaptive trade rungs from the stale submitted ladder", async () => {
+    const adaptiveRun: StudioBacktestRun = {
+      ...productionRun,
+      id: "run-production-adaptive-001",
+      specification: {
+        ...productionRun.specification,
+        grid: {
+          levels: 12,
+          lower: 102.12,
+          upper: 119.88,
+          spacing: "arithmetic",
+          direction: "neutral",
+          adaptive: true,
+          stop_loss_frac: 0.12,
+        },
+      },
+      result: {
+        ...productionRun.result,
+        grid: {
+          adaptive: true,
+          source: "adaptive_rolling",
+          lower: 80.96,
+          upper: 112.77,
+          levels: [80.96, 96.87, 112.77],
+        },
+      },
+    };
+    const research = {
+      ...researchPort(),
+      createExperimentsJob: vi.fn().mockResolvedValue(completedJob(
+        "production_archive",
+        "job-production-adaptive-001",
+        adaptiveRun,
+        completedProductionJob.request,
+      )),
+    };
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
+
+    expect(await screen.findByText("109.80 EUR")).toBeTruthy();
+    expect(screen.getByText("117.20 EUR")).toBeTruthy();
+    expect(screen.getByText(/rung identity changes by grid-plan epoch/i)).toBeTruthy();
+    expect(screen.queryByText("Which rungs show observed activity")).toBeNull();
+    expect(screen.queryByText("80.960 EUR")).toBeNull();
   });
 
   it("sources readiness and expected candles from the selected Ticket 40 dataset contract", async () => {

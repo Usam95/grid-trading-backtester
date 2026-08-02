@@ -1538,6 +1538,7 @@ type ReplayGrid = {
   upper?: number;
   center?: number;
   levels?: number[];
+  adaptive?: boolean;
 };
 
 function formatChartPrice(value: number, quoteAsset: string): string {
@@ -1554,7 +1555,9 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
   const xValues = Array.isArray(series?.x) ? series.x.filter((value) => Number.isFinite(value)) : [];
   const timestamps = Array.isArray(series?.timestamps) ? series.timestamps : [];
   const prices = Array.isArray(series?.price) ? series.price.filter((value) => Number.isFinite(value)) : [];
-  const gridLevels = Array.isArray(grid?.levels) ? grid.levels.filter((value) => Number.isFinite(value)) : [];
+  const gridLevels = !grid?.adaptive && Array.isArray(grid?.levels)
+    ? grid.levels.filter((value) => Number.isFinite(value))
+    : [];
   if (prices.length < 2 || xValues.length !== prices.length) {
     return null;
   }
@@ -1789,9 +1792,9 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
       <div className="result-heading">
         <div>
           <p className="eyebrow">Replay visualization</p>
-          <h3 id="replay-visualization-heading">Price path, grid, and executed trades</h3>
+          <h3 id="replay-visualization-heading">{grid?.adaptive ? "Price path, adaptive epochs, and executed trades" : "Price path, grid, and executed trades"}</h3>
           <p className="section-copy">
-            The yellow line is market price. Green markers are buys, red markers are sells, and the numbered trade links connect each completed buy to its sell. The table below gives the exact timestamps and rung mapping.
+            The yellow line is market price. Green markers are buys, red markers are sells, and the numbered trade links connect each completed buy to its sell. The table below gives the exact executed prices and timestamps.
           </p>
         </div>
         <button ref={expandTriggerRef} type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} aria-label={expanded ? "Close expanded replay chart" : "Open expanded replay chart"}>
@@ -1801,7 +1804,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
 
       <div className="chart-legend">
         <span><i className="legend-swatch price" />Replay price path</span>
-        <span><i className="legend-swatch grid" />Grid levels</span>
+        {!grid?.adaptive && <span><i className="legend-swatch grid" />Grid levels</span>}
         <span><i className="legend-swatch buy" />Buy entries</span>
         <span><i className="legend-swatch sell" />Sell exits</span>
       </div>
@@ -1822,7 +1825,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
         className="replay-chart"
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label="Replay price path with grid levels and executed trades"
+        aria-label={grid?.adaptive ? "Replay price path with executed trades" : "Replay price path with grid levels and executed trades"}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -1838,7 +1841,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
 
         <rect x="0" y="0" width={width} height={height} rx="18" className="chart-bg" />
 
-        {[domainYMin, grid?.lower, grid?.center, grid?.upper, domainYMax]
+        {[domainYMin, ...(grid?.adaptive ? [] : [grid?.lower, grid?.center, grid?.upper]), domainYMax]
           .filter((value): value is number => typeof value === "number" && Number.isFinite(value))
           .map((value, index) => (
             <g key={`axis-${index}`}>
@@ -1900,7 +1903,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
       </svg>
 
       <div className="summary-grid">
-        <article><span>Grid range</span><strong>{grid?.lower !== undefined && grid?.upper !== undefined ? `${formatChartPrice(grid.lower, quoteAsset)} → ${formatChartPrice(grid.upper, quoteAsset)}` : "Unavailable"}</strong></article>
+        <article><span>Grid range</span><strong>{grid?.adaptive ? "Changes by grid-plan epoch" : grid?.lower !== undefined && grid?.upper !== undefined ? `${formatChartPrice(grid.lower, quoteAsset)} → ${formatChartPrice(grid.upper, quoteAsset)}` : "Unavailable"}</strong></article>
         <article><span>Replay points drawn</span><strong>{prices.length.toLocaleString("en-US")}</strong></article>
         <article><span>Trades marked</span><strong>{visibleTrades.length.toLocaleString("en-US")}</strong></article>
         <article><span>Current replay verdict</span><strong>{run.primary_result.verdict}</strong></article>
@@ -1912,14 +1915,12 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
           <h4>When each buy became a sell</h4>
           {trades.length === 0 ? <p className="note">No completed trades are present in this run record.</p> : <div className="chart-table-wrap">
             <table className="chart-table">
-              <thead><tr><th>Trade</th><th>Buy rung / time</th><th>Sell rung / time</th><th>Quantity</th><th>P&amp;L</th></tr></thead>
+              <thead><tr><th>Trade</th><th>Buy price / time</th><th>Sell price / time</th><th>Quantity</th><th>P&amp;L</th></tr></thead>
               <tbody>{trades.map((trade, index) => {
-                const buyRung = nearestRung(trade.entry_price);
-                const sellRung = nearestRung(trade.exit_price);
                 return <tr key={`trade-row-${index}`}>
                   <th scope="row">B{index + 1} → S{index + 1}</th>
-                  <td><strong>{buyRung ? `${buyRung.index + 1} · ${formatChartPrice(buyRung.level, quoteAsset)}` : "Unknown rung"}</strong><span>{trade.opened_at ? formatUtcDateTime(trade.opened_at) : "Time unavailable"}</span></td>
-                  <td><strong>{sellRung ? `${sellRung.index + 1} · ${formatChartPrice(sellRung.level, quoteAsset)}` : "Unknown rung"}</strong><span>{trade.closed_at ? formatUtcDateTime(trade.closed_at) : "Time unavailable"}</span></td>
+                  <td><strong>{typeof trade.entry_price === "number" ? formatChartPrice(trade.entry_price, quoteAsset) : "Price unavailable"}</strong><span>{trade.opened_at ? formatUtcDateTime(trade.opened_at) : "Time unavailable"}</span></td>
+                  <td><strong>{typeof trade.exit_price === "number" ? formatChartPrice(trade.exit_price, quoteAsset) : "Price unavailable"}</strong><span>{trade.closed_at ? formatUtcDateTime(trade.closed_at) : "Time unavailable"}</span></td>
                   <td>{trade.qty?.toFixed(6) ?? "—"}</td>
                   <td className={typeof trade.pnl === "number" && trade.pnl >= 0 ? "positive" : "negative"}>{typeof trade.pnl === "number" ? formatChartPrice(trade.pnl, quoteAsset) : "—"}</td>
                 </tr>;
@@ -1928,10 +1929,16 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
           </div>}
         </div>
         <div className="chart-analysis-panel">
-          <p className="eyebrow">Configured ladder</p>
-          <h4>Which rungs show observed activity</h4>
-          <p className="note">This run record exposes configured levels and completed trades. It does not expose every rejected or still-resting order, so “no observed fill” is not the same as “order was never submitted.”</p>
-          <div className="rung-list">{rungRows.map((row) => <div className="rung-row" key={`rung-${row.index}`}><span className={`rung-side ${row.side.toLowerCase()}`}>{row.side}</span><strong>{row.index + 1}</strong><span>{formatChartPrice(row.level, quoteAsset)}</span><span className="rung-status">{row.entries > 0 ? `${row.entries} buy fill${row.entries === 1 ? "" : "s"}` : row.exits > 0 ? `${row.exits} sell fill${row.exits === 1 ? "" : "s"}` : "No observed fill"}</span></div>)}</div>
+          {grid?.adaptive ? <>
+            <p className="eyebrow">Adaptive ladder</p>
+            <h4>Rung activity requires epoch evidence</h4>
+            <p className="note">Rung identity changes by grid-plan epoch. This run record exposes exact executed prices, but it does not bind each completed trade to its source epoch and rung, so Studio does not infer that mapping.</p>
+          </> : <>
+            <p className="eyebrow">Configured ladder</p>
+            <h4>Which rungs show observed activity</h4>
+            <p className="note">This run record exposes configured levels and completed trades. It does not expose every rejected or still-resting order, so “no observed fill” is not the same as “order was never submitted.”</p>
+            <div className="rung-list">{rungRows.map((row) => <div className="rung-row" key={`rung-${row.index}`}><span className={`rung-side ${row.side.toLowerCase()}`}>{row.side}</span><strong>{row.index + 1}</strong><span>{formatChartPrice(row.level, quoteAsset)}</span><span className="rung-status">{row.entries > 0 ? `${row.entries} buy fill${row.entries === 1 ? "" : "s"}` : row.exits > 0 ? `${row.exits} sell fill${row.exits === 1 ? "" : "s"}` : "No observed fill"}</span></div>)}</div>
+          </>}
         </div>
       </div>
     </section>
