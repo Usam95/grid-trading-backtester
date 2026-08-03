@@ -411,6 +411,57 @@ function expectedCandleCount(range?: { start: string; end: string }): number {
   return Math.max(Math.round((new Date(range.end).getTime() - new Date(range.start).getTime()) / 60_000), 0);
 }
 
+// UX mirror of the backend-enforced Experiments performance budget
+// (gridlab-studio/backend/experiments_jobs.py: EXPERIMENTS_MAX_CANDLES /
+// EXPERIMENTS_MAX_RANGE_DAYS). The backend remains the sole authority and still
+// fails oversized jobs closed; this only lets the operator understand *before*
+// submitting why a verified range cannot be replayed, instead of watching a job
+// get created and immediately FAILED.
+const EXPERIMENTS_MAX_CANDLES = 50_000;
+const EXPERIMENTS_MAX_RANGE_DAYS = 45;
+
+function experimentsBudgetError(rangeDays: number, expectedCandles: number): string | undefined {
+  const failures: string[] = [];
+  if (expectedCandles > EXPERIMENTS_MAX_CANDLES) {
+    failures.push(
+      `${expectedCandles.toLocaleString("en-US")} expected candles exceeds the ${EXPERIMENTS_MAX_CANDLES.toLocaleString("en-US")}-candle Experiments limit`,
+    );
+  }
+  if (rangeDays > EXPERIMENTS_MAX_RANGE_DAYS) {
+    failures.push(`${rangeDays} days exceeds the ${EXPERIMENTS_MAX_RANGE_DAYS}-day Experiments limit`);
+  }
+  if (failures.length === 0) return undefined;
+  return `This verified range is larger than the Experiments performance budget (${failures.join("; ")}).`;
+}
+
+// Experiments jobs auto-reattach on page load so an operator can refresh mid-run
+// and keep watching their own job. That reattachment must be scoped to jobs this
+// browser actually started; otherwise an unrelated or orphaned in-flight job (the
+// globally most-recently-updated row in the shared job store) would falsely show
+// "Job running…" and disable the run button for every visitor. We remember the
+// ids this browser submitted and only reattach to an *active* job when we own it.
+const OWNED_EXPERIMENTS_JOBS_KEY = "gridlab.studio.ownedExperimentsJobs";
+
+function readOwnedExperimentsJobIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(OWNED_EXPERIMENTS_JOBS_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberOwnedExperimentsJobId(jobId: string): void {
+  try {
+    const next = [jobId, ...readOwnedExperimentsJobIds().filter((value) => value !== jobId)].slice(0, 50);
+    window.localStorage.setItem(OWNED_EXPERIMENTS_JOBS_KEY, JSON.stringify(next));
+  } catch {
+    // Storage may be unavailable (private mode / disabled); reattachment simply
+    // degrades to "terminal jobs only", which never disables the run button.
+  }
+}
+
 function experimentJobRoute(jobId: string): string {
   return `#/research/experiments/jobs/${jobId}`;
 }
@@ -2591,7 +2642,13 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     }
     research.getExperimentsJobs?.().then((value) => {
       if (!current || experimentsJobId || runId) return;
-      const latest = value[0];
+      const owned = readOwnedExperimentsJobIds();
+      // Only reattach to an in-flight job if this browser actually started it.
+      // A terminal job (completed/cancelled/failed) is safe to surface as the
+      // last result, but a foreign or orphaned active job must never disable
+      // this browser's run button as if it were the operator's own submission.
+      const latest = value.find((job) => !activeExperimentsJob(job) || owned.includes(job.id));
+      if (!latest) return;
       setExperimentsJob(latest);
       if (latest?.result) {
         setRun(latest.result);
@@ -2762,6 +2819,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     setError(undefined);
     try {
       const created = await research.createExperimentsJob(request);
+      rememberOwnedExperimentsJobId(created.id);
       setExperimentsJob(created);
       setMode(nextMode);
       window.history.replaceState(null, "", experimentJobRoute(created.id));
@@ -2834,7 +2892,10 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     const selectedDataset = panel.datasets.find((item) => item.symbol === selectedSymbol);
     const selectedRange = selectedDataset?.verified_ranges[selectedVerifiedRangeIndex]
       ?? selectedDataset?.verified_ranges[0];
-    if (!selectedDataset || !selectedRange) return;
+    if (!selectedDataset || !selectedRange) {
+      setError("Select a verified production range before running.");
+      return;
+    }
     const existing = requestFrom(draft);
     const request: ProductionArchiveBacktestBody = {
       dataset_id: selectedDataset.dataset_id,
@@ -2899,6 +2960,9 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     : null;
   const selectedRangeDays = selectedRange ? rangeDays(selectedRange.start, selectedRange.end) : 0;
   const selectedExpectedCandles = expectedCandleCount(selectedRange);
+  const experimentsBudgetIssue = selectedRange
+    ? experimentsBudgetError(selectedRangeDays, selectedExpectedCandles)
+    : undefined;
   const selectedReadiness = selectedBrowserDataset?.readiness
     ?? (selected?.verified_ranges.length ? "ready" : "blocked");
   const selectedTotalRows = selectedBrowserDataset?.total_rows ?? selected?.total_rows ?? 0;
@@ -3098,6 +3162,11 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
                   <span>What will run</span>
                   <strong>{selectedRangeDays} day replay</strong>
                   <p>{rangeLabel(selectedRange)} · {selectedExpectedCandles.toLocaleString("en-US")} expected candles</p>
+                  <p className="field-help">
+                    {experimentsBudgetIssue
+                      ? `Over the Experiments budget (max ${EXPERIMENTS_MAX_RANGE_DAYS} days / ${EXPERIMENTS_MAX_CANDLES.toLocaleString("en-US")} candles).`
+                      : `Within the Experiments budget (max ${EXPERIMENTS_MAX_RANGE_DAYS} days / ${EXPERIMENTS_MAX_CANDLES.toLocaleString("en-US")} candles).`}
+                  </p>
                 </div>
                 <div>
                   <span>Available locally</span>
@@ -3139,6 +3208,11 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
               selectedRange={selectedRange}
             />
             <StrategyFields configuration={configuration} draft={draft} update={update} mode="production" />
+            {experimentsBudgetIssue && (
+              <p className="field-help" role="status" aria-live="polite" id="experiments-budget-note">
+                <strong>Heads up:</strong> {experimentsBudgetIssue} You can still submit, but the backend enforces this budget and will reject the run — pick a shorter verified range to replay it here.
+              </p>
+            )}
             <div className="review">
               <div>
                 <strong>Production replay summary</strong>
@@ -3147,6 +3221,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
               <button
                 className="primary-cta"
                 disabled={experimentsJobActive || !selectedRange}
+                aria-describedby={experimentsBudgetIssue ? "experiments-budget-note" : undefined}
                 type="button"
                 onClick={runProduction}
               >

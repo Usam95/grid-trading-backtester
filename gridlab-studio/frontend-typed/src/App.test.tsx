@@ -497,6 +497,21 @@ const cancelledProductionJob: ExperimentsJob = {
   completed_at: "2026-07-25T12:00:02Z",
 };
 
+// An in-flight job that this browser did NOT start (e.g. someone else's run, or
+// an orphaned/stuck job that is the globally most-recently-updated row in the
+// shared job store). It must never be presented as the current session's run.
+const foreignQueuedJob: ExperimentsJob = {
+  ...runningProductionJob,
+  id: "job-foreign-queued-999",
+  status: "QUEUED",
+  phase: "QUEUED",
+  progress: 0,
+  checkpoint: "queued",
+  worker_history: [{ phase: "QUEUED", checkpoint: "queued" }],
+  completed_at: null,
+  result: null,
+};
+
 const runningResearchJob: ResearchJob = {
   id: "research-job-001",
   status: "RUNNING",
@@ -1680,6 +1695,58 @@ describe("typed Studio shell", () => {
     expect(await screen.findByText("Completed experiment")).toBeTruthy();
     expect(screen.getByText("ETHEUR result")).toBeTruthy();
     expect(screen.queryByText("Configure before running")).toBeNull();
+  });
+
+  it("does not present an unrelated in-flight job as the current session's run", async () => {
+    window.localStorage.clear();
+    const research = researchPort();
+    if (!research.getExperimentsJobs) throw new Error("experiments job list missing");
+    // The globally most-recently-updated job is a QUEUED job this browser never
+    // started; it must not disable the run button as "Job running…".
+    vi.mocked(research.getExperimentsJobs).mockResolvedValue([foreignQueuedJob]);
+
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    const runButton = await screen.findByRole("button", { name: "Run production-history backtest" });
+    expect(runButton).toHaveProperty("disabled", false);
+    expect(screen.queryByText("Job running…")).toBeNull();
+    expect(screen.queryByText("Durable experiment job")).toBeNull();
+  });
+
+  it("reattaches to the operator's own in-flight job after a reload", async () => {
+    window.localStorage.clear();
+    window.localStorage.setItem(
+      "gridlab.studio.ownedExperimentsJobs",
+      JSON.stringify([runningProductionJob.id]),
+    );
+    const research = researchPort();
+    if (!research.getExperimentsJobs || !research.getExperimentsJob) {
+      throw new Error("experiments job methods missing");
+    }
+    vi.mocked(research.getExperimentsJobs).mockResolvedValue([runningProductionJob]);
+    vi.mocked(research.getExperimentsJob).mockResolvedValue(runningProductionJob);
+
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Durable experiment job")).toBeTruthy();
+    expect(await screen.findByText("RUNNING · REPLAYING")).toBeTruthy();
+  });
+
+  it("warns before submitting when the selected verified range exceeds the Experiments budget", async () => {
+    window.localStorage.clear();
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("EUR production symbol"), { target: { value: "ETHEUR" } });
+    fireEvent.change(screen.getByLabelText("Verified local range"), { target: { value: "1" } });
+
+    expect(screen.getByText(/larger than the Experiments performance budget/i)).toBeTruthy();
+    // Non-blocking guidance: the backend remains the sole enforcer, so the run
+    // button stays enabled and submission is still possible.
+    const runButton = screen.getByRole("button", { name: "Run production-history backtest" });
+    expect(runButton).toHaveProperty("disabled", false);
   });
 
   it("cancels a durable experiments job from the single progress location", async () => {
