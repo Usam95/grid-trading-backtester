@@ -1749,6 +1749,38 @@ describe("typed Studio shell", () => {
     expect(research.cancelExperimentsJob).toHaveBeenCalledWith("job-production-001");
   });
 
+  it("shows co-located run feedback with live progress next to the run button after clicking", async () => {
+    const research = researchPort();
+    if (!research.createExperimentsJob || !research.getExperimentsJob) {
+      throw new Error("experiments job methods missing");
+    }
+    // Hold the creation promise open so the transient submitting state is observable.
+    let resolveCreate: (job: ExperimentsJob) => void = () => {};
+    vi.mocked(research.createExperimentsJob).mockImplementation(
+      () => new Promise<ExperimentsJob>((resolve) => { resolveCreate = resolve; }),
+    );
+    vi.mocked(research.getExperimentsJob).mockResolvedValue(runningProductionJob);
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    const runButton = screen.getByRole("button", { name: "Run production-history backtest" });
+    fireEvent.click(runButton);
+
+    // Immediate, co-located acknowledgement that the click was received.
+    expect(await screen.findByText(/Submitting the backtest to the backend/)).toBeTruthy();
+    const busyButton = screen.getByRole("button", { name: "Starting backtest…" });
+    expect(busyButton).toHaveProperty("disabled", true);
+    expect(busyButton.getAttribute("aria-busy")).toBe("true");
+    expect(busyButton.getAttribute("aria-describedby")).toBe("experiments-run-feedback");
+
+    resolveCreate(runningProductionJob);
+
+    // Once the durable job exists, the co-located feedback reports live phase/progress.
+    expect(await screen.findByText("Job RUNNING")).toBeTruthy();
+    expect(screen.getByText(/REPLAYING phase · 70% · .* elapsed/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "View full job details or cancel" })).toBeTruthy();
+  });
+
   it("presents the obligation-backed adaptive initial epoch and activation gates", async () => {
     render(<App research={researchPort()} />);
 
@@ -1948,7 +1980,10 @@ describe("typed Studio shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
     await waitFor(() => {
-      expect(screen.getByText(/Input should be less than or equal to 1/)).toBeTruthy();
+      // The failure is surfaced both in the top-of-page alert and in the
+      // co-located run feedback beside the button, so both operators looking at
+      // either location see it.
+      expect(screen.getAllByText(/Input should be less than or equal to 1/).length).toBeGreaterThanOrEqual(1);
     });
     expect(screen.queryByText("COMPLETED · SEALED")).toBeNull();
   });

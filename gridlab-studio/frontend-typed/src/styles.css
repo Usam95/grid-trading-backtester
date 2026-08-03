@@ -1286,6 +1286,27 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 .research-job { display: grid; gap: 14px; margin-top: 18px; padding: 18px; border: 1px solid #315849; border-radius: 12px; background: #081a14; }
 .job-progress { height: 8px; overflow: hidden; border-radius: 99px; background: #19352a; }
 .job-progress div { height: 100%; background: #7be3aa; transition: width .2s ease; }
+.job-progress.indeterminate { position: relative; }
+.job-progress.indeterminate div { position: absolute; width: 40%; border-radius: 99px; animation: run-indeterminate 1.1s ease-in-out infinite; }
+@keyframes run-indeterminate { 0% { left: -40%; } 100% { left: 100%; } }
+.run-feedback { margin-top: 12px; }
+.run-feedback .field-help { margin: 0; }
+.run-feedback-line { display: grid; gap: 8px; padding: 12px 14px; border-radius: 10px; border: 1px solid #315849; background: #0b2119; line-height: 1.5; }
+.run-feedback-line.pending { grid-template-columns: auto 1fr; align-items: center; border-color: #d5a75f; background: #241d11; color: #dcb879; }
+.run-feedback-line.pending .job-progress { grid-column: 1 / -1; }
+.run-feedback-line.running { border-color: #7be3aa; }
+.run-feedback-line.running strong { color: #8df0b8; }
+.run-feedback-line.done { border-color: #7be3aa; background: #0d2a1f; color: #b7f0cf; }
+.run-feedback-line.failed { border-color: #e07a7a; background: #2a1414; color: #f0b7b7; }
+.run-feedback-status { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.run-feedback-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.run-feedback-actions .ghost { background: transparent; border: 1px solid #315849; color: inherit; }
+.run-spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid #6b5a33; border-top-color: #dcb879; animation: run-spin .7s linear infinite; }
+@keyframes run-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .run-spinner { animation: none; }
+  .job-progress.indeterminate div { animation: none; left: 0; width: 100%; opacity: .5; }
+}
 .job-note { padding: 12px; border-left: 2px solid #d5a75f; color: #dcb879; background: #241d11; line-height: 1.5; }
 .archive-empty-state { display: grid; gap: 12px; margin-top: 18px; padding: 16px; border: 1px dashed #a77738; border-radius: 12px; color: #dcb879; background: #241b10; }
 .archive-empty-state p { margin: 0; line-height: 1.5; }

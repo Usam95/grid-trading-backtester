@@ -2509,6 +2509,8 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   const [selectedVerifiedRangeIndex, setSelectedVerifiedRangeIndex] = useState(0);
   const [selectedVerifiedRangeKey, setSelectedVerifiedRangeKey] = useState<string>();
   const [experimentsJob, setExperimentsJob] = useState<ExperimentsJob>();
+  const [submittingExperiments, setSubmittingExperiments] = useState(false);
+  const experimentsFeedbackRef = useRef<HTMLDivElement>(null);
   const [canonicalAdaptive, setCanonicalAdaptive] =
     useState<CanonicalAdaptivePresentation>();
   const [researchJobs, setResearchJobs] = useState<ResearchJob[]>([]);
@@ -2792,8 +2794,12 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   }
 
   async function startExperimentsJob(request: ExperimentsJobRequest, nextMode: ResearchMode) {
-    if (!research.createExperimentsJob) return;
+    if (!research.createExperimentsJob) {
+      setError("This build cannot start experiment jobs (no backend job port is wired).");
+      return;
+    }
     setError(undefined);
+    setSubmittingExperiments(true);
     try {
       const created = await research.createExperimentsJob(request);
       rememberOwnedExperimentsJobId(created.id);
@@ -2803,6 +2809,8 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       if (created.result) completeRun(created.result, experimentJobRoute(created.id));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Backtest job failed");
+    } finally {
+      setSubmittingExperiments(false);
     }
   }
 
@@ -2943,6 +2951,15 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   const totalLocalDatasets = panel?.datasets.length ?? 0;
   const verifiedRangeCount = selected?.verified_ranges.length ?? 0;
   const experimentsJobActive = activeExperimentsJob(experimentsJob);
+
+  useEffect(() => {
+    // Keep the co-located run feedback in view when a production submission starts
+    // or reports a problem, so the operator sees that the click was received even
+    // when the run button sits far below the top-of-page job/error surfaces.
+    if (mode !== "production") return;
+    if (!submittingExperiments && !(error && !experimentsJob)) return;
+    experimentsFeedbackRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+  }, [submittingExperiments, error, experimentsJob, mode]);
 
   useEffect(() => {
     if (!selectedRange) return;
@@ -3187,12 +3204,67 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
               </div>
               <button
                 className="primary-cta"
-                disabled={experimentsJobActive || !selectedRange}
+                disabled={experimentsJobActive || submittingExperiments || !selectedRange}
+                aria-busy={submittingExperiments || experimentsJobActive}
+                aria-describedby="experiments-run-feedback"
                 type="button"
                 onClick={runProduction}
               >
-                {experimentsJobActive ? "Job running…" : "Run production-history backtest"}
+                {submittingExperiments
+                  ? "Starting backtest…"
+                  : experimentsJobActive
+                    ? "Job running…"
+                    : "Run production-history backtest"}
               </button>
+            </div>
+            <div
+              className="run-feedback"
+              id="experiments-run-feedback"
+              ref={experimentsFeedbackRef}
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              {submittingExperiments ? (
+                <div className="run-feedback-line pending">
+                  <span className="run-spinner" aria-hidden="true" />
+                  <span>Submitting the backtest to the backend and creating a durable job…</span>
+                  <div className="job-progress indeterminate"><div /></div>
+                </div>
+              ) : error && mode === "production" ? (
+                <div className="run-feedback-line failed">
+                  <strong>Could not start the backtest.</strong> <span>{error}</span>
+                </div>
+              ) : experimentsJob && experimentsJobActive ? (
+                <div className="run-feedback-line running">
+                  <div className="run-feedback-status">
+                    <strong>Job {experimentsJob.status}</strong>
+                    <span>{experimentsJob.phase} phase · {experimentsJob.progress}% · {experimentsJob.elapsed_seconds}s elapsed · id {experimentsJob.id.slice(0, 8)}…</span>
+                  </div>
+                  <div className="job-progress"><div style={{ width: `${experimentsJob.progress}%` }} /></div>
+                  <div className="run-feedback-actions">
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => document.getElementById(`experiments-job-${experimentsJob.id}`)?.scrollIntoView?.({ behavior: "smooth", block: "center" })}
+                    >
+                      View full job details or cancel
+                    </button>
+                  </div>
+                </div>
+              ) : experimentsJob && experimentsJob.status === "COMPLETED" ? (
+                <div className="run-feedback-line done">
+                  <strong>Backtest complete.</strong> <span>Results are shown above; scroll up to review the outcome.</span>
+                </div>
+              ) : experimentsJob && (experimentsJob.status === "FAILED" || experimentsJob.status === "CANCELLED") ? (
+                <div className="run-feedback-line failed">
+                  <strong>Job {experimentsJob.status.toLowerCase()}.</strong> <span>{experimentsJob.error ?? "You can adjust the configuration and run again."}</span>
+                </div>
+              ) : !selectedRange ? (
+                <p className="field-help">Select a verified local range above to enable the run.</p>
+              ) : (
+                <p className="field-help">Ready to run. Progress and any errors appear here after you click.</p>
+              )}
             </div>
           </section>
 
