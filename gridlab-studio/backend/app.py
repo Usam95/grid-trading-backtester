@@ -76,7 +76,6 @@ from backend.experiments_jobs import (
     identity_for as experiments_identity_for,
     manifested_dataset_identity,
     performance_budget,
-    performance_budget_error,
     production_dataset_identity,
     synthetic_dataset_identity,
 )
@@ -633,9 +632,6 @@ def create_studio_backtest(
     """Execute and durably record the typed Studio's migrated Research slice."""
     request = ExperimentsJobRequest(run_kind="synthetic", synthetic=body)
     resolved = _resolve_experiments_request(request)
-    budget_error = performance_budget_error(performance_budget(resolved))
-    if budget_error is not None:
-        raise HTTPException(status_code=400, detail=budget_error)
     run = _make_studio_backtest_run(
         resolved,
         run_id=str(uuid4()),
@@ -1152,7 +1148,6 @@ def _execute_experiments_job(
     try:
         resolved = _resolve_experiments_request(request)
         budget = performance_budget(resolved)
-        budget_error = performance_budget_error(budget)
         with SqliteStudioRunStore(database) as store:
             current = store.get_experiments_job(job_id)
             if current is None or current.status == "CANCELLED":
@@ -1173,21 +1168,6 @@ def _execute_experiments_job(
             )
             current = store.get_experiments_job(job_id)
             if current is None or current.status == "CANCELLED":
-                return
-            if budget_error is not None:
-                store.save_experiments_job(
-                    _apply_experiments_job_updates(
-                        current,
-                        status="FAILED",
-                        phase="FAILED",
-                        checkpoint="performance-budget",
-                        error=budget_error,
-                        worker_history=[
-                            *current.worker_history,
-                            {"phase": "FAILED", "checkpoint": "performance-budget"},
-                        ],
-                    )
-                )
                 return
             next_phase = (
                 "SNAPSHOTTING"
@@ -1674,9 +1654,6 @@ def create_manifested_studio_backtest(
     """Replay one admitted production dataset without any network dependency."""
     request = ExperimentsJobRequest(run_kind="manifested", manifested=body)
     resolved = _resolve_experiments_request(request, dataset_repository=repository)
-    budget_error = performance_budget_error(performance_budget(resolved))
-    if budget_error is not None:
-        raise HTTPException(status_code=400, detail=budget_error)
     run = _make_studio_backtest_run(
         resolved,
         run_id=str(uuid4()),
@@ -1703,9 +1680,6 @@ def create_production_archive_backtest(
         run_kind="production_archive", production_archive=body
     )
     resolved = _resolve_experiments_request(request, panel_repository=repository)
-    budget_error = performance_budget_error(performance_budget(resolved))
-    if budget_error is not None:
-        raise HTTPException(status_code=400, detail=budget_error)
     run = _make_studio_backtest_run(
         resolved,
         run_id=str(uuid4()),

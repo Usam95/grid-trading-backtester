@@ -350,9 +350,16 @@ def test_experiments_job_cancellation_and_resume_are_durable(
         app.dependency_overrides.clear()
 
 
-def test_experiments_job_enforces_performance_budget(
+def test_experiments_job_admits_large_replays(
     tmp_path: Path, monkeypatch
 ) -> None:
+    """A replay far larger than the old 45-day / 50,000-candle cap now runs.
+
+    The Experiments performance budget no longer rejects oversized replays; it
+    only reports the requested size as provenance. A request whose resolved
+    execution declares 60,001 candles (previously failed closed) must reach
+    COMPLETED, and the reported budget must carry no upper-limit fields.
+    """
     database = tmp_path / "studio.sqlite3"
     monkeypatch.setattr(
         app_module,
@@ -365,16 +372,18 @@ def test_experiments_job_enforces_performance_budget(
             created = client.post(
                 "/api/studio/experiments/jobs", json=_request()
             ).json()
-            for _ in range(100):
+            for _ in range(200):
                 job = client.get(f"/api/studio/experiments/jobs/{created['id']}").json()
                 if job["status"] in {"FAILED", "COMPLETED"}:
                     break
                 time.sleep(0.02)
-            assert job["status"] == "FAILED"
-            assert "performance budget exceeded" in job["error"]
+            assert job["status"] == "COMPLETED", job.get("error")
             assert job["performance_budget"] == performance_budget(
                 _resolved(candles=60_001)
             ).model_dump(mode="json")
+            assert job["performance_budget"]["requested_candles"] == 60_001
+            assert "max_candles" not in job["performance_budget"]
+            assert "max_range_days" not in job["performance_budget"]
     finally:
         app.dependency_overrides.clear()
 

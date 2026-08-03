@@ -421,8 +421,6 @@ function completedJob(
       cache_key: `${jobId}-cache`,
     },
     performance_budget: {
-      max_candles: 50000,
-      max_range_days: 45,
       requested_candles: run.provenance?.candle_count ?? run.result.bars,
       requested_range_days: run.provenance ? 1 : 0.21,
     },
@@ -1731,22 +1729,6 @@ describe("typed Studio shell", () => {
 
     expect(await screen.findByText("Durable experiment job")).toBeTruthy();
     expect(await screen.findByText("RUNNING · REPLAYING")).toBeTruthy();
-  });
-
-  it("warns before submitting when the selected verified range exceeds the Experiments budget", async () => {
-    window.localStorage.clear();
-    const research = researchPort();
-    render(<App research={research} />);
-
-    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("EUR production symbol"), { target: { value: "ETHEUR" } });
-    fireEvent.change(screen.getByLabelText("Verified local range"), { target: { value: "1" } });
-
-    expect(screen.getByText(/larger than the Experiments performance budget/i)).toBeTruthy();
-    // Non-blocking guidance: the backend remains the sole enforcer, so the run
-    // button stays enabled and submission is still possible.
-    const runButton = screen.getByRole("button", { name: "Run production-history backtest" });
-    expect(runButton).toHaveProperty("disabled", false);
   });
 
   it("cancels a durable experiments job from the single progress location", async () => {

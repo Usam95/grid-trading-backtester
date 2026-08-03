@@ -4016,16 +4016,6 @@
       },
       "ExperimentsPerformanceBudget": {
         "properties": {
-          "max_candles": {
-            "minimum": 1.0,
-            "title": "Max Candles",
-            "type": "integer"
-          },
-          "max_range_days": {
-            "minimum": 1.0,
-            "title": "Max Range Days",
-            "type": "integer"
-          },
           "requested_candles": {
             "minimum": 0.0,
             "title": "Requested Candles",
@@ -4038,8 +4028,6 @@
           }
         },
         "required": [
-          "max_candles",
-          "max_range_days",
           "requested_candles",
           "requested_range_days"
         ],

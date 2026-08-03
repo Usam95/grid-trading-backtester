@@ -2289,10 +2289,6 @@ export interface components {
         };
         /** ExperimentsPerformanceBudget */
         ExperimentsPerformanceBudget: {
-            /** Max Candles */
-            max_candles: number;
-            /** Max Range Days */
-            max_range_days: number;
             /** Requested Candles */
             requested_candles: number;
             /** Requested Range Days */

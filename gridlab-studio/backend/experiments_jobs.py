@@ -17,8 +17,6 @@ from gridlab.canonical._identity import content_identity
 
 
 EXPERIMENTS_JOB_CODE_IDENTITY = "gridlab/ticket-41/experiments-job/v1"
-EXPERIMENTS_MAX_CANDLES = 50_000
-EXPERIMENTS_MAX_RANGE_DAYS = 45
 
 
 @dataclass(frozen=True)
@@ -65,31 +63,18 @@ def identity_for(resolved: ResolvedExperimentsExecution) -> ExperimentsJobIdenti
 def performance_budget(
     resolved: ResolvedExperimentsExecution,
 ) -> ExperimentsPerformanceBudget:
+    """Report the size of a requested Experiments replay.
+
+    This is informational provenance only -- the requested candle count and
+    calendar span of the replay. Experiments no longer enforces an upper size
+    limit: verified ranges spanning the full local archive (multi-year, back to
+    2020) are admissible, and durable jobs run outside the request lifecycle so
+    a long replay does not block the API.
+    """
     return ExperimentsPerformanceBudget(
-        max_candles=EXPERIMENTS_MAX_CANDLES,
-        max_range_days=EXPERIMENTS_MAX_RANGE_DAYS,
         requested_candles=resolved.expected_candles,
         requested_range_days=resolved.requested_range_days,
     )
-
-
-def performance_budget_error(
-    budget: ExperimentsPerformanceBudget,
-) -> str | None:
-    failures: list[str] = []
-    if budget.requested_candles > budget.max_candles:
-        failures.append(
-            f"requested {budget.requested_candles} candles exceeds the "
-            f"{budget.max_candles}-candle Experiments limit"
-        )
-    if budget.requested_range_days > budget.max_range_days:
-        failures.append(
-            f"requested {budget.requested_range_days:.2f} days exceeds the "
-            f"{budget.max_range_days}-day Experiments limit"
-        )
-    if not failures:
-        return None
-    return "performance budget exceeded: " + "; ".join(failures)
 
 
 def synthetic_dataset_identity(

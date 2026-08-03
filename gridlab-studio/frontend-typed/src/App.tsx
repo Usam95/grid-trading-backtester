@@ -411,29 +411,6 @@ function expectedCandleCount(range?: { start: string; end: string }): number {
   return Math.max(Math.round((new Date(range.end).getTime() - new Date(range.start).getTime()) / 60_000), 0);
 }
 
-// UX mirror of the backend-enforced Experiments performance budget
-// (gridlab-studio/backend/experiments_jobs.py: EXPERIMENTS_MAX_CANDLES /
-// EXPERIMENTS_MAX_RANGE_DAYS). The backend remains the sole authority and still
-// fails oversized jobs closed; this only lets the operator understand *before*
-// submitting why a verified range cannot be replayed, instead of watching a job
-// get created and immediately FAILED.
-const EXPERIMENTS_MAX_CANDLES = 50_000;
-const EXPERIMENTS_MAX_RANGE_DAYS = 45;
-
-function experimentsBudgetError(rangeDays: number, expectedCandles: number): string | undefined {
-  const failures: string[] = [];
-  if (expectedCandles > EXPERIMENTS_MAX_CANDLES) {
-    failures.push(
-      `${expectedCandles.toLocaleString("en-US")} expected candles exceeds the ${EXPERIMENTS_MAX_CANDLES.toLocaleString("en-US")}-candle Experiments limit`,
-    );
-  }
-  if (rangeDays > EXPERIMENTS_MAX_RANGE_DAYS) {
-    failures.push(`${rangeDays} days exceeds the ${EXPERIMENTS_MAX_RANGE_DAYS}-day Experiments limit`);
-  }
-  if (failures.length === 0) return undefined;
-  return `This verified range is larger than the Experiments performance budget (${failures.join("; ")}).`;
-}
-
 // Experiments jobs auto-reattach on page load so an operator can refresh mid-run
 // and keep watching their own job. That reattachment must be scoped to jobs this
 // browser actually started; otherwise an unrelated or orphaned in-flight job (the
@@ -2318,7 +2295,7 @@ function ExperimentsJobCard({ job, onCancel }: { job: ExperimentsJob; onCancel()
         <div><strong>Job id</strong><code>{job.id}</code></div>
         <div><strong>Request identity</strong><code>{job.identity.request}</code></div>
         <div><strong>Dataset identity</strong><code>{job.identity.dataset}</code></div>
-        <div><strong>Budget</strong><span>{job.performance_budget.requested_candles.toLocaleString("en-US")} / {job.performance_budget.max_candles.toLocaleString("en-US")} candles · {job.performance_budget.requested_range_days.toFixed(2)} / {job.performance_budget.max_range_days} days</span></div>
+        <div><strong>Requested size</strong><span>{job.performance_budget.requested_candles.toLocaleString("en-US")} candles · {job.performance_budget.requested_range_days.toFixed(2)} days</span></div>
         <div><strong>Elapsed</strong><span>{job.elapsed_seconds}s</span></div>
         {job.cache_hit && <div><strong>Cache</strong><span>Reused sealed result {job.cached_from_job_id ?? "—"}</span></div>}
       </div>
@@ -2960,9 +2937,6 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
     : null;
   const selectedRangeDays = selectedRange ? rangeDays(selectedRange.start, selectedRange.end) : 0;
   const selectedExpectedCandles = expectedCandleCount(selectedRange);
-  const experimentsBudgetIssue = selectedRange
-    ? experimentsBudgetError(selectedRangeDays, selectedExpectedCandles)
-    : undefined;
   const selectedReadiness = selectedBrowserDataset?.readiness
     ?? (selected?.verified_ranges.length ? "ready" : "blocked");
   const selectedTotalRows = selectedBrowserDataset?.total_rows ?? selected?.total_rows ?? 0;
@@ -3163,9 +3137,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
                   <strong>{selectedRangeDays} day replay</strong>
                   <p>{rangeLabel(selectedRange)} · {selectedExpectedCandles.toLocaleString("en-US")} expected candles</p>
                   <p className="field-help">
-                    {experimentsBudgetIssue
-                      ? `Over the Experiments budget (max ${EXPERIMENTS_MAX_RANGE_DAYS} days / ${EXPERIMENTS_MAX_CANDLES.toLocaleString("en-US")} candles).`
-                      : `Within the Experiments budget (max ${EXPERIMENTS_MAX_RANGE_DAYS} days / ${EXPERIMENTS_MAX_CANDLES.toLocaleString("en-US")} candles).`}
+                    Longer verified ranges run longer; there is no fixed size cap on Experiments replays.
                   </p>
                 </div>
                 <div>
@@ -3208,11 +3180,6 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
               selectedRange={selectedRange}
             />
             <StrategyFields configuration={configuration} draft={draft} update={update} mode="production" />
-            {experimentsBudgetIssue && (
-              <p className="field-help" role="status" aria-live="polite" id="experiments-budget-note">
-                <strong>Heads up:</strong> {experimentsBudgetIssue} You can still submit, but the backend enforces this budget and will reject the run — pick a shorter verified range to replay it here.
-              </p>
-            )}
             <div className="review">
               <div>
                 <strong>Production replay summary</strong>
@@ -3221,7 +3188,6 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
               <button
                 className="primary-cta"
                 disabled={experimentsJobActive || !selectedRange}
-                aria-describedby={experimentsBudgetIssue ? "experiments-budget-note" : undefined}
                 type="button"
                 onClick={runProduction}
               >

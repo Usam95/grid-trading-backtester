@@ -368,8 +368,6 @@ class ExperimentsJobIdentity(_Block):
 
 
 class ExperimentsPerformanceBudget(_Block):
-    max_candles: int = Field(ge=1)
-    max_range_days: int = Field(ge=1)
     requested_candles: int = Field(ge=0)
     requested_range_days: float = Field(ge=0)
 
