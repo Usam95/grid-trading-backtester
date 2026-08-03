@@ -1921,6 +1921,64 @@ describe("typed Studio shell", () => {
     expect(request.production_archive!.spec.bootstrap).toEqual({ base_fraction: 1, side: "LONG" });
   });
 
+  it("anchors percent-mode fixed bounds to the real replay-start price on submit", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("EUR production symbol"), { target: { value: "ETHEUR" } });
+    fireEvent.change(screen.getByLabelText("Verified local range"), { target: { value: "1" } });
+    // Replay-start price for ETHEUR range #2 is 111 EUR.
+    fireEvent.click(screen.getByRole("radio", { name: "% around start price" }));
+    // Break symmetry so the lower and upper offsets can differ.
+    fireEvent.click(screen.getByLabelText("Keep symmetric (mirror the lower and upper offsets)"));
+    fireEvent.change(screen.getByLabelText(/Lower offset/), { target: { value: "10" } });
+    fireEvent.change(screen.getByLabelText(/Upper offset/), { target: { value: "5" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
+
+    await waitFor(() => expect(research.createExperimentsJob).toHaveBeenCalledOnce());
+    if (!research.createExperimentsJob) throw new Error("createExperimentsJob missing");
+    const request = vi.mocked(research.createExperimentsJob).mock.calls[0][0] as ExperimentsJobRequest;
+    const grid = request.production_archive!.spec.grid as { lower: number; upper: number; adaptive: boolean };
+    expect(grid.adaptive).toBe(false);
+    // 111 * (1 - 0.10) = 99.9 ; 111 * (1 + 0.05) = 116.55 — the start price stays strictly inside.
+    expect(grid.lower).toBeCloseTo(99.9, 6);
+    expect(grid.upper).toBeCloseTo(116.55, 6);
+  });
+
+  it("blocks an absolute fixed grid whose bounds do not straddle the replay-start price", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("EUR production symbol"), { target: { value: "ETHEUR" } });
+    fireEvent.change(screen.getByLabelText("Verified local range"), { target: { value: "1" } });
+    // Push the lower bound above the 111 EUR replay-start price so the reference is no longer inside.
+    fireEvent.change(screen.getByLabelText("Lower bound"), { target: { value: "115" } });
+
+    expect(screen.getAllByText(/must be strictly between the lower/i).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Run production-history backtest" }));
+    expect(research.createExperimentsJob).not.toHaveBeenCalled();
+  });
+
+  it("hides the fixed bound ladder and explains warm-up when adaptive mode is selected", async () => {
+    const research = researchPort();
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run over local EUR market history")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("EUR production symbol"), { target: { value: "ETHEUR" } });
+    fireEvent.change(screen.getByLabelText("Verified local range"), { target: { value: "1" } });
+    expect(screen.getByText("Mini ladder preview")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: /Adaptive grid/ }));
+
+    expect(screen.getByText("Adaptive grid — range is derived after warm-up")).toBeTruthy();
+    expect(screen.queryByText("Mini ladder preview")).toBeNull();
+    expect(screen.queryByLabelText("Lower bound")).toBeNull();
+    expect(screen.getByLabelText("Range policy")).toBeTruthy();
+  });
+
   it("blocks configured rung counts outside the backend integer range", async () => {
     const research = researchPort();
     render(<App research={research} />);

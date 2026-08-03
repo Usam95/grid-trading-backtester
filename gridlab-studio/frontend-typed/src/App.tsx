@@ -44,8 +44,12 @@ type Draft = {
   initialCash: number;
   bootstrapBasePercent: number;
   gridMode: "fixed" | "adaptive";
+  boundEntryMode: "absolute" | "percent";
   lower: number;
   upper: number;
+  lowerPct: number;
+  upperPct: number;
+  symmetricBounds: boolean;
   levels: number;
   spacing: "geometric" | "arithmetic";
   quoteSize: number;
@@ -63,6 +67,35 @@ function number(value: number | null | undefined, fallback: number): number {
   return value ?? fallback;
 }
 
+// Bounds are always submitted as absolute lower/upper. The percent view expresses
+// each bound as a signed distance from a reference (grid center / replay-start
+// price), so operators can anchor a grid to the market level it will begin from.
+function boundCenter(lower: number, upper: number): number {
+  const center = (lower + upper) / 2;
+  return center > 0 ? center : 0;
+}
+
+function percentBelowCenter(lower: number, upper: number): number {
+  const center = boundCenter(lower, upper);
+  if (center <= 0) return 8;
+  return Number((((center - lower) / center) * 100).toFixed(4));
+}
+
+function percentAboveCenter(lower: number, upper: number): number {
+  const center = boundCenter(lower, upper);
+  if (center <= 0) return 8;
+  return Number((((upper - center) / center) * 100).toFixed(4));
+}
+
+// Resolve absolute lower/upper from a reference price and the percent offsets.
+function boundsFromPercent(referencePrice: number, lowerPct: number, upperPct: number): { lower: number; upper: number } {
+  const ref = Number.isFinite(referencePrice) && referencePrice > 0 ? referencePrice : 0;
+  return {
+    lower: Number((ref * (1 - lowerPct / 100)).toFixed(8)),
+    upper: Number((ref * (1 + upperPct / 100)).toFixed(8)),
+  };
+}
+
 function draftFrom(configuration: StudioConfiguration): Draft {
   const spec = configuration.default_spec;
   return {
@@ -73,8 +106,14 @@ function draftFrom(configuration: StudioConfiguration): Draft {
     initialCash: number(spec.initial_cash, 10_000),
     bootstrapBasePercent: number(spec.bootstrap?.base_fraction, 0) * 100,
     gridMode: spec.grid?.adaptive ? "adaptive" : "fixed",
+    boundEntryMode: "absolute",
     lower: number(spec.grid?.lower, 92),
     upper: number(spec.grid?.upper, 108),
+    lowerPct: percentBelowCenter(number(spec.grid?.lower, 92), number(spec.grid?.upper, 108)),
+    upperPct: percentAboveCenter(number(spec.grid?.lower, 92), number(spec.grid?.upper, 108)),
+    symmetricBounds:
+      percentBelowCenter(number(spec.grid?.lower, 92), number(spec.grid?.upper, 108))
+        === percentAboveCenter(number(spec.grid?.lower, 92), number(spec.grid?.upper, 108)),
     levels: number(spec.grid?.levels, 12),
     spacing:
       spec.grid?.spacing === "geometric" ? "geometric" : "arithmetic",
@@ -132,13 +171,22 @@ function validateCommonDraft(draft: Draft, mode: ResearchMode): Record<string, s
     errors.stopLoss = "Global stop-loss fraction cannot be negative.";
   }
   if (draft.gridMode === "fixed") {
-    if (!Number.isFinite(draft.lower) || draft.lower <= 0) {
-      errors.lower = "Lower bound must be greater than 0.";
-    }
-    if (!Number.isFinite(draft.upper) || draft.upper <= 0) {
-      errors.upper = "Upper bound must be greater than 0.";
-    } else if (Number.isFinite(draft.lower) && draft.lower >= draft.upper) {
-      errors.upper = "Upper bound must be greater than lower bound.";
+    if (draft.boundEntryMode === "percent") {
+      if (!Number.isFinite(draft.lowerPct) || draft.lowerPct <= 0) {
+        errors.lowerPct = "Lower offset must be a positive percentage below the reference price.";
+      }
+      if (!Number.isFinite(draft.upperPct) || draft.upperPct <= 0) {
+        errors.upperPct = "Upper offset must be a positive percentage above the reference price.";
+      }
+    } else {
+      if (!Number.isFinite(draft.lower) || draft.lower <= 0) {
+        errors.lower = "Lower bound must be greater than 0.";
+      }
+      if (!Number.isFinite(draft.upper) || draft.upper <= 0) {
+        errors.upper = "Upper bound must be greater than 0.";
+      } else if (Number.isFinite(draft.lower) && draft.lower >= draft.upper) {
+        errors.upper = "Upper bound must be greater than lower bound.";
+      }
     }
   }
   return errors;
@@ -167,6 +215,24 @@ function validateAdaptiveDraft(draft: Draft): Record<string, string> {
 
 function validateDraft(draft: Draft, mode: ResearchMode): Record<string, string> {
   return { ...validateCommonDraft(draft, mode), ...validateAdaptiveDraft(draft) };
+}
+
+/**
+ * Production replay activates the grid at the market's real start price, which the
+ * canonical engine requires to sit strictly inside the grid bounds
+ * (`canonical/plan.py`: "reference price must be strictly inside grid bounds").
+ * In percent mode with positive offsets this holds by construction, so this only
+ * guards the absolute-entry path. Returns a field-level message or undefined.
+ */
+function productionReferenceError(draft: Draft, replayStartPrice: number | undefined): string | undefined {
+  if (draft.gridMode !== "fixed") return undefined;
+  if (draft.boundEntryMode !== "absolute") return undefined;
+  if (!Number.isFinite(replayStartPrice) || (replayStartPrice ?? 0) <= 0) return undefined;
+  const ref = replayStartPrice as number;
+  if (!(draft.lower < ref && ref < draft.upper)) {
+    return `The replay-start price (${ref.toFixed(ref < 1 ? 6 : 2)}) must be strictly between the lower (${draft.lower.toFixed(draft.lower < 1 ? 6 : 2)}) and upper (${draft.upper.toFixed(draft.upper < 1 ? 6 : 2)}) bounds, so the grid can place buys below and sells above it.`;
+  }
+  return undefined;
 }
 
 function requestFrom(draft: Draft): RunBacktestBody {
@@ -305,6 +371,12 @@ function anchorDraftToReplayStart(
 ): Draft {
   if (!Number.isFinite(replayStartPrice) || replayStartPrice <= 0) {
     return draft;
+  }
+  if (draft.boundEntryMode === "percent") {
+    // Percent offsets are the source of truth: re-anchor the absolute bounds to
+    // the new replay-start price while preserving the operator's ± offsets.
+    const { lower, upper } = boundsFromPercent(replayStartPrice, draft.lowerPct, draft.upperPct);
+    return { ...draft, lower, upper };
   }
   const currentCenter = (draft.lower + draft.upper) / 2;
   const safeCenter = currentCenter > 0 ? currentCenter : replayStartPrice;
@@ -625,12 +697,16 @@ function StrategyFields({
   configuration,
   draft,
   update,
+  patch,
   mode,
+  referencePrice,
 }: {
   configuration: StudioConfiguration;
   draft: Draft;
   update: <K extends keyof Draft>(key: K, value: Draft[K]) => void;
+  patch: (partial: Partial<Draft>) => void;
   mode: ResearchMode;
+  referencePrice?: number;
 }) {
   const commonErrors = validateCommonDraft(draft, mode);
   return (
@@ -691,10 +767,20 @@ function StrategyFields({
           </button>
         </div>
         {draft.gridMode === "fixed" ? (
-          <>
-            <NumberField label="Lower bound" min={0.01} step={0.01} value={draft.lower} onChange={(v) => update("lower", v)} error={commonErrors.lower} />
-            <NumberField label="Upper bound" min={0.01} step={0.01} value={draft.upper} onChange={(v) => update("upper", v)} error={commonErrors.upper} />
-          </>
+          mode === "production" ? (
+            <FixedBoundEntry
+              draft={draft}
+              update={update}
+              patch={patch}
+              referencePrice={referencePrice}
+              errors={commonErrors}
+            />
+          ) : (
+            <>
+              <NumberField label="Lower bound" min={0.01} step={0.01} value={draft.lower} onChange={(v) => update("lower", v)} error={commonErrors.lower} />
+              <NumberField label="Upper bound" min={0.01} step={0.01} value={draft.upper} onChange={(v) => update("upper", v)} error={commonErrors.upper} />
+            </>
+          )
         ) : (
           <AdaptiveGridFields draft={draft} update={update} />
         )}
@@ -718,6 +804,157 @@ function StrategyFields({
             : "Static neutral Spot only. No leverage, shorting, compounding, or live activation is available here."}
         </p>
       </fieldset>
+    </div>
+  );
+}
+
+function FixedBoundEntry({
+  draft,
+  update,
+  patch,
+  referencePrice,
+  errors,
+}: {
+  draft: Draft;
+  update: <K extends keyof Draft>(key: K, value: Draft[K]) => void;
+  patch: (partial: Partial<Draft>) => void;
+  referencePrice?: number;
+  errors: Record<string, string>;
+}) {
+  const hasReference = Number.isFinite(referencePrice) && (referencePrice ?? 0) > 0;
+  const ref = hasReference ? (referencePrice as number) : 0;
+  const decimals = ref > 0 && ref < 1 ? 6 : 2;
+  const center = boundCenter(draft.lower, draft.upper);
+  const anchor = hasReference ? ref : center;
+  const referenceInside = !hasReference || (draft.lower < ref && ref < draft.upper);
+  const referenceMessage = productionReferenceError(draft, referencePrice);
+
+  const switchEntryMode = (next: Draft["boundEntryMode"]) => {
+    if (next === draft.boundEntryMode) return;
+    if (next === "percent") {
+      const lowerPct = anchor > 0 ? Math.max(0, ((anchor - draft.lower) / anchor) * 100) : draft.lowerPct;
+      const upperPct = anchor > 0 ? Math.max(0, ((draft.upper - anchor) / anchor) * 100) : draft.upperPct;
+      const lp = Number(lowerPct.toFixed(4));
+      const up = Number(upperPct.toFixed(4));
+      patch({ boundEntryMode: "percent", lowerPct: lp, upperPct: up, symmetricBounds: lp === up });
+    } else {
+      patch({ boundEntryMode: "absolute" });
+    }
+  };
+
+  const setPercent = (side: "lower" | "upper", pct: number) => {
+    const symmetric = draft.symmetricBounds;
+    const lowerPct = side === "lower" ? pct : (symmetric ? pct : draft.lowerPct);
+    const upperPct = side === "upper" ? pct : (symmetric ? pct : draft.upperPct);
+    const bounds = boundsFromPercent(anchor, lowerPct, upperPct);
+    patch({ lowerPct, upperPct, lower: bounds.lower, upper: bounds.upper });
+  };
+
+  const toggleSymmetric = (next: boolean) => {
+    if (!next) {
+      patch({ symmetricBounds: false });
+      return;
+    }
+    const bounds = boundsFromPercent(anchor, draft.lowerPct, draft.lowerPct);
+    patch({ symmetricBounds: true, upperPct: draft.lowerPct, lower: bounds.lower, upper: bounds.upper });
+  };
+
+  const centerOnReference = () => {
+    if (anchor <= 0) return;
+    const halfWidthPct = Number(Math.max(0, (((draft.upper - draft.lower) / 2) / anchor) * 100).toFixed(4));
+    const bounds = boundsFromPercent(anchor, halfWidthPct, halfWidthPct);
+    patch({ lower: bounds.lower, upper: bounds.upper, lowerPct: halfWidthPct, upperPct: halfWidthPct, symmetricBounds: true });
+  };
+
+  return (
+    <div className="fixed-bound-entry">
+      <div className="bound-reference" aria-live="polite">
+        <div>
+          <span>Reference (replay-start) price</span>
+          <strong>{hasReference ? `${ref.toFixed(decimals)} EUR` : "Select a verified range"}</strong>
+        </div>
+        <div>
+          <span>Grid center</span>
+          <strong>{center > 0 ? center.toFixed(decimals) : "—"}</strong>
+        </div>
+        <div>
+          <span>Configured width</span>
+          <strong>{center > 0 ? `${(((draft.upper - draft.lower) / center) * 100).toFixed(2)}%` : "—"}</strong>
+        </div>
+      </div>
+
+      <div className="bound-entry-toggle" role="radiogroup" aria-label="Bound entry mode">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={draft.boundEntryMode === "absolute"}
+          className={draft.boundEntryMode === "absolute" ? "selected" : ""}
+          onClick={() => switchEntryMode("absolute")}
+        >
+          Absolute prices
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={draft.boundEntryMode === "percent"}
+          className={draft.boundEntryMode === "percent" ? "selected" : ""}
+          onClick={() => switchEntryMode("percent")}
+        >
+          % around start price
+        </button>
+      </div>
+
+      {draft.boundEntryMode === "percent" ? (
+        <>
+          <NumberField
+            label="Lower offset (% below start)"
+            min={0.01}
+            step={0.5}
+            value={draft.lowerPct}
+            onChange={(v) => setPercent("lower", v)}
+            error={errors.lowerPct}
+            hint="Distance of the lowest buy rung below the replay-start price."
+          />
+          <NumberField
+            label="Upper offset (% above start)"
+            min={0.01}
+            step={0.5}
+            value={draft.upperPct}
+            onChange={(v) => setPercent("upper", v)}
+            error={errors.upperPct}
+            hint="Distance of the highest sell rung above the replay-start price."
+          />
+          <label className="bound-symmetric">
+            <input
+              type="checkbox"
+              checked={draft.symmetricBounds}
+              onChange={(e) => toggleSymmetric(e.currentTarget.checked)}
+            />
+            Keep symmetric (mirror the lower and upper offsets)
+          </label>
+          <p className="field-help">
+            Resolved bounds: lower {draft.lower.toFixed(decimals)} · upper {draft.upper.toFixed(decimals)}.
+            Positive offsets keep the start price strictly inside the grid, so an adaptive/fixed run
+            cannot be rejected for the reference price landing on a bound.
+          </p>
+        </>
+      ) : (
+        <>
+          <NumberField label="Lower bound" min={0.01} step={0.01} value={draft.lower} onChange={(v) => update("lower", v)} error={errors.lower} />
+          <NumberField label="Upper bound" min={0.01} step={0.01} value={draft.upper} onChange={(v) => update("upper", v)} error={errors.upper} />
+          <div className="bound-actions">
+            <button type="button" className="ghost" onClick={centerOnReference} disabled={!hasReference}>
+              Center on start price
+            </button>
+          </div>
+          {referenceMessage && <p className="field-error" role="alert">{referenceMessage}</p>}
+          {!referenceMessage && hasReference && referenceInside && (
+            <p className="field-help">
+              The replay-start price {ref.toFixed(decimals)} is inside the grid — buys rest below it and sells above it.
+            </p>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -804,6 +1041,64 @@ function ProductionSetupGuidance({
   const centerPrice = (draft.lower + draft.upper) / 2;
   const replayStartPrice = selectedRange ? Number(selectedRange.start_open_price) : null;
   const replayEndPrice = selectedRange ? Number(selectedRange.end_close_price) : null;
+  if (draft.gridMode === "adaptive") {
+    const warmupBars = draft.rangePolicy === "atr" ? Math.max(draft.lookback, draft.atrPeriod) : draft.lookback;
+    return (
+      <section className="setup-guidance" aria-labelledby="setup-guidance-heading">
+        <div className="result-heading">
+          <div>
+            <p className="eyebrow">Backtest setup context</p>
+            <h3 id="setup-guidance-heading">Adaptive grid — range is derived after warm-up</h3>
+            <p className="section-copy">
+              In adaptive mode the engine derives the operating range from market data; there are no
+              fixed lower/upper bounds to preview. The first range is created only after the warm-up
+              window, and future candles never influence an earlier range.
+            </p>
+          </div>
+          <span className="mode-badge adaptive">Adaptive grid</span>
+        </div>
+        <div className="summary-grid setup-guidance-grid">
+          <article>
+            <span>Replay-start price</span>
+            <strong>{replayStartPrice !== null ? `${replayStartPrice.toFixed(2)} EUR` : "Unavailable"}</strong>
+          </article>
+          <article>
+            <span>Replay-end close</span>
+            <strong>{replayEndPrice !== null ? `${replayEndPrice.toFixed(2)} EUR` : "Unavailable"}</strong>
+          </article>
+          <article>
+            <span>Range policy</span>
+            <strong>{draft.rangePolicy === "atr" ? "ATR volatility band" : "Rolling Donchian"}</strong>
+          </article>
+          <article>
+            <span>Warm-up window</span>
+            <strong>{warmupBars} bars</strong>
+          </article>
+        </div>
+        <div className="selected-range-card">
+          <div>
+            <span>Replay window</span>
+            <strong>{selectedRange ? `${rangeDays(selectedRange.start, selectedRange.end)} days` : "Not selected"}</strong>
+            <p>{selectedRange ? rangeLabel(selectedRange) : "Choose a verified range to see the exact replay window."}</p>
+          </div>
+          <div>
+            <span>Market quality</span>
+            <strong>{selectedCatalogSymbol ? `#${selectedCatalogSymbol.liquidity_rank} official liquidity rank` : "Waiting for symbol"}</strong>
+            <p>
+              {selectedCatalogSymbol
+                ? `${formatCompactNumber(Number(selectedCatalogSymbol.liquidity.median_daily_quote_volume))} EUR median daily volume · ${selectedCatalogSymbol.liquidity.current_spread_bps} bps spread snapshot.`
+                : "Select a symbol to inspect its stored production history."}
+            </p>
+          </div>
+          <div>
+            <span>Re-centring</span>
+            <strong>Cancels and rebuilds the epoch</strong>
+            <p>When price drifts past the recenter threshold, the old grid epoch is cancelled and a new one is created. Existing inventory is preserved, not reset.</p>
+          </div>
+        </div>
+      </section>
+    );
+  }
   const centerVsReplayStart = replayStartPrice && replayStartPrice > 0
     ? ((centerPrice - replayStartPrice) / replayStartPrice) * 100
     : null;
@@ -2881,6 +3176,12 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       setError("Select a verified production range before running.");
       return;
     }
+    const replayStartPrice = Number(selectedRange.start_open_price);
+    const referenceIssue = productionReferenceError(draft, replayStartPrice);
+    if (referenceIssue) {
+      setError("Fix the configuration before running: " + referenceIssue);
+      return;
+    }
     const existing = requestFrom(draft);
     const request: ProductionArchiveBacktestBody = {
       dataset_id: selectedDataset.dataset_id,
@@ -3013,6 +3314,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
   }
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft({ ...draft, [key]: value });
+  const patch = (partial: Partial<Draft>) => setDraft({ ...draft, ...partial });
   const changeMode = (nextMode: ResearchMode) => {
     setMode(nextMode);
     setStage("setup");
@@ -3196,7 +3498,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
               selectedCatalogSymbol={selectedCatalogSymbol}
               selectedRange={selectedRange}
             />
-            <StrategyFields configuration={configuration} draft={draft} update={update} mode="production" />
+            <StrategyFields configuration={configuration} draft={draft} update={update} patch={patch} mode="production" referencePrice={selectedRange ? Number(selectedRange.start_open_price) : undefined} />
             <div className="review">
               <div>
                 <strong>Production replay summary</strong>
@@ -3375,7 +3677,7 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
             </div>
           </ExpandableInfo>
 
-          <StrategyFields configuration={configuration} draft={draft} update={update} mode="synthetic" />
+          <StrategyFields configuration={configuration} draft={draft} update={update} patch={patch} mode="synthetic" />
 
           {canonicalAdaptive && (
             <ExpandableInfo title="See why the system suggests a certain starting grid">

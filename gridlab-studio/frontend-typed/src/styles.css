@@ -1437,6 +1437,121 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   background: rgba(240, 185, 11, 0.04);
 }
 
+.fixed-bound-entry {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.fixed-bound-entry .bound-reference {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.fixed-bound-entry .bound-reference > div {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.fixed-bound-entry .bound-reference span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.fixed-bound-entry .bound-reference strong {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.bound-entry-toggle {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  width: fit-content;
+}
+
+.bound-entry-toggle button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.bound-entry-toggle button.selected {
+  background: rgba(240, 185, 11, 0.16);
+  border: 1px solid rgba(240, 185, 11, 0.5);
+}
+
+.bound-entry-toggle button:focus-visible {
+  outline: 2px solid rgba(240, 185, 11, 0.8);
+  outline-offset: 2px;
+}
+
+.bound-symmetric {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.bound-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.bound-actions .ghost {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: transparent;
+  color: inherit;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.bound-actions .ghost:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.bound-actions .ghost:focus-visible {
+  outline: 2px solid rgba(240, 185, 11, 0.8);
+  outline-offset: 2px;
+}
+
+.mode-badge.adaptive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 13px;
+  border: 1px solid rgba(240, 185, 11, 0.5);
+  background: rgba(240, 185, 11, 0.12);
+  color: var(--text);
+}
+
+@media (max-width: 640px) {
+  .fixed-bound-entry .bound-reference {
+    grid-template-columns: 1fr;
+  }
+}
+
+
 .field-hint {
   display: block;
   color: var(--muted);
