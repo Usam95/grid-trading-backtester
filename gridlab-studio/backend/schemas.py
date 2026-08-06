@@ -33,26 +33,188 @@ class GridSpec(_Block):
     spacing: Optional[Literal["arithmetic", "geometric", "atr"]] = None
     direction: Optional[Literal["neutral", "long", "short"]] = None
     adaptive: Optional[bool] = None
+    adaptation_mode: Optional[
+        Literal["fixed", "legacy_price_drift", "regime_aware"]
+    ] = None
     range_policy: Optional[Literal["rolling", "atr"]] = None
     lookback: Optional[int] = Field(default=None, ge=2)
     atr_period: Optional[int] = Field(default=None, ge=2)
     atr_mult: Optional[float] = Field(default=None, gt=0)
     recenter_drift_frac: Optional[float] = Field(default=None, ge=0)
+    regime: Optional["RegimeSpec"] = None
     take_profit_frac: Optional[float] = Field(default=None, ge=0)
     stop_loss_frac: Optional[float] = Field(default=None, ge=0)
 
     @model_validator(mode="after")
-    def _validate_adaptive_combination(self) -> "GridSpec":
-        if not self.adaptive:
-            return self
-        lookback = self.lookback if self.lookback is not None else 100
-        atr_period = self.atr_period if self.atr_period is not None else 14
-        if atr_period >= lookback:
+    def _validate_adaptation_combination(self) -> "GridSpec":
+        explicit_mode = self.adaptation_mode is not None
+        if self.adaptation_mode is None and self.regime is not None:
             raise ValueError(
-                "adaptive grids require atr_period to be less than lookback "
-                f"(got atr_period={atr_period}, lookback={lookback})"
+                "regime configuration requires adaptation_mode='regime_aware'"
             )
+        if self.adaptation_mode == "fixed":
+            if self.adaptive:
+                raise ValueError(
+                    "adaptation_mode='fixed' cannot be combined with adaptive=True"
+                )
+            if self.regime is not None:
+                raise ValueError(
+                    "adaptation_mode='fixed' cannot include regime configuration"
+                )
+            if any(
+                value is not None
+                for value in (self.range_policy, self.lookback, self.atr_period)
+            ) or self.atr_mult not in (None, 2.0) or self.recenter_drift_frac not in (
+                None,
+                0.0,
+            ):
+                raise ValueError(
+                    "adaptation_mode='fixed' cannot be combined with legacy adaptive fields"
+                )
+        elif self.adaptation_mode == "legacy_price_drift":
+            if self.regime is not None:
+                raise ValueError(
+                    "adaptation_mode='legacy_price_drift' cannot include regime configuration"
+                )
+            if self.adaptive is False:
+                raise ValueError(
+                    "adaptation_mode='legacy_price_drift' requires adaptive=True"
+                )
+            lookback = self.lookback if self.lookback is not None else 100
+            atr_period = self.atr_period if self.atr_period is not None else 14
+            if atr_period >= lookback:
+                raise ValueError(
+                    "adaptive grids require atr_period to be less than lookback "
+                    f"(got atr_period={atr_period}, lookback={lookback})"
+                )
+        elif self.adaptation_mode == "regime_aware":
+            if self.adaptive:
+                raise ValueError(
+                    "adaptation_mode='regime_aware' cannot be combined with adaptive=True"
+                )
+            if self.regime is None:
+                raise ValueError(
+                    "adaptation_mode='regime_aware' requires regime configuration"
+                )
+            if any(
+                value is not None
+                for value in (self.range_policy, self.lookback, self.atr_period)
+            ) or self.atr_mult not in (None, 2.0) or self.recenter_drift_frac not in (
+                None,
+                0.0,
+            ):
+                raise ValueError(
+                    "adaptation_mode='regime_aware' cannot include legacy adaptive fields"
+                )
+        elif explicit_mode:
+            raise ValueError(
+                "adaptation_mode must be fixed|legacy_price_drift|regime_aware"
+            )
+        elif self.adaptive:
+            lookback = self.lookback if self.lookback is not None else 100
+            atr_period = self.atr_period if self.atr_period is not None else 14
+            if atr_period >= lookback:
+                raise ValueError(
+                    "adaptive grids require atr_period to be less than lookback "
+                    f"(got atr_period={atr_period}, lookback={lookback})"
+                )
         return self
+
+
+class RegimeIndicatorSpec(_Block):
+    schema_version: Optional[Literal["regime-indicators/v2"]] = None
+    fast_ema_period: Optional[int] = Field(default=None, ge=2)
+    slow_ema_period: Optional[int] = Field(default=None, ge=2)
+    ema_slope_lookback: Optional[int] = Field(default=None, ge=1)
+    rsi_period: Optional[int] = Field(default=None, ge=2)
+    rsi_trend_up_threshold: Optional[float] = Field(default=None, ge=0, le=100)
+    rsi_trend_down_threshold: Optional[float] = Field(default=None, ge=0, le=100)
+    adx_period: Optional[int] = Field(default=None, ge=2)
+    adx_trend_enter_threshold: Optional[float] = Field(default=None, ge=0)
+    adx_trend_exit_threshold: Optional[float] = Field(default=None, ge=0)
+    atr_period: Optional[int] = Field(default=None, ge=2)
+    volatility_window: Optional[int] = Field(default=None, ge=2)
+    high_volatility_enter_percentile: Optional[float] = Field(default=None, ge=0, le=1)
+    high_volatility_exit_percentile: Optional[float] = Field(default=None, ge=0, le=1)
+    high_volatility_atr_pct_threshold: Optional[float] = Field(default=None, ge=0)
+
+
+class RegimeGateSpec(_Block):
+    schema_version: Optional[Literal["regime-gates/v3"]] = None
+    persistence_bars: Optional[int] = Field(default=None, ge=1)
+    minimum_epoch_age_bars: Optional[int] = Field(default=None, ge=0)
+    cooldown_bars: Optional[int] = Field(default=None, ge=0)
+    minimum_center_shift_atr: Optional[float] = Field(default=None, gt=0)
+    minimum_range_width_change_fraction: Optional[float] = Field(default=None, gt=0)
+
+
+class RegimeActionPolicySpec(_Block):
+    schema_version: Optional[Literal["regime-action-policy/v1"]] = None
+    range_normal_allowed_actions: Optional[list[str]] = None
+    range_high_volatility_allowed_actions: Optional[list[str]] = None
+    trend_up_allowed_actions: Optional[list[str]] = None
+    trend_down_allowed_actions: Optional[list[str]] = None
+    uncertain_allowed_actions: Optional[list[str]] = None
+
+
+class RegimeSpec(_Block):
+    schema_version: Optional[Literal["regime-adaptation-config/v2"]] = None
+    range_policy: Optional[Literal["rolling", "atr"]] = None
+    range_lookback_bars: Optional[int] = Field(default=None, ge=1)
+    range_atr_multiplier: Optional[float] = Field(default=None, gt=0)
+    spacing_atr_multiplier: Optional[float] = Field(default=None, gt=0)
+    indicators: Optional[RegimeIndicatorSpec] = None
+    gates: Optional[RegimeGateSpec] = None
+    action_policy: Optional[RegimeActionPolicySpec] = None
+
+
+class RegimeIndicatorPresentation(_Block):
+    schema_version: str
+    fast_ema_period: int
+    slow_ema_period: int
+    ema_slope_lookback: int
+    rsi_period: int
+    rsi_trend_up_threshold: float
+    rsi_trend_down_threshold: float
+    adx_period: int
+    adx_trend_enter_threshold: float
+    adx_trend_exit_threshold: float
+    atr_period: int
+    volatility_window: int
+    high_volatility_enter_percentile: float
+    high_volatility_exit_percentile: float
+    high_volatility_atr_pct_threshold: Optional[float]
+
+
+class RegimeGatePresentation(_Block):
+    schema_version: str
+    persistence_bars: int
+    minimum_epoch_age_bars: int
+    cooldown_bars: int
+    minimum_center_shift_atr: float
+    minimum_range_width_change_fraction: float
+
+
+class RegimeActionPolicyPresentation(_Block):
+    schema_version: str
+    range_normal_allowed_actions: list[str]
+    range_high_volatility_allowed_actions: list[str]
+    trend_up_allowed_actions: list[str]
+    trend_down_allowed_actions: list[str]
+    uncertain_allowed_actions: list[str]
+
+
+class RegimeConfigurationPresentation(_Block):
+    schema_version: str
+    adaptation_mode: Literal["regime_aware"]
+    range_policy: Literal["rolling", "atr"]
+    range_lookback_bars: int
+    range_atr_multiplier: float
+    spacing_atr_multiplier: float
+    indicators: RegimeIndicatorPresentation
+    gates: RegimeGatePresentation
+    action_policy: RegimeActionPolicyPresentation
+    fingerprint: str
 
 
 class SizingSpec(_Block):
@@ -465,8 +627,10 @@ class ArchiveSyncJob(_Block):
 
 class StudioConfiguration(_Block):
     default_spec: BacktestRequest
+    adaptation_modes: list[Literal["fixed", "legacy_price_drift", "regime_aware"]]
     spacing: list[Literal["geometric", "arithmetic"]]
     data_regimes: list[Literal["range", "trend", "random"]]
+    regime_defaults: RegimeConfigurationPresentation
 
 
 class CanonicalAdaptiveRequest(_Block):
@@ -1202,6 +1366,8 @@ class ArchiveSyncPreviewEvidence(_Block):
 
 
 class ProductionArchivePartitionEvidence(_Block):
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
     schema_version: str
     archive_id: str
     dataset_id: str
@@ -1344,6 +1510,265 @@ class DatasetBrowserResponse(_Block):
     symbols: list[str]
     blocking_reasons: list[str]
     datasets: list[StudioDatasetBrowserEntry]
+
+
+class GridLabDatasetSelectionRequest(_Block):
+    catalog_id: Optional[str] = Field(
+        default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"
+    )
+    symbol: str = Field(min_length=5, max_length=20, pattern=r"^[A-Za-z0-9]+$")
+    start: AwareDatetime
+    end: AwareDatetime
+    strict_replay: bool = False
+    dataset_identity: Optional[str] = Field(
+        default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"
+    )
+    range_identity: Optional[str] = Field(
+        default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"
+    )
+
+    @model_validator(mode="after")
+    def end_after_start(self) -> "GridLabDatasetSelectionRequest":
+        if self.end <= self.start:
+            raise ValueError(
+                f"end ({self.end.isoformat()}) must be strictly after "
+                f"start ({self.start.isoformat()})"
+            )
+        return self
+
+
+class GridLabArchiveSyncGuidance(_Block):
+    list_jobs_path: str
+    create_job_path: str
+    create_symbol_job_path: Optional[str] = None
+
+
+class GridLabDatasetSelectionResponse(_Block):
+    browser: DatasetBrowserResponse
+    dataset: Optional[SynchronizedProductionDatasetEvidence] = None
+    selected_range: Optional[StudioVerifiedRange] = None
+    dataset_identity: str
+    range_identity: str
+    readiness: Literal["ready", "pending", "blocked", "unavailable"]
+    strict_replay: bool
+    actual_admitted_bytes: int
+    estimated_pending_download_bytes: int
+    estimated_pending_storage_bytes: int
+    blocking_reasons: list[str]
+    archive_sync: GridLabArchiveSyncGuidance
+
+
+class GridLabRunSubmissionSpec(_Block):
+    grid: GridSpec = Field(default_factory=GridSpec)
+
+
+class GridLabRunRequest(_Block):
+    dataset_identity: str = Field(min_length=1)
+    range_identity: str = Field(min_length=1)
+    strict_replay: bool = True
+    spec: GridLabRunSubmissionSpec = Field(default_factory=GridLabRunSubmissionSpec)
+
+
+class GridLabEvidenceProvenance(_Block):
+    computed: bool
+    unverified_sections: list[str] = Field(default_factory=list)
+    required_sections: list[str] = Field(default_factory=list)
+
+
+class GridLabRunConfigurationEvidence(_Block):
+    submitted: dict[str, Any]
+    effective: dict[str, Any]
+    submitted_identity: str
+    effective_identity: str
+
+
+class GridLabRunDatasetEvidence(_Block):
+    selection: GridLabDatasetSelectionResponse
+    snapshot: dict[str, Any]
+
+
+class GridLabIndicatorSnapshotEvidence(_Block):
+    schema_version: str
+    classifier_version: str
+    bar_index: int
+    timestamp: Optional[datetime] = None
+    close: Optional[float] = None
+    fast_ema: Optional[float] = None
+    slow_ema: Optional[float] = None
+    ema_relationship: Optional[str] = None
+    ema_slope: Optional[float] = None
+    rsi: Optional[float] = None
+    adx: Optional[float] = None
+    atr: Optional[float] = None
+    atr_pct: Optional[float] = None
+    volatility_percentile: Optional[float] = None
+    warmup: bool
+    missing_values: bool
+    state: Literal[
+        "RANGE_NORMAL",
+        "RANGE_HIGH_VOLATILITY",
+        "TREND_UP",
+        "TREND_DOWN",
+        "UNCERTAIN",
+    ]
+    reason: str
+
+
+class GridLabRunEngineEvidence(_Block):
+    symbol: str
+    bars: int
+    start: Optional[datetime] = None
+    end: Optional[datetime] = None
+    initial_cash: float
+    final_equity: float
+    fees_paid: float
+    metrics: dict[str, Any]
+    benchmarks: dict[str, Any]
+    equity_curve: list[float]
+    price_curve: list[float]
+    indicator_snapshots: list[GridLabIndicatorSnapshotEvidence] = Field(default_factory=list)
+    rejections: dict[str, int]
+    trades: list[dict[str, Any]]
+    liquidated: bool
+
+
+class GridLabGateEvidence(_Block):
+    name: str
+    passed: bool
+    observed: Any
+    threshold: Any
+    reason: str
+
+
+class GridLabEpochEvidence(_Block):
+    epoch_index: int
+    previous_epoch_index: Optional[int] = None
+    bar_index: Optional[int] = None
+    timestamp: Optional[datetime] = None
+    reason: Optional[str] = None
+    lower: Optional[float] = None
+    upper: Optional[float] = None
+    levels: Optional[int] = None
+    previous_lower: Optional[float] = None
+    previous_upper: Optional[float] = None
+    cancelled_order_tags: list[str] = Field(default_factory=list)
+    active: Optional[bool] = None
+    status: Optional[Literal["blocked", "pending_cancel", "activated", "failed"]] = None
+    decision_outcome: Optional[Literal["HOLD", "BLOCK_EXPOSURE", "REQUEST_TRANSITION"]] = None
+    confirmed_state: Optional[
+        Literal[
+            "RANGE_NORMAL",
+            "RANGE_HIGH_VOLATILITY",
+            "TREND_UP",
+            "TREND_DOWN",
+            "UNCERTAIN",
+        ]
+    ] = None
+    previous_confirmed_state: Optional[
+        Literal[
+            "RANGE_NORMAL",
+            "RANGE_HIGH_VOLATILITY",
+            "TREND_UP",
+            "TREND_DOWN",
+            "UNCERTAIN",
+        ]
+    ] = None
+    raw_state: Optional[
+        Literal[
+            "RANGE_NORMAL",
+            "RANGE_HIGH_VOLATILITY",
+            "TREND_UP",
+            "TREND_DOWN",
+            "UNCERTAIN",
+        ]
+    ] = None
+    raw_state_streak: Optional[int] = None
+    persistence_bars_required: Optional[int] = None
+    requested_action: Optional[
+        Literal[
+            "hold",
+            "exposure_increasing_buy",
+            "exposure_increasing_sell",
+            "reduce_only_sell",
+        ]
+    ] = None
+    gates: list[GridLabGateEvidence] = Field(default_factory=list)
+    current_lower: Optional[float] = None
+    current_upper: Optional[float] = None
+    current_center: Optional[float] = None
+    proposed_lower: Optional[float] = None
+    proposed_upper: Optional[float] = None
+    proposed_center: Optional[float] = None
+    reconciled_base_inventory: Optional[float] = None
+    reconciled_quote_holdings: Optional[float] = None
+    late_fill_order_ids: list[str] = Field(default_factory=list)
+    late_fill_client_tags: list[str] = Field(default_factory=list)
+    reconciled_base_inventory_at_activation: Optional[float] = None
+    reconciled_quote_holdings_at_activation: Optional[float] = None
+    late_fill_order_ids_during_cancellation: list[str] = Field(default_factory=list)
+    late_fill_client_tags_during_cancellation: list[str] = Field(default_factory=list)
+    had_late_fill_during_cancellation: Optional[bool] = None
+    candidate_signature: Optional[list[Any]] = None
+    activation_bar_index: Optional[int] = None
+    activation_timestamp: Optional[datetime] = None
+    validation_passed: Optional[bool] = None
+    validation_reason: Optional[str] = None
+    validation_details: Optional[dict[str, Any]] = None
+    transition_from_epoch_index: Optional[int] = None
+    transition_record_index: Optional[int] = None
+    regime_state: Optional[
+        Literal[
+            "RANGE_NORMAL",
+            "RANGE_HIGH_VOLATILITY",
+            "TREND_UP",
+            "TREND_DOWN",
+            "UNCERTAIN",
+        ]
+    ] = None
+    activated_epoch_index: Optional[int] = None
+    replacement_order_tags: list[str] = Field(default_factory=list)
+    failure_reason: Optional[str] = None
+
+
+class GridLabRunEvidence(_Block):
+    schema_version: str
+    provenance: GridLabEvidenceProvenance
+    submitted_configuration: GridLabRunConfigurationEvidence
+    dataset: GridLabRunDatasetEvidence
+    engine: GridLabRunEngineEvidence
+    epochs: list[GridLabEpochEvidence]
+    transition_evidence: Optional[list[GridLabEpochEvidence]] = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class GridLabRunJobIdentity(_Block):
+    code: str
+    configuration: str
+    dataset: str
+    request: str
+    cache_key: str
+
+
+class GridLabRunJob(_Block):
+    id: str
+    status: Literal[
+        "QUEUED", "RUNNING", "RESUMABLE", "COMPLETED", "CANCELLED", "FAILED"
+    ]
+    created_at: datetime
+    updated_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    elapsed_seconds: int = Field(default=0, ge=0)
+    progress: int = Field(ge=0, le=100)
+    phase: str
+    checkpoint: Optional[str] = None
+    worker_history: list[dict[str, Any]] = Field(default_factory=list)
+    error: Optional[str] = None
+    request: GridLabRunRequest
+    identity: GridLabRunJobIdentity
+    cache_hit: bool = False
+    cached_from_job_id: Optional[str] = None
+    result: Optional[GridLabRunEvidence] = None
 
 
 class DatasetAnalysisResponse(_Block):

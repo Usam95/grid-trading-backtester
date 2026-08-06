@@ -1,0 +1,487 @@
+from __future__ import annotations
+
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app import app
+from backend.gridlab_runs import (
+    _run_engine,
+    _load_snapshot,
+    build_gridlab_studio_configuration,
+    compute_gridlab_run_evidence,
+    resolve_gridlab_dataset_selection,
+)
+from backend.schemas import GridLabRunEvidence, GridLabRunRequest, GridLabRunSubmissionSpec
+from backend.studio_analysis import DatasetAnalysisService
+from gridlab.config.models import GridConfig
+from gridlab.data.binance_panel import read_synchronized_production_archive
+
+
+ARCHIVE = Path(__file__).resolve().parents[1] / ".studio" / "production-archive"
+
+
+def _client(tmp_path: Path) -> TestClient:
+    return TestClient(app)
+
+
+def _request(selection) -> GridLabRunRequest:
+    return GridLabRunRequest(
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        strict_replay=True,
+        spec=GridLabRunSubmissionSpec(
+            grid={
+                "adaptation_mode": "regime_aware",
+                "regime": {
+                    "schema_version": "regime-adaptation-config/v2",
+                    "range_policy": "rolling",
+                    "range_lookback_bars": 100,
+                    "range_atr_multiplier": 2.0,
+                    "spacing_atr_multiplier": 1.5,
+                    "indicators": {
+                        "schema_version": "regime-indicators/v2",
+                        "fast_ema_period": 40,
+                        "slow_ema_period": 80,
+                        "ema_slope_lookback": 8,
+                        "rsi_period": 14,
+                        "rsi_trend_up_threshold": 60.0,
+                        "rsi_trend_down_threshold": 40.0,
+                        "adx_period": 14,
+                        "adx_trend_enter_threshold": 25.0,
+                        "adx_trend_exit_threshold": 20.0,
+                        "atr_period": 14,
+                        "volatility_window": 96,
+                        "high_volatility_enter_percentile": 0.8,
+                        "high_volatility_exit_percentile": 0.65,
+                        "high_volatility_atr_pct_threshold": 0.01,
+                    },
+                    "gates": {
+                        "schema_version": "regime-gates/v3",
+                        "persistence_bars": 3,
+                        "minimum_epoch_age_bars": 2,
+                        "cooldown_bars": 1,
+                        "minimum_center_shift_atr": 0.2,
+                        "minimum_range_width_change_fraction": 0.2,
+                    },
+                    "action_policy": {
+                        "schema_version": "regime-action-policy/v1",
+                        "range_normal_allowed_actions": [
+                            "hold",
+                            "exposure_increasing_buy",
+                        ],
+                        "range_high_volatility_allowed_actions": ["hold"],
+                        "trend_up_allowed_actions": [
+                            "hold",
+                            "exposure_increasing_buy",
+                            "reduce_only_sell",
+                        ],
+                        "trend_down_allowed_actions": ["hold", "reduce_only_sell"],
+                        "uncertain_allowed_actions": ["hold"],
+                    },
+                },
+            }
+        ),
+    )
+
+
+def _request_with_tight_range(selection, range_atr_multiplier: float) -> GridLabRunRequest:
+    request = _request(selection)
+    request.spec.grid.regime.range_policy = "atr"
+    request.spec.grid.regime.range_atr_multiplier = range_atr_multiplier
+    return request
+
+
+def _select(
+    browser: dict[str, object],
+    panel: dict[str, object],
+    symbol: str,
+    start: datetime,
+    end: datetime,
+):
+    return resolve_gridlab_dataset_selection(
+        browser,
+        panel,
+        symbol,
+        start,
+        end,
+        strict_replay=True,
+    )
+
+
+def _select_minutes(
+    browser: dict[str, object],
+    panel: dict[str, object],
+    symbol: str,
+    minutes: int,
+):
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == symbol)
+    verified = dataset["verified_ranges"][0]
+    start = datetime.fromisoformat(verified["start"])
+    return _select(browser, panel, symbol, start, start + timedelta(minutes=minutes))
+
+
+def _run_route(client: TestClient, request: GridLabRunRequest) -> dict[str, object]:
+    created = client.post(
+        "/api/studio/gridlab/runs",
+        json=request.model_dump(mode="json"),
+    )
+    assert created.status_code == 202, created.text
+    job = created.json()
+
+    for _ in range(240):
+        current = client.get(f"/api/studio/gridlab/runs/{job['id']}")
+        assert current.status_code == 200, current.text
+        record = current.json()
+        if record["status"] == "COMPLETED":
+            return record
+        time.sleep(0.05)
+
+    pytest.fail("Grid Lab run did not complete in time")
+
+
+def test_gridlab_run_evidence_schema_contract_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
+    verified = dataset["verified_ranges"][0]
+    selection = _select(
+        browser,
+        panel,
+        "DOGEEUR",
+        datetime.fromisoformat(verified["start"]),
+        datetime.fromisoformat(verified["end"]),
+    )
+
+    artifact = compute_gridlab_run_evidence(
+        _request(selection), browser, panel, root
+    )
+
+    validated = GridLabRunEvidence.model_validate(artifact.model_dump(mode="json"))
+    assert validated.provenance.computed is True
+    assert validated.transition_evidence is not None
+    assert len(validated.epochs) == len(artifact.epochs)
+
+
+def test_gridlab_run_engine_exposes_real_indicator_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
+    verified = dataset["verified_ranges"][0]
+    selection = _select(
+        browser,
+        panel,
+        "DOGEEUR",
+        datetime.fromisoformat(verified["start"]),
+        datetime.fromisoformat(verified["end"]),
+    )
+
+    artifact = compute_gridlab_run_evidence(_request(selection), browser, panel, root)
+
+    assert len(artifact.engine.indicator_snapshots) == artifact.engine.bars
+    assert artifact.engine.indicator_snapshots[0].bar_index == 0
+    assert artifact.engine.indicator_snapshots[-1].bar_index == artifact.engine.bars - 1
+    assert any(snapshot.fast_ema is not None for snapshot in artifact.engine.indicator_snapshots)
+    assert any(snapshot.rsi is not None for snapshot in artifact.engine.indicator_snapshots)
+    assert any(snapshot.adx is not None for snapshot in artifact.engine.indicator_snapshots)
+
+
+def test_gridlab_run_provenance_marks_missing_transition_sections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
+    verified = dataset["verified_ranges"][0]
+    short_start = datetime.fromisoformat(verified["start"])
+    short_end = short_start + timedelta(minutes=60)
+    selection = _select(browser, panel, "DOGEEUR", short_start, short_end)
+
+    artifact = _run_engine(
+        _request(selection),
+        selection,
+        root,
+        build_gridlab_studio_configuration(),
+    )
+
+    assert artifact.provenance.computed is False
+    assert artifact.provenance.unverified_sections == ["transition_evidence"]
+    assert artifact.transition_evidence is None
+    assert artifact.epochs == []
+
+    full_selection = _select(
+        browser,
+        panel,
+        "DOGEEUR",
+        datetime.fromisoformat(verified["start"]),
+        datetime.fromisoformat(verified["end"]),
+    )
+    computed = _run_engine(
+        _request(full_selection),
+        full_selection,
+        root,
+        build_gridlab_studio_configuration(),
+    )
+
+    assert computed.provenance.computed is True
+    assert computed.provenance.unverified_sections == []
+    assert computed.transition_evidence is not None
+    assert any(epoch.status == "activated" for epoch in computed.epochs)
+
+
+def test_gridlab_run_provenance_treats_zero_transitions_as_computed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+
+    selection = _select_minutes(browser, panel, "DOGEEUR", 100)
+    artifact = _run_engine(
+        _request(selection),
+        selection,
+        root,
+        build_gridlab_studio_configuration(),
+    )
+
+    assert artifact.provenance.computed is True
+    assert artifact.provenance.unverified_sections == []
+    assert artifact.transition_evidence == []
+    assert artifact.epochs and all(epoch.status is None for epoch in artifact.epochs)
+
+
+def test_gridlab_run_uses_regime_lookback_in_effective_config_and_strategy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
+    verified = dataset["verified_ranges"][0]
+    selection = _select(
+        browser,
+        panel,
+        "DOGEEUR",
+        datetime.fromisoformat(verified["start"]),
+        datetime.fromisoformat(verified["end"]),
+    )
+
+    request = _request(selection)
+    request.spec.grid.regime.range_lookback_bars = 37
+
+    configuration = build_gridlab_studio_configuration()
+    artifact = _run_engine(request, selection, root, configuration)
+    effective = artifact.submitted_configuration.effective
+
+    assert effective["grid"]["regime"]["range_lookback_bars"] == 37
+
+    from gridlab.api.facade import BacktestSpec, _build_strategy
+
+    _, data = _load_snapshot(selection, root)
+
+    run_spec = BacktestSpec.from_dict(
+        {
+            **effective,
+            "data": {
+                "kind": "dataframe",
+                "records": [
+                    {
+                        "timestamp": candle.timestamp.isoformat(),
+                        "open": candle.open,
+                        "high": candle.high,
+                        "low": candle.low,
+                        "close": candle.close,
+                        "volume": candle.volume,
+                    }
+                    for candle in data.as_list()
+                ],
+            },
+        }
+    )
+    # The replay engine builds the same GridStrategy from the same effective
+    # config surface; the range policy must use the submitted regime lookback.
+    strategy = _build_strategy(run_spec)
+    assert getattr(strategy.range_policy, "lookback", None) == 37
+
+
+def test_gridlab_run_provenance_treats_blocked_transitions_as_computed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+
+    selection = _select_minutes(browser, panel, "DOGEEUR", 120)
+    artifact = _run_engine(
+        _request(selection),
+        selection,
+        root,
+        build_gridlab_studio_configuration(),
+    )
+
+    assert artifact.provenance.computed is True
+    assert artifact.provenance.unverified_sections == []
+    assert artifact.transition_evidence is not None
+    assert any(epoch.status == "blocked" for epoch in artifact.epochs)
+    assert not any(epoch.status == "activated" for epoch in artifact.epochs)
+
+
+def test_gridlab_run_route_executes_real_backtest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
+    verified = dataset["verified_ranges"][0]
+    selection = _select(
+        browser,
+        panel,
+        "DOGEEUR",
+        datetime.fromisoformat(verified["start"]),
+        datetime.fromisoformat(verified["end"]),
+    )
+    request = _request(selection)
+    expected = compute_gridlab_run_evidence(request, browser, panel, root)
+
+    with _client(tmp_path) as client:
+        record = _run_route(client, request)
+
+    route_evidence = GridLabRunEvidence.model_validate(record["result"])
+    assert route_evidence.provenance.computed is True
+    assert route_evidence.model_dump(mode="json")["epochs"] == expected.model_dump(mode="json")["epochs"]
+    assert route_evidence.engine.metrics == expected.engine.metrics
+    assert route_evidence.submitted_configuration.effective == expected.submitted_configuration.effective
+
+
+def test_gridlab_run_evidence_does_not_emit_spacing_warning_for_default_regime_spacing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
+    verified = dataset["verified_ranges"][0]
+    selection = _select(
+        browser,
+        panel,
+        "DOGEEUR",
+        datetime.fromisoformat(verified["start"]),
+        datetime.fromisoformat(verified["end"]),
+    )
+
+    with _client(tmp_path) as client:
+        record = _run_route(client, _request(selection))
+
+    warnings = record["result"]["warnings"]
+    assert not any(
+        warning.startswith("tight_spacing_economic_risk:")
+        or warning.startswith("thin_spacing_margin:")
+        for warning in warnings
+    )
+
+
+def test_gridlab_run_evidence_emits_tight_spacing_warning_for_tiny_regime_spacing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
+    verified = dataset["verified_ranges"][0]
+    selection = _select(
+        browser,
+        panel,
+        "DOGEEUR",
+        datetime.fromisoformat(verified["start"]),
+        datetime.fromisoformat(verified["end"]),
+    )
+
+    request = _request_with_tight_range(selection, 0.01)
+
+    with _client(tmp_path) as client:
+        record = _run_route(client, request)
+
+    result = record["result"]
+    active_epochs = [
+        epoch
+        for epoch in result["epochs"]
+        if epoch.get("active") or epoch.get("status") == "activated"
+    ]
+    expected_warnings = []
+    for epoch in active_epochs:
+        lower = epoch["lower"]
+        upper = epoch["upper"]
+        levels = epoch["levels"]
+        if lower is None or upper is None or levels is None:
+            continue
+        rung_width = (upper - lower) / max(levels - 1, 1)
+        reference_price = (upper + lower) / 2
+        rung_fraction = rung_width / reference_price
+        round_trip_fee_fraction = 2 * result["submitted_configuration"]["effective"]["fees"]["taker"]
+        if rung_fraction < round_trip_fee_fraction:
+            expected_warnings.append(
+                f"tight_spacing_economic_risk:epoch={epoch['epoch_index']}:"
+                f"rung_fraction={rung_fraction:.6f}:"
+                f"round_trip_fee_fraction={round_trip_fee_fraction:.6f}"
+            )
+        elif round_trip_fee_fraction <= rung_fraction < round_trip_fee_fraction * 1.5:
+            expected_warnings.append(
+                f"thin_spacing_margin:epoch={epoch['epoch_index']}:"
+                f"rung_fraction={rung_fraction:.6f}:"
+                f"round_trip_fee_fraction={round_trip_fee_fraction:.6f}"
+            )
+
+    assert any(warning.startswith("tight_spacing_economic_risk:") for warning in result["warnings"])
+    assert not any(warning.startswith("thin_spacing_margin:") for warning in result["warnings"])
+    assert expected_warnings
+    for warning in expected_warnings:
+        assert warning in result["warnings"]
+
+
+def test_gridlab_effective_configuration_matches_ticket11_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
+    verified = dataset["verified_ranges"][0]
+    selection = _select(
+        browser,
+        panel,
+        "DOGEEUR",
+        datetime.fromisoformat(verified["start"]),
+        datetime.fromisoformat(verified["end"]),
+    )
+    request = _request(selection)
+    artifact = compute_gridlab_run_evidence(request, browser, panel, root)
+
+    defaults = build_gridlab_studio_configuration().default_spec.model_dump(exclude_none=True)
+    effective = {
+        **defaults,
+        "symbol": selection.dataset.symbol,
+        "grid": {**defaults.get("grid", {}), **request.spec.grid.model_dump(exclude_none=True)},
+    }
+    effective.pop("data", None)
+
+    assert artifact.submitted_configuration.effective == effective
+    assert GridConfig(**artifact.submitted_configuration.effective["grid"]).fingerprint == GridConfig(**effective["grid"]).fingerprint

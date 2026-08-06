@@ -1,0 +1,425 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+
+import { GridLabPanel, buildGridLabSubmissionPayload } from "./gridlab/GridLabPanel";
+import type {
+  FrozenProductionPanel,
+  GridLabDatasetSelectionResponse,
+  GridLabRunEvidence,
+  GridLabRunJob,
+  ResearchPort,
+  StudioConfiguration,
+} from "./research/port";
+
+const configuration = {
+  adaptation_modes: ["fixed", "legacy_price_drift", "regime_aware"],
+  spacing: ["geometric", "arithmetic"],
+  data_regimes: ["range", "trend", "random"],
+  default_spec: {
+    symbol: "ETHEUR",
+    market_type: "spot",
+    initial_cash: 10_000,
+    grid: { adaptation_mode: "fixed" },
+  },
+  regime_defaults: {
+    schema_version: "regime-adaptation-config/v2",
+    adaptation_mode: "regime_aware",
+    range_policy: "rolling",
+    range_lookback_bars: 100,
+    range_atr_multiplier: 2,
+    spacing_atr_multiplier: 1.5,
+    indicators: {
+      schema_version: "regime-indicators/v2",
+      fast_ema_period: 40,
+      slow_ema_period: 80,
+      ema_slope_lookback: 8,
+      rsi_period: 14,
+      rsi_trend_up_threshold: 60,
+      rsi_trend_down_threshold: 40,
+      adx_period: 14,
+      adx_trend_enter_threshold: 25,
+      adx_trend_exit_threshold: 20,
+      atr_period: 14,
+      volatility_window: 96,
+      high_volatility_enter_percentile: 0.8,
+      high_volatility_exit_percentile: 0.65,
+      high_volatility_atr_pct_threshold: 0.01,
+    },
+    gates: {
+      schema_version: "regime-gates/v3",
+      persistence_bars: 3,
+      minimum_epoch_age_bars: 2,
+      cooldown_bars: 1,
+      minimum_center_shift_atr: 0.2,
+      minimum_range_width_change_fraction: 0.2,
+    },
+    action_policy: {
+      schema_version: "regime-action-policy/v1",
+      range_normal_allowed_actions: ["hold", "exposure_increasing_buy"],
+      range_high_volatility_allowed_actions: ["hold"],
+      trend_up_allowed_actions: ["hold", "exposure_increasing_buy", "reduce_only_sell"],
+      trend_down_allowed_actions: ["hold", "reduce_only_sell"],
+      uncertain_allowed_actions: ["hold"],
+    },
+    fingerprint: "f".repeat(64),
+  },
+} as unknown as StudioConfiguration;
+
+const archive = {
+  archive_id: "7".repeat(64),
+  status: "ready",
+  retrieved_at: "2026-08-01T12:00:00Z",
+  quote_asset: "EUR",
+  interval: "1m",
+  symbols: ["ETHEUR"],
+  sources: [],
+  preview: {
+    preview_id: "6".repeat(64),
+    source_objects: 1,
+    estimated_download_bytes: 0,
+    estimated_storage_bytes: 0,
+    pending_partitions: 0,
+    verified_partitions: 1,
+    symbols: [],
+  },
+  datasets: [{
+    symbol: "ETHEUR",
+    dataset_id: "2".repeat(64),
+    quote_asset: "EUR",
+    display_order: 1,
+    coverage: {
+      first_date: "2025-01-01",
+      last_date: "2026-07-21",
+      intervals: ["1m"],
+      known_gap_dates: [],
+      evidence_urls: [],
+    },
+    verified_ranges: [{
+      start: "2025-01-01T00:00:00Z",
+      end: "2025-01-02T00:00:00Z",
+      identity: "5".repeat(64),
+      start_open_price: "111.000000000000000000",
+      end_close_price: "118.500000000000000000",
+    }],
+    analysis_ranges: [{
+      start: "2025-01-01T00:00:00Z",
+      end: "2025-01-02T00:00:00Z",
+      identity: "4".repeat(64),
+      start_open_price: "111.000000000000000000",
+      end_close_price: "118.500000000000000000",
+    }],
+    total_rows: 1440,
+    stored_bytes: 654321,
+    estimated_download_bytes: 0,
+    estimated_additional_storage_bytes: 0,
+    partitions: [],
+    pending_partition_months: [],
+  }],
+  blocking_reasons: [],
+} as unknown as FrozenProductionPanel;
+
+const readySelection: GridLabDatasetSelectionResponse = {
+  actual_admitted_bytes: 654321,
+  archive_sync: {
+    list_jobs_path: "/api/studio/archives/binance/eur/synchronize/jobs",
+    create_job_path: "/api/studio/archives/binance/eur/synchronize/jobs",
+    create_symbol_job_path: "/api/studio/archives/binance/eur/synchronize/jobs?symbol=ETHEUR",
+  },
+  blocking_reasons: [],
+  browser: {
+    archive_id: archive.archive_id,
+    status: "ready",
+    retrieved_at: archive.retrieved_at,
+    symbols: archive.symbols,
+    blocking_reasons: [],
+    datasets: [],
+  } as unknown as GridLabDatasetSelectionResponse["browser"],
+  dataset: null,
+  dataset_identity: "2".repeat(64),
+  estimated_pending_download_bytes: 0,
+  estimated_pending_storage_bytes: 0,
+  range_identity: "5".repeat(64),
+  readiness: "ready",
+  selected_range: {
+    start: "2025-01-01T00:00:00Z",
+    end: "2025-01-02T00:00:00Z",
+    identity: "5".repeat(64),
+    start_open_price: "111.000000000000000000",
+    end_close_price: "118.500000000000000000",
+  } as GridLabDatasetSelectionResponse["selected_range"],
+  strict_replay: true,
+};
+
+const pendingSelection: GridLabDatasetSelectionResponse = {
+  ...readySelection,
+  readiness: "pending",
+  blocking_reasons: ["ETHEUR still needs one verified month"],
+};
+
+const runEvidence: GridLabRunEvidence = {
+  schema_version: "gridlab-run-evidence/v1",
+  provenance: {
+    computed: true,
+    unverified_sections: [],
+    required_sections: [
+      "submitted_configuration",
+      "dataset",
+      "engine",
+      "epochs",
+      "transition_evidence",
+      "warnings",
+    ],
+  },
+  submitted_configuration: {
+    submitted: { dataset_identity: readySelection.dataset_identity, range_identity: readySelection.range_identity, strict_replay: true, spec: { grid: { adaptation_mode: "regime_aware" } } },
+    effective: { symbol: "ETHEUR", grid: { adaptation_mode: "regime_aware" } },
+    submitted_identity: "s".repeat(64),
+    effective_identity: "e".repeat(64),
+  },
+  dataset: {
+    selection: readySelection,
+    snapshot: { dataset_id: readySelection.dataset_identity, manifest_sha256: "m".repeat(64) },
+  },
+  engine: {
+    symbol: "ETHEUR",
+    bars: 1440,
+    start: "2025-01-01T00:00:00Z",
+    end: "2025-01-02T00:00:00Z",
+    initial_cash: 10000,
+    final_equity: 10125,
+    fees_paid: 12.5,
+    metrics: {
+      total_return: 0.0125,
+      max_drawdown: -0.01,
+      n_trades: 4,
+      win_rate: 0.5,
+    },
+    benchmarks: {},
+    equity_curve: [10000, 10020, 10125],
+    price_curve: [111, 112, 118],
+    indicator_snapshots: [],
+    rejections: {},
+    trades: [],
+    liquidated: false,
+  },
+  epochs: [],
+  transition_evidence: [],
+  warnings: [],
+};
+
+const completedRunJob: GridLabRunJob = {
+  id: "gridlab-run-001",
+  status: "COMPLETED",
+  created_at: "2026-07-29T12:00:00Z",
+  updated_at: "2026-07-29T12:00:05Z",
+  started_at: "2026-07-29T12:00:01Z",
+  completed_at: "2026-07-29T12:00:05Z",
+  elapsed_seconds: 4,
+  progress: 100,
+  phase: "SEALED",
+  checkpoint: "sealed-result",
+  worker_history: [],
+  error: null,
+  request: {
+    dataset_identity: readySelection.dataset_identity,
+    range_identity: readySelection.range_identity,
+    strict_replay: true,
+    spec: {
+      grid: {
+        adaptation_mode: "regime_aware",
+        regime: {
+          schema_version: "regime-adaptation-config/v2",
+          range_policy: "rolling",
+          range_lookback_bars: 100,
+          range_atr_multiplier: 2,
+          spacing_atr_multiplier: 1.5,
+          indicators: {
+            schema_version: "regime-indicators/v2",
+            fast_ema_period: 40,
+            slow_ema_period: 80,
+            ema_slope_lookback: 8,
+            rsi_period: 14,
+            rsi_trend_up_threshold: 60,
+            rsi_trend_down_threshold: 40,
+            adx_period: 14,
+            adx_trend_enter_threshold: 25,
+            adx_trend_exit_threshold: 20,
+            atr_period: 14,
+            volatility_window: 96,
+            high_volatility_enter_percentile: 0.8,
+            high_volatility_exit_percentile: 0.65,
+            high_volatility_atr_pct_threshold: 0.01,
+          },
+          gates: {
+            schema_version: "regime-gates/v3",
+            persistence_bars: 3,
+            minimum_epoch_age_bars: 2,
+            cooldown_bars: 1,
+            minimum_center_shift_atr: 0.2,
+            minimum_range_width_change_fraction: 0.2,
+          },
+          action_policy: {
+            schema_version: "regime-action-policy/v1",
+            range_normal_allowed_actions: ["hold", "exposure_increasing_buy"],
+            range_high_volatility_allowed_actions: ["hold"],
+            trend_up_allowed_actions: ["hold", "exposure_increasing_buy", "reduce_only_sell"],
+            trend_down_allowed_actions: ["hold", "reduce_only_sell"],
+            uncertain_allowed_actions: ["hold"],
+          },
+        },
+      },
+    },
+  },
+  identity: {
+    code: "gridlab-run/v1",
+    configuration: "c".repeat(64),
+    dataset: readySelection.dataset_identity,
+    request: "r".repeat(64),
+    cache_key: "k".repeat(64),
+  },
+  cache_hit: false,
+  cached_from_job_id: null,
+  result: runEvidence,
+};
+
+function createResearch(selection = readySelection): ResearchPort {
+  return {
+    getConfiguration: vi.fn().mockResolvedValue(configuration),
+    getProductionArchive: vi.fn().mockResolvedValue(archive),
+    selectGridLabDataset: vi.fn().mockResolvedValue(selection),
+    createGridLabRunJob: vi.fn().mockResolvedValue(completedRunJob),
+    getGridLabRunJob: vi.fn().mockResolvedValue(completedRunJob),
+  } as unknown as ResearchPort;
+}
+
+describe("GridLabPanel", () => {
+  it("reveals regime-specific fields only in regime-aware mode", async () => {
+    render(<GridLabPanel research={createResearch()} />);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: /Preview submission payload/i }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByLabelText("Range policy")).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: /Regime aware/i }));
+    expect(await screen.findByLabelText("Range policy")).toBeTruthy();
+    expect(await screen.findByRole("spinbutton", { name: /Range lookback \(bars\)/i })).toBeTruthy();
+    expect(screen.getByText("Fast EMA period")).toBeTruthy();
+    expect(screen.getByText("Trend down allowed actions")).toBeTruthy();
+    expect(screen.getByText("Minimum center shift (ATR multiples)")).toBeTruthy();
+    expect(screen.getByText("Minimum range width change (fraction)")).toBeTruthy();
+  });
+
+  it("keeps preview disabled until strict replay selection is ready", async () => {
+    render(<GridLabPanel research={createResearch(pendingSelection)} />);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: /Preview submission payload/i }) as HTMLButtonElement).disabled).toBe(true));
+    expect(screen.getAllByText("pending").length).toBeGreaterThan(0);
+    expect((await screen.findByRole("alert")).textContent ?? "").toContain("ETHEUR still needs one verified month");
+  });
+
+  it("assembles the dataset and regime-aware payload shape", () => {
+    const payload = buildGridLabSubmissionPayload({
+      selection: readySelection,
+      strictReplay: true,
+      draft: {
+        adaptation_mode: "regime_aware",
+        regime: {
+          range_policy: "atr",
+          range_lookback_bars: 100,
+          range_atr_multiplier: 2.5,
+          spacing_atr_multiplier: 1.25,
+          indicators: {
+            fast_ema_period: 40,
+            slow_ema_period: 80,
+            ema_slope_lookback: 8,
+            rsi_period: 14,
+            rsi_trend_up_threshold: 60,
+            rsi_trend_down_threshold: 40,
+            adx_period: 14,
+            adx_trend_enter_threshold: 25,
+            adx_trend_exit_threshold: 20,
+            atr_period: 14,
+            volatility_window: 96,
+            high_volatility_enter_percentile: 0.8,
+            high_volatility_exit_percentile: 0.65,
+            high_volatility_atr_pct_threshold: 0.01,
+          },
+          gates: {
+            persistence_bars: 3,
+            minimum_epoch_age_bars: 2,
+            cooldown_bars: 1,
+            minimum_center_shift_atr: 0.2,
+            minimum_range_width_change_fraction: 0.2,
+          },
+          action_policy: {
+            range_normal_allowed_actions: "hold, exposure_increasing_buy",
+            range_high_volatility_allowed_actions: "hold",
+            trend_up_allowed_actions: "hold, exposure_increasing_buy, reduce_only_sell",
+            trend_down_allowed_actions: "hold, reduce_only_sell",
+            uncertain_allowed_actions: "hold",
+          },
+        },
+      },
+    });
+
+    expect(payload).toMatchObject({
+      dataset_identity: readySelection.dataset_identity,
+      range_identity: readySelection.range_identity,
+      strict_replay: true,
+      spec: {
+        grid: {
+          adaptation_mode: "regime_aware",
+          regime: {
+            range_policy: "atr",
+            range_lookback_bars: 100,
+            range_atr_multiplier: 2.5,
+            spacing_atr_multiplier: 1.25,
+            indicators: {
+              fast_ema_period: 40,
+              slow_ema_period: 80,
+              ema_slope_lookback: 8,
+              rsi_period: 14,
+              rsi_trend_up_threshold: 60,
+              rsi_trend_down_threshold: 40,
+              adx_period: 14,
+              adx_trend_enter_threshold: 25,
+              adx_trend_exit_threshold: 20,
+              atr_period: 14,
+              volatility_window: 96,
+              high_volatility_enter_percentile: 0.8,
+              high_volatility_exit_percentile: 0.65,
+              high_volatility_atr_pct_threshold: 0.01,
+            },
+            gates: {
+              persistence_bars: 3,
+              minimum_epoch_age_bars: 2,
+              cooldown_bars: 1,
+              minimum_center_shift_atr: 0.2,
+              minimum_range_width_change_fraction: 0.2,
+            },
+            action_policy: {
+              range_normal_allowed_actions: ["hold", "exposure_increasing_buy"],
+              range_high_volatility_allowed_actions: ["hold"],
+              trend_up_allowed_actions: ["hold", "exposure_increasing_buy", "reduce_only_sell"],
+              trend_down_allowed_actions: ["hold", "reduce_only_sell"],
+              uncertain_allowed_actions: ["hold"],
+            },
+          },
+        },
+      },
+    });
+  });
+
+  it("submits a run and renders the backend evidence", async () => {
+    const research = createResearch();
+    render(<GridLabPanel research={research} />);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: /Run backtest/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Run backtest/i }));
+
+    await waitFor(() => expect(research.createGridLabRunJob).toHaveBeenCalledOnce());
+    expect(await screen.findByText("SEALED")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Evidence" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Baseline comparison" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Price with EMA overlay" })).toBeTruthy();
+  });
+});

@@ -1,0 +1,384 @@
+import { expect, test } from "@playwright/test";
+
+const archiveId = "7".repeat(64);
+const datasetA = "2".repeat(64);
+const datasetB = "3".repeat(64);
+const rangeA = "5".repeat(64);
+const rangeB = "6".repeat(64);
+const rangeBValue = "2025-01-03T00:00:00Z|2025-01-04T00:00:00Z";
+
+async function routeConfiguration(page: import("@playwright/test").Page) {
+  await page.route("**/api/studio/configuration", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({
+      adaptation_modes: ["fixed", "legacy_price_drift", "regime_aware"],
+      spacing: ["geometric", "arithmetic"],
+      data_regimes: ["range", "trend", "random"],
+      default_spec: {
+        symbol: "ETHEUR",
+        market_type: "spot",
+        initial_cash: 10000,
+        grid: { adaptation_mode: "fixed" },
+      },
+      regime_defaults: {
+        schema_version: "regime-adaptation-config/v2",
+        adaptation_mode: "regime_aware",
+        range_policy: "rolling",
+        range_lookback_bars: 100,
+        range_atr_multiplier: 2,
+        spacing_atr_multiplier: 1.5,
+        indicators: {
+          schema_version: "regime-indicators/v2",
+          fast_ema_period: 40,
+          slow_ema_period: 80,
+          ema_slope_lookback: 8,
+          rsi_period: 14,
+          rsi_trend_up_threshold: 60,
+          rsi_trend_down_threshold: 40,
+          adx_period: 14,
+          adx_trend_enter_threshold: 25,
+          adx_trend_exit_threshold: 20,
+          atr_period: 14,
+          volatility_window: 96,
+          high_volatility_enter_percentile: 0.8,
+          high_volatility_exit_percentile: 0.65,
+          high_volatility_atr_pct_threshold: 0.01,
+        },
+        gates: {
+          schema_version: "regime-gates/v3",
+          persistence_bars: 3,
+          minimum_epoch_age_bars: 2,
+          cooldown_bars: 1,
+          minimum_center_shift_atr: 0.2,
+          minimum_range_width_change_fraction: 0.2,
+        },
+        action_policy: {
+          schema_version: "regime-action-policy/v1",
+          range_normal_allowed_actions: ["hold", "place_grid"],
+          range_high_volatility_allowed_actions: ["hold"],
+          trend_up_allowed_actions: ["hold", "reduce_only_sell"],
+          trend_down_allowed_actions: ["hold", "reduce_only_sell"],
+          uncertain_allowed_actions: ["hold"],
+        },
+        fingerprint: "f".repeat(64),
+      },
+    }),
+  }));
+}
+
+async function routeArchive(page: import("@playwright/test").Page) {
+  await page.route("**/api/studio/archives/binance/eur?refresh=*", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({
+      archive_id: archiveId,
+      status: "ready",
+      retrieved_at: "2026-08-01T12:00:00Z",
+      quote_asset: "EUR",
+      interval: "1m",
+      symbols: ["ETHEUR", "BTCEUR"],
+      sources: [],
+      preview: {
+        preview_id: "6".repeat(64),
+        source_objects: 2,
+        estimated_download_bytes: 0,
+        estimated_storage_bytes: 0,
+        pending_partitions: 0,
+        verified_partitions: 2,
+        symbols: [],
+      },
+      datasets: [
+        {
+          symbol: "ETHEUR",
+          dataset_id: datasetA,
+          quote_asset: "EUR",
+          display_order: 1,
+          coverage: {
+            first_date: "2025-01-01",
+            last_date: "2026-07-21",
+            intervals: ["1m"],
+            known_gap_dates: [],
+            evidence_urls: [],
+          },
+          verified_ranges: [{
+            start: "2025-01-01T00:00:00Z",
+            end: "2025-01-02T00:00:00Z",
+            identity: rangeA,
+            start_open_price: "111.000000000000000000",
+            end_close_price: "118.500000000000000000",
+          }],
+          analysis_ranges: [{
+            start: "2025-01-01T00:00:00Z",
+            end: "2025-01-02T00:00:00Z",
+            identity: rangeA,
+            start_open_price: "111.000000000000000000",
+            end_close_price: "118.500000000000000000",
+          }],
+          total_rows: 1440,
+          stored_bytes: 654321,
+          estimated_download_bytes: 0,
+          estimated_additional_storage_bytes: 0,
+          partitions: [],
+          pending_partition_months: [],
+        },
+        {
+          symbol: "BTCEUR",
+          dataset_id: datasetB,
+          quote_asset: "EUR",
+          display_order: 2,
+          coverage: {
+            first_date: "2025-01-01",
+            last_date: "2026-07-21",
+            intervals: ["1m"],
+            known_gap_dates: [],
+            evidence_urls: [],
+          },
+          verified_ranges: [{
+            start: "2025-01-03T00:00:00Z",
+            end: "2025-01-04T00:00:00Z",
+            identity: rangeB,
+            start_open_price: "211.000000000000000000",
+            end_close_price: "218.500000000000000000",
+          }],
+          analysis_ranges: [{
+            start: "2025-01-03T00:00:00Z",
+            end: "2025-01-04T00:00:00Z",
+            identity: rangeB,
+            start_open_price: "211.000000000000000000",
+            end_close_price: "218.500000000000000000",
+          }],
+          total_rows: 1440,
+          stored_bytes: 654322,
+          estimated_download_bytes: 0,
+          estimated_additional_storage_bytes: 0,
+          partitions: [],
+          pending_partition_months: [],
+        },
+      ],
+      blocking_reasons: [],
+    }),
+  }));
+}
+
+async function routeSelection(page: import("@playwright/test").Page) {
+  await page.route("**/api/studio/gridlab/datasets/selection", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({
+      actual_admitted_bytes: 654321,
+      archive_sync: {
+        list_jobs_path: "/api/studio/archives/binance/eur/synchronize/jobs",
+        create_job_path: "/api/studio/archives/binance/eur/synchronize/jobs",
+        create_symbol_job_path: "/api/studio/archives/binance/eur/synchronize/jobs?symbol=ETHEUR",
+      },
+      blocking_reasons: [],
+      browser: {
+        archive_id: archiveId,
+        status: "ready",
+        retrieved_at: "2026-08-01T12:00:00Z",
+        symbols: ["ETHEUR", "BTCEUR"],
+        blocking_reasons: [],
+        datasets: [],
+      },
+      dataset: null,
+      dataset_identity: datasetB,
+      estimated_pending_download_bytes: 0,
+      estimated_pending_storage_bytes: 0,
+      range_identity: rangeB,
+      readiness: "ready",
+      selected_range: {
+        start: "2025-01-03T00:00:00Z",
+        end: "2025-01-04T00:00:00Z",
+        identity: rangeB,
+        start_open_price: "211.000000000000000000",
+        end_close_price: "218.500000000000000000",
+      },
+      strict_replay: true,
+    }),
+  }));
+}
+
+async function routeExperiments(page: import("@playwright/test").Page) {
+  await page.route("**/api/studio/datasets", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({
+      archive_id: archiveId,
+      status: "ready",
+      retrieved_at: "2026-08-01T12:00:00Z",
+      symbols: ["ETHEUR"],
+      blocking_reasons: [],
+      datasets: [{
+        symbol: "ETHEUR",
+        dataset_id: datasetA,
+        quote_asset: "EUR",
+        interval: "1m",
+        coverage: {
+          first_date: "2025-01-01",
+          last_date: "2026-07-21",
+          intervals: ["1m"],
+          known_gap_dates: [],
+          evidence_urls: [],
+        },
+        local_coverage: {
+          first_date: "2025-01-01",
+          last_date: "2025-01-02",
+          intervals: ["1m"],
+          known_gap_dates: [],
+          evidence_urls: [],
+        },
+        total_rows: 1440,
+        stored_bytes: 654321,
+        estimated_download_bytes: 0,
+        estimated_additional_storage_bytes: 0,
+        partition_count: 1,
+        partition_identities: ["3".repeat(64)],
+        pending_partition_months: [],
+        analysis_ranges: [{
+          start: "2025-01-01T00:00:00Z",
+          end: "2025-01-02T00:00:00Z",
+          start_open_price: "111.000000000000000000",
+          end_close_price: "118.500000000000000000",
+          identity: rangeA,
+        }],
+        verified_ranges: [{
+          start: "2025-01-01T00:00:00Z",
+          end: "2025-01-02T00:00:00Z",
+          start_open_price: "111.000000000000000000",
+          end_close_price: "118.500000000000000000",
+          identity: rangeA,
+        }],
+        quality_findings: [],
+        validation: {
+          status: "verified",
+          rows: 1440,
+          gaps: 0,
+          duplicates: 0,
+          out_of_order: 0,
+          invalid_records: 0,
+          verified_partitions: 1,
+          blocked_partitions: 0,
+          total_partitions: 1,
+          checks: [],
+        },
+        readiness: "ready",
+        blocking_reasons: [],
+        archive_id: archiveId,
+        freshness: "2026-08-01T12:00:00Z",
+      }],
+    }),
+  }));
+  await page.route("**/api/studio/experiments/jobs", (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ contentType: "application/json", body: "[]" });
+    }
+    if (route.request().method() === "POST") {
+      return route.fulfill({
+        status: 202,
+        contentType: "application/json",
+        body: JSON.stringify({
+          id: "job-001",
+          status: "COMPLETED",
+          created_at: "2026-08-01T12:00:00Z",
+          updated_at: "2026-08-01T12:00:01Z",
+          started_at: "2026-08-01T12:00:00Z",
+          completed_at: "2026-08-01T12:00:01Z",
+          elapsed_seconds: 1,
+          progress: 100,
+          phase: "SEALED",
+          checkpoint: "sealed-result",
+          worker_history: [],
+          error: null,
+          run_kind: "synthetic",
+          request: { run_kind: "synthetic", synthetic: route.request().postDataJSON()?.synthetic },
+          identity: {
+            code: "gridlab/ticket-41/experiments-job/v1",
+            run_kind: "synthetic",
+            configuration: "config",
+            options: "options",
+            dataset: "dataset",
+            request: "request",
+            cache_key: "cache",
+          },
+          performance_budget: {
+            max_candles: 50000,
+            max_range_days: 45,
+            requested_candles: 300,
+            requested_range_days: 0.2,
+          },
+          cache_hit: false,
+          cached_from_job_id: null,
+          result: {
+            id: "run-001",
+            status: "completed",
+            created_at: "2026-08-01T12:00:01Z",
+            specification: { symbol: "ETHUSDT" },
+            primary_result: {
+              net_return: 0.01,
+              final_equity: 10100,
+              max_drawdown: -0.01,
+              completed_trades: 2,
+              fees_paid: 1,
+              verdict: "Promising",
+            },
+            result: {
+              symbol: "ETHUSDT",
+              bars: 300,
+              initial_cash: 10000,
+              final_equity: 10100,
+              fees_paid: 1,
+              metrics: {
+                total_return: 0.01,
+                max_drawdown: -0.01,
+                n_trades: 2,
+                win_rate: 0.5,
+              },
+              verdict: { label: "Promising", tone: "good", score: 5, max_score: 7 },
+              trades: [],
+              simulation: {
+                mode: "candle",
+                canonical_core: false,
+                venue_execution_proof: false,
+                limitations: ["Normal orders become eligible only from the candle after they begin resting."],
+              },
+            },
+          },
+        }),
+      });
+    }
+    return route.fallback();
+  });
+}
+
+test("Grid Lab view reaches symbol and range selection", async ({ page }) => {
+  await routeConfiguration(page);
+  await routeArchive(page);
+  await routeSelection(page);
+
+  await page.goto("/studio/#/research/grid-lab");
+
+  await expect(page.locator("#grid-lab-heading")).toBeVisible();
+  await page.getByLabel("Symbol").selectOption(datasetB);
+  await expect(page.getByLabel("Verified range")).toHaveValue(rangeBValue);
+  await expect(page.getByText("Readiness", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Preview submission payload" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "Preview submission payload" }).click();
+  await expect(page.getByText('"dataset_identity"')).toBeVisible();
+  await expect(page.getByText(datasetB)).toBeVisible();
+});
+
+test("Experiments tab remains reachable and the synthetic action still works", async ({ page }) => {
+  await routeConfiguration(page);
+  await routeArchive(page);
+  await routeExperiments(page);
+
+  await page.goto("/studio/");
+  await expect(page.getByRole("link", { name: "Experiments", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Experiments", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Choose how you want to test the strategy" })).toBeVisible();
+
+  await page.getByRole("button", { name: /experiment quickly with synthetic data/i }).click();
+  await page.getByLabel("Symbol", { exact: true }).fill("ETHUSDT");
+  await page.getByLabel("Synthetic bars").fill("300");
+  await page.getByRole("button", { name: "Run synthetic backtest" }).click();
+
+  await expect(page.getByRole("heading", { name: "ETHUSDT result" })).toBeVisible();
+});

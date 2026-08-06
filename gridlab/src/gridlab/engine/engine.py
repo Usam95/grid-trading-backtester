@@ -18,14 +18,14 @@ JSON serialization.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
 from gridlab.config.config import BacktestConfig
 from gridlab.core.actions import ActionType, EngineAction
 from gridlab.core.enums import (
-    FillMode, Liquidity, MarketType, OrderStatus, OrderType, Side, TimeInForce,
+    FillMode, Liquidity, MarketType, OrderStatus, OrderType, Side,
 )
 from gridlab.core.events import (
     LiquidationEvent, OrderCancelledEvent, OrderFilledEvent, OrderPlacedEvent,
@@ -84,6 +84,10 @@ class BacktestEngine:
         candles: list[Candle] = list(data.candles())
         n = len(candles)
 
+        prepare_run = getattr(strategy, "prepare_run", None)
+        if callable(prepare_run):
+            prepare_run(candles, cfg)
+
         ledger = Ledger(cfg.initial_cash, cfg.market_type, cfg.symbol)
         open_orders: dict[str, Order] = {}
         reserved_cash: dict[str, float] = {}   # order_id -> reserved quote
@@ -117,14 +121,12 @@ class BacktestEngine:
             equity = ledger.equity(price)
             if cfg.market_type is MarketType.SPOT:
                 avail_cash = ledger.cash - reserved_cash_total()
-                avail_base = ledger.long_qty - reserved_base_total()
                 used_margin = 0.0
             else:
                 pos = ledger.net_position()
                 used_margin = (self.margin_model.initial_margin(pos.qty * price)
                                if pos else 0.0)
                 avail_cash = equity - used_margin - reserved_cash_total()
-                avail_base = 0.0
             return AccountState(
                 cash=ledger.cash, equity=equity, available_cash=avail_cash,
                 base_inventory=ledger.net_qty, used_margin=used_margin,
@@ -277,8 +279,8 @@ class BacktestEngine:
             are sequenced pessimistically in conservative mode.
             """
             down_bar = candle.close <= candle.open
-            # Segment order: (first extreme reached, then second).
-            first_high = not down_bar  # up bar goes to low first, then high
+            # Segment order: (first extreme reached, then second). For a down
+            # bar the high is reached first; for an up bar the low is first.
             # Build eligible order list.
             eligible = [
                 o for o in list(open_orders.values())

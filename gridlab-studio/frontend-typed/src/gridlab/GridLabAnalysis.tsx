@@ -1,0 +1,494 @@
+import { useMemo, useState, type CSSProperties } from "react";
+
+import type {
+  GridLabEpochEvidence,
+  GridLabIndicatorSnapshotEvidence,
+  GridLabRunEvidence,
+} from "../research/port";
+
+type TrendPoint = {
+  barIndex: number;
+  close: number;
+  fastEma?: number | null;
+  slowEma?: number | null;
+  rsi?: number | null;
+  adx?: number | null;
+  atr?: number | null;
+  atrPct?: number | null;
+  volatilityPercentile?: number | null;
+  state: GridLabIndicatorSnapshotEvidence["state"];
+};
+
+const STATE_COLORS: Record<GridLabIndicatorSnapshotEvidence["state"], string> = {
+  RANGE_NORMAL: "#5ee6b2",
+  RANGE_HIGH_VOLATILITY: "#f0b90b",
+  TREND_UP: "#8bc4ff",
+  TREND_DOWN: "#ff8190",
+  UNCERTAIN: "#9daec3",
+};
+
+function formatMoney(value: number, quoteAsset: string): string {
+  return `${new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(value)} ${quoteAsset}`;
+}
+
+function formatNumber(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value);
+}
+
+function formatPercent(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return `${value >= 0 ? "+" : ""}${value.toFixed(digits)}%`;
+}
+
+function formatMaybeText(value: unknown): string {
+  return typeof value === "string" && value.trim() ? value : "—";
+}
+
+function hasTransitionStatus(epoch: GridLabEpochEvidence): boolean {
+  return epoch.status !== null && epoch.status !== undefined;
+}
+
+function buildTrendPoints(evidence?: GridLabRunEvidence): TrendPoint[] {
+  return (evidence?.engine.indicator_snapshots ?? [])
+    .filter((snapshot) => snapshot.close !== null && snapshot.close !== undefined)
+    .map((snapshot) => ({
+      barIndex: snapshot.bar_index,
+      close: snapshot.close as number,
+      fastEma: snapshot.fast_ema,
+      slowEma: snapshot.slow_ema,
+      rsi: snapshot.rsi,
+      adx: snapshot.adx,
+      atr: snapshot.atr,
+      atrPct: snapshot.atr_pct,
+      volatilityPercentile: snapshot.volatility_percentile,
+      state: snapshot.state,
+    }));
+}
+
+function buildPath(values: Array<number | null | undefined>, width: number, height: number): string {
+  const points = values
+    .map((value, index) => ({ value, index }))
+    .filter((point): point is { value: number; index: number } => Number.isFinite(point.value));
+  if (!points.length) return "";
+  const finite = points.map((point) => point.value);
+  const min = Math.min(...finite);
+  const max = Math.max(...finite);
+  const span = max - min || 1;
+  return points
+    .map((point) => {
+      const x = points.length === 1 ? width / 2 : (point.index / (points.length - 1)) * width;
+      const y = height - ((point.value - min) / span) * height;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+}
+
+function metricChart({
+  title,
+  series,
+  accent = "#f0b90b",
+  subtitle,
+}: {
+  title: string;
+  series: Array<number | null | undefined>;
+  accent?: string;
+  subtitle?: string;
+}) {
+  const width = 1000;
+  const height = 190;
+  const points = buildPath(series, width, height);
+  const values = series.filter((value): value is number => Number.isFinite(value));
+  const minimum = values.length ? Math.min(...values) : null;
+  const maximum = values.length ? Math.max(...values) : null;
+  return (
+    <article className="professional-chart">
+      <div className="chart-title">
+        <strong>{title}</strong>
+        <span>{subtitle ?? `${formatNumber(minimum)} → ${formatNumber(maximum)}`}</span>
+      </div>
+      <svg aria-label={title} className="analysis-chart" role="img" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
+        <line x1="0" y1="0" x2={width} y2="0" />
+        <line x1="0" y1={height / 2} x2={width} y2={height / 2} />
+        <line x1="0" y1={height} x2={width} y2={height} />
+        {points ? <polyline points={points} fill="none" stroke={accent} strokeWidth="4" /> : null}
+      </svg>
+    </article>
+  );
+}
+
+function incompleteEvidenceMessage(evidence: GridLabRunEvidence): string | null {
+  const sections = evidence.provenance.unverified_sections ?? [];
+  if (!evidence.provenance.computed && sections.length === 0) {
+    return "Backend evidence is incomplete.";
+  }
+  if (!evidence.provenance.computed || sections.length > 0) {
+    return `Evidence is incomplete: ${sections.length > 0 ? sections.join(", ") : "backend computation did not finish."}`;
+  }
+  return null;
+}
+
+function transitionLabel(epoch: GridLabEpochEvidence): string {
+  const barIndex = epoch.activation_bar_index ?? epoch.bar_index ?? epoch.epoch_index;
+  return `${epoch.status ?? "unlabelled"} · bar ${barIndex}`;
+}
+
+function summarizeEpochs(evidence: GridLabRunEvidence) {
+  const epochs = evidence.epochs;
+  const activated = epochs.filter((epoch) => epoch.status === "activated" && epoch.activation_bar_index !== null);
+  const blocked = epochs.filter((epoch) => epoch.status === "blocked");
+  const failed = epochs.filter((epoch) => epoch.status === "failed");
+  const activationBars = activated
+    .map((epoch) => epoch.activation_bar_index)
+    .filter((value): value is number => value !== null)
+    .sort((left, right) => left - right);
+  const deltas = activationBars.slice(1).map((bar, index) => bar - activationBars[index]!);
+  const averageBarsBetweenTransitions = deltas.length
+    ? deltas.reduce((total, value) => total + value, 0) / deltas.length
+    : null;
+  const activationRate = evidence.engine.bars > 0 ? activated.length / evidence.engine.bars : null;
+  return {
+    activated: activated.length,
+    blocked: blocked.length,
+    failed: failed.length,
+    averageBarsBetweenTransitions,
+    activationRate,
+  };
+}
+
+function regimeTimelineSegments(evidence: GridLabRunEvidence): Array<{ state: TrendPoint["state"]; bars: number }> {
+  const snapshots = buildTrendPoints(evidence);
+  if (snapshots.length === 0) return [];
+  const segments: Array<{ state: TrendPoint["state"]; bars: number }> = [];
+  for (const snapshot of snapshots) {
+    const current = segments[segments.length - 1];
+    if (current && current.state === snapshot.state) {
+      current.bars += 1;
+    } else {
+      segments.push({ state: snapshot.state, bars: 1 });
+    }
+  }
+  return segments;
+}
+
+function markerStyle(percent: number, color: string): CSSProperties {
+  return {
+    left: `${percent}%`,
+    borderColor: color,
+    background: color,
+  };
+}
+
+export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence }) {
+  const [selectedTransitionIndex, setSelectedTransitionIndex] = useState(0);
+
+  const snapshots = buildTrendPoints(evidence);
+  const transitionRecords = useMemo(
+    () => (evidence?.epochs ?? []).filter(hasTransitionStatus),
+    [evidence],
+  );
+  const selectedTransition = transitionRecords[selectedTransitionIndex] ?? transitionRecords[0];
+  const summary = evidence ? summarizeEpochs(evidence) : null;
+  const incompleteMessage = evidence ? incompleteEvidenceMessage(evidence) : null;
+  const timelineSegments = evidence ? regimeTimelineSegments(evidence) : [];
+  const quoteAsset = evidence?.dataset.selection.dataset?.quote_asset ?? "USDT";
+  const effectiveGrid = (evidence?.submitted_configuration.effective ?? {}) as {
+    grid?: { adaptation_mode?: string };
+  };
+  const metrics = (evidence?.engine.metrics ?? {}) as Record<string, unknown>;
+  const unverifiedSections = evidence?.provenance.unverified_sections ?? [];
+  const warnings = evidence?.warnings ?? [];
+  const stateLegend = snapshots.length > 0
+    ? Array.from(new Set(snapshots.map((snapshot) => snapshot.state)))
+    : [];
+
+  const trendOverlay = snapshots.length > 0
+    ? {
+        price: snapshots.map((snapshot) => snapshot.close),
+        ema: snapshots.map((snapshot) => snapshot.fastEma),
+        slowEma: snapshots.map((snapshot) => snapshot.slowEma),
+      }
+    : {
+        price: evidence?.engine.price_curve ?? [],
+        ema: [],
+        slowEma: [],
+      };
+
+  if (!evidence) {
+    return (
+      <section className="production-data">
+        <h2>Evidence</h2>
+        <p className="note">Run a backend job to see the regime analysis views.</p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="production-data">
+      <div className="result-heading">
+        <div>
+          <h2>Evidence</h2>
+          <p className="section-copy">Backend-owned replay evidence with regime timeline, indicator overlays, and transition details.</p>
+        </div>
+        <span className="scope">
+          {effectiveGrid.grid?.adaptation_mode === "regime_aware"
+            ? "REGIME AWARE"
+            : effectiveGrid.grid?.adaptation_mode === "legacy_price_drift"
+              ? "LEGACY RECENTER"
+              : "FIXED"}
+        </span>
+      </div>
+
+      {incompleteMessage && (
+        <div className="validation-warning" role="alert">
+          <strong>Evidence incomplete</strong>
+          <p>{incompleteMessage}</p>
+          {unverifiedSections.length > 0 && (
+            <p className="note">Unverified sections: {unverifiedSections.join(", ")}</p>
+          )}
+        </div>
+      )}
+
+      {warnings.length > 0 && (
+        <section style={{ marginTop: 16 }}>
+          <h3>Warnings</h3>
+          <ul>
+            {warnings.map((warning) => (
+              <li key={warning}>
+                <code>{warning}</code>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <div className="summary-grid">
+        <article><span>Final equity</span><strong>{formatMoney(evidence.engine.final_equity, quoteAsset)}</strong></article>
+        <article><span>Fees paid</span><strong>{formatMoney(evidence.engine.fees_paid, quoteAsset)}</strong></article>
+        <article><span>Trades</span><strong>{formatNumber(typeof metrics.n_trades === "number" ? metrics.n_trades : null, 0)}</strong></article>
+        <article><span>State</span><strong>{formatMaybeText(transitionRecords.length ? transitionRecords[0]?.confirmed_state : evidence.epochs[evidence.epochs.length - 1]?.confirmed_state)}</strong></article>
+      </div>
+
+      {summary && (
+        <div className="summary-grid">
+          <article><span>Activated transitions</span><strong>{summary.activated}</strong></article>
+          <article><span>Blocked transitions</span><strong>{summary.blocked}</strong></article>
+          <article><span>Failed transitions</span><strong>{summary.failed}</strong></article>
+          <article><span>Average bars between activations</span><strong>{summary.averageBarsBetweenTransitions === null ? "—" : formatNumber(summary.averageBarsBetweenTransitions, 2)}</strong></article>
+        </div>
+      )}
+
+      <section>
+        <h3>Price with EMA overlay</h3>
+        <article className="professional-chart">
+          <div className="chart-title">
+            <strong>Price with EMA overlay</strong>
+            <span>{snapshots.length > 0 ? `${snapshots.length} backend bars` : `${evidence.engine.price_curve.length} price points`}</span>
+          </div>
+          <svg aria-label="Price with EMA overlay" className="analysis-chart" role="img" viewBox="0 0 1000 220" preserveAspectRatio="none">
+            {(() => {
+              const series = trendOverlay.price.filter((value): value is number => Number.isFinite(value));
+              const emaSeries = trendOverlay.ema.filter((value): value is number => Number.isFinite(value));
+              const slowSeries = trendOverlay.slowEma.filter((value): value is number => Number.isFinite(value));
+              const domain = [...series, ...emaSeries, ...slowSeries];
+              const min = domain.length ? Math.min(...domain) : 0;
+              const max = domain.length ? Math.max(...domain) : 1;
+              const span = max - min || 1;
+              const points = (values: Array<number | null | undefined>) => values
+                .map((value, index) => ({ value, index }))
+                .filter((point): point is { value: number; index: number } => Number.isFinite(point.value))
+                .map((point) => {
+                  const x = series.length > 1 ? (point.index / (series.length - 1)) * 1000 : 500;
+                  const y = 220 - ((point.value - min) / span) * 220;
+                  return `${x.toFixed(1)},${y.toFixed(1)}`;
+                })
+                .join(" ");
+              return (
+                <>
+                  <polyline points={points(trendOverlay.price)} fill="none" stroke="#f0b90b" strokeWidth="4" />
+                  <polyline points={points(trendOverlay.ema)} fill="none" stroke="#5ee6b2" strokeWidth="3" strokeDasharray="10 8" />
+                  <polyline points={points(trendOverlay.slowEma)} fill="none" stroke="#8bc4ff" strokeWidth="2" strokeDasharray="4 6" />
+                </>
+              );
+            })()}
+          </svg>
+          <div className="chart-caption">
+            <span>Price</span>
+            <span>EMA / slow EMA from backend snapshots</span>
+          </div>
+        </article>
+      </section>
+
+      <section>
+        <h3>RSI, ADX, ATR, and volatility evidence</h3>
+        <div className="chart-analysis-grid">
+          {metricChart({ title: "RSI", series: snapshots.map((snapshot) => snapshot.rsi), accent: "#f0b90b", subtitle: "0 → 100" })}
+          {metricChart({ title: "ADX", series: snapshots.map((snapshot) => snapshot.adx), accent: "#8bc4ff" })}
+          {metricChart({ title: "ATR", series: snapshots.map((snapshot) => snapshot.atr), accent: "#5ee6b2" })}
+          {metricChart({ title: "Volatility percentile", series: snapshots.map((snapshot) => snapshot.volatilityPercentile), accent: "#ff8190", subtitle: "0 → 1" })}
+        </div>
+      </section>
+
+      <section>
+        <h3>Regime timeline</h3>
+        <div className="production-provenance">
+          <div><strong>Confirmed states</strong><span>{stateLegend.length > 0 ? stateLegend.join(" · ") : "No regime snapshots returned"}</span></div>
+          <div><strong>Timeline source</strong><span>{snapshots.length.toLocaleString("en-US")} backend snapshots and {evidence.epochs.length.toLocaleString("en-US")} epoch records</span></div>
+        </div>
+        <div style={{ position: "relative", marginTop: 12 }}>
+          <div
+            role="img"
+            aria-label="Regime timeline track"
+            style={{
+              display: "flex",
+              height: 22,
+              borderRadius: 999,
+              overflow: "hidden",
+              border: "1px solid rgba(157, 174, 195, 0.24)",
+              background: "rgba(8, 15, 23, 0.78)",
+            }}
+          >
+            {timelineSegments.length > 0 ? timelineSegments.map((segment) => (
+              <div
+                key={`${segment.state}-${segment.bars}`}
+                style={{
+                  flexGrow: segment.bars,
+                  flexBasis: 0,
+                  background: STATE_COLORS[segment.state],
+                }}
+                title={`${segment.state} · ${segment.bars} bars`}
+                aria-label={`${segment.state} for ${segment.bars} bars`}
+              />
+            )) : (
+              <div style={{ flex: 1, display: "grid", placeItems: "center", color: "#9daec3", fontSize: 12 }}>
+                No timeline data
+              </div>
+            )}
+          </div>
+          <div style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
+            {evidence.epochs.filter(hasTransitionStatus).map((epoch, index) => {
+              const barIndex = epoch.activation_bar_index ?? epoch.bar_index ?? 0;
+              const percent = evidence.engine.bars > 1 ? (barIndex / (evidence.engine.bars - 1)) * 100 : 50;
+              const color = epoch.status === "failed" ? "#ff8190" : epoch.status === "blocked" ? "#f0b90b" : "#5ee6b2";
+              return (
+                <button
+                  key={`${epoch.epoch_index}-${barIndex}-${epoch.status}`}
+                  type="button"
+                  aria-label={`Transition marker ${transitionLabel(epoch)}`}
+                  title={`${transitionLabel(epoch)} · ${epoch.confirmed_state ?? "—"} · ${epoch.reason ?? ""}`}
+                  onClick={() => setSelectedTransitionIndex(index)}
+                  style={{
+                    ...markerStyle(percent, color),
+                    position: "absolute",
+                    top: -10,
+                    width: 16,
+                    height: 16,
+                    borderRadius: 999,
+                    borderWidth: 3,
+                    borderStyle: "solid",
+                    transform: "translateX(-50%)",
+                    cursor: "pointer",
+                    boxShadow: "0 0 0 3px rgba(8, 15, 23, 0.72)",
+                    pointerEvents: "auto",
+                  }}
+                />
+              );
+            })}
+          </div>
+        </div>
+
+        {selectedTransition && (
+          <section className="production-data" style={{ marginTop: 16 }}>
+            <div className="result-heading">
+              <div>
+                <h4>Transition details</h4>
+                <p className="section-copy">{transitionLabel(selectedTransition)}</p>
+              </div>
+              <span className="scope">{selectedTransition.decision_outcome ?? "NO OUTCOME"}</span>
+            </div>
+            <div className="production-provenance">
+              <div><strong>Reason</strong><span>{selectedTransition.reason ?? "—"}</span></div>
+              <div><strong>Decision outcome</strong><span>{selectedTransition.decision_outcome ?? "—"}</span></div>
+              <div><strong>Validation</strong><span>{selectedTransition.validation_passed === null || selectedTransition.validation_passed === undefined ? "—" : selectedTransition.validation_passed ? "passed" : "failed"}</span></div>
+              <div><strong>Validation reason</strong><span>{selectedTransition.validation_reason ?? "—"}</span></div>
+            </div>
+
+            <div className="summary-grid">
+              <article><span>Confirmed state</span><strong>{selectedTransition.confirmed_state ?? "—"}</strong></article>
+              <article><span>Requested action</span><strong>{selectedTransition.requested_action ?? "—"}</strong></article>
+              <article><span>Activation bar</span><strong>{selectedTransition.activation_bar_index ?? selectedTransition.bar_index ?? "—"}</strong></article>
+              <article><span>Activated epoch</span><strong>{selectedTransition.activated_epoch_index ?? "—"}</strong></article>
+            </div>
+
+            <h5>Gate outcomes</h5>
+            <div className="chart-table-wrap">
+              <table className="chart-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Passed</th>
+                    <th>Observed</th>
+                    <th>Threshold</th>
+                    <th>Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(selectedTransition.gates ?? []).map((gate) => (
+                    <tr key={`${gate.name}-${gate.reason}`}>
+                      <th>{gate.name}</th>
+                      <td>{gate.passed ? "passed" : "failed"}</td>
+                      <td><code>{JSON.stringify(gate.observed)}</code></td>
+                      <td><code>{JSON.stringify(gate.threshold)}</code></td>
+                      <td>{gate.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="summary-grid" style={{ marginTop: 16 }}>
+              <article><span>Base holdings</span><strong>{formatNumber(selectedTransition.reconciled_base_inventory, 8)}</strong></article>
+              <article><span>Quote holdings</span><strong>{formatNumber(selectedTransition.reconciled_quote_holdings, 8)}</strong></article>
+              <article><span>Late fill order ids</span><strong>{(selectedTransition.late_fill_order_ids ?? []).length > 0 ? (selectedTransition.late_fill_order_ids ?? []).join(", ") : "—"}</strong></article>
+              <article><span>Late fill client tags</span><strong>{(selectedTransition.late_fill_client_tags ?? []).length > 0 ? (selectedTransition.late_fill_client_tags ?? []).join(", ") : "—"}</strong></article>
+            </div>
+          </section>
+        )}
+      </section>
+
+      <section>
+        <h3>Exposure-blocked periods</h3>
+        <div className="chart-table-wrap">
+          <table className="chart-table">
+            <thead>
+              <tr>
+                <th>Epoch</th>
+                <th>Bar</th>
+                <th>State</th>
+                <th>Outcome</th>
+                <th>Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              {evidence.epochs.filter((epoch) => epoch.status === "blocked" || epoch.decision_outcome === "BLOCK_EXPOSURE").map((epoch) => (
+                <tr key={`blocked-${epoch.epoch_index}`}>
+                  <th>{epoch.epoch_index}</th>
+                  <td>{epoch.bar_index ?? "—"}</td>
+                  <td>{epoch.confirmed_state ?? "—"}</td>
+                  <td>{epoch.decision_outcome ?? epoch.status ?? "—"}</td>
+                  <td>{epoch.validation_reason ?? epoch.reason ?? "Blocked exposure"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  );
+}

@@ -9,6 +9,12 @@ from gridlab.config.models import (
     SizingConfig,
     GridConfig,
 )
+from gridlab.config.regime import (
+    RegimeActionPolicyConfig,
+    RegimeAdaptationConfig,
+    RegimeGateConfig,
+    RegimeIndicatorConfig,
+)
 from gridlab.config.config import BacktestConfig
 
 __all__ = [
@@ -20,5 +26,9 @@ __all__ = [
     "ConstraintConfig",
     "SizingConfig",
     "GridConfig",
+    "RegimeIndicatorConfig",
+    "RegimeGateConfig",
+    "RegimeActionPolicyConfig",
+    "RegimeAdaptationConfig",
     "BacktestConfig",
 ]

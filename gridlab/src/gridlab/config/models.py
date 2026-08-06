@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from gridlab.core.enums import FillMode, MarketType, PositionSide
+from gridlab.canonical._identity import content_identity
+from gridlab.config.regime import RegimeAdaptationConfig
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +202,7 @@ class GridConfig:
     direction: str = "neutral"       # neutral | long | short
     # Adaptive grids: derive range from rolling window / ATR instead of fixed bounds
     adaptive: bool = False
+    adaptation_mode: Optional[str] = None
     # Explicit range-derivation policy for adaptive grids. ``None`` falls back
     # to "atr" only when spacing is also "atr", and "rolling" otherwise — but
     # callers that want a specific policy (independent of spacing) should set
@@ -209,8 +212,35 @@ class GridConfig:
     atr_period: int = 14
     atr_mult: float = 2.0
     recenter_drift_frac: float = 0.0   # >0 enables recentre when price drifts out
+    regime: Optional[RegimeAdaptationConfig] = None
     take_profit_frac: float = 0.0      # per-rung TP offset (0 == grid-paired exits)
     stop_loss_frac: float = 0.0        # global SL as fraction below/above range
+
+    def _legacy_adaptive_fields_are_default(self) -> bool:
+        return (
+            self.range_policy is None
+            and self.lookback == 100
+            and self.atr_period == 14
+            and self.atr_mult == 2.0
+            and self.recenter_drift_frac == 0.0
+        )
+
+    def _coerce_regime(self) -> Optional[RegimeAdaptationConfig]:
+        regime = self.regime
+        if regime is None or isinstance(regime, RegimeAdaptationConfig):
+            return regime
+        if isinstance(regime, dict):
+            return RegimeAdaptationConfig(**regime)
+        raise TypeError("regime must be a RegimeAdaptationConfig or mapping")
+
+    def _resolved_adaptation_mode(self) -> str:
+        if self.adaptation_mode is not None:
+            return self.adaptation_mode
+        return "legacy_price_drift" if self.adaptive else "fixed"
+
+    @property
+    def effective_adaptation_mode(self) -> str:
+        return self._resolved_adaptation_mode()
 
     def __post_init__(self) -> None:
         if self.levels < 2:
@@ -225,7 +255,58 @@ class GridConfig:
             raise ValueError("spacing must be arithmetic|geometric|atr")
         if self.range_policy is not None and self.range_policy not in ("rolling", "atr"):
             raise ValueError("range_policy must be rolling|atr")
-        if self.adaptive:
+        regime = self._coerce_regime()
+        if regime is not self.regime:
+            object.__setattr__(self, "regime", regime)
+        adaptation_mode = self.adaptation_mode
+        if adaptation_mode is not None and adaptation_mode not in (
+            "fixed",
+            "legacy_price_drift",
+            "regime_aware",
+        ):
+            raise ValueError(
+                "adaptation_mode must be fixed|legacy_price_drift|regime_aware"
+            )
+        mode = self._resolved_adaptation_mode()
+        explicit_mode = adaptation_mode is not None
+        if not explicit_mode and regime is not None:
+            raise ValueError(
+                "regime configuration requires adaptation_mode='regime_aware'"
+            )
+        if mode == "fixed":
+            if self.adaptive:
+                raise ValueError(
+                    "adaptation_mode='fixed' cannot be combined with adaptive=True"
+                )
+            if self.regime is not None:
+                raise ValueError("adaptation_mode='fixed' cannot include regime configuration")
+            if explicit_mode and not self._legacy_adaptive_fields_are_default():
+                raise ValueError(
+                    "adaptation_mode='fixed' cannot be combined with legacy adaptive fields"
+                )
+        elif mode == "legacy_price_drift":
+            if self.regime is not None:
+                raise ValueError(
+                    "adaptation_mode='legacy_price_drift' cannot include regime configuration"
+                )
+            if not self.adaptive:
+                raise ValueError(
+                    "adaptation_mode='legacy_price_drift' requires adaptive=True"
+                )
+        else:
+            if self.adaptive:
+                raise ValueError(
+                    "adaptation_mode='regime_aware' cannot be combined with adaptive=True"
+                )
+            if self.regime is None:
+                raise ValueError(
+                    "adaptation_mode='regime_aware' requires regime configuration"
+                )
+            if not self._legacy_adaptive_fields_are_default():
+                raise ValueError(
+                    "adaptation_mode='regime_aware' cannot include legacy adaptive fields"
+                )
+        if mode == "legacy_price_drift":
             if self.lookback < 2:
                 raise ValueError("adaptive lookback must be >= 2")
             if self.atr_period < 2:
@@ -239,3 +320,7 @@ class GridConfig:
                 raise ValueError("adaptive atr_mult must be > 0")
             if self.recenter_drift_frac < 0:
                 raise ValueError("recenter_drift_frac must be >= 0")
+
+    @property
+    def fingerprint(self) -> str:
+        return content_identity("grid-config/v2", self)

@@ -1,0 +1,190 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+
+import { GridLabAnalysis } from "./gridlab/GridLabAnalysis";
+import type { GridLabRunEvidence } from "./research/port";
+
+function evidence(overrides: Partial<GridLabRunEvidence> = {}): GridLabRunEvidence {
+  return {
+    schema_version: "gridlab-run-evidence/v1",
+    provenance: {
+      computed: true,
+      unverified_sections: [],
+      required_sections: ["submitted_configuration", "dataset", "engine", "epochs", "transition_evidence", "warnings"],
+    },
+    submitted_configuration: {
+      submitted: {},
+      effective: { grid: { adaptation_mode: "regime_aware" } },
+      submitted_identity: "s".repeat(64),
+      effective_identity: "e".repeat(64),
+    },
+    dataset: {
+      selection: {
+        actual_admitted_bytes: 1,
+        archive_sync: { list_jobs_path: "", create_job_path: "", create_symbol_job_path: "" },
+        blocking_reasons: [],
+        browser: { archive_id: "a".repeat(64), status: "ready", retrieved_at: "2026-08-01T12:00:00Z", symbols: [], blocking_reasons: [], datasets: [] },
+        dataset: {
+          symbol: "ETHEUR",
+          dataset_id: "d".repeat(64),
+          quote_asset: "EUR",
+          display_order: 1,
+          interval: "1m",
+          coverage: { first_date: "2025-01-01", last_date: "2025-01-02", intervals: ["1m"], known_gap_dates: [], evidence_urls: [] },
+          local_coverage: { first_date: "2025-01-01", last_date: "2025-01-02", intervals: ["1m"], known_gap_dates: [], evidence_urls: [] },
+          total_rows: 4,
+          stored_bytes: 1,
+          estimated_download_bytes: 0,
+          estimated_additional_storage_bytes: 0,
+          partition_count: 1,
+          partition_identities: [],
+          pending_partition_months: [],
+          analysis_ranges: [],
+          verified_ranges: [],
+          partitions: [],
+          quality_findings: [],
+          validation: { status: "verified", rows: 4, gaps: 0, duplicates: 0, out_of_order: 0, invalid_records: 0, verified_partitions: 1, blocked_partitions: 0, total_partitions: 1, checks: [] },
+          readiness: "ready",
+          blocking_reasons: [],
+          archive_id: "a".repeat(64),
+          freshness: "2026-08-01T12:00:00Z",
+        },
+        dataset_identity: "d".repeat(64),
+        estimated_pending_download_bytes: 0,
+        estimated_pending_storage_bytes: 0,
+        range_identity: "r".repeat(64),
+        readiness: "ready",
+        selected_range: {
+          start: "2025-01-01T00:00:00Z",
+          end: "2025-01-02T00:00:00Z",
+          identity: "r".repeat(64),
+          start_open_price: "100.0",
+          end_close_price: "110.0",
+        },
+        strict_replay: true,
+      },
+      snapshot: { dataset_id: "d".repeat(64), manifest_sha256: "m".repeat(64) },
+    },
+    engine: {
+      symbol: "ETHEUR",
+      bars: 4,
+      start: "2025-01-01T00:00:00Z",
+      end: "2025-01-01T00:03:00Z",
+      initial_cash: 10000,
+      final_equity: 10450,
+      fees_paid: 12.5,
+      metrics: { total_return: 0.045, max_drawdown: -0.02, n_trades: 6, win_rate: 0.5 },
+      benchmarks: {},
+      equity_curve: [10000, 10050, 10350, 10450],
+      price_curve: [100, 101, 102, 103],
+      indicator_snapshots: [
+        { schema_version: "regime-indicator-snapshot/v1", classifier_version: "regime-indicator-classifier/v1", bar_index: 0, timestamp: "2025-01-01T00:00:00Z", close: 100, fast_ema: 100, slow_ema: 100, ema_relationship: "flat", ema_slope: 0, rsi: 52, adx: 20, atr: 1, atr_pct: 0.01, volatility_percentile: 0.2, warmup: false, missing_values: false, state: "RANGE_NORMAL", reason: "range_normal" },
+        { schema_version: "regime-indicator-snapshot/v1", classifier_version: "regime-indicator-classifier/v1", bar_index: 1, timestamp: "2025-01-01T00:01:00Z", close: 101, fast_ema: 100.5, slow_ema: 100.25, ema_relationship: "fast_above_slow", ema_slope: 0.005, rsi: 64, adx: 30, atr: 1.1, atr_pct: 0.0109, volatility_percentile: 0.4, warmup: false, missing_values: false, state: "TREND_UP", reason: "trend_up" },
+        { schema_version: "regime-indicator-snapshot/v1", classifier_version: "regime-indicator-classifier/v1", bar_index: 2, timestamp: "2025-01-01T00:02:00Z", close: 102, fast_ema: 101, slow_ema: 100.5, ema_relationship: "fast_above_slow", ema_slope: 0.01, rsi: 66, adx: 34, atr: 1.2, atr_pct: 0.0117, volatility_percentile: 0.5, warmup: false, missing_values: false, state: "TREND_UP", reason: "trend_up" },
+        { schema_version: "regime-indicator-snapshot/v1", classifier_version: "regime-indicator-classifier/v1", bar_index: 3, timestamp: "2025-01-01T00:03:00Z", close: 103, fast_ema: 102, slow_ema: 101, ema_relationship: "fast_above_slow", ema_slope: 0.01, rsi: 68, adx: 36, atr: 1.25, atr_pct: 0.0121, volatility_percentile: 0.55, warmup: false, missing_values: false, state: "TREND_UP", reason: "trend_up" },
+      ],
+      rejections: {},
+      trades: [],
+      liquidated: false,
+    },
+    epochs: [
+      {
+        epoch_index: 0,
+        previous_epoch_index: null,
+        bar_index: 1,
+        timestamp: "2025-01-01T00:01:00Z",
+        reason: "regime_transition",
+        lower: 98,
+        upper: 104,
+        levels: 8,
+        previous_lower: 96,
+        previous_upper: 102,
+        cancelled_order_tags: ["grid:1"],
+        active: false,
+        status: "blocked",
+        decision_outcome: "BLOCK_EXPOSURE",
+        confirmed_state: "TREND_DOWN",
+        previous_confirmed_state: "RANGE_NORMAL",
+        raw_state: "TREND_DOWN",
+        raw_state_streak: 3,
+        persistence_bars_required: 3,
+        requested_action: "exposure_increasing_buy",
+        gates: [
+          { name: "state_permissions", passed: false, observed: { state: "TREND_DOWN", requested_action: "exposure_increasing_buy", allowed_actions: ["hold", "reduce_only_sell"] }, threshold: ["hold", "reduce_only_sell"], reason: "TREND_DOWN does not allow exposure_increasing_buy" },
+        ],
+        current_lower: 96,
+        current_upper: 102,
+        current_center: 99,
+        proposed_lower: 98,
+        proposed_upper: 104,
+        proposed_center: 101,
+        reconciled_base_inventory: 0.25,
+        reconciled_quote_holdings: 250,
+        late_fill_order_ids: ["o-1"],
+        late_fill_client_tags: ["grid:1"],
+        candidate_signature: ["TREND_DOWN", 98, 104, [98, 100, 102, 104]],
+      },
+    ],
+    transition_evidence: [],
+    warnings: [],
+    ...overrides,
+  } as GridLabRunEvidence;
+}
+
+describe("GridLabAnalysis", () => {
+  it("renders a populated regime timeline and gate evidence", () => {
+    render(<GridLabAnalysis evidence={evidence()} />);
+
+    expect(screen.getByRole("heading", { name: "Evidence" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Regime timeline track" })).toBeTruthy();
+    expect(screen.getAllByText("TREND_DOWN").length).toBeGreaterThan(0);
+
+    const marker = screen.getByRole("button", { name: /Transition marker blocked · bar 1/i });
+    fireEvent.click(marker);
+
+    expect(screen.getByRole("heading", { name: "Transition details" })).toBeTruthy();
+    expect(screen.getAllByText("BLOCK_EXPOSURE").length).toBeGreaterThan(0);
+    expect(screen.getByText("state_permissions")).toBeTruthy();
+    expect(screen.getByText("Late fill order ids")).toBeTruthy();
+  });
+
+  it("shows an evidence-incomplete banner when provenance is not computed", () => {
+    render(
+      <GridLabAnalysis
+        evidence={evidence({
+          provenance: {
+            computed: false,
+            unverified_sections: ["transition_evidence"],
+            required_sections: ["submitted_configuration", "dataset", "engine", "epochs", "transition_evidence", "warnings"],
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByRole("alert").textContent).toContain("Evidence incomplete");
+    expect(screen.getByRole("alert").textContent).toContain("transition_evidence");
+  });
+
+  it("renders evidence warnings when present and stays silent when absent", () => {
+    const { rerender } = render(<GridLabAnalysis evidence={evidence()} />);
+
+    expect(screen.queryByRole("heading", { name: "Warnings" })).toBeNull();
+
+    rerender(
+      <GridLabAnalysis
+        evidence={evidence({
+          warnings: [
+            "tight_spacing_economic_risk:epoch=0:rung_fraction=0.000800:round_trip_fee_fraction=0.001000",
+          ],
+        })}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: "Warnings" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "tight_spacing_economic_risk:epoch=0:rung_fraction=0.000800:round_trip_fee_fraction=0.001000",
+      ),
+    ).toBeTruthy();
+  });
+});

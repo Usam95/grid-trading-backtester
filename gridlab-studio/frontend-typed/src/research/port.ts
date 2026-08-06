@@ -46,6 +46,20 @@ export type CandidateSelectionBody = components["schemas"]["CandidateSelectionBo
 export type EvidenceArtifact = Record<string, unknown>;
 export type CandidateSelectionArtifact = Record<string, unknown>;
 export type StudioConfiguration = components["schemas"]["StudioConfiguration"];
+export type GridLabDatasetSelectionRequest = components["schemas"]["GridLabDatasetSelectionRequest"];
+export type GridLabDatasetSelectionResponse = components["schemas"]["GridLabDatasetSelectionResponse"];
+export type GridLabArchiveSyncGuidance = components["schemas"]["GridLabArchiveSyncGuidance"];
+export type GridLabRunRequest = components["schemas"]["GridLabRunRequest"];
+export type GridLabRunJob = components["schemas"]["GridLabRunJob"];
+export type GridLabRunEvidence = components["schemas"]["GridLabRunEvidence"];
+export type GridLabEpochEvidence = components["schemas"]["GridLabEpochEvidence"];
+export type GridLabIndicatorSnapshotEvidence = components["schemas"]["GridLabIndicatorSnapshotEvidence"];
+export type GridSpec = components["schemas"]["GridSpec"];
+export type RegimeSpec = components["schemas"]["RegimeSpec"];
+export type RegimeIndicatorSpec = components["schemas"]["RegimeIndicatorSpec"];
+export type RegimeGateSpec = components["schemas"]["RegimeGateSpec"];
+export type RegimeActionPolicySpec = components["schemas"]["RegimeActionPolicySpec"];
+export type RegimeConfigurationPresentation = components["schemas"]["RegimeConfigurationPresentation"];
 export type BinanceDatasetRequest = components["schemas"]["BinanceDatasetRequest"];
 export type BinanceDatasetPreview = components["schemas"]["BinanceDatasetPreview"];
 export type DatasetManifest = components["schemas"]["DatasetManifest"];
@@ -88,6 +102,7 @@ export interface ResearchPort {
   getArchiveSyncJobs?(): Promise<ArchiveSyncJob[]>;
   getDatasetBrowser(): Promise<DatasetBrowserResponse>;
   analyzeDataset(datasetId: string, request: DatasetAnalysisRequest): Promise<DatasetAnalysisResponse>;
+  selectGridLabDataset?(request: GridLabDatasetSelectionRequest): Promise<GridLabDatasetSelectionResponse>;
   characterizeCanonicalAdaptive(
     request: CanonicalAdaptiveRequest,
   ): Promise<CanonicalAdaptivePresentation>;
@@ -101,6 +116,10 @@ export interface ResearchPort {
   executeProductionArchiveBacktest(
     request: ProductionArchiveBacktestBody,
   ): Promise<StudioBacktestRun>;
+  createGridLabRunJob?(request: GridLabRunRequest): Promise<GridLabRunJob>;
+  getGridLabRunJobs?(): Promise<GridLabRunJob[]>;
+  getGridLabRunJob?(jobId: string): Promise<GridLabRunJob>;
+  cancelGridLabRunJob?(jobId: string): Promise<GridLabRunJob>;
   createExperimentsJob?(request: ExperimentsJobRequest): Promise<ExperimentsJob>;
   getExperimentsJobs?(): Promise<ExperimentsJob[]>;
   getExperimentsJob?(jobId: string): Promise<ExperimentsJob>;

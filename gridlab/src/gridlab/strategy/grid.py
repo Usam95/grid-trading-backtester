@@ -16,11 +16,14 @@ engine remains the single authority over cash and order state.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Sequence
 
 from gridlab.config.models import GridConfig
+from gridlab.config.config import BacktestConfig
 from gridlab.core.actions import EngineAction
 from gridlab.core.enums import Side
+from gridlab.core.models import Fill
+from gridlab.execution.exchange_rules import ExchangeQuantizer
 from gridlab.strategy.base import Strategy, StrategyContext
 from gridlab.strategy.policies.base import (
     ExitPolicy,
@@ -32,6 +35,7 @@ from gridlab.strategy.policies.base import (
     SpacingPolicy,
 )
 from gridlab.strategy.policies.filters import NoFilter
+from gridlab.strategy.policies.regime_aware import RegimeAwareTransitionPolicy
 from gridlab.strategy.policies.range import StaticRange, ATRRange, RollingRange
 from gridlab.strategy.policies.recenter import DriftRecenter, NoRecenter
 from gridlab.strategy.policies.sltp import NoExit, StopTakeExit
@@ -40,8 +44,18 @@ from gridlab.strategy.policies.spacing import (
     ATRSpacing,
     GeometricSpacing,
 )
+from gridlab.strategy.regime_transition import RegimeDecisionOutcome
 
 _EPS = 1e-9
+
+
+class _CompositeFilterPolicy:
+    def __init__(self, first: FilterPolicy, second: FilterPolicy) -> None:
+        self.first = first
+        self.second = second
+
+    def allow(self, side: Side, ctx: StrategyContext) -> bool:
+        return self.first.allow(side, ctx) and self.second.allow(side, ctx)
 
 
 class GridStrategy(Strategy):
@@ -56,6 +70,8 @@ class GridStrategy(Strategy):
         filter_policy: Optional[FilterPolicy] = None,
         exit_policy: Optional[ExitPolicy] = None,
         recenter_policy: Optional[RecenterPolicy] = None,
+        regime_policy: Optional[RegimeAwareTransitionPolicy] = None,
+        grid_config: Optional[GridConfig] = None,
     ) -> None:
         self.range_policy = range_policy
         self.spacing_policy = spacing_policy
@@ -65,11 +81,22 @@ class GridStrategy(Strategy):
         self.filter_policy = filter_policy or NoFilter()
         self.exit_policy = exit_policy or NoExit()
         self.recenter_policy = recenter_policy or NoRecenter()
+        self._regime_policy = regime_policy
+        self._regime_mode = regime_policy is not None
+        self._backtest_config: BacktestConfig | None = None
+        self._grid_config = grid_config
 
         self.plan: Optional[GridPlan] = None
         self._seeded = False
         self._stop_price: Optional[float] = None
         self._take_price: Optional[float] = None
+        self._current_epoch_started_bar: int = -1
+        self._last_transition_activated_bar: int | None = None
+        self._transition_pending: bool = False
+        self._transition_record: dict | None = None
+        self._transition_failed_signature: tuple | None = None
+        self._pending_transition_late_fills: list[Fill] = []
+        self._pending_transition_late_fill_order_ids_seen: set[str] = set()
 
         # Grid-plan epoch evidence: one record per (re)build of ``self.plan``,
         # in execution order. Adaptive Studio evidence and tests read this
@@ -88,6 +115,54 @@ class GridStrategy(Strategy):
         filter_policy: Optional[FilterPolicy] = None,
         exit_policy: Optional[ExitPolicy] = None,
     ) -> "GridStrategy":
+        adaptation_mode = gc.effective_adaptation_mode
+
+        if adaptation_mode == "regime_aware":
+            if gc.regime is None:
+                raise ValueError("regime-aware adaptation requires regime configuration")
+            regime_policy = RegimeAwareTransitionPolicy(gc.regime)
+            if gc.regime.range_policy == "atr":
+                # Share the regime indicator ATR period with range sizing so
+                # the engine and the Studio's effective configuration surface
+                # stay on the same past-only ATR series.
+                range_policy: RangePolicy = ATRRange(
+                    atr_mult=gc.regime.range_atr_multiplier,
+                    atr_period=gc.regime.indicators.atr_period,
+                )
+            else:
+                range_policy = RollingRange(lookback=gc.regime.range_lookback_bars)
+
+            if gc.spacing == "geometric":
+                spacing: SpacingPolicy = GeometricSpacing()
+            elif gc.spacing == "atr":
+                spacing = ATRSpacing(atr_mult=gc.regime.spacing_atr_multiplier)
+            else:
+                spacing = ArithmeticSpacing()
+
+            if exit_policy is None and (gc.stop_loss_frac > 0 or gc.take_profit_frac > 0):
+                exit_policy = StopTakeExit(
+                    stop_frac=gc.stop_loss_frac, take_frac=gc.take_profit_frac
+                )
+
+            effective_filter = (
+                regime_policy
+                if filter_policy is None
+                else _CompositeFilterPolicy(filter_policy, regime_policy)
+            )
+
+            return cls(
+                range_policy=range_policy,
+                spacing_policy=spacing,
+                sizing_policy=sizing_policy,
+                levels=gc.levels,
+                direction=gc.direction,
+                filter_policy=effective_filter,
+                exit_policy=exit_policy,
+                recenter_policy=regime_policy,
+                regime_policy=regime_policy,
+                grid_config=gc,
+            )
+
         # Range policy
         if gc.adaptive:
             if gc.range_policy is not None:
@@ -98,7 +173,10 @@ class GridStrategy(Strategy):
                 # any non-zero atr_mult, implies an ATR range.
                 policy_name = "atr" if (gc.spacing == "atr" or gc.atr_mult) else "rolling"
             if policy_name == "atr":
-                range_policy: RangePolicy = ATRRange(atr_mult=gc.atr_mult, atr_period=gc.atr_period)
+                range_policy = ATRRange(
+                    atr_mult=gc.atr_mult,
+                    atr_period=gc.atr_period,
+                )
             else:
                 range_policy = RollingRange(lookback=gc.lookback)
             recenter: RecenterPolicy = DriftRecenter(drift_frac=gc.recenter_drift_frac or 0.25)
@@ -112,7 +190,7 @@ class GridStrategy(Strategy):
 
         # Spacing policy
         if gc.spacing == "geometric":
-            spacing: SpacingPolicy = GeometricSpacing()
+            spacing = GeometricSpacing()
         elif gc.spacing == "atr":
             spacing = ATRSpacing(atr_mult=gc.atr_mult)
         else:
@@ -131,14 +209,32 @@ class GridStrategy(Strategy):
             filter_policy=filter_policy,
             exit_policy=exit_policy,
             recenter_policy=recenter,
+            grid_config=gc,
         )
 
     # ------------------------------------------------------------------ hooks
 
+    def prepare_run(self, candles: Sequence[object], config: BacktestConfig | None = None) -> None:
+        """Optional engine hook for regime-aware runs.
+
+        Legacy paths ignore this hook. Regime-aware runs cache the full
+        past-only snapshot series here so the per-bar loop can remain
+        deterministic and causal.
+        """
+        if config is not None:
+            self._backtest_config = config
+        if not self._regime_mode or self._regime_policy is None:
+            return
+        self._regime_policy.prepare_run(candles, config or self._backtest_config or BacktestConfig())
+
     def on_start(self, ctx: StrategyContext) -> list[EngineAction]:
+        if self._regime_mode:
+            return self._regime_on_start(ctx)
         return self._maybe_build_and_seed(ctx)
 
     def on_bar(self, ctx: StrategyContext) -> list[EngineAction]:
+        if self._regime_mode:
+            return self._regime_on_bar(ctx)
         actions: list[EngineAction] = []
 
         # 1) (Re)build the grid if needed (warmup completion or drift).
@@ -175,6 +271,29 @@ class GridStrategy(Strategy):
         assert plan is not None
         return plan.levels[i]
 
+    def _regime_snapshot_state(self, bar_index: int) -> str | None:
+        if not self._regime_mode or self._regime_policy is None:
+            return None
+        snapshot = self._regime_policy.snapshot_for(bar_index)
+        return snapshot.state if snapshot is not None else None
+
+    def _candidate_plan(self, ctx: StrategyContext) -> tuple[float, float, list[float]] | None:
+        if self._regime_mode and self._regime_policy is not None:
+            if self._grid_config is None:
+                return None
+            return self._regime_policy.build_candidate_grid(self._grid_config, ctx)
+        bounds = self.range_policy.compute(ctx)
+        if bounds is None:
+            return None
+        lower, upper = bounds
+        if lower >= upper:
+            return None
+        levels = self.spacing_policy.levels(lower, upper, self.levels, ctx)
+        levels = sorted(price for price in levels if price > 0)
+        if len(levels) < 2:
+            return None
+        return lower, upper, levels
+
     def _nearest_index_below(self, price: float) -> int:
         plan = self.plan
         assert plan is not None
@@ -193,20 +312,19 @@ class GridStrategy(Strategy):
         reason: str = "initial",
         cancelled_tags: Optional[list[str]] = None,
     ) -> list[EngineAction]:
-        bounds = self.range_policy.compute(ctx)
-        if bounds is None:
+        candidate = self._candidate_plan(ctx)
+        if candidate is None:
             return []  # warmup; try again next bar
-        lower, upper = bounds
-        if lower >= upper:
-            return []
-        levels = self.spacing_policy.levels(lower, upper, self.levels, ctx)
-        levels = sorted(p for p in levels if p > 0)
-        if len(levels) < 2:
-            return []
+        lower, upper, levels = candidate
         previous = self.plan
-        self.plan = GridPlan(lower=lower, upper=upper, levels=levels)
+        preview_plan = GridPlan(lower=lower, upper=upper, levels=levels)
+        preview_actions = self._draft_seed_actions(preview_plan, ctx)
+        if self._regime_mode and not preview_actions:
+            return []
+        self.plan = preview_plan
         self._stop_price = None
         self._take_price = None
+        self._current_epoch_started_bar = ctx.bar_index
         self.epochs.append(
             {
                 "epoch_index": len(self.epochs),
@@ -219,29 +337,33 @@ class GridStrategy(Strategy):
                 "previous_lower": previous.lower if previous is not None else None,
                 "previous_upper": previous.upper if previous is not None else None,
                 "cancelled_order_tags": list(cancelled_tags or []),
+                "active": True,
             }
         )
-        return self._seed(ctx)
+        self._seeded = True
+        return preview_actions
 
-    def _seed(self, ctx: StrategyContext) -> list[EngineAction]:
-        """Place the initial ladder of resting orders straddling current price."""
-        plan = self.plan
-        assert plan is not None
-        actions: list[EngineAction] = []
+    def _candidate_signature(self, ctx: StrategyContext) -> tuple | None:
+        candidate = self._candidate_plan(ctx)
+        if candidate is None:
+            return None
+        lower, upper, levels = candidate
+        return (lower, upper, tuple(levels))
+
+    def _draft_seed_actions(self, plan: GridPlan, ctx: StrategyContext) -> list[EngineAction]:
         price = ctx.candle.close
         center = len(plan.levels) // 2
-
+        actions: list[EngineAction] = []
         for i, lv in enumerate(plan.levels):
             if abs(lv - price) <= _EPS:
                 continue
             below = lv < price
             if below:
                 if self.direction == "short":
-                    continue  # short grid sells above only
+                    continue
                 side = Side.BUY
             else:
                 if self.direction == "long":
-                    # long grid: no resting sells until a buy fills
                     continue
                 side = Side.SELL
             if not self.filter_policy.allow(side, ctx):
@@ -250,7 +372,360 @@ class GridStrategy(Strategy):
             if qty <= 0:
                 continue
             actions.append(EngineAction.place_limit(side, lv, qty, client_tag=f"grid:{i}"))
+        return actions
+
+    def _seed(self, ctx: StrategyContext) -> list[EngineAction]:
+        """Place the initial ladder of resting orders straddling current price."""
+        plan = self.plan
+        assert plan is not None
+        actions = self._draft_seed_actions(plan, ctx)
         self._seeded = True
+        return actions
+
+    def _validate_candidate(self, actions: list[EngineAction], ctx: StrategyContext) -> tuple[bool, str, dict]:
+        cfg = self._backtest_config
+        if cfg is None:
+            return True, "no runtime config available", {"orders": len(actions)}
+        quantizer = ExchangeQuantizer(cfg.exchange_rules)
+        buy_cost = 0.0
+        sell_qty = 0.0
+        order_details: list[dict] = []
+        available_cash = ctx.account.available_cash
+        available_base = max(ctx.account.base_inventory, 0.0)
+        for action in actions:
+            if action.price is None:
+                return False, "candidate order missing price", {"orders": order_details}
+            qty = float(action.qty or 0.0)
+            price = float(action.price)
+            if qty <= 0 or price <= 0:
+                return False, "candidate order has non-positive price or quantity", {"orders": order_details}
+            if quantizer.enabled:
+                result = quantizer.apply(price, qty)
+                if not result.ok:
+                    return False, f"exchange rules rejected candidate order: {result.reason}", {
+                        "orders": order_details,
+                        "rejected_order": {
+                            "side": action.side.value if action.side is not None else None,
+                            "price": price,
+                            "qty": qty,
+                            "reason": result.reason,
+                        },
+                    }
+                qty = result.qty
+                price = result.price
+            notional = qty * price
+            fee = notional * cfg.fees.maker
+            order_details.append(
+                {
+                    "side": action.side.value if action.side is not None else None,
+                    "price": price,
+                    "qty": qty,
+                    "notional": notional,
+                    "fee": fee,
+                }
+            )
+            if action.side is Side.BUY:
+                buy_cost += notional + fee
+            else:
+                sell_qty += qty
+
+        if buy_cost > available_cash + 1e-9:
+            return False, "candidate plan exceeds available quote holdings", {
+                "available_cash": available_cash,
+                "required_cash": buy_cost,
+                "orders": order_details,
+            }
+        if sell_qty > available_base + 1e-9:
+            return False, "candidate plan exceeds available base holdings", {
+                "available_base": available_base,
+                "required_base": sell_qty,
+                "orders": order_details,
+            }
+        return True, "candidate plan validated", {
+            "available_cash": available_cash,
+            "available_base": available_base,
+            "orders": order_details,
+        }
+
+    def _active_buy_cancels(self, ctx: StrategyContext) -> list[EngineAction]:
+        return [
+            EngineAction.cancel(order.id)
+            for order in ctx.open_orders
+            if order.side is Side.BUY and order.is_active
+        ]
+
+    def _regime_on_start(self, ctx: StrategyContext) -> list[EngineAction]:
+        if self.plan is not None:
+            return []
+        return self._maybe_build_and_seed(ctx)
+
+    def _record_pending_transition_late_fills(self, ctx: StrategyContext) -> None:
+        if not self._transition_pending:
+            return
+        for fill in ctx.fills_this_bar:
+            if not (fill.client_tag and fill.client_tag.startswith("grid:")):
+                continue
+            if fill.order_id in self._pending_transition_late_fill_order_ids_seen:
+                continue
+            self._pending_transition_late_fill_order_ids_seen.add(fill.order_id)
+            self._pending_transition_late_fills.append(fill)
+
+    def _pending_transition_late_fill_evidence(self) -> dict[str, object]:
+        late_fill_order_ids: list[str] = []
+        late_fill_client_tags: list[str] = []
+        seen_order_ids: set[str] = set()
+        seen_client_tags: set[str] = set()
+        for fill in self._pending_transition_late_fills:
+            if fill.order_id not in seen_order_ids:
+                seen_order_ids.add(fill.order_id)
+                late_fill_order_ids.append(fill.order_id)
+            if fill.client_tag and fill.client_tag not in seen_client_tags:
+                seen_client_tags.add(fill.client_tag)
+                late_fill_client_tags.append(fill.client_tag)
+        return {
+            "late_fill_order_ids_during_cancellation": late_fill_order_ids,
+            "late_fill_client_tags_during_cancellation": late_fill_client_tags,
+            "had_late_fill_during_cancellation": bool(late_fill_order_ids),
+        }
+
+    def _clear_pending_transition(self) -> None:
+        self._transition_pending = False
+        self._transition_failed_signature = None
+        self._transition_record = None
+        self._pending_transition_late_fills.clear()
+        self._pending_transition_late_fill_order_ids_seen.clear()
+
+    def _regime_on_bar(self, ctx: StrategyContext) -> list[EngineAction]:
+        assert self._regime_policy is not None
+        actions: list[EngineAction] = []
+        snapshot = self._regime_policy.snapshot_for(ctx.bar_index)
+        state = snapshot.state if snapshot is not None else None
+
+        if self._transition_pending and self._transition_record is not None:
+            self._record_pending_transition_late_fills(ctx)
+            if ctx.open_orders:
+                # Safe here: BacktestEngine owns one strategy and one symbol per
+                # run, and ctx.open_orders is the engine's own order book for
+                # this strategy instance. cancel_all() cannot reach outside
+                # this strategy's ownership boundary.
+                return [EngineAction.cancel_all()]
+            candidate = self._candidate_plan(ctx)
+            if candidate is None:
+                return []
+            lower, upper, levels = candidate
+            preview_plan = GridPlan(lower=lower, upper=upper, levels=levels)
+            preview_actions = self._draft_seed_actions(preview_plan, ctx)
+            ok, reason, details = self._validate_candidate(preview_actions, ctx)
+            if not ok:
+                self._transition_record.update(
+                    {
+                        "status": "failed",
+                        "validation_passed": False,
+                        "validation_reason": reason,
+                        "validation_details": details,
+                        "failure_reason": reason,
+                        **self._pending_transition_late_fill_evidence(),
+                    }
+                )
+                failed_signature = self._transition_record["candidate_signature"]
+                self._clear_pending_transition()
+                self._transition_failed_signature = failed_signature
+                return []
+            actions = self._maybe_build_and_seed(
+                ctx,
+                reason="regime_transition",
+                cancelled_tags=list(self._transition_record.get("cancelled_order_tags", [])),
+            )
+            if actions and self.plan is not None and self.epochs:
+                previous_epoch_index = self._transition_record["previous_epoch_index"]
+                if previous_epoch_index is not None and 0 <= previous_epoch_index < len(self.epochs):
+                    self.epochs[previous_epoch_index]["active"] = False
+                epoch_record = self.epochs[-1]
+                epoch_record.update(
+                    {
+                        "status": "activated",
+                        "transition_from_epoch_index": self._transition_record["previous_epoch_index"],
+                        "transition_record_index": self._transition_record["epoch_index"],
+                        "regime_state": state,
+                    }
+                )
+                self._transition_record.update(
+                    {
+                        "status": "activated",
+                        "activation_bar_index": ctx.bar_index,
+                        "activation_timestamp": ctx.candle.timestamp,
+                        "validation_passed": ok,
+                        "validation_reason": reason,
+                        "validation_details": details,
+                        **self._pending_transition_late_fill_evidence(),
+                        "reconciled_base_inventory_at_activation": ctx.account.base_inventory,
+                        "reconciled_quote_holdings_at_activation": ctx.account.cash,
+                        "activated_epoch_index": epoch_record["epoch_index"],
+                        "replacement_order_tags": [a.client_tag for a in actions if a.client_tag],
+                    }
+                )
+                self._last_transition_activated_bar = ctx.bar_index
+            self._clear_pending_transition()
+            return actions
+
+        if self.plan is None:
+            signature = self._candidate_signature(ctx)
+            if signature is not None and signature == self._transition_failed_signature:
+                return []
+            return self._maybe_build_and_seed(ctx)
+
+        epoch_age_bars = max(0, ctx.bar_index - self._current_epoch_started_bar)
+        candidate = self._candidate_plan(ctx)
+        if candidate is not None:
+            lower, upper, levels = candidate
+            decision = self._regime_policy.decide_transition(
+                self.plan,
+                ctx,
+                epoch_age_bars=epoch_age_bars,
+                bars_since_last_transition=(
+                    epoch_age_bars
+                    if self._last_transition_activated_bar is None
+                    else max(0, ctx.bar_index - self._last_transition_activated_bar)
+                ),
+                proposed_lower=lower,
+                proposed_upper=upper,
+                proposed_center=(lower + upper) / 2.0,
+                current_atr=snapshot.atr if snapshot is not None else None,
+            )
+        else:
+            decision = None
+
+        if decision is not None and decision.outcome is not RegimeDecisionOutcome.HOLD:
+            if decision.outcome is RegimeDecisionOutcome.BLOCK_EXPOSURE:
+                blocked_record = {
+                    "epoch_index": len(self.epochs),
+                    "previous_epoch_index": len(self.epochs) - 1 if self.epochs else None,
+                    "bar_index": ctx.bar_index,
+                    "timestamp": ctx.candle.timestamp,
+                    "reason": "regime_transition",
+                    "status": "blocked",
+                    "decision_outcome": decision.outcome.value,
+                    "confirmed_state": decision.confirmed_state,
+                    "previous_confirmed_state": decision.previous_confirmed_state,
+                    "raw_state": decision.raw_state,
+                    "raw_state_streak": decision.raw_state_streak,
+                    "persistence_bars_required": decision.persistence_bars_required,
+                    "requested_action": decision.requested_action.value,
+                    "gates": [
+                        {
+                            "name": gate.name,
+                            "passed": gate.passed,
+                            "observed": gate.observed,
+                            "threshold": gate.threshold,
+                            "reason": gate.reason,
+                        }
+                        for gate in decision.gates
+                    ],
+                    "current_lower": self.plan.lower,
+                    "current_upper": self.plan.upper,
+                    "current_center": self.plan.center,
+                    "proposed_lower": lower,
+                    "proposed_upper": upper,
+                    "proposed_center": (lower + upper) / 2.0,
+                    "reconciled_base_inventory": ctx.account.base_inventory,
+                    "reconciled_quote_holdings": ctx.account.cash,
+                    "late_fill_order_ids": [
+                        fill.order_id
+                        for fill in ctx.fills_this_bar
+                        if fill.client_tag and fill.client_tag.startswith("grid:")
+                    ],
+                    "late_fill_client_tags": [
+                        fill.client_tag
+                        for fill in ctx.fills_this_bar
+                        if fill.client_tag and fill.client_tag.startswith("grid:")
+                    ],
+                    "cancelled_order_tags": sorted(
+                        order.client_tag
+                        for order in ctx.open_orders
+                        if order.client_tag and order.client_tag.startswith("grid:")
+                    ),
+                    "candidate_signature": (
+                        decision.confirmed_state,
+                        lower,
+                        upper,
+                        tuple(levels),
+                    ),
+                }
+                self.epochs.append(blocked_record)
+                actions.extend(self._active_buy_cancels(ctx))
+                actions.extend(self._manage_exits(ctx))
+                return actions
+
+            cancelled_tags = sorted(
+                order.client_tag
+                for order in ctx.open_orders
+                if order.client_tag and order.client_tag.startswith("grid:")
+            )
+            self._transition_record = {
+                "epoch_index": len(self.epochs),
+                "previous_epoch_index": len(self.epochs) - 1 if self.epochs else None,
+                "bar_index": ctx.bar_index,
+                "timestamp": ctx.candle.timestamp,
+                "reason": "regime_transition",
+                "status": "pending_cancel",
+                "decision_outcome": decision.outcome.value,
+                "confirmed_state": decision.confirmed_state,
+                "previous_confirmed_state": decision.previous_confirmed_state,
+                "raw_state": decision.raw_state,
+                "raw_state_streak": decision.raw_state_streak,
+                "persistence_bars_required": decision.persistence_bars_required,
+                "requested_action": decision.requested_action.value,
+                "gates": [
+                    {
+                        "name": gate.name,
+                        "passed": gate.passed,
+                        "observed": gate.observed,
+                        "threshold": gate.threshold,
+                        "reason": gate.reason,
+                    }
+                    for gate in decision.gates
+                ],
+                "current_lower": self.plan.lower,
+                "current_upper": self.plan.upper,
+                "current_center": self.plan.center,
+                "proposed_lower": lower,
+                "proposed_upper": upper,
+                "proposed_center": (lower + upper) / 2.0,
+                "reconciled_base_inventory": ctx.account.base_inventory,
+                "reconciled_quote_holdings": ctx.account.cash,
+                "late_fill_order_ids": [
+                    fill.order_id
+                    for fill in ctx.fills_this_bar
+                    if fill.client_tag and fill.client_tag.startswith("grid:")
+                ],
+                "late_fill_client_tags": [
+                    fill.client_tag
+                    for fill in ctx.fills_this_bar
+                    if fill.client_tag and fill.client_tag.startswith("grid:")
+                ],
+                "cancelled_order_tags": cancelled_tags,
+                "candidate_signature": (
+                    decision.confirmed_state,
+                    lower,
+                    upper,
+                    tuple(levels),
+                ),
+            }
+            self.epochs.append(self._transition_record)
+            self._transition_pending = True
+            self._transition_failed_signature = None
+            self._pending_transition_late_fills.clear()
+            self._pending_transition_late_fill_order_ids_seen.clear()
+            # Safe here for the same reason as the polling branch above: the
+            # backtest engine exposes only this strategy's own order book for
+            # one symbol/run, so cancel_all() cannot affect unrelated orders.
+            actions.append(EngineAction.cancel_all())
+            self.plan = None
+            self._seeded = False
+            return actions
+
+        actions += self._react_to_fills(ctx)
+        actions += self._manage_exits(ctx)
         return actions
 
     def _react_to_fills(self, ctx: StrategyContext) -> list[EngineAction]:

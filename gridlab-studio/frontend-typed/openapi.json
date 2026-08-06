@@ -4260,6 +4260,1410 @@
         "title": "FrozenProductionPanel",
         "type": "object"
       },
+      "GridLabArchiveSyncGuidance": {
+        "properties": {
+          "create_job_path": {
+            "title": "Create Job Path",
+            "type": "string"
+          },
+          "create_symbol_job_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Create Symbol Job Path"
+          },
+          "list_jobs_path": {
+            "title": "List Jobs Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "list_jobs_path",
+          "create_job_path"
+        ],
+        "title": "GridLabArchiveSyncGuidance",
+        "type": "object"
+      },
+      "GridLabDatasetSelectionRequest": {
+        "properties": {
+          "catalog_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Id"
+          },
+          "dataset_identity": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Identity"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "range_identity": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Identity"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "strict_replay": {
+            "default": false,
+            "title": "Strict Replay",
+            "type": "boolean"
+          },
+          "symbol": {
+            "maxLength": 20,
+            "minLength": 5,
+            "pattern": "^[A-Za-z0-9]+$",
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol",
+          "start",
+          "end"
+        ],
+        "title": "GridLabDatasetSelectionRequest",
+        "type": "object"
+      },
+      "GridLabDatasetSelectionResponse": {
+        "properties": {
+          "actual_admitted_bytes": {
+            "title": "Actual Admitted Bytes",
+            "type": "integer"
+          },
+          "archive_sync": {
+            "$ref": "#/components/schemas/GridLabArchiveSyncGuidance"
+          },
+          "blocking_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocking Reasons",
+            "type": "array"
+          },
+          "browser": {
+            "$ref": "#/components/schemas/DatasetBrowserResponse"
+          },
+          "dataset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SynchronizedProductionDatasetEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dataset_identity": {
+            "title": "Dataset Identity",
+            "type": "string"
+          },
+          "estimated_pending_download_bytes": {
+            "title": "Estimated Pending Download Bytes",
+            "type": "integer"
+          },
+          "estimated_pending_storage_bytes": {
+            "title": "Estimated Pending Storage Bytes",
+            "type": "integer"
+          },
+          "range_identity": {
+            "title": "Range Identity",
+            "type": "string"
+          },
+          "readiness": {
+            "enum": [
+              "ready",
+              "pending",
+              "blocked",
+              "unavailable"
+            ],
+            "title": "Readiness",
+            "type": "string"
+          },
+          "selected_range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioVerifiedRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "strict_replay": {
+            "title": "Strict Replay",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "browser",
+          "dataset_identity",
+          "range_identity",
+          "readiness",
+          "strict_replay",
+          "actual_admitted_bytes",
+          "estimated_pending_download_bytes",
+          "estimated_pending_storage_bytes",
+          "blocking_reasons",
+          "archive_sync"
+        ],
+        "title": "GridLabDatasetSelectionResponse",
+        "type": "object"
+      },
+      "GridLabEpochEvidence": {
+        "properties": {
+          "activated_epoch_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activated Epoch Index"
+          },
+          "activation_bar_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activation Bar Index"
+          },
+          "activation_timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activation Timestamp"
+          },
+          "active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active"
+          },
+          "bar_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bar Index"
+          },
+          "cancelled_order_tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Cancelled Order Tags",
+            "type": "array"
+          },
+          "candidate_signature": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Signature"
+          },
+          "confirmed_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "RANGE_NORMAL",
+                  "RANGE_HIGH_VOLATILITY",
+                  "TREND_UP",
+                  "TREND_DOWN",
+                  "UNCERTAIN"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed State"
+          },
+          "current_center": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Center"
+          },
+          "current_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Lower"
+          },
+          "current_upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Upper"
+          },
+          "decision_outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "HOLD",
+                  "BLOCK_EXPOSURE",
+                  "REQUEST_TRANSITION"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Outcome"
+          },
+          "epoch_index": {
+            "title": "Epoch Index",
+            "type": "integer"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "gates": {
+            "items": {
+              "$ref": "#/components/schemas/GridLabGateEvidence"
+            },
+            "title": "Gates",
+            "type": "array"
+          },
+          "had_late_fill_during_cancellation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Had Late Fill During Cancellation"
+          },
+          "late_fill_client_tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Late Fill Client Tags",
+            "type": "array"
+          },
+          "late_fill_client_tags_during_cancellation": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Late Fill Client Tags During Cancellation",
+            "type": "array"
+          },
+          "late_fill_order_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Late Fill Order Ids",
+            "type": "array"
+          },
+          "late_fill_order_ids_during_cancellation": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Late Fill Order Ids During Cancellation",
+            "type": "array"
+          },
+          "levels": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Levels"
+          },
+          "lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lower"
+          },
+          "persistence_bars_required": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Persistence Bars Required"
+          },
+          "previous_confirmed_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "RANGE_NORMAL",
+                  "RANGE_HIGH_VOLATILITY",
+                  "TREND_UP",
+                  "TREND_DOWN",
+                  "UNCERTAIN"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Confirmed State"
+          },
+          "previous_epoch_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Epoch Index"
+          },
+          "previous_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Lower"
+          },
+          "previous_upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Upper"
+          },
+          "proposed_center": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Center"
+          },
+          "proposed_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Lower"
+          },
+          "proposed_upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Upper"
+          },
+          "raw_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "RANGE_NORMAL",
+                  "RANGE_HIGH_VOLATILITY",
+                  "TREND_UP",
+                  "TREND_DOWN",
+                  "UNCERTAIN"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw State"
+          },
+          "raw_state_streak": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw State Streak"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reconciled_base_inventory": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconciled Base Inventory"
+          },
+          "reconciled_base_inventory_at_activation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconciled Base Inventory At Activation"
+          },
+          "reconciled_quote_holdings": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconciled Quote Holdings"
+          },
+          "reconciled_quote_holdings_at_activation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconciled Quote Holdings At Activation"
+          },
+          "regime_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "RANGE_NORMAL",
+                  "RANGE_HIGH_VOLATILITY",
+                  "TREND_UP",
+                  "TREND_DOWN",
+                  "UNCERTAIN"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regime State"
+          },
+          "replacement_order_tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Replacement Order Tags",
+            "type": "array"
+          },
+          "requested_action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hold",
+                  "exposure_increasing_buy",
+                  "exposure_increasing_sell",
+                  "reduce_only_sell"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Action"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "blocked",
+                  "pending_cancel",
+                  "activated",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          },
+          "transition_from_epoch_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transition From Epoch Index"
+          },
+          "transition_record_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transition Record Index"
+          },
+          "upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper"
+          },
+          "validation_details": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validation Details"
+          },
+          "validation_passed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validation Passed"
+          },
+          "validation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validation Reason"
+          }
+        },
+        "required": [
+          "epoch_index"
+        ],
+        "title": "GridLabEpochEvidence",
+        "type": "object"
+      },
+      "GridLabEvidenceProvenance": {
+        "properties": {
+          "computed": {
+            "title": "Computed",
+            "type": "boolean"
+          },
+          "required_sections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Sections",
+            "type": "array"
+          },
+          "unverified_sections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unverified Sections",
+            "type": "array"
+          }
+        },
+        "required": [
+          "computed"
+        ],
+        "title": "GridLabEvidenceProvenance",
+        "type": "object"
+      },
+      "GridLabGateEvidence": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "observed": {
+            "title": "Observed"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "threshold": {
+            "title": "Threshold"
+          }
+        },
+        "required": [
+          "name",
+          "passed",
+          "observed",
+          "threshold",
+          "reason"
+        ],
+        "title": "GridLabGateEvidence",
+        "type": "object"
+      },
+      "GridLabIndicatorSnapshotEvidence": {
+        "properties": {
+          "adx": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adx"
+          },
+          "atr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Atr"
+          },
+          "atr_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Atr Pct"
+          },
+          "bar_index": {
+            "title": "Bar Index",
+            "type": "integer"
+          },
+          "classifier_version": {
+            "title": "Classifier Version",
+            "type": "string"
+          },
+          "close": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close"
+          },
+          "ema_relationship": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ema Relationship"
+          },
+          "ema_slope": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ema Slope"
+          },
+          "fast_ema": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fast Ema"
+          },
+          "missing_values": {
+            "title": "Missing Values",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "rsi": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rsi"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "slow_ema": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slow Ema"
+          },
+          "state": {
+            "enum": [
+              "RANGE_NORMAL",
+              "RANGE_HIGH_VOLATILITY",
+              "TREND_UP",
+              "TREND_DOWN",
+              "UNCERTAIN"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          },
+          "volatility_percentile": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volatility Percentile"
+          },
+          "warmup": {
+            "title": "Warmup",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "schema_version",
+          "classifier_version",
+          "bar_index",
+          "warmup",
+          "missing_values",
+          "state",
+          "reason"
+        ],
+        "title": "GridLabIndicatorSnapshotEvidence",
+        "type": "object"
+      },
+      "GridLabRunConfigurationEvidence": {
+        "properties": {
+          "effective": {
+            "additionalProperties": true,
+            "title": "Effective",
+            "type": "object"
+          },
+          "effective_identity": {
+            "title": "Effective Identity",
+            "type": "string"
+          },
+          "submitted": {
+            "additionalProperties": true,
+            "title": "Submitted",
+            "type": "object"
+          },
+          "submitted_identity": {
+            "title": "Submitted Identity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "submitted",
+          "effective",
+          "submitted_identity",
+          "effective_identity"
+        ],
+        "title": "GridLabRunConfigurationEvidence",
+        "type": "object"
+      },
+      "GridLabRunDatasetEvidence": {
+        "properties": {
+          "selection": {
+            "$ref": "#/components/schemas/GridLabDatasetSelectionResponse"
+          },
+          "snapshot": {
+            "additionalProperties": true,
+            "title": "Snapshot",
+            "type": "object"
+          }
+        },
+        "required": [
+          "selection",
+          "snapshot"
+        ],
+        "title": "GridLabRunDatasetEvidence",
+        "type": "object"
+      },
+      "GridLabRunEngineEvidence": {
+        "properties": {
+          "bars": {
+            "title": "Bars",
+            "type": "integer"
+          },
+          "benchmarks": {
+            "additionalProperties": true,
+            "title": "Benchmarks",
+            "type": "object"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "equity_curve": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Equity Curve",
+            "type": "array"
+          },
+          "fees_paid": {
+            "title": "Fees Paid",
+            "type": "number"
+          },
+          "final_equity": {
+            "title": "Final Equity",
+            "type": "number"
+          },
+          "indicator_snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/GridLabIndicatorSnapshotEvidence"
+            },
+            "title": "Indicator Snapshots",
+            "type": "array"
+          },
+          "initial_cash": {
+            "title": "Initial Cash",
+            "type": "number"
+          },
+          "liquidated": {
+            "title": "Liquidated",
+            "type": "boolean"
+          },
+          "metrics": {
+            "additionalProperties": true,
+            "title": "Metrics",
+            "type": "object"
+          },
+          "price_curve": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Price Curve",
+            "type": "array"
+          },
+          "rejections": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Rejections",
+            "type": "object"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "trades": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Trades",
+            "type": "array"
+          }
+        },
+        "required": [
+          "symbol",
+          "bars",
+          "initial_cash",
+          "final_equity",
+          "fees_paid",
+          "metrics",
+          "benchmarks",
+          "equity_curve",
+          "price_curve",
+          "rejections",
+          "trades",
+          "liquidated"
+        ],
+        "title": "GridLabRunEngineEvidence",
+        "type": "object"
+      },
+      "GridLabRunEvidence": {
+        "properties": {
+          "dataset": {
+            "$ref": "#/components/schemas/GridLabRunDatasetEvidence"
+          },
+          "engine": {
+            "$ref": "#/components/schemas/GridLabRunEngineEvidence"
+          },
+          "epochs": {
+            "items": {
+              "$ref": "#/components/schemas/GridLabEpochEvidence"
+            },
+            "title": "Epochs",
+            "type": "array"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/GridLabEvidenceProvenance"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "submitted_configuration": {
+            "$ref": "#/components/schemas/GridLabRunConfigurationEvidence"
+          },
+          "transition_evidence": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/GridLabEpochEvidence"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transition Evidence"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "schema_version",
+          "provenance",
+          "submitted_configuration",
+          "dataset",
+          "engine",
+          "epochs"
+        ],
+        "title": "GridLabRunEvidence",
+        "type": "object"
+      },
+      "GridLabRunJob": {
+        "properties": {
+          "cache_hit": {
+            "default": false,
+            "title": "Cache Hit",
+            "type": "boolean"
+          },
+          "cached_from_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached From Job Id"
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "elapsed_seconds": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Elapsed Seconds",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/GridLabRunJobIdentity"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "progress": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "integer"
+          },
+          "request": {
+            "$ref": "#/components/schemas/GridLabRunRequest"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GridLabRunEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "RESUMABLE",
+              "COMPLETED",
+              "CANCELLED",
+              "FAILED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "worker_history": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Worker History",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "created_at",
+          "updated_at",
+          "progress",
+          "phase",
+          "request",
+          "identity"
+        ],
+        "title": "GridLabRunJob",
+        "type": "object"
+      },
+      "GridLabRunJobIdentity": {
+        "properties": {
+          "cache_key": {
+            "title": "Cache Key",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "configuration": {
+            "title": "Configuration",
+            "type": "string"
+          },
+          "dataset": {
+            "title": "Dataset",
+            "type": "string"
+          },
+          "request": {
+            "title": "Request",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "configuration",
+          "dataset",
+          "request",
+          "cache_key"
+        ],
+        "title": "GridLabRunJobIdentity",
+        "type": "object"
+      },
+      "GridLabRunRequest": {
+        "properties": {
+          "dataset_identity": {
+            "minLength": 1,
+            "title": "Dataset Identity",
+            "type": "string"
+          },
+          "range_identity": {
+            "minLength": 1,
+            "title": "Range Identity",
+            "type": "string"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/GridLabRunSubmissionSpec"
+          },
+          "strict_replay": {
+            "default": true,
+            "title": "Strict Replay",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dataset_identity",
+          "range_identity"
+        ],
+        "title": "GridLabRunRequest",
+        "type": "object"
+      },
+      "GridLabRunSubmissionSpec": {
+        "properties": {
+          "grid": {
+            "$ref": "#/components/schemas/GridSpec"
+          }
+        },
+        "title": "GridLabRunSubmissionSpec",
+        "type": "object"
+      },
       "GridPreviewBody": {
         "description": "Lightweight request to compute grid rung prices for the live preview.",
         "properties": {
@@ -4311,6 +5715,22 @@
       },
       "GridSpec": {
         "properties": {
+          "adaptation_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fixed",
+                  "legacy_price_drift",
+                  "regime_aware"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adaptation Mode"
+          },
           "adaptive": {
             "anyOf": [
               {
@@ -4424,6 +5844,16 @@
               }
             ],
             "title": "Recenter Drift Frac"
+          },
+          "regime": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegimeSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "spacing": {
             "anyOf": [
@@ -5673,6 +7103,603 @@
         "title": "ProductionPanelSourceEvidence",
         "type": "object"
       },
+      "RegimeActionPolicyPresentation": {
+        "properties": {
+          "range_high_volatility_allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Range High Volatility Allowed Actions",
+            "type": "array"
+          },
+          "range_normal_allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Range Normal Allowed Actions",
+            "type": "array"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "trend_down_allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Trend Down Allowed Actions",
+            "type": "array"
+          },
+          "trend_up_allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Trend Up Allowed Actions",
+            "type": "array"
+          },
+          "uncertain_allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Uncertain Allowed Actions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "schema_version",
+          "range_normal_allowed_actions",
+          "range_high_volatility_allowed_actions",
+          "trend_up_allowed_actions",
+          "trend_down_allowed_actions",
+          "uncertain_allowed_actions"
+        ],
+        "title": "RegimeActionPolicyPresentation",
+        "type": "object"
+      },
+      "RegimeActionPolicySpec": {
+        "properties": {
+          "range_high_volatility_allowed_actions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range High Volatility Allowed Actions"
+          },
+          "range_normal_allowed_actions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Normal Allowed Actions"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "const": "regime-action-policy/v1",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Version"
+          },
+          "trend_down_allowed_actions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trend Down Allowed Actions"
+          },
+          "trend_up_allowed_actions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trend Up Allowed Actions"
+          },
+          "uncertain_allowed_actions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uncertain Allowed Actions"
+          }
+        },
+        "title": "RegimeActionPolicySpec",
+        "type": "object"
+      },
+      "RegimeConfigurationPresentation": {
+        "properties": {
+          "action_policy": {
+            "$ref": "#/components/schemas/RegimeActionPolicyPresentation"
+          },
+          "adaptation_mode": {
+            "const": "regime_aware",
+            "title": "Adaptation Mode",
+            "type": "string"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "gates": {
+            "$ref": "#/components/schemas/RegimeGatePresentation"
+          },
+          "indicators": {
+            "$ref": "#/components/schemas/RegimeIndicatorPresentation"
+          },
+          "range_atr_multiplier": {
+            "title": "Range Atr Multiplier",
+            "type": "number"
+          },
+          "range_lookback_bars": {
+            "title": "Range Lookback Bars",
+            "type": "integer"
+          },
+          "range_policy": {
+            "enum": [
+              "rolling",
+              "atr"
+            ],
+            "title": "Range Policy",
+            "type": "string"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "spacing_atr_multiplier": {
+            "title": "Spacing Atr Multiplier",
+            "type": "number"
+          }
+        },
+        "required": [
+          "schema_version",
+          "adaptation_mode",
+          "range_policy",
+          "range_lookback_bars",
+          "range_atr_multiplier",
+          "spacing_atr_multiplier",
+          "indicators",
+          "gates",
+          "action_policy",
+          "fingerprint"
+        ],
+        "title": "RegimeConfigurationPresentation",
+        "type": "object"
+      },
+      "RegimeGatePresentation": {
+        "properties": {
+          "cooldown_bars": {
+            "title": "Cooldown Bars",
+            "type": "integer"
+          },
+          "minimum_center_shift_atr": {
+            "title": "Minimum Center Shift Atr",
+            "type": "number"
+          },
+          "minimum_epoch_age_bars": {
+            "title": "Minimum Epoch Age Bars",
+            "type": "integer"
+          },
+          "minimum_range_width_change_fraction": {
+            "title": "Minimum Range Width Change Fraction",
+            "type": "number"
+          },
+          "persistence_bars": {
+            "title": "Persistence Bars",
+            "type": "integer"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "persistence_bars",
+          "minimum_epoch_age_bars",
+          "cooldown_bars",
+          "minimum_center_shift_atr",
+          "minimum_range_width_change_fraction"
+        ],
+        "title": "RegimeGatePresentation",
+        "type": "object"
+      },
+      "RegimeGateSpec": {
+        "properties": {
+          "cooldown_bars": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cooldown Bars"
+          },
+          "minimum_center_shift_atr": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum Center Shift Atr"
+          },
+          "minimum_epoch_age_bars": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum Epoch Age Bars"
+          },
+          "minimum_range_width_change_fraction": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum Range Width Change Fraction"
+          },
+          "persistence_bars": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Persistence Bars"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "const": "regime-gates/v3",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Version"
+          }
+        },
+        "title": "RegimeGateSpec",
+        "type": "object"
+      },
+      "RegimeIndicatorPresentation": {
+        "properties": {
+          "adx_period": {
+            "title": "Adx Period",
+            "type": "integer"
+          },
+          "adx_trend_enter_threshold": {
+            "title": "Adx Trend Enter Threshold",
+            "type": "number"
+          },
+          "adx_trend_exit_threshold": {
+            "title": "Adx Trend Exit Threshold",
+            "type": "number"
+          },
+          "atr_period": {
+            "title": "Atr Period",
+            "type": "integer"
+          },
+          "ema_slope_lookback": {
+            "title": "Ema Slope Lookback",
+            "type": "integer"
+          },
+          "fast_ema_period": {
+            "title": "Fast Ema Period",
+            "type": "integer"
+          },
+          "high_volatility_atr_pct_threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High Volatility Atr Pct Threshold"
+          },
+          "high_volatility_enter_percentile": {
+            "title": "High Volatility Enter Percentile",
+            "type": "number"
+          },
+          "high_volatility_exit_percentile": {
+            "title": "High Volatility Exit Percentile",
+            "type": "number"
+          },
+          "rsi_period": {
+            "title": "Rsi Period",
+            "type": "integer"
+          },
+          "rsi_trend_down_threshold": {
+            "title": "Rsi Trend Down Threshold",
+            "type": "number"
+          },
+          "rsi_trend_up_threshold": {
+            "title": "Rsi Trend Up Threshold",
+            "type": "number"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "slow_ema_period": {
+            "title": "Slow Ema Period",
+            "type": "integer"
+          },
+          "volatility_window": {
+            "title": "Volatility Window",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema_version",
+          "fast_ema_period",
+          "slow_ema_period",
+          "ema_slope_lookback",
+          "rsi_period",
+          "rsi_trend_up_threshold",
+          "rsi_trend_down_threshold",
+          "adx_period",
+          "adx_trend_enter_threshold",
+          "adx_trend_exit_threshold",
+          "atr_period",
+          "volatility_window",
+          "high_volatility_enter_percentile",
+          "high_volatility_exit_percentile",
+          "high_volatility_atr_pct_threshold"
+        ],
+        "title": "RegimeIndicatorPresentation",
+        "type": "object"
+      },
+      "RegimeIndicatorSpec": {
+        "properties": {
+          "adx_period": {
+            "anyOf": [
+              {
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adx Period"
+          },
+          "adx_trend_enter_threshold": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adx Trend Enter Threshold"
+          },
+          "adx_trend_exit_threshold": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adx Trend Exit Threshold"
+          },
+          "atr_period": {
+            "anyOf": [
+              {
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Atr Period"
+          },
+          "ema_slope_lookback": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ema Slope Lookback"
+          },
+          "fast_ema_period": {
+            "anyOf": [
+              {
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fast Ema Period"
+          },
+          "high_volatility_atr_pct_threshold": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High Volatility Atr Pct Threshold"
+          },
+          "high_volatility_enter_percentile": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High Volatility Enter Percentile"
+          },
+          "high_volatility_exit_percentile": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High Volatility Exit Percentile"
+          },
+          "rsi_period": {
+            "anyOf": [
+              {
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rsi Period"
+          },
+          "rsi_trend_down_threshold": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rsi Trend Down Threshold"
+          },
+          "rsi_trend_up_threshold": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rsi Trend Up Threshold"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "const": "regime-indicators/v2",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Version"
+          },
+          "slow_ema_period": {
+            "anyOf": [
+              {
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slow Ema Period"
+          },
+          "volatility_window": {
+            "anyOf": [
+              {
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volatility Window"
+          }
+        },
+        "title": "RegimeIndicatorSpec",
+        "type": "object"
+      },
       "RegimeOverlaySegment": {
         "properties": {
           "artifact_identity": {
@@ -5727,6 +7754,105 @@
           "artifact_identity"
         ],
         "title": "RegimeOverlaySegment",
+        "type": "object"
+      },
+      "RegimeSpec": {
+        "properties": {
+          "action_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegimeActionPolicySpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegimeGateSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "indicators": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegimeIndicatorSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "range_atr_multiplier": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Atr Multiplier"
+          },
+          "range_lookback_bars": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Lookback Bars"
+          },
+          "range_policy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rolling",
+                  "atr"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Policy"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "const": "regime-adaptation-config/v2",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Version"
+          },
+          "spacing_atr_multiplier": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spacing Atr Multiplier"
+          }
+        },
+        "title": "RegimeSpec",
         "type": "object"
       },
       "ResearchJob": {
@@ -6658,6 +8784,18 @@
       },
       "StudioConfiguration": {
         "properties": {
+          "adaptation_modes": {
+            "items": {
+              "enum": [
+                "fixed",
+                "legacy_price_drift",
+                "regime_aware"
+              ],
+              "type": "string"
+            },
+            "title": "Adaptation Modes",
+            "type": "array"
+          },
           "data_regimes": {
             "items": {
               "enum": [
@@ -6673,6 +8811,9 @@
           "default_spec": {
             "$ref": "#/components/schemas/BacktestRequest"
           },
+          "regime_defaults": {
+            "$ref": "#/components/schemas/RegimeConfigurationPresentation"
+          },
           "spacing": {
             "items": {
               "enum": [
@@ -6687,8 +8828,10 @@
         },
         "required": [
           "default_spec",
+          "adaptation_modes",
           "spacing",
-          "data_regimes"
+          "data_regimes",
+          "regime_defaults"
         ],
         "title": "StudioConfiguration",
         "type": "object"
@@ -9322,6 +11465,276 @@
           }
         },
         "summary": "Cancel Experiments Job"
+      }
+    },
+    "/api/studio/gridlab/datasets/selection": {
+      "post": {
+        "operationId": "select_gridlab_dataset_api_studio_gridlab_datasets_selection_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GridLabDatasetSelectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GridLabDatasetSelectionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Select Gridlab Dataset"
+      }
+    },
+    "/api/studio/gridlab/runs": {
+      "get": {
+        "operationId": "list_gridlab_run_jobs_api_studio_gridlab_runs_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/GridLabRunJob"
+                  },
+                  "title": "Response List Gridlab Run Jobs Api Studio Gridlab Runs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Gridlab Run Jobs"
+      },
+      "post": {
+        "operationId": "create_gridlab_run_job_api_studio_gridlab_runs_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GridLabRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GridLabRunJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Gridlab Run Job"
+      }
+    },
+    "/api/studio/gridlab/runs/{job_id}": {
+      "get": {
+        "operationId": "get_gridlab_run_job_api_studio_gridlab_runs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GridLabRunJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Gridlab Run Job"
+      }
+    },
+    "/api/studio/gridlab/runs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_gridlab_run_job_api_studio_gridlab_runs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GridLabRunJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Gridlab Run Job"
       }
     },
     "/api/studio/operator-controls": {

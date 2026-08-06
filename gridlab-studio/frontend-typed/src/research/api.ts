@@ -9,6 +9,10 @@ import type {
   DatasetBrowserResponse,
   DatasetAnalysisRequest,
   DatasetAnalysisResponse,
+  GridLabDatasetSelectionRequest,
+  GridLabDatasetSelectionResponse,
+  GridLabRunRequest,
+  GridLabRunJob,
   ExperimentsJob,
   ExperimentsJobRequest,
   PanelRobustnessJob,
@@ -206,6 +210,26 @@ export class FastApiResearchClient implements ResearchPort {
     }));
   }
 
+  async createGridLabRunJob(request: GridLabRunRequest): Promise<GridLabRunJob> {
+    return jsonResponse(fetch("/api/studio/gridlab/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    }), JOB_RECORD_KEYS, "createGridLabRunJob");
+  }
+
+  async getGridLabRunJobs(): Promise<GridLabRunJob[]> {
+    return jsonResponse(fetch("/api/studio/gridlab/runs"));
+  }
+
+  async getGridLabRunJob(jobId: string): Promise<GridLabRunJob> {
+    return jsonResponse(fetch(`/api/studio/gridlab/runs/${encodeURIComponent(jobId)}`), JOB_RECORD_KEYS, "getGridLabRunJob");
+  }
+
+  async cancelGridLabRunJob(jobId: string): Promise<GridLabRunJob> {
+    return jsonResponse(fetch(`/api/studio/gridlab/runs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }), JOB_RECORD_KEYS, "cancelGridLabRunJob");
+  }
+
   async createExperimentsJob(request: ExperimentsJobRequest): Promise<ExperimentsJob> {
     return jsonResponse(fetch("/api/studio/experiments/jobs", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
@@ -272,6 +296,16 @@ export class FastApiResearchClient implements ResearchPort {
   async analyzeDataset(datasetId: string, request: DatasetAnalysisRequest): Promise<DatasetAnalysisResponse> {
     return jsonResponse(fetch(`/api/studio/datasets/${encodeURIComponent(datasetId)}/analysis`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+    }));
+  }
+
+  async selectGridLabDataset(
+    request: GridLabDatasetSelectionRequest,
+  ): Promise<GridLabDatasetSelectionResponse> {
+    return jsonResponse(fetch("/api/studio/gridlab/datasets/selection", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
     }));
   }
 

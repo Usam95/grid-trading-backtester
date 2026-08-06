@@ -595,6 +595,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/gridlab/datasets/selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Select Gridlab Dataset */
+        post: operations["select_gridlab_dataset_api_studio_gridlab_datasets_selection_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/gridlab/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Gridlab Run Jobs */
+        get: operations["list_gridlab_run_jobs_api_studio_gridlab_runs_get"];
+        put?: never;
+        /** Create Gridlab Run Job */
+        post: operations["create_gridlab_run_job_api_studio_gridlab_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/gridlab/runs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Gridlab Run Job */
+        get: operations["get_gridlab_run_job_api_studio_gridlab_runs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/gridlab/runs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Gridlab Run Job */
+        post: operations["cancel_gridlab_run_job_api_studio_gridlab_runs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/operator-controls": {
         parameters: {
             query?: never;
@@ -2357,6 +2426,392 @@ export interface components {
             /** Symbols */
             symbols: string[];
         };
+        /** GridLabArchiveSyncGuidance */
+        GridLabArchiveSyncGuidance: {
+            /** Create Job Path */
+            create_job_path: string;
+            /** Create Symbol Job Path */
+            create_symbol_job_path?: string | null;
+            /** List Jobs Path */
+            list_jobs_path: string;
+        };
+        /** GridLabDatasetSelectionRequest */
+        GridLabDatasetSelectionRequest: {
+            /** Catalog Id */
+            catalog_id?: string | null;
+            /** Dataset Identity */
+            dataset_identity?: string | null;
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /** Range Identity */
+            range_identity?: string | null;
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /**
+             * Strict Replay
+             * @default false
+             */
+            strict_replay: boolean;
+            /** Symbol */
+            symbol: string;
+        };
+        /** GridLabDatasetSelectionResponse */
+        GridLabDatasetSelectionResponse: {
+            /** Actual Admitted Bytes */
+            actual_admitted_bytes: number;
+            archive_sync: components["schemas"]["GridLabArchiveSyncGuidance"];
+            /** Blocking Reasons */
+            blocking_reasons: string[];
+            browser: components["schemas"]["DatasetBrowserResponse"];
+            dataset?: components["schemas"]["SynchronizedProductionDatasetEvidence"] | null;
+            /** Dataset Identity */
+            dataset_identity: string;
+            /** Estimated Pending Download Bytes */
+            estimated_pending_download_bytes: number;
+            /** Estimated Pending Storage Bytes */
+            estimated_pending_storage_bytes: number;
+            /** Range Identity */
+            range_identity: string;
+            /**
+             * Readiness
+             * @enum {string}
+             */
+            readiness: "ready" | "pending" | "blocked" | "unavailable";
+            selected_range?: components["schemas"]["StudioVerifiedRange"] | null;
+            /** Strict Replay */
+            strict_replay: boolean;
+        };
+        /** GridLabEpochEvidence */
+        GridLabEpochEvidence: {
+            /** Activated Epoch Index */
+            activated_epoch_index?: number | null;
+            /** Activation Bar Index */
+            activation_bar_index?: number | null;
+            /** Activation Timestamp */
+            activation_timestamp?: string | null;
+            /** Active */
+            active?: boolean | null;
+            /** Bar Index */
+            bar_index?: number | null;
+            /** Cancelled Order Tags */
+            cancelled_order_tags?: string[];
+            /** Candidate Signature */
+            candidate_signature?: unknown[] | null;
+            /** Confirmed State */
+            confirmed_state?: ("RANGE_NORMAL" | "RANGE_HIGH_VOLATILITY" | "TREND_UP" | "TREND_DOWN" | "UNCERTAIN") | null;
+            /** Current Center */
+            current_center?: number | null;
+            /** Current Lower */
+            current_lower?: number | null;
+            /** Current Upper */
+            current_upper?: number | null;
+            /** Decision Outcome */
+            decision_outcome?: ("HOLD" | "BLOCK_EXPOSURE" | "REQUEST_TRANSITION") | null;
+            /** Epoch Index */
+            epoch_index: number;
+            /** Failure Reason */
+            failure_reason?: string | null;
+            /** Gates */
+            gates?: components["schemas"]["GridLabGateEvidence"][];
+            /** Had Late Fill During Cancellation */
+            had_late_fill_during_cancellation?: boolean | null;
+            /** Late Fill Client Tags */
+            late_fill_client_tags?: string[];
+            /** Late Fill Client Tags During Cancellation */
+            late_fill_client_tags_during_cancellation?: string[];
+            /** Late Fill Order Ids */
+            late_fill_order_ids?: string[];
+            /** Late Fill Order Ids During Cancellation */
+            late_fill_order_ids_during_cancellation?: string[];
+            /** Levels */
+            levels?: number | null;
+            /** Lower */
+            lower?: number | null;
+            /** Persistence Bars Required */
+            persistence_bars_required?: number | null;
+            /** Previous Confirmed State */
+            previous_confirmed_state?: ("RANGE_NORMAL" | "RANGE_HIGH_VOLATILITY" | "TREND_UP" | "TREND_DOWN" | "UNCERTAIN") | null;
+            /** Previous Epoch Index */
+            previous_epoch_index?: number | null;
+            /** Previous Lower */
+            previous_lower?: number | null;
+            /** Previous Upper */
+            previous_upper?: number | null;
+            /** Proposed Center */
+            proposed_center?: number | null;
+            /** Proposed Lower */
+            proposed_lower?: number | null;
+            /** Proposed Upper */
+            proposed_upper?: number | null;
+            /** Raw State */
+            raw_state?: ("RANGE_NORMAL" | "RANGE_HIGH_VOLATILITY" | "TREND_UP" | "TREND_DOWN" | "UNCERTAIN") | null;
+            /** Raw State Streak */
+            raw_state_streak?: number | null;
+            /** Reason */
+            reason?: string | null;
+            /** Reconciled Base Inventory */
+            reconciled_base_inventory?: number | null;
+            /** Reconciled Base Inventory At Activation */
+            reconciled_base_inventory_at_activation?: number | null;
+            /** Reconciled Quote Holdings */
+            reconciled_quote_holdings?: number | null;
+            /** Reconciled Quote Holdings At Activation */
+            reconciled_quote_holdings_at_activation?: number | null;
+            /** Regime State */
+            regime_state?: ("RANGE_NORMAL" | "RANGE_HIGH_VOLATILITY" | "TREND_UP" | "TREND_DOWN" | "UNCERTAIN") | null;
+            /** Replacement Order Tags */
+            replacement_order_tags?: string[];
+            /** Requested Action */
+            requested_action?: ("hold" | "exposure_increasing_buy" | "exposure_increasing_sell" | "reduce_only_sell") | null;
+            /** Status */
+            status?: ("blocked" | "pending_cancel" | "activated" | "failed") | null;
+            /** Timestamp */
+            timestamp?: string | null;
+            /** Transition From Epoch Index */
+            transition_from_epoch_index?: number | null;
+            /** Transition Record Index */
+            transition_record_index?: number | null;
+            /** Upper */
+            upper?: number | null;
+            /** Validation Details */
+            validation_details?: {
+                [key: string]: unknown;
+            } | null;
+            /** Validation Passed */
+            validation_passed?: boolean | null;
+            /** Validation Reason */
+            validation_reason?: string | null;
+        };
+        /** GridLabEvidenceProvenance */
+        GridLabEvidenceProvenance: {
+            /** Computed */
+            computed: boolean;
+            /** Required Sections */
+            required_sections?: string[];
+            /** Unverified Sections */
+            unverified_sections?: string[];
+        };
+        /** GridLabGateEvidence */
+        GridLabGateEvidence: {
+            /** Name */
+            name: string;
+            /** Observed */
+            observed: unknown;
+            /** Passed */
+            passed: boolean;
+            /** Reason */
+            reason: string;
+            /** Threshold */
+            threshold: unknown;
+        };
+        /** GridLabIndicatorSnapshotEvidence */
+        GridLabIndicatorSnapshotEvidence: {
+            /** Adx */
+            adx?: number | null;
+            /** Atr */
+            atr?: number | null;
+            /** Atr Pct */
+            atr_pct?: number | null;
+            /** Bar Index */
+            bar_index: number;
+            /** Classifier Version */
+            classifier_version: string;
+            /** Close */
+            close?: number | null;
+            /** Ema Relationship */
+            ema_relationship?: string | null;
+            /** Ema Slope */
+            ema_slope?: number | null;
+            /** Fast Ema */
+            fast_ema?: number | null;
+            /** Missing Values */
+            missing_values: boolean;
+            /** Reason */
+            reason: string;
+            /** Rsi */
+            rsi?: number | null;
+            /** Schema Version */
+            schema_version: string;
+            /** Slow Ema */
+            slow_ema?: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "RANGE_NORMAL" | "RANGE_HIGH_VOLATILITY" | "TREND_UP" | "TREND_DOWN" | "UNCERTAIN";
+            /** Timestamp */
+            timestamp?: string | null;
+            /** Volatility Percentile */
+            volatility_percentile?: number | null;
+            /** Warmup */
+            warmup: boolean;
+        };
+        /** GridLabRunConfigurationEvidence */
+        GridLabRunConfigurationEvidence: {
+            /** Effective */
+            effective: {
+                [key: string]: unknown;
+            };
+            /** Effective Identity */
+            effective_identity: string;
+            /** Submitted */
+            submitted: {
+                [key: string]: unknown;
+            };
+            /** Submitted Identity */
+            submitted_identity: string;
+        };
+        /** GridLabRunDatasetEvidence */
+        GridLabRunDatasetEvidence: {
+            selection: components["schemas"]["GridLabDatasetSelectionResponse"];
+            /** Snapshot */
+            snapshot: {
+                [key: string]: unknown;
+            };
+        };
+        /** GridLabRunEngineEvidence */
+        GridLabRunEngineEvidence: {
+            /** Bars */
+            bars: number;
+            /** Benchmarks */
+            benchmarks: {
+                [key: string]: unknown;
+            };
+            /** End */
+            end?: string | null;
+            /** Equity Curve */
+            equity_curve: number[];
+            /** Fees Paid */
+            fees_paid: number;
+            /** Final Equity */
+            final_equity: number;
+            /** Indicator Snapshots */
+            indicator_snapshots?: components["schemas"]["GridLabIndicatorSnapshotEvidence"][];
+            /** Initial Cash */
+            initial_cash: number;
+            /** Liquidated */
+            liquidated: boolean;
+            /** Metrics */
+            metrics: {
+                [key: string]: unknown;
+            };
+            /** Price Curve */
+            price_curve: number[];
+            /** Rejections */
+            rejections: {
+                [key: string]: number;
+            };
+            /** Start */
+            start?: string | null;
+            /** Symbol */
+            symbol: string;
+            /** Trades */
+            trades: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** GridLabRunEvidence */
+        GridLabRunEvidence: {
+            dataset: components["schemas"]["GridLabRunDatasetEvidence"];
+            engine: components["schemas"]["GridLabRunEngineEvidence"];
+            /** Epochs */
+            epochs: components["schemas"]["GridLabEpochEvidence"][];
+            provenance: components["schemas"]["GridLabEvidenceProvenance"];
+            /** Schema Version */
+            schema_version: string;
+            submitted_configuration: components["schemas"]["GridLabRunConfigurationEvidence"];
+            /** Transition Evidence */
+            transition_evidence?: components["schemas"]["GridLabEpochEvidence"][] | null;
+            /** Warnings */
+            warnings?: string[];
+        };
+        /** GridLabRunJob */
+        GridLabRunJob: {
+            /**
+             * Cache Hit
+             * @default false
+             */
+            cache_hit: boolean;
+            /** Cached From Job Id */
+            cached_from_job_id?: string | null;
+            /** Checkpoint */
+            checkpoint?: string | null;
+            /** Completed At */
+            completed_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Elapsed Seconds
+             * @default 0
+             */
+            elapsed_seconds: number;
+            /** Error */
+            error?: string | null;
+            /** Id */
+            id: string;
+            identity: components["schemas"]["GridLabRunJobIdentity"];
+            /** Phase */
+            phase: string;
+            /** Progress */
+            progress: number;
+            request: components["schemas"]["GridLabRunRequest"];
+            result?: components["schemas"]["GridLabRunEvidence"] | null;
+            /** Started At */
+            started_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "QUEUED" | "RUNNING" | "RESUMABLE" | "COMPLETED" | "CANCELLED" | "FAILED";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Worker History */
+            worker_history?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** GridLabRunJobIdentity */
+        GridLabRunJobIdentity: {
+            /** Cache Key */
+            cache_key: string;
+            /** Code */
+            code: string;
+            /** Configuration */
+            configuration: string;
+            /** Dataset */
+            dataset: string;
+            /** Request */
+            request: string;
+        };
+        /** GridLabRunRequest */
+        GridLabRunRequest: {
+            /** Dataset Identity */
+            dataset_identity: string;
+            /** Range Identity */
+            range_identity: string;
+            spec?: components["schemas"]["GridLabRunSubmissionSpec"];
+            /**
+             * Strict Replay
+             * @default true
+             */
+            strict_replay: boolean;
+        };
+        /** GridLabRunSubmissionSpec */
+        GridLabRunSubmissionSpec: {
+            grid?: components["schemas"]["GridSpec"];
+        };
         /**
          * GridPreviewBody
          * @description Lightweight request to compute grid rung prices for the live preview.
@@ -2386,6 +2841,8 @@ export interface components {
         };
         /** GridSpec */
         GridSpec: {
+            /** Adaptation Mode */
+            adaptation_mode?: ("fixed" | "legacy_price_drift" | "regime_aware") | null;
             /** Adaptive */
             adaptive?: boolean | null;
             /** Atr Mult */
@@ -2404,6 +2861,7 @@ export interface components {
             range_policy?: ("rolling" | "atr") | null;
             /** Recenter Drift Frac */
             recenter_drift_frac?: number | null;
+            regime?: components["schemas"]["RegimeSpec"] | null;
             /** Spacing */
             spacing?: ("arithmetic" | "geometric" | "atr") | null;
             /** Stop Loss Frac */
@@ -2900,6 +3358,158 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** RegimeActionPolicyPresentation */
+        RegimeActionPolicyPresentation: {
+            /** Range High Volatility Allowed Actions */
+            range_high_volatility_allowed_actions: string[];
+            /** Range Normal Allowed Actions */
+            range_normal_allowed_actions: string[];
+            /** Schema Version */
+            schema_version: string;
+            /** Trend Down Allowed Actions */
+            trend_down_allowed_actions: string[];
+            /** Trend Up Allowed Actions */
+            trend_up_allowed_actions: string[];
+            /** Uncertain Allowed Actions */
+            uncertain_allowed_actions: string[];
+        };
+        /** RegimeActionPolicySpec */
+        RegimeActionPolicySpec: {
+            /** Range High Volatility Allowed Actions */
+            range_high_volatility_allowed_actions?: string[] | null;
+            /** Range Normal Allowed Actions */
+            range_normal_allowed_actions?: string[] | null;
+            /** Schema Version */
+            schema_version?: "regime-action-policy/v1" | null;
+            /** Trend Down Allowed Actions */
+            trend_down_allowed_actions?: string[] | null;
+            /** Trend Up Allowed Actions */
+            trend_up_allowed_actions?: string[] | null;
+            /** Uncertain Allowed Actions */
+            uncertain_allowed_actions?: string[] | null;
+        };
+        /** RegimeConfigurationPresentation */
+        RegimeConfigurationPresentation: {
+            action_policy: components["schemas"]["RegimeActionPolicyPresentation"];
+            /**
+             * Adaptation Mode
+             * @constant
+             */
+            adaptation_mode: "regime_aware";
+            /** Fingerprint */
+            fingerprint: string;
+            gates: components["schemas"]["RegimeGatePresentation"];
+            indicators: components["schemas"]["RegimeIndicatorPresentation"];
+            /** Range Atr Multiplier */
+            range_atr_multiplier: number;
+            /** Range Lookback Bars */
+            range_lookback_bars: number;
+            /**
+             * Range Policy
+             * @enum {string}
+             */
+            range_policy: "rolling" | "atr";
+            /** Schema Version */
+            schema_version: string;
+            /** Spacing Atr Multiplier */
+            spacing_atr_multiplier: number;
+        };
+        /** RegimeGatePresentation */
+        RegimeGatePresentation: {
+            /** Cooldown Bars */
+            cooldown_bars: number;
+            /** Minimum Center Shift Atr */
+            minimum_center_shift_atr: number;
+            /** Minimum Epoch Age Bars */
+            minimum_epoch_age_bars: number;
+            /** Minimum Range Width Change Fraction */
+            minimum_range_width_change_fraction: number;
+            /** Persistence Bars */
+            persistence_bars: number;
+            /** Schema Version */
+            schema_version: string;
+        };
+        /** RegimeGateSpec */
+        RegimeGateSpec: {
+            /** Cooldown Bars */
+            cooldown_bars?: number | null;
+            /** Minimum Center Shift Atr */
+            minimum_center_shift_atr?: number | null;
+            /** Minimum Epoch Age Bars */
+            minimum_epoch_age_bars?: number | null;
+            /** Minimum Range Width Change Fraction */
+            minimum_range_width_change_fraction?: number | null;
+            /** Persistence Bars */
+            persistence_bars?: number | null;
+            /** Schema Version */
+            schema_version?: "regime-gates/v3" | null;
+        };
+        /** RegimeIndicatorPresentation */
+        RegimeIndicatorPresentation: {
+            /** Adx Period */
+            adx_period: number;
+            /** Adx Trend Enter Threshold */
+            adx_trend_enter_threshold: number;
+            /** Adx Trend Exit Threshold */
+            adx_trend_exit_threshold: number;
+            /** Atr Period */
+            atr_period: number;
+            /** Ema Slope Lookback */
+            ema_slope_lookback: number;
+            /** Fast Ema Period */
+            fast_ema_period: number;
+            /** High Volatility Atr Pct Threshold */
+            high_volatility_atr_pct_threshold: number | null;
+            /** High Volatility Enter Percentile */
+            high_volatility_enter_percentile: number;
+            /** High Volatility Exit Percentile */
+            high_volatility_exit_percentile: number;
+            /** Rsi Period */
+            rsi_period: number;
+            /** Rsi Trend Down Threshold */
+            rsi_trend_down_threshold: number;
+            /** Rsi Trend Up Threshold */
+            rsi_trend_up_threshold: number;
+            /** Schema Version */
+            schema_version: string;
+            /** Slow Ema Period */
+            slow_ema_period: number;
+            /** Volatility Window */
+            volatility_window: number;
+        };
+        /** RegimeIndicatorSpec */
+        RegimeIndicatorSpec: {
+            /** Adx Period */
+            adx_period?: number | null;
+            /** Adx Trend Enter Threshold */
+            adx_trend_enter_threshold?: number | null;
+            /** Adx Trend Exit Threshold */
+            adx_trend_exit_threshold?: number | null;
+            /** Atr Period */
+            atr_period?: number | null;
+            /** Ema Slope Lookback */
+            ema_slope_lookback?: number | null;
+            /** Fast Ema Period */
+            fast_ema_period?: number | null;
+            /** High Volatility Atr Pct Threshold */
+            high_volatility_atr_pct_threshold?: number | null;
+            /** High Volatility Enter Percentile */
+            high_volatility_enter_percentile?: number | null;
+            /** High Volatility Exit Percentile */
+            high_volatility_exit_percentile?: number | null;
+            /** Rsi Period */
+            rsi_period?: number | null;
+            /** Rsi Trend Down Threshold */
+            rsi_trend_down_threshold?: number | null;
+            /** Rsi Trend Up Threshold */
+            rsi_trend_up_threshold?: number | null;
+            /** Schema Version */
+            schema_version?: "regime-indicators/v2" | null;
+            /** Slow Ema Period */
+            slow_ema_period?: number | null;
+            /** Volatility Window */
+            volatility_window?: number | null;
+        };
         /** RegimeOverlaySegment */
         RegimeOverlaySegment: {
             /** Artifact Identity */
@@ -2924,6 +3534,22 @@ export interface components {
             trend_measurement: number;
             /** Volatility Measurement */
             volatility_measurement: number;
+        };
+        /** RegimeSpec */
+        RegimeSpec: {
+            action_policy?: components["schemas"]["RegimeActionPolicySpec"] | null;
+            gates?: components["schemas"]["RegimeGateSpec"] | null;
+            indicators?: components["schemas"]["RegimeIndicatorSpec"] | null;
+            /** Range Atr Multiplier */
+            range_atr_multiplier?: number | null;
+            /** Range Lookback Bars */
+            range_lookback_bars?: number | null;
+            /** Range Policy */
+            range_policy?: ("rolling" | "atr") | null;
+            /** Schema Version */
+            schema_version?: "regime-adaptation-config/v2" | null;
+            /** Spacing Atr Multiplier */
+            spacing_atr_multiplier?: number | null;
         };
         /** ResearchJob */
         ResearchJob: {
@@ -3264,9 +3890,12 @@ export interface components {
         };
         /** StudioConfiguration */
         StudioConfiguration: {
+            /** Adaptation Modes */
+            adaptation_modes: ("fixed" | "legacy_price_drift" | "regime_aware")[];
             /** Data Regimes */
             data_regimes: ("range" | "trend" | "random")[];
             default_spec: components["schemas"]["BacktestRequest"];
+            regime_defaults: components["schemas"]["RegimeConfigurationPresentation"];
             /** Spacing */
             spacing: ("geometric" | "arithmetic")[];
         };
@@ -4727,6 +5356,173 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExperimentsJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    select_gridlab_dataset_api_studio_gridlab_datasets_selection_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GridLabDatasetSelectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GridLabDatasetSelectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_gridlab_run_jobs_api_studio_gridlab_runs_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GridLabRunJob"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_gridlab_run_job_api_studio_gridlab_runs_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GridLabRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GridLabRunJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_gridlab_run_job_api_studio_gridlab_runs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GridLabRunJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_gridlab_run_job_api_studio_gridlab_runs__job_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GridLabRunJob"];
                 };
             };
             /** @description Validation Error */

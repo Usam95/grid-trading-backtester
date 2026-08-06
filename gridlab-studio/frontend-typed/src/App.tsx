@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { GridLabPanel } from "./gridlab/GridLabPanel";
 import type {
   BinanceEurResearchCatalog,
   BinanceDatasetPreview,
@@ -34,7 +35,7 @@ type Workspace = "research" | "operations";
 const COMMON_ALLOCATION_USDT = 250;
 type ResearchMode = "production" | "synthetic";
 type ResearchStage = "setup" | "results";
-type ResearchView = "experiments" | "runs" | "compare" | "data" | "research-jobs" | "evidence-audit" | "candidate-selection";
+type ResearchView = "experiments" | "grid-lab" | "runs" | "compare" | "data" | "research-jobs" | "evidence-audit" | "candidate-selection";
 
 type Draft = {
   symbol: string;
@@ -1230,7 +1231,7 @@ function ProductionSetupGuidance({
 }
 
 function Navigation({ workspace, researchView }: { workspace: Workspace; researchView: ResearchView }) {
-  const links: Array<[string, ResearchView]> = [["Experiments", "experiments"], ["Runs", "runs"], ["Compare", "compare"], ["Data", "data"], ["Research jobs", "research-jobs"], ["Evidence & audit", "evidence-audit"], ["Candidate selection", "candidate-selection"]];
+  const links: Array<[string, ResearchView]> = [["Experiments", "experiments"], ["Grid Lab", "grid-lab"], ["Runs", "runs"], ["Compare", "compare"], ["Data", "data"], ["Research jobs", "research-jobs"], ["Evidence & audit", "evidence-audit"], ["Candidate selection", "candidate-selection"]];
   return (
     <nav aria-label="Studio" className="nav-groups">
       <section aria-labelledby="research-nav">
@@ -1596,6 +1597,11 @@ function ResearchViewPanel({
 }) {
   const researchRecordDescription = "Move through the research record without mixing setup controls, result interpretation, and long-running jobs.";
   const viewIdentity: Record<Exclude<ResearchView, "experiments">, { title: string; description: string; authority?: string }> = {
+    "grid-lab": {
+      title: "Grid Lab",
+      description: "Dataset selection and regime-aware configuration shell. The browser previews the payload; Run backtest submits a real backend-executed historical replay job and returns backend-owned evidence.",
+      authority: "BROWSER PREVIEW + BACKEND BACKTEST",
+    },
     runs: { title: "Runs", description: researchRecordDescription },
     compare: { title: "Compare experiments", description: researchRecordDescription },
     data: { title: "Verified market data", description: researchRecordDescription },
@@ -1618,6 +1624,7 @@ function ResearchViewPanel({
         ? <div className="page-title"><div><p className="eyebrow">Research · {identity.title}</p><h1>{identity.title}</h1><p>{identity.description}</p></div><div className="page-title-actions"><span className="scope">{identity.authority}</span><a className="scope" href="#/research/experiments">Back to experiments</a></div></div>
         : <div className="page-title"><div><p className="eyebrow">Research · {identity.title}</p><h1>{identity.title}</h1><p>{identity.description}</p></div><a className="scope" href="#/research/experiments">Back to experiments</a></div>}
       {view === "runs" && (run ? <section className="result-workspace"><h2>Latest completed run</h2><Results run={run} /></section> : <section className="focus-card"><h2>No completed runs yet</h2><p>Run an experiment first, then return here for its result record.</p></section>)}
+      {view === "grid-lab" && <GridLabPanel research={research} />}
       {view === "compare" && <section className="focus-card"><h2>Compare completed experiments</h2><p>Comparison belongs after individual runs are complete. Select two or more sealed run records here when they are available.</p><div className="summary-grid"><article><span>Runs available</span><strong>{run ? 1 : 0}</strong></article><article><span>Comparison status</span><strong>{run ? "Needs another run" : "No runs yet"}</strong></article></div></section>}
       {view === "data" && <DatasetAnalysisPanel research={research} archiveJobs={archiveJobs} onStartArchive={onStartArchive} onSelectDatasetForExperiments={onSelectDatasetForExperiments} />}
       {view === "research-jobs" && <section className="production-data"><h2>Adaptive research jobs</h2><p>Long-running adaptive research is separate from one-off experiments. Reconnect to a job identity and sealed evidence here.</p>{archiveJobs.length > 0 && <div className="archive-job-list"><h3>Archive synchronization</h3>{archiveJobs.map((job) => <ArchiveSyncJobCard key={job.id} job={job} />)}</div>}<button type="button" disabled={researchJobBusy} onClick={onStartResearch}>{researchJobBusy ? "Research running…" : "Start adaptive research job"}</button>{researchJobs.length === 0 ? <p>No research jobs have been started.</p> : researchJobs.map((job) => <ResearchJobCard key={job.id} job={job} onCancel={() => onCancelResearch(job.id)} />)}</section>}
@@ -3775,12 +3782,12 @@ export function App({ research }: { research: ResearchPort }) {
   const [workspace, setWorkspace] = useState<Workspace>("research");
   const [researchView, setResearchView] = useState<ResearchView>(() => {
     const value = window.location.hash.match(/^#\/research\/([^/]+)/)?.[1];
-    return value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" || value === "candidate-selection" ? value : "experiments";
+    return value === "grid-lab" || value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" || value === "candidate-selection" ? value : "experiments";
   });
   useEffect(() => {
     const onHashChange = () => {
       const value = window.location.hash.match(/^#\/research\/([^/]+)/)?.[1];
-      if (value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" || value === "candidate-selection" || value === "experiments") setResearchView(value);
+      if (value === "grid-lab" || value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" || value === "candidate-selection" || value === "experiments") setResearchView(value);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);

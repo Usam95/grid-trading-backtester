@@ -8,12 +8,13 @@ config) is surfaced as a clean HTTP 400 so the UI can show a friendly message.
 from __future__ import annotations
 
 import io
+import hashlib
 import os
 import threading
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -46,6 +47,11 @@ from backend.schemas import (
     EpochTransitionPresentation,
     ExperimentsJob,
     ExperimentsJobRequest,
+    GridLabArchiveSyncGuidance,
+    GridLabDatasetSelectionRequest,
+    GridLabDatasetSelectionResponse,
+    GridLabRunJob,
+    GridLabRunRequest,
     FrozenProductionPanel,
     GridPreviewBody,
     GridSearchBody,
@@ -63,6 +69,8 @@ from backend.schemas import (
     StudioBacktestRun,
     StudioConfiguration,
     StudioPrimaryResult,
+    StudioVerifiedRange,
+    SynchronizedProductionDatasetEvidence,
     WalkForwardBody,
     WalkForwardEvidenceBody,
     PanelRobustnessEvidenceBody,
@@ -87,12 +95,21 @@ from backend.panel_robustness_jobs import (
 from backend.studio_catalogs import StudioCatalogRepository, studio_catalog_repository
 from backend.studio_datasets import StudioDatasetRepository, studio_dataset_repository
 from backend.studio_panels import (
+    DEFAULT_ARCHIVE,
     StudioProductionPanelRepository,
     studio_production_panel_repository,
 )
 from backend.studio_analysis import DatasetAnalysisService
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
 from backend.research_jobs import build_result, identity_for
+from backend.gridlab_runs import (
+    build_gridlab_run_job_identity,
+    build_gridlab_studio_configuration,
+    materialize_gridlab_run_job,
+    resolve_gridlab_dataset_selection,
+    resolve_gridlab_submission_selection,
+    run_gridlab_job,
+)
 from gridlab.research.panel_robustness import EvidenceCancelled
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -156,6 +173,7 @@ _JOB_RESUME_ELIGIBLE_STATUSES: dict[str, frozenset[str]] = {
     "experiments": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
     "archive_sync": frozenset({"QUEUED", "RUNNING"}),
     "panel_robustness": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
+    "gridlab_runs": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
 }
 
 # BE-01: serializes the cache-key-lookup-through-insert critical section of
@@ -217,12 +235,28 @@ def resume_local_research_jobs() -> None:
             args=(panel_job.id, panel_job.request, database),
             daemon=True,
         ).start()
+    with SqliteStudioRunStore(database) as store:
+        gridlab_jobs = [
+            job
+            for job in store.list_gridlab_run_jobs()
+            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["gridlab_runs"]
+        ]
+    gridlab_repository = studio_production_panel_repository()
+    gridlab_root = getattr(gridlab_repository, "root", DEFAULT_ARCHIVE)
+    for gridlab_job in gridlab_jobs:
+        threading.Thread(
+            target=run_gridlab_job,
+            args=(gridlab_job.id, gridlab_job.request, database, gridlab_root),
+            daemon=True,
+        ).start()
 
 
 def _guard(fn, *args, **kwargs):
     """Run a service call, translating engine errors into HTTP 400."""
     try:
         return fn(*args, **kwargs)
+    except HTTPException:
+        raise
     except (ValueError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
@@ -299,11 +333,7 @@ def backtest(body: RunBacktestBody) -> dict:
 @app.get("/api/studio/configuration", response_model=StudioConfiguration)
 def studio_configuration() -> StudioConfiguration:
     """Return the canonical defaults for Ticket 02's migrated static Spot slice."""
-    return StudioConfiguration(
-        default_spec=PRESET_INDEX["spot-neutral-range"]["spec"],
-        spacing=["geometric", "arithmetic"],
-        data_regimes=["range", "trend", "random"],
-    )
+    return build_gridlab_studio_configuration()
 
 
 @app.post(
@@ -603,6 +633,36 @@ def list_studio_datasets(
 
 
 @app.post(
+    "/api/studio/gridlab/datasets/selection",
+    response_model=GridLabDatasetSelectionResponse,
+)
+def select_gridlab_dataset(
+    body: GridLabDatasetSelectionRequest,
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+    catalogs: StudioCatalogRepository = Depends(studio_catalog_repository),
+    dataset_repository: StudioDatasetRepository = Depends(studio_dataset_repository),
+) -> GridLabDatasetSelectionResponse:
+    panel = _guard(repository.get)
+    browser = _guard(DatasetAnalysisService(repository.root).datasets)
+    symbol = body.symbol.upper()
+    if body.catalog_id is not None:
+        _guard(catalogs.selection, body.catalog_id, symbol, body.start, body.end)
+    return _guard(
+        resolve_gridlab_dataset_selection,
+        browser,
+        panel,
+        symbol,
+        body.start,
+        body.end,
+        strict_replay=body.strict_replay,
+        dataset_identity=body.dataset_identity,
+        range_identity=body.range_identity,
+    )
+
+
+@app.post(
     "/api/studio/datasets/{dataset_id}/analysis", response_model=DatasetAnalysisResponse
 )
 def analyze_studio_dataset(
@@ -661,6 +721,227 @@ def _expected_candles(start: datetime, end: datetime) -> int:
     return max(
         int((_coerce_datetime(end) - _coerce_datetime(start)).total_seconds() // 60),
         0,
+    )
+
+
+def _gridlab_range_identity(dataset_id: str, start: datetime, end: datetime) -> str:
+    return hashlib.sha256(
+        f"{dataset_id}:{start.isoformat()}:{end.isoformat()}".encode()
+    ).hexdigest()
+
+
+def _gridlab_selection_identity(payload: dict[str, Any]) -> str:
+    return hashlib.sha256(
+        str(
+            (
+                payload["dataset_id"],
+                payload["symbol"],
+                payload["requested_range"],
+                payload["readiness"],
+                payload["actual_admitted_bytes"],
+                tuple(payload["partition_identities"]),
+                tuple(payload["verified_range_identities"]),
+                tuple(payload["pending_partition_months"]),
+                tuple(payload["blocking_reasons"]),
+            )
+        ).encode()
+    ).hexdigest()
+
+
+def _range_within_verified(
+    range_item: dict[str, Any], verified_ranges: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    start = _coerce_datetime(range_item["start"])
+    end = _coerce_datetime(range_item["end"])
+    return next(
+        (
+            verified
+            for verified in verified_ranges
+            if _coerce_datetime(verified["start"]) <= start
+            and end <= _coerce_datetime(verified["end"])
+        ),
+        None,
+    )
+
+
+def _gridlab_dataset_selection_response(
+    browser: dict[str, Any],
+    panel: dict[str, Any],
+    symbol: str,
+    start: datetime,
+    end: datetime,
+    *,
+    strict_replay: bool = False,
+    dataset_identity: str | None = None,
+    range_identity: str | None = None,
+) -> GridLabDatasetSelectionResponse:
+    dataset = next(
+        (item for item in browser["datasets"] if item["symbol"] == symbol), None
+    )
+    panel_dataset = next(
+        (item for item in panel.get("datasets", []) if item["symbol"] == symbol),
+        None,
+    )
+    guidance = GridLabArchiveSyncGuidance(
+        list_jobs_path="/api/studio/archives/binance/eur/synchronize/jobs",
+        create_job_path="/api/studio/archives/binance/eur/synchronize/jobs",
+        create_symbol_job_path=(
+            f"/api/studio/archives/binance/eur/synchronize/jobs?symbol={symbol}"
+        ),
+    )
+    if dataset is None:
+        response = GridLabDatasetSelectionResponse(
+            browser=DatasetBrowserResponse.model_validate(browser),
+            dataset=None,
+            selected_range=None,
+            dataset_identity=hashlib.sha256(
+                f"unavailable:{symbol}:{start.isoformat()}:{end.isoformat()}".encode()
+            ).hexdigest(),
+            range_identity=_gridlab_range_identity(symbol, start, end),
+            readiness="unavailable",
+            strict_replay=strict_replay,
+            actual_admitted_bytes=0,
+            estimated_pending_download_bytes=0,
+            estimated_pending_storage_bytes=0,
+            blocking_reasons=[f"{symbol} is not available in the synchronized archive"],
+            archive_sync=guidance,
+        )
+        if strict_replay:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{symbol} is not available in the synchronized archive; "
+                    "use /api/studio/archives/binance/eur/synchronize/jobs"
+                ),
+            )
+        return response
+
+    requested_range = {"start": start, "end": end}
+    requested_range_identity = _gridlab_range_identity(
+        dataset["dataset_id"], start, end
+    )
+    verified_range = _range_within_verified(requested_range, dataset["verified_ranges"])
+    analysis_range = _range_within_verified(requested_range, dataset["analysis_ranges"])
+    readiness = "ready" if verified_range is not None else "pending"
+    blocking_reasons = list(dataset.get("blocking_reasons", []))
+    if dataset["readiness"] == "blocked":
+        readiness = "blocked"
+    elif dataset["pending_partition_months"] and verified_range is None:
+        readiness = "pending"
+    elif verified_range is None and not analysis_range:
+        readiness = "unavailable"
+        if not blocking_reasons:
+            blocking_reasons = [f"{symbol} does not cover the requested range"]
+    elif verified_range is None and dataset["validation"]["status"] == "partial":
+        readiness = "pending"
+    if dataset["validation"]["status"] == "blocked":
+        readiness = "blocked"
+    selected_range = (
+        {
+            "start": start,
+            "end": end,
+            "identity": requested_range_identity,
+            "start_open_price": verified_range.get("start_open_price")
+            if verified_range
+            else None,
+            "end_close_price": verified_range.get("end_close_price")
+            if verified_range
+            else None,
+        }
+        if verified_range is not None
+        else None
+    )
+    dataset_payload = {
+        "dataset_id": dataset["dataset_id"],
+        "symbol": dataset["symbol"],
+        "requested_range": {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "identity": requested_range_identity,
+        },
+        "readiness": readiness,
+        "actual_admitted_bytes": dataset["stored_bytes"],
+        "partition_identities": dataset.get("partition_identities", []),
+        "verified_range_identities": [
+            range_item.get("identity")
+            for range_item in dataset.get("verified_ranges", [])
+        ],
+        "pending_partition_months": dataset.get("pending_partition_months", []),
+        "blocking_reasons": blocking_reasons,
+    }
+    computed_identity = _gridlab_selection_identity(dataset_payload)
+    if dataset_identity is not None and dataset_identity != computed_identity:
+        raise HTTPException(
+            status_code=400,
+            detail="dataset identity mismatch; the selected range was not silently re-resolved",
+        )
+    if range_identity is not None and range_identity != requested_range_identity:
+        raise HTTPException(
+            status_code=400,
+            detail="range identity mismatch; the selected range was not silently re-resolved",
+        )
+    if strict_replay and readiness != "ready":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"strict replay requires a verified range for {symbol}; "
+                f"missing or blocked data can be synchronized via "
+                f"/api/studio/archives/binance/eur/synchronize/jobs?symbol={symbol}"
+            ),
+        )
+    return GridLabDatasetSelectionResponse(
+        browser=DatasetBrowserResponse.model_validate(browser),
+        dataset=(
+            SynchronizedProductionDatasetEvidence.model_validate(
+                {
+                    "symbol": dataset["symbol"],
+                    "dataset_id": dataset["dataset_id"],
+                    "quote_asset": dataset["quote_asset"],
+                    "display_order": panel_dataset["display_order"]
+                    if panel_dataset
+                    else 1,
+                    "interval": dataset["interval"],
+                    "coverage": dataset["coverage"],
+                    "local_coverage": dataset["local_coverage"],
+                    "total_rows": dataset["total_rows"],
+                    "stored_bytes": dataset["stored_bytes"],
+                    "estimated_download_bytes": dataset["estimated_download_bytes"],
+                    "estimated_additional_storage_bytes": dataset[
+                        "estimated_additional_storage_bytes"
+                    ],
+                    "partition_count": dataset["partition_count"],
+                    "partition_identities": dataset["partition_identities"],
+                    "pending_partition_months": dataset["pending_partition_months"],
+                    "analysis_ranges": dataset["analysis_ranges"],
+                    "verified_ranges": dataset["verified_ranges"],
+                    "partitions": panel_dataset["partitions"] if panel_dataset else [],
+                    "quality_findings": dataset["quality_findings"],
+                    "validation": dataset["validation"],
+                    "readiness": dataset["readiness"],
+                    "blocking_reasons": dataset["blocking_reasons"],
+                    "archive_id": panel["archive_id"],
+                    "freshness": panel["retrieved_at"],
+                }
+            )
+            if dataset is not None
+            else None
+        ),
+        selected_range=(
+            StudioVerifiedRange.model_validate(selected_range)
+            if selected_range is not None
+            else None
+        ),
+        dataset_identity=computed_identity,
+        range_identity=requested_range_identity,
+        readiness=cast(
+            Literal["ready", "pending", "blocked", "unavailable"], readiness
+        ),
+        strict_replay=strict_replay,
+        actual_admitted_bytes=dataset["stored_bytes"],
+        estimated_pending_download_bytes=dataset["estimated_download_bytes"],
+        estimated_pending_storage_bytes=dataset["estimated_additional_storage_bytes"],
+        blocking_reasons=blocking_reasons,
+        archive_sync=guidance,
     )
 
 
@@ -1639,6 +1920,113 @@ def cancel_experiments_job(
     )
     store.save_experiments_job(cancelled)
     return _materialize_experiments_job(cancelled)
+
+
+@app.post("/api/studio/gridlab/runs", response_model=GridLabRunJob, status_code=202)
+def create_gridlab_run_job(
+    body: GridLabRunRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> GridLabRunJob:
+    configuration = build_gridlab_studio_configuration()
+    browser = _guard(DatasetAnalysisService(repository.root).datasets)
+    panel = _guard(repository.get)
+    _guard(resolve_gridlab_submission_selection, body, browser, panel)
+    identity = build_gridlab_run_job_identity(body, configuration)
+    now = datetime.now(timezone.utc)
+    with _JOB_CREATION_LOCK:
+        existing = store.latest_gridlab_run_job_by_cache_key(identity.cache_key)
+        if (
+            existing is not None
+            and existing.status in _JOB_RESUME_ELIGIBLE_STATUSES["gridlab_runs"]
+        ):
+            return materialize_gridlab_run_job(existing)
+        if (
+            existing is not None
+            and existing.status == "COMPLETED"
+            and existing.result is not None
+        ):
+            cached = GridLabRunJob(
+                id=str(uuid4()),
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+                started_at=now,
+                completed_at=now,
+                elapsed_seconds=0,
+                progress=100,
+                phase="CACHED",
+                checkpoint="cached-result",
+                worker_history=[{"phase": "CACHED", "checkpoint": "cached-result"}],
+                request=body,
+                identity=identity,
+                cache_hit=True,
+                cached_from_job_id=existing.id,
+                result=existing.result,
+            )
+            store.save_gridlab_run_job(cached)
+            return cached
+        job = GridLabRunJob(
+            id=str(uuid4()),
+            status="QUEUED",
+            created_at=now,
+            updated_at=now,
+            progress=0,
+            phase="QUEUED",
+            request=body,
+            identity=identity,
+        )
+        store.save_gridlab_run_job(job)
+    threading.Thread(
+        target=run_gridlab_job,
+        args=(job.id, body, store.database, repository.root, configuration),
+        daemon=True,
+    ).start()
+    return job
+
+
+@app.get("/api/studio/gridlab/runs", response_model=list[GridLabRunJob])
+def list_gridlab_run_jobs(
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> list[GridLabRunJob]:
+    return [materialize_gridlab_run_job(job) for job in store.list_gridlab_run_jobs()]
+
+
+@app.get("/api/studio/gridlab/runs/{job_id}", response_model=GridLabRunJob)
+def get_gridlab_run_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> GridLabRunJob:
+    job = store.get_gridlab_run_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Grid Lab run job not found")
+    return materialize_gridlab_run_job(job)
+
+
+@app.post("/api/studio/gridlab/runs/{job_id}/cancel", response_model=GridLabRunJob)
+def cancel_gridlab_run_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> GridLabRunJob:
+    job = store.get_gridlab_run_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Grid Lab run job not found")
+    if job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
+        return materialize_gridlab_run_job(job)
+    cancelled = job.model_copy(
+        update={
+            "status": "CANCELLED",
+            "phase": "CANCELLED",
+            "updated_at": datetime.now(timezone.utc),
+            "checkpoint": "cancelled",
+            "worker_history": [
+                *job.worker_history,
+                {"phase": "CANCELLED", "checkpoint": "cancelled"},
+            ],
+        }
+    )
+    store.save_gridlab_run_job(cancelled)
+    return materialize_gridlab_run_job(cancelled)
 
 
 @app.post(
