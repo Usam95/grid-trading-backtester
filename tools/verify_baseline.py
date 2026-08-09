@@ -16,6 +16,8 @@ import venv
 from pathlib import Path
 from typing import Sequence
 
+from verify import Profile, compose_commands
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACT_DIR = ROOT / ".artifacts"
@@ -160,65 +162,15 @@ def main(argv: list[str] | None = None) -> int:
             "--all-groups",
             "--no-editable",
         ],
-        [
-            str(uv),
-            "run",
-            "--locked",
-            "--no-sync",
-            "python",
-            "tools/version_contract.py",
-        ],
-        [
-            str(uv),
-            "run",
-            "--locked",
-            "--no-sync",
-            "python",
-            "tools/verify_frontend.py",
-        ],
-        [
-            str(uv),
-            "run",
-            "--locked",
-            "--no-sync",
-            "python",
-            "tools/check_architecture.py",
-        ],
-        [
-            str(uv),
-            "run",
-            "--locked",
-            "--no-sync",
-            "python",
-            "tools/check_quality_baseline.py",
-            "--static",
-        ],
-        [
-            str(uv),
-            "run",
-            "--locked",
-            "--no-sync",
-            "python",
-            "-m",
-            "pytest",
-            "--cov=gridlab",
-            "--cov=gridlab-studio",
-            "--cov-branch",
-            "--cov-report=json:.artifacts/coverage.json",
-            "tests/baseline",
-            "gridlab/tests",
-            "gridlab-studio/tests",
-        ],
-        [
-            str(uv),
-            "run",
-            "--locked",
-            "--no-sync",
-            "python",
-            "tools/check_quality_baseline.py",
-            "--coverage",
-        ],
     ]
+    commands.extend(
+        [
+            # The full profile retains the exact locked typed frontend verifier:
+            # tools/verify_frontend.py (including its Playwright stage).
+            [str(uv), "run", "--locked", "--no-sync", *command]
+            for command in compose_commands(Profile.FULL, executable="python")
+        ]
+    )
     success = True
     for command in commands:
         result = _run(command)

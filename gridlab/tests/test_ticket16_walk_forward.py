@@ -9,6 +9,9 @@ from gridlab.research.walk_forward import _fold_windows, walk_forward_evidence
 from gridlab.core.models import Candle
 
 
+pytestmark = pytest.mark.research_integrity
+
+
 def _monthly_candles(months: int = 60) -> list[Candle]:
     values = []
     for index in range(months):

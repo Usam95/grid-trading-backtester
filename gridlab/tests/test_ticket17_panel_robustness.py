@@ -13,6 +13,8 @@ import copy
 
 import pytest
 
+pytestmark = pytest.mark.research_integrity
+
 from gridlab.research import adverse_execution
 from gridlab.research.candidate_selection import select_candidates
 from gridlab.research.panel_robustness import (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -14,6 +15,32 @@ from typing import Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "gridlab-studio" / "frontend-typed"
+_PROFILE_SCRIPTS: dict[str, tuple[str, ...]] = {
+    "fast": ("typecheck", "test", "build"),
+    "full": ("typecheck", "test", "build", "test:browser"),
+}
+
+
+def select_verification_scripts(profile: str) -> tuple[str, ...]:
+    """Return the frontend scripts selected by a public verification profile."""
+    try:
+        return _PROFILE_SCRIPTS[profile]
+    except KeyError as error:
+        known = ", ".join(sorted(_PROFILE_SCRIPTS))
+        raise ValueError(
+            f"unknown frontend verification profile {profile!r}; expected one of {known}"
+        ) from error
+
+
+def parse_args(args: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--profile",
+        choices=tuple(sorted(_PROFILE_SCRIPTS)),
+        default="full",
+        help="frontend verification profile (default: full)",
+    )
+    return parser.parse_args(args)
 
 
 def _run(command: Sequence[str]) -> None:
@@ -64,7 +91,7 @@ def _vendored_toolchain(expected_node: str) -> tuple[str | None, str | None]:
     return node, pnpm
 
 
-def main() -> int:
+def main(profile: str = "full") -> int:
     package = json.loads((FRONTEND / "package.json").read_text(encoding="utf-8"))
     expected_node = package["engines"]["node"]
     expected_pnpm = package["engines"]["pnpm"]
@@ -117,11 +144,11 @@ def main() -> int:
         if generated.read_bytes() != committed.read_bytes():
             raise RuntimeError("generated TypeScript contract is stale")
 
-    for script in ("typecheck", "test", "build", "test:browser"):
+    for script in select_verification_scripts(profile):
         _run([pnpm, "run", script])
     print("typed frontend verification accepted")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(parse_args().profile))

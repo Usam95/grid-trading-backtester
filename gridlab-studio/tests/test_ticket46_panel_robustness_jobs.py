@@ -36,6 +36,7 @@ from gridlab.research.panel_robustness import (
 
 START = datetime(2020, 1, 1, tzinfo=timezone.utc)
 END = datetime(2025, 1, 1, tzinfo=timezone.utc)
+pytestmark = pytest.mark.research_integrity
 
 
 def _sha256_bytes(payload: bytes) -> str:

@@ -15,6 +15,7 @@ dev = [
     "mypy>=1.17",
     "pytest>=8.0",
     "pytest-cov>=4.0",
+    "pytest-xdist>=3.0",
     "ruff>=0.12",
 ]
 
@@ -29,6 +30,9 @@ pythonpath = [
     "gridlab-studio",
 ]
 addopts = "-q"
+markers = [
+    "research_integrity: expensive real research-evidence or production-loader verification",
+]
 
 [tool.coverage.run]
 branch = true
