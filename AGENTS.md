@@ -164,15 +164,32 @@ Use the default triage labels from `docs/agents/triage-labels.md`:
 
 ## Verification commands
 
-From the repository root, the canonical verification is:
+After each implementation slice, run the situation-aware verifier from the
+repository root:
+
+```powershell
+.\.venv\Scripts\python.exe tools\verify.py
+```
+
+Its default `auto` profile inspects the working-tree paths, selects the
+narrowest safe `docs`, `frontend`, `fast`, or `research-integrity` pipeline,
+and prints the selection and reasons. Run the directly affected test module as
+well; the bounded `fast` profile is a smoke result, not complete verification.
+See `docs/testing/verification-strategy.md` for routing, explicit profile
+commands, evidence meaning, advisory budgets, and interpretation rules.
+
+Before claiming complete merge or release verification, run the historical
+complete gate:
 
 ```powershell
 python tools/verify_baseline.py
 ```
 
-The baseline checks the lock, dependencies, version/architecture contracts,
-quality/coverage baselines, backend suites, and frontend verification. If the
-frontend verifier cannot find Node/pnpm on PATH, use the vendored toolchain:
+The complete gate checks the lock, dependencies, version/architecture
+contracts, quality and branch-coverage baselines, all Python suites, full typed
+frontend verification, and Playwright. Never describe an `auto`, `fast`, or
+`research-integrity` pass as a complete-gate pass. If the frontend verifier
+cannot find Node/pnpm on PATH, use the vendored toolchain:
 
 ```powershell
 $env:Path='C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.tools\node-v24.14.0-win-x64;'+$env:Path
