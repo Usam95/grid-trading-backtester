@@ -69,4 +69,55 @@ describe("GridLabComparison", () => {
     fireEvent.click(screen.getByRole("button", { name: /Run fixed and legacy baselines/i }));
     expect(onRunBaselines).toHaveBeenCalledOnce();
   });
+
+  it("labels a Fixed current run as Fixed, never as Regime aware", () => {
+    const runs: GridLabComparisonRun[] = [
+      { label: "Fixed", mode: "fixed", isCurrent: true, evidence: runEvidence(10100, 11, 0.01) },
+    ];
+    render(<GridLabComparison runs={runs} regimeAwareRequiredHint="Run Regime aware to enable baseline comparison." />);
+
+    expect(screen.getByText("FIXED")).toBeTruthy();
+    expect(screen.queryByText("REGIME AWARE")).toBeNull();
+    expect(screen.getByText(/current/i)).toBeTruthy();
+  });
+
+  it("labels a Legacy price drift current run as Legacy, never as Regime aware", () => {
+    const runs: GridLabComparisonRun[] = [
+      { label: "Legacy price drift", mode: "legacy_price_drift", isCurrent: true, evidence: runEvidence(10300, 10, 0.03) },
+    ];
+    render(<GridLabComparison runs={runs} regimeAwareRequiredHint="Run Regime aware to enable baseline comparison." />);
+
+    expect(screen.getByText("LEGACY RECENTER")).toBeTruthy();
+    expect(screen.queryByText("REGIME AWARE")).toBeNull();
+  });
+
+  it("does not show regime-aware deltas unless a genuine regime-aware evidence result exists", () => {
+    const runs: GridLabComparisonRun[] = [
+      { label: "Fixed", mode: "fixed", isCurrent: true, evidence: runEvidence(10100, 11, 0.01) },
+    ];
+    render(<GridLabComparison runs={runs} regimeAwareRequiredHint="Run Regime aware to enable baseline comparison." />);
+
+    expect(screen.queryByText("Raw delta vs regime-aware")).toBeNull();
+    expect(screen.getByText(/Regime-aware deltas appear once a Regime aware run has completed/i)).toBeTruthy();
+  });
+
+  it("shows a prompt instead of a baseline button when the current run is not regime-aware", () => {
+    const runs: GridLabComparisonRun[] = [
+      { label: "Fixed", mode: "fixed", isCurrent: true, evidence: runEvidence(10100, 11, 0.01) },
+    ];
+    render(<GridLabComparison runs={runs} regimeAwareRequiredHint="Run Regime aware to enable baseline comparison." />);
+
+    expect(screen.queryByRole("button", { name: /Run fixed and legacy baselines/i })).toBeNull();
+    expect(screen.getByText("Run Regime aware to enable baseline comparison.")).toBeTruthy();
+  });
+
+  it("shows guidance when no evidence exists yet instead of an empty table", () => {
+    const runs: GridLabComparisonRun[] = [
+      { label: "Fixed", mode: "fixed", isCurrent: true },
+    ];
+    render(<GridLabComparison runs={runs} />);
+
+    expect(screen.getByText(/Run a backtest above to see evidence here/i)).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
 });

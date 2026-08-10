@@ -630,6 +630,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/gridlab/runs/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Gridlab Run Configuration
+         * @description Backend-owned effective-configuration review, pre-submission.
+         *
+         *     Uses the identical default-merge helper the run route uses
+         *     (``build_gridlab_run_configuration_preview`` -> ``_effective_grid_config``),
+         *     so the browser never recreates the merge and preview/execution cannot
+         *     diverge. This performs no dataset I/O and creates no job; it resolves the
+         *     dataset symbol from the same selection path execution uses so the
+         *     preview's ``effective_identity`` matches the identity bound to the
+         *     submitted job and its result.
+         */
+        post: operations["preview_gridlab_run_configuration_api_studio_gridlab_runs_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/gridlab/runs/{job_id}": {
         parameters: {
             query?: never;
@@ -5457,6 +5485,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GridLabRunJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_gridlab_run_configuration_api_studio_gridlab_runs_preview_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GridLabRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GridLabRunConfigurationEvidence"];
                 };
             };
             /** @description Validation Error */

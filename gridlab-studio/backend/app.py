@@ -50,6 +50,7 @@ from backend.schemas import (
     GridLabArchiveSyncGuidance,
     GridLabDatasetSelectionRequest,
     GridLabDatasetSelectionResponse,
+    GridLabRunConfigurationEvidence,
     GridLabRunJob,
     GridLabRunRequest,
     FrozenProductionPanel,
@@ -103,6 +104,7 @@ from backend.studio_analysis import DatasetAnalysisService
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
 from backend.research_jobs import build_result, identity_for
 from backend.gridlab_runs import (
+    build_gridlab_run_configuration_preview,
     build_gridlab_run_job_identity,
     build_gridlab_studio_configuration,
     materialize_gridlab_run_job,
@@ -1922,6 +1924,34 @@ def cancel_experiments_job(
     return _materialize_experiments_job(cancelled)
 
 
+@app.post(
+    "/api/studio/gridlab/runs/preview",
+    response_model=GridLabRunConfigurationEvidence,
+)
+def preview_gridlab_run_configuration(
+    body: GridLabRunRequest,
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> GridLabRunConfigurationEvidence:
+    """Backend-owned effective-configuration review, pre-submission.
+
+    Uses the identical default-merge helper the run route uses
+    (``build_gridlab_run_configuration_preview`` -> ``_effective_grid_config``),
+    so the browser never recreates the merge and preview/execution cannot
+    diverge. This performs no dataset I/O and creates no job; it resolves the
+    dataset symbol from the same selection path execution uses so the
+    preview's ``effective_identity`` matches the identity bound to the
+    submitted job and its result.
+    """
+    configuration = build_gridlab_studio_configuration()
+    browser = _guard(DatasetAnalysisService(repository.root).datasets)
+    panel = _guard(repository.get)
+    selection = _guard(resolve_gridlab_submission_selection, body, browser, panel)
+    symbol = selection.dataset.symbol if selection.dataset is not None else None
+    return build_gridlab_run_configuration_preview(body, configuration, symbol=symbol)
+
+
 @app.post("/api/studio/gridlab/runs", response_model=GridLabRunJob, status_code=202)
 def create_gridlab_run_job(
     body: GridLabRunRequest,
@@ -1933,8 +1963,9 @@ def create_gridlab_run_job(
     configuration = build_gridlab_studio_configuration()
     browser = _guard(DatasetAnalysisService(repository.root).datasets)
     panel = _guard(repository.get)
-    _guard(resolve_gridlab_submission_selection, body, browser, panel)
-    identity = build_gridlab_run_job_identity(body, configuration)
+    selection = _guard(resolve_gridlab_submission_selection, body, browser, panel)
+    symbol = selection.dataset.symbol if selection.dataset is not None else None
+    identity = build_gridlab_run_job_identity(body, configuration, symbol=symbol)
     now = datetime.now(timezone.utc)
     with _JOB_CREATION_LOCK:
         existing = store.latest_gridlab_run_job_by_cache_key(identity.cache_key)

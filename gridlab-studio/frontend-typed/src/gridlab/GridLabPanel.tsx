@@ -2,10 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 
 import { GridLabAnalysis } from "./GridLabAnalysis";
 import { GridLabComparison } from "./GridLabComparison";
+import { IdentityValue } from "../components/IdentityValue";
 import type {
   FrozenProductionPanel,
   GridLabDatasetSelectionRequest,
   GridLabDatasetSelectionResponse,
+  GridLabRunConfigurationEvidence,
   GridLabRunEvidence,
   GridLabRunRequest,
   GridLabRunJob,
@@ -20,12 +22,67 @@ import type {
 
 type AdaptationMode = "fixed" | "legacy_price_drift" | "regime_aware";
 
+// Canonical display label per mode. This is the single source of truth used
+// when labelling the current run for comparison — the label and mode must
+// always be derived from the submitted/effective adaptation mode, never
+// hardcoded to "Regime aware".
+const ADAPTATION_MODE_LABELS: Record<AdaptationMode, string> = {
+  fixed: "Fixed",
+  legacy_price_drift: "Legacy price drift",
+  regime_aware: "Regime aware",
+};
+
+// Plain-language explanation of each mode's semantics, shown directly beside
+// its radio option so the distinction between the three modes is explicit
+// rather than left implicit in a label alone.
+const ADAPTATION_MODE_OPTIONS: Array<{ value: AdaptationMode; label: string; description: string }> = [
+  { value: "fixed", label: "Fixed", description: "One grid plan for the entire replay; the ladder never moves." },
+  { value: "legacy_price_drift", label: "Legacy price drift", description: "Moves the range using the legacy drift policy, without regime classification." },
+  { value: "regime_aware", label: "Regime aware", description: "Uses past-only market classification and guarded transitions to adapt the range over time." },
+];
+
+// Canonical, backend-validated action vocabulary (gridlab.config.regime._VALID_ACTIONS).
+// Order here is deterministic and is used both for rendering and for the
+// order actions are serialized in, so identity/fingerprint hashing does not
+// depend on click order.
+const ACTION_TOKENS = [
+  {
+    value: "hold",
+    label: "Hold",
+    description: "No new orders. Preserves existing obligations without changing exposure.",
+  },
+  {
+    value: "exposure_increasing_buy",
+    label: "Exposure-increasing buy",
+    description: "Places buy orders that increase base-asset exposure.",
+  },
+  {
+    value: "exposure_increasing_sell",
+    label: "Exposure-increasing sell",
+    description: "Places sell orders that increase exposure on the sell side of the ladder.",
+  },
+  {
+    value: "reduce_only_sell",
+    label: "Reduce-only sell",
+    description: "Sell-only orders that reduce exposure; never rebuilds or extends the grid plan.",
+  },
+] as const;
+
+type ActionToken = (typeof ACTION_TOKENS)[number]["value"];
+
+function sortActions(values: readonly string[]): string[] {
+  const order = ACTION_TOKENS.map((token) => token.value);
+  return [...values]
+    .filter((value): value is ActionToken => (order as readonly string[]).includes(value))
+    .sort((a, b) => order.indexOf(a as ActionToken) - order.indexOf(b as ActionToken));
+}
+
 type RegimeActionPolicyDraft = {
-  range_normal_allowed_actions: string;
-  range_high_volatility_allowed_actions: string;
-  trend_up_allowed_actions: string;
-  trend_down_allowed_actions: string;
-  uncertain_allowed_actions: string;
+  range_normal_allowed_actions: string[];
+  range_high_volatility_allowed_actions: string[];
+  trend_up_allowed_actions: string[];
+  trend_down_allowed_actions: string[];
+  uncertain_allowed_actions: string[];
 };
 
 type RegimeDraft = {
@@ -72,17 +129,6 @@ function rangeKey(range: { start: string; end: string }): string {
   return `${range.start}|${range.end}`;
 }
 
-function parseActions(value: string): string[] {
-  return value
-    .split(/[\n,]/g)
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function actionsToText(value: string[] | undefined): string {
-  return value?.join(", ") ?? "";
-}
-
 function numberToBarsText(value: number | undefined): string {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return "Enter a whole 1-minute bar count.";
   const hours = value / 60;
@@ -122,6 +168,8 @@ function NumberField({
   error?: string;
 }) {
   const fieldId = label.replace(/\s+/g, "-").toLowerCase();
+  const hintId = `${fieldId}-hint`;
+  const errorId = `${fieldId}-error`;
   const [text, setText] = useState(value === undefined ? "" : String(value));
 
   useEffect(() => {
@@ -129,6 +177,7 @@ function NumberField({
   }, [value]);
 
   const computedError = error ?? numberFieldError(value, label, min, max);
+  const describedBy = [hint ? hintId : undefined, computedError ? errorId : undefined].filter(Boolean).join(" ") || undefined;
 
   return (
     <label htmlFor={fieldId} className={computedError ? "field-invalid" : undefined}>
@@ -140,6 +189,7 @@ function NumberField({
         inputMode="decimal"
         value={text}
         aria-invalid={computedError ? true : undefined}
+        aria-describedby={describedBy}
         onChange={(event) => {
           const raw = event.currentTarget.value;
           setText(raw);
@@ -151,13 +201,13 @@ function NumberField({
           onChange(Number.isFinite(parsed) ? parsed : undefined);
         }}
       />
-      {hint && <small className="field-hint">{hint}</small>}
-      {computedError && <small className="field-error" role="alert">{computedError}</small>}
+      {hint && <small id={hintId} className="field-hint">{hint}</small>}
+      {computedError && <small id={errorId} className="field-error" role="alert">{computedError}</small>}
     </label>
   );
 }
 
-function TextAreaField({
+function ActionPolicyField({
   label,
   value,
   onChange,
@@ -165,24 +215,47 @@ function TextAreaField({
   error,
 }: {
   label: string;
-  value: string;
-  onChange(value: string): void;
+  value: string[];
+  onChange(value: string[]): void;
   hint?: string;
   error?: string;
 }) {
-  const fieldId = label.replace(/\s+/g, "-").toLowerCase();
+  const groupId = label.replace(/\s+/g, "-").toLowerCase();
+  const hintId = `${groupId}-hint`;
+  const errorId = `${groupId}-error`;
+  const describedBy = [hint ? hintId : undefined, error ? errorId : undefined].filter(Boolean).join(" ") || undefined;
+
+  function toggle(token: string, checked: boolean) {
+    const next = checked ? [...value, token] : value.filter((item) => item !== token);
+    onChange(sortActions(next));
+  }
+
   return (
-    <label htmlFor={fieldId} className={error ? "field-invalid" : undefined}>
-      {label}
-      <textarea
-        id={fieldId}
-        rows={2}
-        value={value}
-        onChange={(event) => onChange(event.currentTarget.value)}
-      />
-      {hint && <small className="field-hint">{hint}</small>}
-      {error && <small className="field-error" role="alert">{error}</small>}
-    </label>
+    <fieldset
+      className={error ? "action-policy-field field-invalid" : "action-policy-field"}
+      aria-describedby={describedBy}
+    >
+      <legend>{label}</legend>
+      <div className="action-token-list" role="group" aria-label={label}>
+        {ACTION_TOKENS.map((token) => (
+          <label key={token.value} className="action-token-option" htmlFor={`${groupId}-${token.value}`}>
+            <input
+              id={`${groupId}-${token.value}`}
+              type="checkbox"
+              checked={value.includes(token.value)}
+              aria-invalid={error ? true : undefined}
+              onChange={(event) => toggle(token.value, event.currentTarget.checked)}
+            />
+            <span>
+              <strong>{token.label}</strong>
+              <small>{token.description}</small>
+            </span>
+          </label>
+        ))}
+      </div>
+      {hint && <small id={hintId} className="field-hint">{hint}</small>}
+      {error && <small id={errorId} className="field-error" role="alert">{error}</small>}
+    </fieldset>
   );
 }
 
@@ -215,11 +288,11 @@ function buildRegimeSpec(draft: GridLabDraft): RegimeSpec | undefined {
   };
   const action_policy: RegimeActionPolicySpec = {
     schema_version: "regime-action-policy/v1",
-    range_normal_allowed_actions: parseActions(draft.regime.action_policy.range_normal_allowed_actions),
-    range_high_volatility_allowed_actions: parseActions(draft.regime.action_policy.range_high_volatility_allowed_actions),
-    trend_up_allowed_actions: parseActions(draft.regime.action_policy.trend_up_allowed_actions),
-    trend_down_allowed_actions: parseActions(draft.regime.action_policy.trend_down_allowed_actions),
-    uncertain_allowed_actions: parseActions(draft.regime.action_policy.uncertain_allowed_actions),
+    range_normal_allowed_actions: sortActions(draft.regime.action_policy.range_normal_allowed_actions),
+    range_high_volatility_allowed_actions: sortActions(draft.regime.action_policy.range_high_volatility_allowed_actions),
+    trend_up_allowed_actions: sortActions(draft.regime.action_policy.trend_up_allowed_actions),
+    trend_down_allowed_actions: sortActions(draft.regime.action_policy.trend_down_allowed_actions),
+    uncertain_allowed_actions: sortActions(draft.regime.action_policy.uncertain_allowed_actions),
   };
   return {
     schema_version: "regime-adaptation-config/v2",
@@ -266,11 +339,11 @@ function buildGridLabDraft(configuration: StudioConfiguration): GridLabDraft {
         minimum_range_width_change_fraction: defaults.gates.minimum_range_width_change_fraction,
       },
       action_policy: {
-        range_normal_allowed_actions: actionsToText(defaults.action_policy.range_normal_allowed_actions),
-        range_high_volatility_allowed_actions: actionsToText(defaults.action_policy.range_high_volatility_allowed_actions),
-        trend_up_allowed_actions: actionsToText(defaults.action_policy.trend_up_allowed_actions),
-        trend_down_allowed_actions: actionsToText(defaults.action_policy.trend_down_allowed_actions),
-        uncertain_allowed_actions: actionsToText(defaults.action_policy.uncertain_allowed_actions),
+        range_normal_allowed_actions: sortActions(defaults.action_policy.range_normal_allowed_actions ?? []),
+        range_high_volatility_allowed_actions: sortActions(defaults.action_policy.range_high_volatility_allowed_actions ?? []),
+        trend_up_allowed_actions: sortActions(defaults.action_policy.trend_up_allowed_actions ?? []),
+        trend_down_allowed_actions: sortActions(defaults.action_policy.trend_down_allowed_actions ?? []),
+        uncertain_allowed_actions: sortActions(defaults.action_policy.uncertain_allowed_actions ?? []),
       },
     },
   };
@@ -355,7 +428,7 @@ function validateDraft(draft: GridLabDraft): Record<string, string> {
     if (draft.regime.gates.minimum_range_width_change_fraction === undefined) errors.minimum_range_width_change_fraction = "minimum range width change fraction is required.";
     else if (draft.regime.gates.minimum_range_width_change_fraction <= 0) errors.minimum_range_width_change_fraction = "Minimum range width change fraction must be greater than 0.";
     for (const [key, value] of Object.entries(draft.regime.action_policy)) {
-      if (parseActions(value).length === 0) {
+      if (value.length === 0) {
         errors[key] = `${key.replaceAll("_", " ")} is required.`;
       }
     }
@@ -420,6 +493,12 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
   const [comparisonError, setComparisonError] = useState<string>();
   const [comparisonRunning, setComparisonRunning] = useState(false);
   const [submitError, setSubmitError] = useState<string>();
+  const [pollConnectionLost, setPollConnectionLost] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [effectiveConfig, setEffectiveConfig] = useState<GridLabRunConfigurationEvidence>();
+  const [effectiveConfigError, setEffectiveConfigError] = useState<string>();
+  const [reviewRequestId, setReviewRequestId] = useState(0);
+  const [pollNonce, setPollNonce] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -431,6 +510,25 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
       })
       .catch((reason) => {
         if (active) setSelectionError(reason instanceof Error ? reason.message : "Configuration unavailable");
+      });
+    return () => {
+      active = false;
+    };
+  }, [research]);
+
+  // Recover an active (non-terminal) Grid Lab job on page load/reload so an
+  // in-progress backend run isn't silently lost when the browser refreshes.
+  useEffect(() => {
+    if (!research.getGridLabRunJobs) return;
+    let active = true;
+    void research.getGridLabRunJobs()
+      .then((jobs) => {
+        if (!active) return;
+        const activeJob = jobs.find((job) => !["COMPLETED", "FAILED", "CANCELLED"].includes(job.status));
+        if (activeJob) setRunJob(activeJob);
+      })
+      .catch(() => {
+        // Reattach is best-effort: if listing fails, the operator can still submit a new run.
       });
     return () => {
       active = false;
@@ -501,7 +599,6 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
   const validationErrors = useMemo(() => (draft ? validateDraft(draft) : {}), [draft]);
   const selectionReady = selection?.readiness === "ready" || (!strictReplay && selection?.readiness === "pending");
   const canPreview = !!selection && !!draft && selectionReady && Object.keys(validationErrors).length === 0;
-  const barsHint = draft ? numberToBarsText(draft.regime.indicators.slow_ema_period) : "";
 
   function updateDraft<K extends keyof GridLabDraft>(key: K, value: GridLabDraft[K]) {
     setDraft((current) => current ? { ...current, [key]: value } : current);
@@ -523,42 +620,96 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
     setDraft((current) => current ? { ...current, regime: { ...current.regime, action_policy: { ...current.regime.action_policy, [key]: value } } } : current);
   }
 
-  function previewPayload() {
+  function reviewConfiguration() {
     if (!selection || !draft) return;
     const next = buildGridLabSubmissionPayload({ selection, draft, strictReplay });
     setPayload(next);
     setSubmitError(undefined);
-    console.info("Grid Lab submission payload preview", next);
+    setEffectiveConfigError(undefined);
+    const requestId = reviewRequestId + 1;
+    setReviewRequestId(requestId);
+    if (!research.previewGridLabRunConfiguration) return;
+    void research.previewGridLabRunConfiguration(next)
+      .then((evidence) => {
+        // Guard against a stale response: only apply this result if no newer
+        // review has been requested in the meantime.
+        setReviewRequestId((current) => {
+          if (current === requestId) setEffectiveConfig(evidence);
+          return current;
+        });
+      })
+      .catch((reason) => {
+        setEffectiveConfigError(reason instanceof Error ? reason.message : "Effective configuration preview unavailable");
+      });
   }
 
   const regimeErrors = draft ? validateDraft(draft) : {};
   const canRun = canPreview && selection?.readiness === "ready";
 
+  async function cancelRun() {
+    if (!runJob || !research.cancelGridLabRunJob) return;
+    setCancelling(true);
+    try {
+      const next = await research.cancelGridLabRunJob(runJob.id);
+      setRunJob(next);
+      setPollConnectionLost(false);
+    } catch (reason) {
+      setSubmitError(reason instanceof Error ? reason.message : "Unable to cancel Grid Lab run");
+    } finally {
+      setCancelling(false);
+    }
+  }
+
   useEffect(() => {
     if (!runJob || !research.getGridLabRunJob) return;
+    if (["COMPLETED", "FAILED", "CANCELLED"].includes(runJob.status)) return;
     let active = true;
+    let attempt = 0;
+    let timeoutId: number | undefined;
+    const jobId = runJob.id;
     const poll = async () => {
       try {
-        const next = await research.getGridLabRunJob!(runJob.id);
+        const next = await research.getGridLabRunJob!(jobId);
+        // Stale-response guard: if the tracked job changed (or the effect
+        // was torn down) while this request was in flight, drop the result.
         if (!active) return;
-        setRunJob(next);
+        attempt = 0;
+        setPollConnectionLost(false);
+        setRunJob((current) => (current && current.id === jobId ? next : current));
         if (["COMPLETED", "FAILED", "CANCELLED"].includes(next.status)) {
           return;
         }
-        window.setTimeout(() => {
+        timeoutId = window.setTimeout(() => {
           void poll();
         }, 1000);
       } catch (error) {
-        if (active) {
-          setSubmitError(error instanceof Error ? error.message : "Grid Lab run unavailable");
+        if (!active) return;
+        attempt += 1;
+        if (attempt >= 3) {
+          // Bounded retry/backoff exhausted: surface an explicit
+          // connection-lost state with a manual retry rather than retrying
+          // forever or silently going quiet.
+          setPollConnectionLost(true);
+          setSubmitError(error instanceof Error ? error.message : "Grid Lab run status unavailable");
+          return;
         }
+        const backoffMs = Math.min(1000 * 2 ** attempt, 8000);
+        timeoutId = window.setTimeout(() => {
+          void poll();
+        }, backoffMs);
       }
     };
     void poll();
     return () => {
       active = false;
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
     };
-  }, [research, runJob?.id]);
+  }, [research, runJob?.id, runJob?.status, pollNonce]);
+
+  function retryPolling() {
+    setPollConnectionLost(false);
+    setPollNonce((current) => current + 1);
+  }
 
   useEffect(() => {
     if (!research.getGridLabRunJob) return;
@@ -609,6 +760,7 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
   async function runBaselines() {
     const createGridLabRunJob = research.createGridLabRunJob;
     if (!selection || !draft || !createGridLabRunJob) return;
+    if (draft.adaptation_mode !== "regime_aware") return;
     setComparisonError(undefined);
     setComparisonRunning(true);
     try {
@@ -627,32 +779,52 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
 
   const comparisonRuns = useMemo(() => {
     const current: GridLabRunEvidence | undefined = runJob?.result ?? undefined;
-    return [
-      { label: "Regime aware", mode: "regime_aware" as const, evidence: current },
-      ...comparisonJobs.map((entry) => ({ label: entry.label, mode: entry.mode, job: entry.job, evidence: entry.job.result ?? undefined })),
-    ];
-  }, [comparisonJobs, runJob?.result]);
+    const currentMode = draft?.adaptation_mode ?? "fixed";
+    const currentRun = {
+      label: ADAPTATION_MODE_LABELS[currentMode],
+      mode: currentMode,
+      job: runJob ?? undefined,
+      evidence: current,
+      isCurrent: true,
+    };
+    // Baseline jobs are only ever submitted for Fixed/Legacy; never include a
+    // baseline whose mode duplicates the current run's own mode.
+    const baselineRuns = comparisonJobs
+      .filter((entry) => entry.mode !== currentMode)
+      .map((entry) => ({ label: entry.label, mode: entry.mode, job: entry.job, evidence: entry.job.result ?? undefined }));
+    return [currentRun, ...baselineRuns];
+  }, [comparisonJobs, draft?.adaptation_mode, runJob]);
+
+  // Fixed/Legacy baselines exist to contrast against a Regime aware result;
+  // requesting them before a genuine Regime aware run would only ever
+  // produce duplicate Fixed/Legacy rows, so the action is disabled with an
+  // explanatory prompt instead.
+  const regimeAwareRequiredHint =
+    draft?.adaptation_mode !== "regime_aware"
+      ? "Run Regime aware above to enable Fixed and Legacy price-drift baseline comparison."
+      : undefined;
 
   return (
     <section className="focus-card grid-lab-panel" aria-labelledby="grid-lab-heading">
-      <div className="result-heading">
-        <div>
-          <p className="eyebrow">Research · Grid Lab</p>
-          <h1 id="grid-lab-heading">Grid Lab</h1>
-          <p className="section-copy">
-            Backend-owned dataset selection, regime-aware configuration, and historical replay analysis. The browser previews the payload and submits real backend run jobs; it does not calculate results locally.
-          </p>
-        </div>
-        <span className="scope">BACKEND EXECUTION · NO LIVE AUTHORITY</span>
-      </div>
+      <p className="section-copy" id="grid-lab-heading">
+        Backend-owned dataset selection, regime-aware configuration, and historical replay analysis. The browser
+        reviews the effective configuration and submits real backend run jobs; it does not calculate financial
+        results locally.
+      </p>
 
       {selectionError && <p className="error" role="alert">{selectionError}</p>}
       {submitError && <p className="error" role="alert">{submitError}</p>}
 
-      <div className="workflow-guide">
-        <strong>How this view works</strong>
-        <span>1. Select a symbol and verified range. 2. Choose the adaptation mode. 3. Preview the payload. 4. Run the backend job and inspect the evidence.</span>
-      </div>
+      <ol className="workflow-stepper" aria-label="Grid Lab workflow">
+        <li>Dataset and verified range</li>
+        <li>Readiness and strict-replay status</li>
+        <li>Effective run basis</li>
+        <li>Adaptation mode</li>
+        <li>Regime policy essentials</li>
+        <li>Review and run</li>
+        <li>Durable job status and evidence</li>
+        <li>Baseline comparison</li>
+      </ol>
 
       <fieldset>
         <legend>Dataset selection</legend>
@@ -700,6 +872,11 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
           />
           Require strict replay readiness
         </label>
+        <small className="field-help">
+          Strict replay only allows a run once the backend has verified continuous, checksum-valid candles for the
+          entire selected range with no disqualifying findings. Uncheck to allow a pending selection for exploratory
+          preview only.
+        </small>
 
         {selection && (
           <div className="summary-grid">
@@ -728,8 +905,8 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
           </div>
         ) : null}
 
-        <details className="workflow-guide">
-          <summary>Archive sync guidance</summary>
+        <details className="disclosure-section">
+          <summary>Technical details<small className="field-help">Archive synchronization endpoints</small></summary>
           <div className="production-provenance">
             <div><strong>List jobs</strong><span>{selection?.archive_sync.list_jobs_path ?? "—"}</span></div>
             <div><strong>Create job</strong><span>{selection?.archive_sync.create_job_path ?? "—"}</span></div>
@@ -741,21 +918,19 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
       <fieldset>
         <legend>Adaptation mode</legend>
         <div className="grid-mode-toggle" role="radiogroup" aria-label="Adaptation mode">
-          {[
-            ["fixed", "Fixed"],
-            ["legacy_price_drift", "Legacy price drift"],
-            ["regime_aware", "Regime aware"],
-          ].map(([value, label]) => (
-            <button
-              type="button"
-              key={value}
-              role="radio"
-              aria-checked={draft?.adaptation_mode === value}
-              className={draft?.adaptation_mode === value ? "mode-toggle-option selected" : "mode-toggle-option"}
-              onClick={() => setDraft((current) => current ? { ...current, adaptation_mode: value as AdaptationMode } : current)}
-            >
-              <span className="mode-toggle-badge">{label}</span>
-            </button>
+          {ADAPTATION_MODE_OPTIONS.map((option) => (
+            <label key={option.value} className={draft?.adaptation_mode === option.value ? "mode-toggle-option selected" : "mode-toggle-option"} htmlFor={`adaptation-mode-${option.value}`}>
+              <input
+                id={`adaptation-mode-${option.value}`}
+                type="radio"
+                name="adaptation-mode"
+                value={option.value}
+                checked={draft?.adaptation_mode === option.value}
+                onChange={() => setDraft((current) => current ? { ...current, adaptation_mode: option.value } : current)}
+              />
+              <span className="mode-toggle-badge">{option.label}</span>
+              <small className="field-help">{option.description}</small>
+            </label>
           ))}
         </div>
       </fieldset>
@@ -763,8 +938,7 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
       {draft?.adaptation_mode === "regime_aware" && (
         <>
           <fieldset>
-            <legend>Regime range and spacing</legend>
-            <p className="note">At 1-minute resolution, 60 bars ≈ 1 hour and 1,440 bars ≈ 1 day.</p>
+            <legend>Regime policy essentials</legend>
             <label htmlFor="range-policy">
               Range policy
               <select
@@ -775,24 +949,32 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
                 <option value="rolling">Rolling</option>
                 <option value="atr">ATR</option>
               </select>
+              <small className="field-hint">
+                {draft.regime.range_policy === "rolling"
+                  ? "Rolling: the effective range comes from Range lookback below. Range ATR multiplier is inactive for this policy."
+                  : "ATR: the effective range comes from Range ATR multiplier below. Range lookback is inactive for this policy."}
+              </small>
             </label>
-            <NumberField
-              label="Range lookback (bars)"
-              value={draft.regime.range_lookback_bars}
-              onChange={(value) => updateRegime("range_lookback_bars", value)}
-              min={1}
-              step={1}
-              hint="Rolling ranges use this many past 1-minute bars; 1,440 bars ≈ 1 day."
-              error={regimeErrors.range_lookback_bars}
-            />
-            <NumberField
-              label="Range ATR multiplier"
-              value={draft.regime.range_atr_multiplier}
-              onChange={(value) => updateRegime("range_atr_multiplier", value)}
-              min={0.0001}
-              hint="Half-width of the regime range in ATR units."
-              error={regimeErrors.range_atr_multiplier}
-            />
+            {draft.regime.range_policy === "rolling" ? (
+              <NumberField
+                label="Range lookback (bars)"
+                value={draft.regime.range_lookback_bars}
+                onChange={(value) => updateRegime("range_lookback_bars", value)}
+                min={1}
+                step={1}
+                hint="Effective for Rolling range policy: this many past 1-minute bars set the range; 1,440 bars ≈ 1 day."
+                error={regimeErrors.range_lookback_bars}
+              />
+            ) : (
+              <NumberField
+                label="Range ATR multiplier"
+                value={draft.regime.range_atr_multiplier}
+                onChange={(value) => updateRegime("range_atr_multiplier", value)}
+                min={0.0001}
+                hint="Effective for ATR range policy: half-width of the regime range in ATR units."
+                error={regimeErrors.range_atr_multiplier}
+              />
+            )}
             <NumberField
               label="Spacing ATR multiplier"
               value={draft.regime.spacing_atr_multiplier}
@@ -803,60 +985,100 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
             />
           </fieldset>
 
-          <fieldset>
-            <legend>Indicator evidence</legend>
-            <NumberField label="Fast EMA period" value={draft.regime.indicators.fast_ema_period} onChange={(value) => updateIndicator("fast_ema_period", value)} min={2} hint="Fast trend EMA used with the slow EMA to detect direction." error={regimeErrors.fast_ema_period} />
-            <NumberField label="Slow EMA period" value={draft.regime.indicators.slow_ema_period} onChange={(value) => updateIndicator("slow_ema_period", value)} min={2} hint="Slow trend EMA; must exceed the fast EMA period." error={regimeErrors.slow_ema_period} />
-            <NumberField label="EMA slope lookback" value={draft.regime.indicators.ema_slope_lookback} onChange={(value) => updateIndicator("ema_slope_lookback", value)} min={1} hint="Past-only lookback used to measure fast EMA slope." error={regimeErrors.ema_slope_lookback} />
-            <NumberField label="RSI period" value={draft.regime.indicators.rsi_period} onChange={(value) => updateIndicator("rsi_period", value)} min={2} hint={numberToBarsText(draft.regime.indicators.rsi_period)} error={regimeErrors.rsi_period} />
-            <NumberField label="RSI trend up threshold" value={draft.regime.indicators.rsi_trend_up_threshold} onChange={(value) => updateIndicator("rsi_trend_up_threshold", value)} min={0} max={100} hint="Trend-up requires RSI at or above this level." error={regimeErrors.rsi_trend_up_threshold} />
-            <NumberField label="RSI trend down threshold" value={draft.regime.indicators.rsi_trend_down_threshold} onChange={(value) => updateIndicator("rsi_trend_down_threshold", value)} min={0} max={100} hint="Trend-down requires RSI at or below this level." error={regimeErrors.rsi_trend_down_threshold} />
-            <NumberField label="ADX period" value={draft.regime.indicators.adx_period} onChange={(value) => updateIndicator("adx_period", value)} min={2} hint={numberToBarsText(draft.regime.indicators.adx_period)} error={regimeErrors.adx_period} />
-            <NumberField label="ADX trend enter threshold" value={draft.regime.indicators.adx_trend_enter_threshold} onChange={(value) => updateIndicator("adx_trend_enter_threshold", value)} min={0} hint="ADX must be at or above this level to enter a trend state." error={regimeErrors.adx_trend_enter_threshold} />
-            <NumberField label="ADX trend exit threshold" value={draft.regime.indicators.adx_trend_exit_threshold} onChange={(value) => updateIndicator("adx_trend_exit_threshold", value)} min={0} hint="Trend states remain sticky until ADX drops below this lower level." error={regimeErrors.adx_trend_exit_threshold} />
-            <NumberField label="ATR period" value={draft.regime.indicators.atr_period} onChange={(value) => updateIndicator("atr_period", value)} min={2} hint={numberToBarsText(draft.regime.indicators.atr_period)} error={regimeErrors.atr_period} />
-            <NumberField label="Volatility window" value={draft.regime.indicators.volatility_window} onChange={(value) => updateIndicator("volatility_window", value)} min={2} hint={numberToBarsText(draft.regime.indicators.volatility_window)} error={regimeErrors.volatility_window} />
-            <NumberField label="High-volatility enter percentile" value={draft.regime.indicators.high_volatility_enter_percentile} onChange={(value) => updateIndicator("high_volatility_enter_percentile", value)} min={0} max={1} hint="Range regimes enter high volatility at or above this percentile." error={regimeErrors.high_volatility_enter_percentile} />
-            <NumberField label="High-volatility exit percentile" value={draft.regime.indicators.high_volatility_exit_percentile} onChange={(value) => updateIndicator("high_volatility_exit_percentile", value)} min={0} max={1} hint="High volatility stays sticky until percentile drops below this lower level." error={regimeErrors.high_volatility_exit_percentile} />
-            <NumberField label="High-volatility ATR pct threshold" value={draft.regime.indicators.high_volatility_atr_pct_threshold ?? undefined} onChange={(value) => updateIndicator("high_volatility_atr_pct_threshold", value ?? null)} min={0} hint="Optional additional confirmation for entering high volatility; set blank to disable." error={regimeErrors.high_volatility_atr_pct_threshold ?? ""} />
-          </fieldset>
+          <details className="disclosure-section">
+            <summary>
+              Advanced classifier configuration
+              <small className="field-help">
+                {`Fast EMA ${draft.regime.indicators.fast_ema_period ?? "—"} / Slow EMA ${draft.regime.indicators.slow_ema_period ?? "—"} · RSI ${draft.regime.indicators.rsi_period ?? "—"} · ADX ${draft.regime.indicators.adx_period ?? "—"} · ATR ${draft.regime.indicators.atr_period ?? "—"}`}
+                {Object.keys(regimeErrors).some((key) => key.startsWith("fast_ema") || key.startsWith("slow_ema") || key.startsWith("ema_slope") || key.startsWith("rsi_") || key.startsWith("adx_") || key.startsWith("atr_") || key.startsWith("volatility_") || key.startsWith("high_volatility")) ? " · has validation errors" : ""}
+              </small>
+            </summary>
+            <fieldset>
+              <legend>Regime classifier configuration</legend>
+              <NumberField label="Fast EMA period" value={draft.regime.indicators.fast_ema_period} onChange={(value) => updateIndicator("fast_ema_period", value)} min={2} hint="Fast trend EMA used with the slow EMA to detect direction." error={regimeErrors.fast_ema_period} />
+              <NumberField label="Slow EMA period" value={draft.regime.indicators.slow_ema_period} onChange={(value) => updateIndicator("slow_ema_period", value)} min={2} hint={`Slow trend EMA; must exceed the fast EMA period. ${numberToBarsText(draft.regime.indicators.slow_ema_period)}`} error={regimeErrors.slow_ema_period} />
+              <NumberField label="EMA slope lookback" value={draft.regime.indicators.ema_slope_lookback} onChange={(value) => updateIndicator("ema_slope_lookback", value)} min={1} hint="Past-only lookback used to measure fast EMA slope." error={regimeErrors.ema_slope_lookback} />
+              <NumberField label="RSI period" value={draft.regime.indicators.rsi_period} onChange={(value) => updateIndicator("rsi_period", value)} min={2} hint={numberToBarsText(draft.regime.indicators.rsi_period)} error={regimeErrors.rsi_period} />
+              <NumberField label="RSI trend up threshold" value={draft.regime.indicators.rsi_trend_up_threshold} onChange={(value) => updateIndicator("rsi_trend_up_threshold", value)} min={0} max={100} hint="Trend-up requires RSI at or above this level." error={regimeErrors.rsi_trend_up_threshold} />
+              <NumberField label="RSI trend down threshold" value={draft.regime.indicators.rsi_trend_down_threshold} onChange={(value) => updateIndicator("rsi_trend_down_threshold", value)} min={0} max={100} hint="Trend-down requires RSI at or below this level." error={regimeErrors.rsi_trend_down_threshold} />
+              <NumberField label="ADX period" value={draft.regime.indicators.adx_period} onChange={(value) => updateIndicator("adx_period", value)} min={2} hint={numberToBarsText(draft.regime.indicators.adx_period)} error={regimeErrors.adx_period} />
+              <NumberField label="ADX trend enter threshold" value={draft.regime.indicators.adx_trend_enter_threshold} onChange={(value) => updateIndicator("adx_trend_enter_threshold", value)} min={0} hint="ADX must be at or above this level to enter a trend state." error={regimeErrors.adx_trend_enter_threshold} />
+              <NumberField label="ADX trend exit threshold" value={draft.regime.indicators.adx_trend_exit_threshold} onChange={(value) => updateIndicator("adx_trend_exit_threshold", value)} min={0} hint="Trend states remain sticky until ADX drops below this lower level." error={regimeErrors.adx_trend_exit_threshold} />
+              <NumberField label="ATR period" value={draft.regime.indicators.atr_period} onChange={(value) => updateIndicator("atr_period", value)} min={2} hint={numberToBarsText(draft.regime.indicators.atr_period)} error={regimeErrors.atr_period} />
+              <NumberField label="Volatility window" value={draft.regime.indicators.volatility_window} onChange={(value) => updateIndicator("volatility_window", value)} min={2} hint={numberToBarsText(draft.regime.indicators.volatility_window)} error={regimeErrors.volatility_window} />
+              <NumberField label="High-volatility enter percentile" value={draft.regime.indicators.high_volatility_enter_percentile} onChange={(value) => updateIndicator("high_volatility_enter_percentile", value)} min={0} max={1} hint="Range regimes enter high volatility at or above this percentile." error={regimeErrors.high_volatility_enter_percentile} />
+              <NumberField label="High-volatility exit percentile" value={draft.regime.indicators.high_volatility_exit_percentile} onChange={(value) => updateIndicator("high_volatility_exit_percentile", value)} min={0} max={1} hint="High volatility stays sticky until percentile drops below this lower level." error={regimeErrors.high_volatility_exit_percentile} />
+              <NumberField label="High-volatility ATR pct threshold" value={draft.regime.indicators.high_volatility_atr_pct_threshold ?? undefined} onChange={(value) => updateIndicator("high_volatility_atr_pct_threshold", value ?? null)} min={0} hint="Optional additional confirmation for entering high volatility; set blank to disable." error={regimeErrors.high_volatility_atr_pct_threshold ?? ""} />
+            </fieldset>
+          </details>
 
-          <fieldset>
-            <legend>Transition gates</legend>
-            <NumberField label="Persistence (bars)" value={draft.regime.gates.persistence_bars} onChange={(value) => updateGate("persistence_bars", value)} min={1} hint="Candle-bar count on the selected interval (typically 1-minute bars); not grid-plan epochs." error={regimeErrors.persistence_bars} />
-            <NumberField label="Minimum age (bars)" value={draft.regime.gates.minimum_epoch_age_bars} onChange={(value) => updateGate("minimum_epoch_age_bars", value)} min={0} hint="How many bars the current epoch must exist before another transition can fire." error={regimeErrors.minimum_epoch_age_bars} />
-            <NumberField label="Cooldown (bars)" value={draft.regime.gates.cooldown_bars} onChange={(value) => updateGate("cooldown_bars", value)} min={0} hint="Bars since the last activated transition; not the last request or blocked attempt." error={regimeErrors.cooldown_bars} />
-            <NumberField label="Minimum center shift (ATR multiples)" value={draft.regime.gates.minimum_center_shift_atr} onChange={(value) => updateGate("minimum_center_shift_atr", value)} min={0.000001} hint="Either this center shift OR the range-width threshold may justify a transition." error={regimeErrors.minimum_center_shift_atr} />
-            <NumberField label="Minimum range width change (fraction)" value={draft.regime.gates.minimum_range_width_change_fraction} onChange={(value) => updateGate("minimum_range_width_change_fraction", value)} min={0.000001} hint="Either this width change OR the center-shift threshold may justify a transition." error={regimeErrors.minimum_range_width_change_fraction} />
-          </fieldset>
+          <details className="disclosure-section">
+            <summary>
+              Transition policy
+              <small className="field-help">
+                {`Persistence ${draft.regime.gates.persistence_bars ?? "—"} bars · Cooldown ${draft.regime.gates.cooldown_bars ?? "—"} bars · Min shift ${draft.regime.gates.minimum_center_shift_atr ?? "—"} ATR`}
+              </small>
+            </summary>
+            <fieldset>
+              <legend>Transition policy</legend>
+              <NumberField label="Persistence (bars)" value={draft.regime.gates.persistence_bars} onChange={(value) => updateGate("persistence_bars", value)} min={1} hint="Candle-bar count on the selected interval (typically 1-minute bars); not grid-plan epochs." error={regimeErrors.persistence_bars} />
+              <NumberField label="Minimum age (bars)" value={draft.regime.gates.minimum_epoch_age_bars} onChange={(value) => updateGate("minimum_epoch_age_bars", value)} min={0} hint="How many bars the current epoch must exist before another transition can fire." error={regimeErrors.minimum_epoch_age_bars} />
+              <NumberField label="Cooldown (bars)" value={draft.regime.gates.cooldown_bars} onChange={(value) => updateGate("cooldown_bars", value)} min={0} hint="Bars since the last activated transition; not the last request or blocked attempt." error={regimeErrors.cooldown_bars} />
+              <NumberField label="Minimum center shift (ATR multiples)" value={draft.regime.gates.minimum_center_shift_atr} onChange={(value) => updateGate("minimum_center_shift_atr", value)} min={0.000001} hint="Either this center shift OR the range-width threshold may justify a transition." error={regimeErrors.minimum_center_shift_atr} />
+              <NumberField label="Minimum range width change (fraction)" value={draft.regime.gates.minimum_range_width_change_fraction} onChange={(value) => updateGate("minimum_range_width_change_fraction", value)} min={0.000001} hint="Either this width change OR the center-shift threshold may justify a transition." error={regimeErrors.minimum_range_width_change_fraction} />
+            </fieldset>
+          </details>
 
-          <fieldset>
-            <legend>Regime action policy</legend>
-            <TextAreaField label="Range normal allowed actions" value={draft.regime.action_policy.range_normal_allowed_actions} onChange={(value) => updatePolicy("range_normal_allowed_actions", value)} hint="Comma-separated actions such as hold or reduce_only_sell." error={regimeErrors.range_normal_allowed_actions} />
-            <TextAreaField label="Range high volatility allowed actions" value={draft.regime.action_policy.range_high_volatility_allowed_actions} onChange={(value) => updatePolicy("range_high_volatility_allowed_actions", value)} hint="Comma-separated actions for volatile ranges." error={regimeErrors.range_high_volatility_allowed_actions} />
-            <TextAreaField label="Trend up allowed actions" value={draft.regime.action_policy.trend_up_allowed_actions} onChange={(value) => updatePolicy("trend_up_allowed_actions", value)} hint="Comma-separated actions when trend is up." error={regimeErrors.trend_up_allowed_actions} />
-            <TextAreaField label="Trend down allowed actions" value={draft.regime.action_policy.trend_down_allowed_actions} onChange={(value) => updatePolicy("trend_down_allowed_actions", value)} hint="Comma-separated actions when trend is down." error={regimeErrors.trend_down_allowed_actions} />
-            <TextAreaField label="Uncertain allowed actions" value={draft.regime.action_policy.uncertain_allowed_actions} onChange={(value) => updatePolicy("uncertain_allowed_actions", value)} hint="Comma-separated actions for fail-closed behavior." error={regimeErrors.uncertain_allowed_actions} />
-          </fieldset>
+          <details className="disclosure-section">
+            <summary>
+              Expert action policy
+              <small className="field-help">
+                {`${draft.regime.action_policy.range_normal_allowed_actions.length + draft.regime.action_policy.range_high_volatility_allowed_actions.length + draft.regime.action_policy.trend_up_allowed_actions.length + draft.regime.action_policy.trend_down_allowed_actions.length + draft.regime.action_policy.uncertain_allowed_actions.length} actions selected across 5 states`}
+              </small>
+            </summary>
+            <fieldset>
+              <legend>Regime action policy</legend>
+              <p className="section-copy">
+                Choose which actions the backend is allowed to take in each regime/adaptation state. Actions that
+                increase exposure place new buy or sell rungs; reduce-exposure actions only sell down; suspend
+                placement pauses new orders while preserving existing obligations.
+              </p>
+              <ActionPolicyField label="Range normal allowed actions" value={draft.regime.action_policy.range_normal_allowed_actions} onChange={(value) => updatePolicy("range_normal_allowed_actions", value)} hint="Actions permitted while price stays inside a normal-volatility range." error={regimeErrors.range_normal_allowed_actions} />
+              <ActionPolicyField label="Range high volatility allowed actions" value={draft.regime.action_policy.range_high_volatility_allowed_actions} onChange={(value) => updatePolicy("range_high_volatility_allowed_actions", value)} hint="Actions permitted while the range is classified as high volatility." error={regimeErrors.range_high_volatility_allowed_actions} />
+              <ActionPolicyField label="Trend up allowed actions" value={draft.regime.action_policy.trend_up_allowed_actions} onChange={(value) => updatePolicy("trend_up_allowed_actions", value)} hint="Actions permitted while the classifier detects an up trend." error={regimeErrors.trend_up_allowed_actions} />
+              <ActionPolicyField label="Trend down allowed actions" value={draft.regime.action_policy.trend_down_allowed_actions} onChange={(value) => updatePolicy("trend_down_allowed_actions", value)} hint="Actions permitted while the classifier detects a down trend." error={regimeErrors.trend_down_allowed_actions} />
+              <ActionPolicyField label="Uncertain allowed actions" value={draft.regime.action_policy.uncertain_allowed_actions} onChange={(value) => updatePolicy("uncertain_allowed_actions", value)} hint="Fail-closed actions used whenever the classifier cannot confidently assign a regime." error={regimeErrors.uncertain_allowed_actions} />
+            </fieldset>
+          </details>
         </>
       )}
 
-      <div className="workflow-guide">
-        <strong>Payload preview</strong>
-        <span>The browser previews the payload, then submits the exact same request to the backend.</span>
+      <div className="workflow-guide" id="review-run-dock">
+        <strong>Review and run</strong>
+        <span>Review the backend-owned effective configuration below, then submit the same request as a durable run job.</span>
       </div>
 
-      <div className="button-row">
-        <button type="button" onClick={() => previewPayload()} disabled={!canPreview}>
-          Preview submission payload
+      <div className="button-row sticky-action-dock">
+        <button type="button" onClick={() => reviewConfiguration()} disabled={!canPreview}>
+          Review run configuration
         </button>
-        <button type="button" onClick={() => runBacktest()} disabled={!canRun}>
+        <button
+          type="button"
+          onClick={() => runBacktest()}
+          disabled={!canRun}
+          aria-describedby={!canRun ? "run-backtest-disabled-reason" : undefined}
+          title={!canRun ? "Select a ready dataset/range and resolve validation errors above to enable Run backtest." : undefined}
+        >
           Run backtest
         </button>
       </div>
 
-      {!selectionReady && selection?.readiness && (
-        <p className="field-help">Strict replay requires ready selection by default. Uncheck the box above to preview a pending selection.</p>
+      {!canRun && (
+        <p className="field-help" id="run-backtest-disabled-reason">
+          {!selectionReady && selection?.readiness
+            ? "Run backtest is disabled until the selection is ready. Strict replay requires a ready selection by default — uncheck the box above to allow a pending selection."
+            : "Run backtest is disabled until dataset/range selection and configuration validation succeed above."}
+        </p>
       )}
 
       {Object.keys(validationErrors).length > 0 && draft?.adaptation_mode === "regime_aware" && (
@@ -868,21 +1090,73 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
         </div>
       )}
 
-      {payload && (
-        <section className="production-data">
-          <h2>Payload preview</h2>
-          <pre>{JSON.stringify(payload, null, 2)}</pre>
+      {effectiveConfigError && <p className="error" role="alert">{effectiveConfigError}</p>}
+
+      {effectiveConfig && (
+        <section className="production-data" aria-labelledby="effective-config-heading">
+          <h2 id="effective-config-heading">Effective run basis</h2>
+          <p className="section-copy">
+            Submitted overrides merged with backend defaults, using the same canonical merge path the engine executes
+            with. This identity binds the review, the submitted job, and the final result together.
+          </p>
+          <div className="summary-grid">
+            <article>
+              <span>Configuration identity</span>
+              <IdentityValue value={effectiveConfig.effective_identity} />
+            </article>
+            <article>
+              <span>Submitted-only identity</span>
+              <IdentityValue value={effectiveConfig.submitted_identity} />
+            </article>
+          </div>
+          <details className="disclosure-section">
+            <summary>Technical details<small className="field-help">Raw submitted and effective configuration JSON</small></summary>
+            <div className="chart-table-wrap">
+              <p><strong>Submitted overrides</strong></p>
+              <pre>{JSON.stringify(effectiveConfig.submitted, null, 2)}</pre>
+              <p><strong>Effective configuration (submitted + inherited defaults)</strong></p>
+              <pre>{JSON.stringify(effectiveConfig.effective, null, 2)}</pre>
+            </div>
+          </details>
         </section>
       )}
 
+      {payload && (
+        <details className="disclosure-section">
+          <summary>View raw request JSON<small className="field-help">Technical inspection of the exact submitted payload</small></summary>
+          <pre>{JSON.stringify(payload, null, 2)}</pre>
+        </details>
+      )}
+
       {runJob && (
-        <section className="production-data">
-          <h2>Run status</h2>
+        <section className="production-data" aria-labelledby="run-status-heading">
+          <h2 id="run-status-heading">Durable job status</h2>
           <div className="summary-grid">
+            <article><span>Job ID</span><IdentityValue value={runJob.id} /></article>
             <article><span>Status</span><strong>{runJob.status}</strong></article>
             <article><span>Phase</span><strong>{runJob.phase}</strong></article>
             <article><span>Progress</span><strong>{runJob.progress}%</strong></article>
+            <article><span>Elapsed</span><strong>{runJob.elapsed_seconds}s</strong></article>
+            <article><span>Configuration identity</span><IdentityValue value={runJob.identity.configuration} /></article>
           </div>
+          <p className="visually-hidden" role="status" aria-live="polite">
+            Grid Lab run {runJob.id} is {runJob.status.toLowerCase()}, {runJob.progress}% complete, phase {runJob.phase}.
+          </p>
+          {runJob.status === "FAILED" && runJob.error && (
+            <p className="error" role="alert">Run failed: {runJob.error}</p>
+          )}
+          {pollConnectionLost && (
+            <div className="validation-warning" role="alert">
+              <strong>Connection to the run status endpoint was lost.</strong>
+              <p>The job may still be running on the backend. Retry to resume watching its progress.</p>
+              <button type="button" onClick={retryPolling}>Retry</button>
+            </div>
+          )}
+          {!["COMPLETED", "FAILED", "CANCELLED"].includes(runJob.status) && research.cancelGridLabRunJob && (
+            <button type="button" onClick={() => void cancelRun()} disabled={cancelling}>
+              {cancelling ? "Cancelling…" : "Cancel run"}
+            </button>
+          )}
           <GridLabAnalysis evidence={runJob.result ?? undefined} />
         </section>
       )}
@@ -892,16 +1166,19 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
         running={comparisonRunning}
         disabled={!canRun}
         onRunBaselines={runBaselines}
+        regimeAwareRequiredHint={regimeAwareRequiredHint}
       />
       {comparisonError && <p className="error" role="alert">{comparisonError}</p>}
 
       {configuration && (
-        <p className="field-help">
-          Backend regime defaults are loaded from {configuration.regime_defaults.schema_version} with fingerprint {configuration.regime_defaults.fingerprint}.
-        </p>
+        <details className="disclosure-section">
+          <summary>Technical details<small className="field-help">Backend regime defaults schema and fingerprint</small></summary>
+          <p className="field-help">
+            Backend regime defaults are loaded from {configuration.regime_defaults.schema_version}.
+          </p>
+          <IdentityValue value={configuration.regime_defaults.fingerprint} />
+        </details>
       )}
-
-      <p className="field-help">{barsHint}</p>
     </section>
   );
 }

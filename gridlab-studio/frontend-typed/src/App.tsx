@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { createPortal } from "react-dom";
 
 import { GridLabPanel } from "./gridlab/GridLabPanel";
+import { IdentityValue } from "./components/IdentityValue";
 import type {
   BinanceEurResearchCatalog,
   BinanceDatasetPreview,
@@ -601,28 +602,7 @@ function NumberField({
   );
 }
 
-function IdentityValue({ value }: { value: string }) {
-  const [copied, setCopied] = useState(false);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard unavailable (e.g. insecure context) — the value remains fully visible and selectable.
-    }
-  }
-
-  return (
-    <span className="identity-value">
-      <code className="identity-hash" title={value}>{value}</code>
-      <button type="button" className="copy-identity" onClick={() => void copy()} aria-label={`Copy full identity ${value}`}>
-        {copied ? "Copied" : "Copy"}
-      </button>
-    </span>
-  );
-}
+export { IdentityValue };
 
 function ExpandableInfo({
   title,

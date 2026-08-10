@@ -13,6 +13,7 @@ import type {
   GridLabDatasetSelectionResponse,
   GridLabRunRequest,
   GridLabRunJob,
+  GridLabRunConfigurationEvidence,
   ExperimentsJob,
   ExperimentsJobRequest,
   PanelRobustnessJob,
@@ -216,6 +217,14 @@ export class FastApiResearchClient implements ResearchPort {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
     }), JOB_RECORD_KEYS, "createGridLabRunJob");
+  }
+
+  async previewGridLabRunConfiguration(request: GridLabRunRequest): Promise<GridLabRunConfigurationEvidence> {
+    return jsonResponse(fetch("/api/studio/gridlab/runs/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    }));
   }
 
   async getGridLabRunJobs(): Promise<GridLabRunJob[]> {

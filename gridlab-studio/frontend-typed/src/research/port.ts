@@ -51,6 +51,7 @@ export type GridLabDatasetSelectionResponse = components["schemas"]["GridLabData
 export type GridLabArchiveSyncGuidance = components["schemas"]["GridLabArchiveSyncGuidance"];
 export type GridLabRunRequest = components["schemas"]["GridLabRunRequest"];
 export type GridLabRunJob = components["schemas"]["GridLabRunJob"];
+export type GridLabRunConfigurationEvidence = components["schemas"]["GridLabRunConfigurationEvidence"];
 export type GridLabRunEvidence = components["schemas"]["GridLabRunEvidence"];
 export type GridLabEpochEvidence = components["schemas"]["GridLabEpochEvidence"];
 export type GridLabIndicatorSnapshotEvidence = components["schemas"]["GridLabIndicatorSnapshotEvidence"];
@@ -117,6 +118,7 @@ export interface ResearchPort {
     request: ProductionArchiveBacktestBody,
   ): Promise<StudioBacktestRun>;
   createGridLabRunJob?(request: GridLabRunRequest): Promise<GridLabRunJob>;
+  previewGridLabRunConfiguration?(request: GridLabRunRequest): Promise<GridLabRunConfigurationEvidence>;
   getGridLabRunJobs?(): Promise<GridLabRunJob[]>;
   getGridLabRunJob?(jobId: string): Promise<GridLabRunJob>;
   cancelGridLabRunJob?(jobId: string): Promise<GridLabRunJob>;

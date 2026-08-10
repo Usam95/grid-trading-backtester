@@ -12,10 +12,8 @@ test("Grid Lab comparison runs fixed and legacy baselines against the same selec
   await expect(page.getByRole("button", { name: "Run backtest" })).toBeEnabled({ timeout: 180_000 });
   await page.getByLabel("Symbol").selectOption({ label: "DOGEEUR" });
   await expect(page.getByRole("button", { name: "Run backtest" })).toBeEnabled({ timeout: 180_000 });
-  await page.getByRole("radio", { name: /Regime aware/i }).evaluate((button) => {
-    (button as HTMLButtonElement).click();
-  });
-  await expect(page.getByRole("radio", { name: /Regime aware/i })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("radio", { name: /Regime aware/i }).check();
+  await expect(page.getByRole("radio", { name: /Regime aware/i })).toBeChecked();
   await expect(page.getByRole("button", { name: "Run backtest" })).toBeEnabled({ timeout: 180_000 });
   await page.getByRole("button", { name: "Run backtest" }).click();
 

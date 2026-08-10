@@ -333,15 +333,77 @@ def resolve_gridlab_submission_selection(
     )
 
 
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge ``override`` onto ``base``.
+
+    Dict-valued keys are merged field-by-field so that a partial submitted
+    override (e.g. only ``spacing_atr_multiplier``) still inherits every
+    other backend-owned default at that nesting level instead of discarding
+    them. Non-dict values (including lists such as allowed-action tuples)
+    are replaced wholesale by the override, matching submitted-overrides
+    semantics for leaf values.
+    """
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
 def _effective_grid_config(
     request: GridLabRunRequest, configuration: StudioConfiguration
 ) -> dict[str, Any]:
     effective = configuration.default_spec.model_dump(exclude_none=True)
     effective_grid = dict(effective.get("grid", {}))
-    effective_grid.update(request.spec.grid.model_dump(exclude_none=True))
+    submitted_grid = request.spec.grid.model_dump(exclude_none=True)
+    submitted_regime = submitted_grid.get("regime")
+    effective_adaptation_mode = submitted_grid.get(
+        "adaptation_mode", effective_grid.get("adaptation_mode")
+    )
+    if submitted_regime is not None and effective_adaptation_mode == "regime_aware":
+        # Regime-aware submissions may omit fields the operator did not
+        # change; inherit those from the backend-owned regime defaults
+        # (the same defaults exposed via GET configuration) rather than
+        # leaving the effective configuration incomplete.
+        regime_defaults = configuration.regime_defaults.model_dump(
+            exclude={"adaptation_mode", "fingerprint"}
+        )
+        submitted_grid = dict(submitted_grid)
+        submitted_grid["regime"] = _deep_merge(regime_defaults, submitted_regime)
+    effective_grid = _deep_merge(effective_grid, submitted_grid)
     effective["grid"] = effective_grid
     effective.pop("data", None)
     return effective
+
+
+def build_gridlab_run_configuration_preview(
+    request: GridLabRunRequest,
+    configuration: StudioConfiguration,
+    symbol: str | None = None,
+) -> GridLabRunConfigurationEvidence:
+    """Backend-owned effective-configuration preview.
+
+    Reuses the exact same merge (``_effective_grid_config``) and identity
+    helpers used by job identity resolution and execution
+    (``build_gridlab_run_job_identity`` / ``_run_engine``), so the preview the
+    browser reviews before submission cannot diverge from what actually runs.
+    When ``symbol`` is known (the submission identity matched a verified
+    dataset range), it is folded into the effective configuration exactly as
+    execution does, so the preview's ``effective_identity`` matches the
+    identity bound to the submitted job and its result.
+    """
+    submitted = request.model_dump(exclude_none=True)
+    effective = _effective_grid_config(request, configuration)
+    if symbol is not None:
+        effective = {**effective, "symbol": symbol}
+    return GridLabRunConfigurationEvidence(
+        submitted=submitted,
+        effective=effective,
+        submitted_identity=_canonical_identity("gridlab-submitted/v1", submitted),
+        effective_identity=_canonical_identity("gridlab-effective/v1", effective),
+    )
 
 
 def _economic_spacing_warnings(config: Any, strategy: Any) -> list[str]:
@@ -624,10 +686,14 @@ def _job_identity(
 
 
 def build_gridlab_run_job_identity(
-    request: GridLabRunRequest, configuration: StudioConfiguration
+    request: GridLabRunRequest,
+    configuration: StudioConfiguration,
+    symbol: str | None = None,
 ) -> GridLabRunJobIdentity:
     submitted = request.model_dump(exclude_none=True)
     effective = _effective_grid_config(request, configuration)
+    if symbol is not None:
+        effective = {**effective, "symbol": symbol}
     return GridLabRunJobIdentity(
         code="gridlab-run/v1",
         configuration=_canonical_identity("gridlab-effective/v1", effective),

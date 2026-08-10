@@ -369,6 +369,130 @@ def test_gridlab_run_route_executes_real_backtest(
     assert route_evidence.submitted_configuration.effective == expected.submitted_configuration.effective
 
 
+def test_gridlab_run_preview_route_returns_backend_owned_effective_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review/preview route must merge submitted overrides with backend
+    defaults using the same path execution uses, and must not diverge from
+    the effective configuration the run route later reports."""
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
+    verified = dataset["verified_ranges"][0]
+    selection = _select(
+        browser,
+        panel,
+        "DOGEEUR",
+        datetime.fromisoformat(verified["start"]),
+        datetime.fromisoformat(verified["end"]),
+    )
+    # Submit only an override for spacing_atr_multiplier; everything else must
+    # be filled in from backend defaults (inherited, not invented by the
+    # browser).
+    request = GridLabRunRequest(
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        strict_replay=True,
+        spec=GridLabRunSubmissionSpec(
+            grid={
+                "adaptation_mode": "regime_aware",
+                "regime": {"spacing_atr_multiplier": 9.5},
+            }
+        ),
+    )
+
+    with _client(tmp_path) as client:
+        preview_response = client.post(
+            "/api/studio/gridlab/runs/preview",
+            json=request.model_dump(mode="json"),
+        )
+        assert preview_response.status_code == 200, preview_response.text
+        preview = preview_response.json()
+
+        # Submitted override is preserved verbatim.
+        assert preview["submitted"]["spec"]["grid"]["regime"]["spacing_atr_multiplier"] == 9.5
+        # Inherited default fields are present in the effective configuration
+        # even though the browser never submitted them.
+        effective_regime = preview["effective"]["grid"]["regime"]
+        assert effective_regime["spacing_atr_multiplier"] == 9.5
+        assert effective_regime["range_policy"] in ("rolling", "atr")
+        assert "indicators" in effective_regime
+        assert effective_regime["indicators"]["fast_ema_period"] > 0
+
+        record = _run_route(client, request)
+
+    # Preview and execution must not diverge: same effective configuration
+    # and same effective identity bind preview, job, and result together.
+    assert record["result"]["submitted_configuration"]["effective"] == preview["effective"]
+    assert (
+        record["result"]["submitted_configuration"]["effective_identity"]
+        == preview["effective_identity"]
+    )
+    assert record["identity"]["configuration"] == preview["effective_identity"]
+
+
+def test_gridlab_run_preview_route_default_only_request_uses_all_backend_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request with no regime overrides must still resolve a complete
+    effective configuration purely from backend defaults."""
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
+    verified = dataset["verified_ranges"][0]
+    selection = _select(
+        browser,
+        panel,
+        "DOGEEUR",
+        datetime.fromisoformat(verified["start"]),
+        datetime.fromisoformat(verified["end"]),
+    )
+    request = GridLabRunRequest(
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        strict_replay=True,
+        spec=GridLabRunSubmissionSpec(grid={"adaptation_mode": "fixed"}),
+    )
+
+    with _client(tmp_path) as client:
+        response = client.post(
+            "/api/studio/gridlab/runs/preview",
+            json=request.model_dump(mode="json"),
+        )
+        assert response.status_code == 200, response.text
+        preview = response.json()
+
+    assert preview["submitted"]["spec"]["grid"] == {"adaptation_mode": "fixed"}
+    assert preview["effective"]["grid"]["adaptation_mode"] == "fixed"
+    # Fixed mode should not fabricate a regime block.
+    assert "regime" not in preview["effective"]["grid"] or preview["effective"]["grid"].get("regime") is None
+    assert preview["submitted_identity"].startswith("gridlab-submitted/v1:")
+    assert preview["effective_identity"].startswith("gridlab-effective/v1:")
+    # A different adaptation mode with otherwise-identical inputs must
+    # produce a materially different effective identity (distinctness of
+    # Fixed vs Legacy vs Regime aware, not a shape-only contract).
+    legacy_request = GridLabRunRequest(
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        strict_replay=True,
+        spec=GridLabRunSubmissionSpec(grid={"adaptation_mode": "legacy_price_drift"}),
+    )
+    with _client(tmp_path) as client:
+        legacy_response = client.post(
+            "/api/studio/gridlab/runs/preview",
+            json=legacy_request.model_dump(mode="json"),
+        )
+        assert legacy_response.status_code == 200, legacy_response.text
+        legacy_preview = legacy_response.json()
+
+    assert legacy_preview["effective_identity"] != preview["effective_identity"]
+    assert legacy_preview["effective"]["grid"]["adaptation_mode"] == "legacy_price_drift"
+
+
 def test_gridlab_run_evidence_does_not_emit_spacing_warning_for_default_regime_spacing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

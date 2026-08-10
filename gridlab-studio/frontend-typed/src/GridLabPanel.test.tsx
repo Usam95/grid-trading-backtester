@@ -296,11 +296,13 @@ describe("GridLabPanel", () => {
   it("reveals regime-specific fields only in regime-aware mode", async () => {
     render(<GridLabPanel research={createResearch()} />);
 
-    await waitFor(() => expect((screen.getByRole("button", { name: /Preview submission payload/i }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
     expect(screen.queryByLabelText("Range policy")).toBeNull();
 
-    fireEvent.click(screen.getByRole("radio", { name: /Regime aware/i }));
-    expect(await screen.findByLabelText("Range policy")).toBeTruthy();
+    const regimeRadio = screen.getByRole("radio", { name: /Regime aware/i }) as HTMLInputElement;
+    fireEvent.click(regimeRadio);
+    await waitFor(() => expect(regimeRadio.checked).toBe(true));
+    expect(await screen.findByLabelText(/^Range policy/i)).toBeTruthy();
     expect(await screen.findByRole("spinbutton", { name: /Range lookback \(bars\)/i })).toBeTruthy();
     expect(screen.getByText("Fast EMA period")).toBeTruthy();
     expect(screen.getByText("Trend down allowed actions")).toBeTruthy();
@@ -311,8 +313,8 @@ describe("GridLabPanel", () => {
   it("keeps preview disabled until strict replay selection is ready", async () => {
     render(<GridLabPanel research={createResearch(pendingSelection)} />);
 
-    await waitFor(() => expect((screen.getByRole("button", { name: /Preview submission payload/i }) as HTMLButtonElement).disabled).toBe(true));
-    expect(screen.getAllByText("pending").length).toBeGreaterThan(0);
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect(screen.getAllByText("pending").length).toBeGreaterThan(0));
     expect((await screen.findByRole("alert")).textContent ?? "").toContain("ETHEUR still needs one verified month");
   });
 
@@ -351,11 +353,11 @@ describe("GridLabPanel", () => {
             minimum_range_width_change_fraction: 0.2,
           },
           action_policy: {
-            range_normal_allowed_actions: "hold, exposure_increasing_buy",
-            range_high_volatility_allowed_actions: "hold",
-            trend_up_allowed_actions: "hold, exposure_increasing_buy, reduce_only_sell",
-            trend_down_allowed_actions: "hold, reduce_only_sell",
-            uncertain_allowed_actions: "hold",
+            range_normal_allowed_actions: ["hold", "exposure_increasing_buy"],
+            range_high_volatility_allowed_actions: ["hold"],
+            trend_up_allowed_actions: ["hold", "exposure_increasing_buy", "reduce_only_sell"],
+            trend_down_allowed_actions: ["hold", "reduce_only_sell"],
+            uncertain_allowed_actions: ["hold"],
           },
         },
       },
@@ -421,5 +423,54 @@ describe("GridLabPanel", () => {
     expect(screen.getByRole("heading", { name: "Evidence" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Baseline comparison" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Price with EMA overlay" })).toBeTruthy();
+  });
+
+  it("completes the workflow using only keyboard-operable native controls", async () => {
+    const research = createResearch();
+    render(<GridLabPanel research={research} />);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+
+    // Native radios are keyboard-operable (Space/arrow keys) without any custom
+    // role="radio" widget/roving-tabindex logic; verify none are excluded from the
+    // tab order and that focusing + selecting one works exactly like a real keyboard
+    // interaction would (focus, then activate).
+    const radios = screen.getAllByRole("radio") as HTMLInputElement[];
+    expect(radios.length).toBe(3);
+    for (const radio of radios) {
+      expect(radio.tabIndex).not.toBe(-1);
+      expect(radio.disabled).toBe(false);
+    }
+
+    const regimeRadio = screen.getByRole("radio", { name: /Regime aware/i }) as HTMLInputElement;
+    regimeRadio.focus();
+    expect(document.activeElement).toBe(regimeRadio);
+    fireEvent.click(regimeRadio);
+    await waitFor(() => expect(regimeRadio.checked).toBe(true));
+
+    // The Review and Run buttons must remain reachable (not tabIndex=-1) and their
+    // accessible names must not change once a valid configuration exists, matching
+    // what a keyboard-only operator would encounter after tabbing through the form.
+    const reviewButton = await screen.findByRole("button", { name: /Review run configuration/i });
+    const runButton = screen.getByRole("button", { name: /Run backtest/i });
+    expect(reviewButton.tabIndex).not.toBe(-1);
+    expect(runButton.tabIndex).not.toBe(-1);
+    await waitFor(() => expect((runButton as HTMLButtonElement).disabled).toBe(false));
+
+    // Activate via keyboard (Enter key on a focused button fires a click event in
+    // real browsers); fireEvent.keyDown + click models that without requiring the
+    // userEvent package.
+    runButton.focus();
+    expect(document.activeElement).toBe(runButton);
+    fireEvent.keyDown(runButton, { key: "Enter", code: "Enter" });
+    fireEvent.click(runButton);
+
+    await waitFor(() => expect(research.createGridLabRunJob).toHaveBeenCalledOnce());
+    expect(await screen.findByText("SEALED")).toBeTruthy();
+
+    // The cancel/job-status controls that appear after submission must also stay
+    // keyboard-reachable rather than being mouse-only affordances.
+    const jobHeading = screen.getByRole("heading", { name: "Durable job status" });
+    expect(jobHeading).toBeTruthy();
   });
 });

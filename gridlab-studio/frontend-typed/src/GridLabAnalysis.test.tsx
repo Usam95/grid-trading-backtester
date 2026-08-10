@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { GridLabAnalysis } from "./gridlab/GridLabAnalysis";
@@ -186,5 +186,53 @@ describe("GridLabAnalysis", () => {
         "tight_spacing_economic_risk:epoch=0:rung_fraction=0.000800:round_trip_fee_fraction=0.001000",
       ),
     ).toBeTruthy();
+  });
+
+  it("provides an accessible timeline table alternative listing every transition", () => {
+    render(<GridLabAnalysis evidence={evidence()} />);
+
+    fireEvent.click(screen.getByText("Accessible timeline table"));
+    const table = screen.getByRole("table", { name: /Every recorded regime transition attempt/i });
+    expect(table).toBeTruthy();
+    expect(within(table).getByText("blocked")).toBeTruthy();
+    expect(within(table).getByText("TREND_DOWN")).toBeTruthy();
+  });
+
+  it("distinguishes no transition occurred from transition evidence unavailable", () => {
+    const { rerender } = render(<GridLabAnalysis evidence={evidence({ epochs: [] })} />);
+
+    fireEvent.click(screen.getByText("Accessible timeline table"));
+    expect(screen.getByText(/No transition occurred/i)).toBeTruthy();
+
+    rerender(
+      <GridLabAnalysis
+        evidence={evidence({
+          epochs: [],
+          provenance: {
+            computed: false,
+            unverified_sections: ["epochs"],
+            required_sections: ["submitted_configuration", "dataset", "engine", "epochs", "transition_evidence", "warnings"],
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByText(/Transition evidence unavailable/i)).toBeTruthy();
+  });
+
+  it("explains that provenance.computed does not require every regime cell to occur", () => {
+    render(
+      <GridLabAnalysis
+        evidence={evidence({
+          provenance: {
+            computed: false,
+            unverified_sections: ["transition_evidence"],
+            required_sections: ["submitted_configuration", "dataset", "engine", "epochs", "transition_evidence", "warnings"],
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByText(/does not mean every regime cell had to occur/i)).toBeTruthy();
   });
 });

@@ -408,6 +408,13 @@ input, select {
   background: rgba(24, 26, 32, 0.98);
 }
 
+input[type="checkbox"],
+input[type="radio"] {
+  width: auto;
+  padding: 0;
+  flex: 0 0 auto;
+}
+
 select:disabled {
   color: var(--muted);
   cursor: wait;
@@ -774,13 +781,19 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   letter-spacing: 0.08em;
 }
 
-.production-provenance > span,
-.manifest-card > span {
+.production-provenance > span, .manifest-card > span {
   color: var(--soft);
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
+
+.production-provenance > div > span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 
 .production-provenance code,
 .manifest-card code,
@@ -971,7 +984,7 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 
 .download-panel h3 { margin: 0; color: var(--text); }
 .download-panel p { margin: 0; }
-.field-help { color: var(--soft); font-size: 13px; line-height: 1.5; }
+.field-help { color: var(--soft); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .download-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 
 @media (max-width: 700px) {
@@ -1030,7 +1043,7 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 
 .skip-link:focus-visible { transform: translateY(0); }
 
-.sr-only {
+.sr-only, .visually-hidden {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1388,9 +1401,15 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 
 .grid-mode-toggle {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
   margin: 6px 0 4px;
+}
+
+@media (max-width: 720px) {
+  .grid-mode-toggle {
+    grid-template-columns: 1fr;
+  }
 }
 
 .mode-toggle-option {
@@ -1404,6 +1423,7 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   background: rgba(255, 255, 255, 0.02);
   color: inherit;
   cursor: pointer;
+  min-width: 0;
 }
 
 .mode-toggle-option.selected {
@@ -1658,3 +1678,110 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   opacity: 0.82;
   font-size: 12px;
 }
+
+/* Grid Lab: workflow stepper, progressive disclosure, sticky review/run dock,
+   and typed action-policy controls (Research -> Grid Lab quality pass). */
+.grid-lab-panel {
+  min-width: 0;
+}
+
+.workflow-stepper {
+  display: grid;
+  gap: 4px 18px;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  margin: 4px 0 14px;
+  padding: 0 0 0 20px;
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.disclosure-section {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(24, 26, 32, 0.6);
+}
+
+.disclosure-section > summary {
+  cursor: pointer;
+  font-weight: 700;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.disclosure-section > summary > small {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.disclosure-section > fieldset,
+.disclosure-section > div {
+  margin-top: 10px;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.sticky-action-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  padding: 12px 0;
+  background: linear-gradient(180deg, rgba(24, 26, 32, 0) 0%, rgba(24, 26, 32, 0.92) 28%, rgba(24, 26, 32, 0.98) 100%);
+}
+
+.action-policy-field {
+  border: none;
+  padding: 0;
+  margin: 10px 0;
+  min-width: 0;
+}
+
+.action-token-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.action-token-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.action-token-option input {
+  margin-top: 2px;
+}
+
+.action-token-option span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.action-token-option small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 320px) {
+  .action-token-list {
+    grid-template-columns: 1fr;
+  }
+}
+

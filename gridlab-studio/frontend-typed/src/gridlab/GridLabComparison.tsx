@@ -7,6 +7,9 @@ export type GridLabComparisonRun = {
   mode: ComparisonMode;
   evidence?: GridLabRunEvidence;
   job?: GridLabRunJob;
+  /** True for the run currently configured in the form above, as opposed to
+   * an on-demand baseline run submitted purely for comparison. */
+  isCurrent?: boolean;
 };
 
 function formatMoney(value: number | null | undefined, quoteAsset: string): string {
@@ -89,15 +92,23 @@ export function GridLabComparison({
   onRunBaselines,
   running = false,
   disabled = false,
+  regimeAwareRequiredHint,
 }: {
   runs: GridLabComparisonRun[];
   quoteAsset?: string;
   onRunBaselines?: () => void;
   running?: boolean;
   disabled?: boolean;
+  /** When set, baselines cannot be requested yet (the current run is not
+   * Regime aware) and this explains what to run next instead of showing a
+   * button that would otherwise silently do nothing useful. */
+  regimeAwareRequiredHint?: string;
 }) {
-  const regimeAware = runs.find((run) => run.mode === "regime_aware");
+  // A genuine regime-aware result — never assumed from the current run's
+  // slot, always derived from an entry whose own mode is regime_aware.
+  const regimeAware = runs.find((run) => run.mode === "regime_aware" && run.evidence);
   const baselines = runs.filter((run) => run.mode !== "regime_aware");
+  const hasAnyEvidence = runs.some((run) => run.evidence);
 
   const metrics = [
     { key: "bars", label: "Bars" },
@@ -117,85 +128,117 @@ export function GridLabComparison({
     : undefined;
 
   return (
-    <section className="production-data">
+    <section className="production-data" aria-labelledby="grid-lab-comparison-heading">
       <div className="result-heading">
         <div>
-          <h2>Baseline comparison</h2>
-          <p className="section-copy">Compare the backend’s regime-aware run with fixed and legacy price-drift baselines.</p>
+          <h2 id="grid-lab-comparison-heading">Baseline comparison</h2>
+          <p className="section-copy">
+            Compare Fixed, Legacy price-drift, and Regime aware runs of the same dataset, range, and strict-replay
+            setting. Regime-aware deltas only appear once a genuine Regime aware result exists.
+          </p>
         </div>
-        <button type="button" onClick={onRunBaselines} disabled={!onRunBaselines || running || disabled}>
-          {running ? "Running baselines…" : "Run fixed and legacy baselines"}
-        </button>
+        {regimeAwareRequiredHint ? (
+          <p className="field-help" role="status">{regimeAwareRequiredHint}</p>
+        ) : (
+          <button type="button" onClick={onRunBaselines} disabled={!onRunBaselines || running || disabled}>
+            {running ? "Running baselines…" : "Run fixed and legacy baselines"}
+          </button>
+        )}
       </div>
 
-      <div className="summary-grid">
-        {runs.map((run) => (
-          <article key={`${run.mode}-${run.label}`}>
-            <span>{run.label}</span>
-            <strong>{modeBadge(run.mode)}</strong>
-            <small className="field-help">{modeLabel(run.mode)}</small>
-            <small className="field-help">{run.job?.status ?? (run.evidence ? "COMPLETED" : "pending")}</small>
-          </article>
-        ))}
-      </div>
-
-      <div className="chart-table-wrap">
-        <table className="chart-table">
-          <thead>
-            <tr>
-              <th>Metric</th>
-              {runs.map((run) => <th key={`${run.mode}-metric-header`}>{run.label}</th>)}
-            </tr>
-          </thead>
-          <tbody>
-            {metrics.map((metric) => (
-              <tr key={metric.key}>
-                <th>{metric.label}</th>
-                {runs.map((run) => (
-                  <td key={`${run.mode}-${metric.key}`}>{metricValue(run.evidence, metric.key, quoteAsset)}</td>
-                ))}
-              </tr>
+      {!hasAnyEvidence ? (
+        <p className="field-help">
+          Run a backtest above to see evidence here. Once a Regime aware run has completed, Fixed and Legacy
+          price-drift baselines can be requested for comparison.
+        </p>
+      ) : (
+        <>
+          <div className="summary-grid">
+            {runs.map((run) => (
+              <article key={`${run.mode}-${run.label}`}>
+                <span>{run.label}{run.isCurrent ? " (current)" : ""}</span>
+                <strong>{modeBadge(run.mode)}</strong>
+                <small className="field-help">{modeLabel(run.mode)}</small>
+                <small className="field-help">{run.job?.status ?? (run.evidence ? "COMPLETED" : "pending")}</small>
+              </article>
             ))}
-            <tr>
-              <th>Evidence status</th>
-              {runs.map((run) => (
-                <td key={`${run.mode}-status`}>{evidenceStatus(run.evidence)}</td>
-              ))}
-            </tr>
-          </tbody>
-        </table>
-      </div>
+          </div>
 
-      {regimeAware?.evidence && baselines.length > 0 && (
-        <div className="chart-table-wrap" style={{ marginTop: 16 }}>
-          <table className="chart-table">
-            <thead>
-              <tr>
-                <th>Raw delta vs regime-aware</th>
-                <th>{baselines[0]?.label ?? "Baseline"}</th>
-                <th>{baselines[1]?.label ?? "Baseline"}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th>Final equity</th>
-                <td>{deltaValue(baselines[0]?.evidence?.engine.final_equity, currentFinalEquity ?? undefined, (value) => formatMoney(value, quoteAsset))}</td>
-                <td>{deltaValue(baselines[1]?.evidence?.engine.final_equity, currentFinalEquity ?? undefined, (value) => formatMoney(value, quoteAsset))}</td>
-              </tr>
-              <tr>
-                <th>Fees paid</th>
-                <td>{deltaValue(baselines[0]?.evidence?.engine.fees_paid, currentFees ?? undefined, (value) => formatMoney(value, quoteAsset))}</td>
-                <td>{deltaValue(baselines[1]?.evidence?.engine.fees_paid, currentFees ?? undefined, (value) => formatMoney(value, quoteAsset))}</td>
-              </tr>
-              <tr>
-                <th>Total return</th>
-                <td>{deltaValue((baselines[0]?.evidence?.engine.metrics as Record<string, unknown> | undefined)?.total_return as number | undefined, currentReturn ?? undefined, formatPercent)}</td>
-                <td>{deltaValue((baselines[1]?.evidence?.engine.metrics as Record<string, unknown> | undefined)?.total_return as number | undefined, currentReturn ?? undefined, formatPercent)}</td>
-              </tr>
-            </tbody>
-          </table>
-          <p className="note">Delta cells are raw arithmetic differences between backend-run results; they are not new metrics.</p>
-        </div>
+          <div className="chart-table-wrap">
+            <table className="chart-table">
+              <caption className="visually-hidden">Backend evidence metrics by run</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Metric</th>
+                  {runs.map((run) => <th scope="col" key={`${run.mode}-metric-header`}>{run.label}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {metrics.map((metric) => (
+                  <tr key={metric.key}>
+                    <th scope="row">{metric.label}</th>
+                    {runs.map((run) => (
+                      <td key={`${run.mode}-${metric.key}`}>{metricValue(run.evidence, metric.key, quoteAsset)}</td>
+                    ))}
+                  </tr>
+                ))}
+                <tr>
+                  <th scope="row">Evidence status</th>
+                  {runs.map((run) => (
+                    <td key={`${run.mode}-status`}>{evidenceStatus(run.evidence)}</td>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {regimeAware?.evidence && baselines.some((run) => run.evidence) ? (
+            <div className="chart-table-wrap" style={{ marginTop: 16 }}>
+              <table className="chart-table">
+                <caption className="visually-hidden">Raw arithmetic deltas versus the regime-aware run</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Raw delta vs regime-aware</th>
+                    {baselines.map((baseline) => <th scope="col" key={`${baseline.mode}-delta-header`}>{baseline.label}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Final equity</th>
+                    {baselines.map((baseline) => (
+                      <td key={`${baseline.mode}-final-equity-delta`}>
+                        {deltaValue(baseline.evidence?.engine.final_equity, currentFinalEquity ?? undefined, (value) => formatMoney(value, quoteAsset))}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <th scope="row">Fees paid</th>
+                    {baselines.map((baseline) => (
+                      <td key={`${baseline.mode}-fees-delta`}>
+                        {deltaValue(baseline.evidence?.engine.fees_paid, currentFees ?? undefined, (value) => formatMoney(value, quoteAsset))}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <th scope="row">Total return</th>
+                    {baselines.map((baseline) => (
+                      <td key={`${baseline.mode}-return-delta`}>
+                        {deltaValue((baseline.evidence?.engine.metrics as Record<string, unknown> | undefined)?.total_return as number | undefined, currentReturn ?? undefined, formatPercent)}
+                      </td>
+                    ))}
+                  </tr>
+                </tbody>
+              </table>
+              <p className="note">Delta cells are raw arithmetic differences between backend-run results; they are not new metrics.</p>
+            </div>
+          ) : (
+            <p className="field-help">
+              {regimeAware?.evidence
+                ? "Run fixed and legacy baselines above to see deltas against the regime-aware result."
+                : "Regime-aware deltas appear once a Regime aware run has completed; Fixed and Legacy runs are shown honestly above without an invented comparison."}
+            </p>
+          )}
+        </>
       )}
     </section>
   );

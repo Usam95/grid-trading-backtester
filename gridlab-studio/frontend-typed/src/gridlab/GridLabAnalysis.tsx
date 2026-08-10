@@ -252,6 +252,11 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
           {unverifiedSections.length > 0 && (
             <p className="note">Unverified sections: {unverifiedSections.join(", ")}</p>
           )}
+          <p className="note">
+            "Computed" means every required evidence section was derived from a real backend execution over the
+            declared inputs; it does not mean every regime cell had to occur. A market genuinely never entering a
+            cell is itself an honest computed result, not missing evidence.
+          </p>
         </div>
       )}
 
@@ -402,6 +407,42 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
             })}
           </div>
         </div>
+
+        <details className="disclosure-section" style={{ marginTop: 12 }}>
+          <summary>
+            Accessible timeline table
+            <small className="field-help">Bar-range table alternative to the visual regime timeline above</small>
+          </summary>
+          {unverifiedSections.includes("regime_timeline") || unverifiedSections.includes("epochs") ? (
+            <p className="field-help">Transition evidence unavailable: the backend has not yet computed this section.</p>
+          ) : transitionRecords.length === 0 ? (
+            <p className="field-help">No transition occurred during this replay; the classifier stayed in one confirmed state throughout.</p>
+          ) : (
+            <div className="chart-table-wrap">
+              <table className="chart-table">
+                <caption className="visually-hidden">Every recorded regime transition attempt, in bar order</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Bar</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Confirmed state</th>
+                    <th scope="col">Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {transitionRecords.map((epoch, index) => (
+                    <tr key={`${epoch.epoch_index}-${epoch.bar_index}-${index}`}>
+                      <th scope="row">{epoch.activation_bar_index ?? epoch.bar_index ?? "—"}</th>
+                      <td>{epoch.status ?? "—"}</td>
+                      <td>{epoch.confirmed_state ?? "—"}</td>
+                      <td>{epoch.reason ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </details>
 
         {selectedTransition && (
           <section className="production-data" style={{ marginTop: 16 }}>

@@ -11627,6 +11627,63 @@
         "summary": "Create Gridlab Run Job"
       }
     },
+    "/api/studio/gridlab/runs/preview": {
+      "post": {
+        "description": "Backend-owned effective-configuration review, pre-submission.\n\nUses the identical default-merge helper the run route uses\n(``build_gridlab_run_configuration_preview`` -> ``_effective_grid_config``),\nso the browser never recreates the merge and preview/execution cannot\ndiverge. This performs no dataset I/O and creates no job; it resolves the\ndataset symbol from the same selection path execution uses so the\npreview's ``effective_identity`` matches the identity bound to the\nsubmitted job and its result.",
+        "operationId": "preview_gridlab_run_configuration_api_studio_gridlab_runs_preview_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GridLabRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GridLabRunConfigurationEvidence"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Gridlab Run Configuration"
+      }
+    },
     "/api/studio/gridlab/runs/{job_id}": {
       "get": {
         "operationId": "get_gridlab_run_job_api_studio_gridlab_runs__job_id__get",

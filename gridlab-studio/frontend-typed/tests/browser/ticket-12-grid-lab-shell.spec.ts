@@ -347,10 +347,30 @@ async function routeExperiments(page: import("@playwright/test").Page) {
   });
 }
 
+async function routeConfigurationPreview(page: import("@playwright/test").Page, datasetId: string, rangeId: string) {
+  await page.route("**/api/studio/gridlab/runs/preview", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({
+      submitted_identity: "9".repeat(64),
+      effective_identity: "8".repeat(64),
+      submitted: { symbol: "ETHEUR", adaptation_mode: "fixed" },
+      effective: {
+        symbol: "ETHEUR",
+        adaptation_mode: "fixed",
+        market_type: "spot",
+        initial_cash: 10000,
+        dataset_identity: datasetId,
+        range_identity: rangeId,
+      },
+    }),
+  }));
+}
+
 test("Grid Lab view reaches symbol and range selection", async ({ page }) => {
   await routeConfiguration(page);
   await routeArchive(page);
   await routeSelection(page);
+  await routeConfigurationPreview(page, datasetB, rangeB);
 
   await page.goto("/studio/#/research/grid-lab");
 
@@ -358,11 +378,14 @@ test("Grid Lab view reaches symbol and range selection", async ({ page }) => {
   await page.getByLabel("Symbol").selectOption(datasetB);
   await expect(page.getByLabel("Verified range")).toHaveValue(rangeBValue);
   await expect(page.getByText("Readiness", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Preview submission payload" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Review run configuration" })).toBeEnabled();
 
-  await page.getByRole("button", { name: "Preview submission payload" }).click();
-  await expect(page.getByText('"dataset_identity"')).toBeVisible();
-  await expect(page.getByText(datasetB)).toBeVisible();
+  await page.getByRole("button", { name: "Review run configuration" }).click();
+  await expect(page.getByRole("heading", { name: "Effective run basis" })).toBeVisible();
+  await page.getByText("View raw request JSON").click();
+  const payloadPre = page.locator("details", { hasText: "View raw request JSON" }).locator("pre");
+  await expect(payloadPre).toContainText('"dataset_identity"');
+  await expect(payloadPre).toContainText(datasetB);
 });
 
 test("Experiments tab remains reachable and the synthetic action still works", async ({ page }) => {
@@ -381,4 +404,35 @@ test("Experiments tab remains reachable and the synthetic action still works", a
   await page.getByRole("button", { name: "Run synthetic backtest" }).click();
 
   await expect(page.getByRole("heading", { name: "ETHUSDT result" })).toBeVisible();
+});
+
+test("Grid Lab does not scroll horizontally at 320px and exposes a balanced three-column mode toggle when wide", async ({ page }) => {
+  await routeConfiguration(page);
+  await routeArchive(page);
+  await routeSelection(page);
+  await routeConfigurationPreview(page, datasetB, rangeB);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/studio/#/research/grid-lab");
+  await expect(page.locator("#grid-lab-heading")).toBeVisible();
+
+  const modeToggle = page.locator(".grid-mode-toggle");
+  const wideColumnCount = await modeToggle.evaluate((node) => new Set(
+    Array.from(node.children).map((child) => (child as HTMLElement).getBoundingClientRect().top),
+  ).size);
+  expect(wideColumnCount).toBe(1); // all three options share one row at desktop width
+
+  await page.setViewportSize({ width: 320, height: 720 });
+  await expect(page.locator("#grid-lab-heading")).toBeVisible();
+
+  const overflow = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+  expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+
+  const narrowColumnCount = await modeToggle.evaluate((node) => new Set(
+    Array.from(node.children).map((child) => (child as HTMLElement).getBoundingClientRect().top),
+  ).size);
+  expect(narrowColumnCount).toBe(3); // collapses to a single column at 320px
 });
