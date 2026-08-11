@@ -21,6 +21,7 @@ import type {
 } from "../research/port";
 
 type AdaptationMode = "fixed" | "legacy_price_drift" | "regime_aware";
+type ActionOption = NonNullable<StudioConfiguration["action_options"]>[number];
 
 // Canonical display label per mode. This is the single source of truth used
 // when labelling the current run for comparison — the label and mode must
@@ -41,40 +42,15 @@ const ADAPTATION_MODE_OPTIONS: Array<{ value: AdaptationMode; label: string; des
   { value: "regime_aware", label: "Regime aware", description: "Uses past-only market classification and guarded transitions to adapt the range over time." },
 ];
 
-// Canonical, backend-validated action vocabulary (gridlab.config.regime._VALID_ACTIONS).
-// Order here is deterministic and is used both for rendering and for the
-// order actions are serialized in, so identity/fingerprint hashing does not
-// depend on click order.
-const ACTION_TOKENS = [
-  {
-    value: "hold",
-    label: "Hold",
-    description: "No new orders. Preserves existing obligations without changing exposure.",
-  },
-  {
-    value: "exposure_increasing_buy",
-    label: "Exposure-increasing buy",
-    description: "Places buy orders that increase base-asset exposure.",
-  },
-  {
-    value: "exposure_increasing_sell",
-    label: "Exposure-increasing sell",
-    description: "Places sell orders that increase exposure on the sell side of the ladder.",
-  },
-  {
-    value: "reduce_only_sell",
-    label: "Reduce-only sell",
-    description: "Sell-only orders that reduce exposure; never rebuilds or extends the grid plan.",
-  },
-] as const;
-
-type ActionToken = (typeof ACTION_TOKENS)[number]["value"];
-
-function sortActions(values: readonly string[]): string[] {
-  const order = ACTION_TOKENS.map((token) => token.value);
+function sortActions(
+  values: readonly string[],
+  actionOptions: ActionOption[] = [],
+): string[] {
+  if (actionOptions.length === 0) return [...values];
+  const order = actionOptions.map((option) => option.key);
   return [...values]
-    .filter((value): value is ActionToken => (order as readonly string[]).includes(value))
-    .sort((a, b) => order.indexOf(a as ActionToken) - order.indexOf(b as ActionToken));
+    .filter((value) => order.includes(value))
+    .sort((a, b) => order.indexOf(a) - order.indexOf(b));
 }
 
 type RegimeActionPolicyDraft = {
@@ -123,7 +99,7 @@ type GridLabDraft = {
 
 export type GridLabSubmissionPayload = GridLabRunRequest;
 
-type ComparisonMode = "fixed" | "legacy_price_drift";
+type ComparisonMode = AdaptationMode;
 
 function rangeKey(range: { start: string; end: string }): string {
   return `${range.start}|${range.end}`;
@@ -211,12 +187,14 @@ function ActionPolicyField({
   label,
   value,
   onChange,
+  actionOptions,
   hint,
   error,
 }: {
   label: string;
   value: string[];
   onChange(value: string[]): void;
+  actionOptions: ActionOption[];
   hint?: string;
   error?: string;
 }) {
@@ -227,7 +205,7 @@ function ActionPolicyField({
 
   function toggle(token: string, checked: boolean) {
     const next = checked ? [...value, token] : value.filter((item) => item !== token);
-    onChange(sortActions(next));
+    onChange(sortActions(next, actionOptions));
   }
 
   return (
@@ -237,18 +215,19 @@ function ActionPolicyField({
     >
       <legend>{label}</legend>
       <div className="action-token-list" role="group" aria-label={label}>
-        {ACTION_TOKENS.map((token) => (
-          <label key={token.value} className="action-token-option" htmlFor={`${groupId}-${token.value}`}>
+        {actionOptions.map((option) => (
+          <label key={option.key} className="action-token-option" htmlFor={`${groupId}-${option.key}`}>
             <input
-              id={`${groupId}-${token.value}`}
+              id={`${groupId}-${option.key}`}
               type="checkbox"
-              checked={value.includes(token.value)}
+              value={option.key}
+              checked={value.includes(option.key)}
               aria-invalid={error ? true : undefined}
-              onChange={(event) => toggle(token.value, event.currentTarget.checked)}
+              onChange={(event) => toggle(option.key, event.currentTarget.checked)}
             />
             <span>
-              <strong>{token.label}</strong>
-              <small>{token.description}</small>
+              <strong>{option.label}</strong>
+              <small>{option.description}</small>
             </span>
           </label>
         ))}
@@ -259,7 +238,10 @@ function ActionPolicyField({
   );
 }
 
-function buildRegimeSpec(draft: GridLabDraft): RegimeSpec | undefined {
+function buildRegimeSpec(
+  draft: GridLabDraft,
+  actionOptions: ActionOption[] = [],
+): RegimeSpec | undefined {
   if (draft.adaptation_mode !== "regime_aware") return undefined;
   const indicators: RegimeIndicatorSpec = {
     schema_version: "regime-indicators/v2",
@@ -288,11 +270,11 @@ function buildRegimeSpec(draft: GridLabDraft): RegimeSpec | undefined {
   };
   const action_policy: RegimeActionPolicySpec = {
     schema_version: "regime-action-policy/v1",
-    range_normal_allowed_actions: sortActions(draft.regime.action_policy.range_normal_allowed_actions),
-    range_high_volatility_allowed_actions: sortActions(draft.regime.action_policy.range_high_volatility_allowed_actions),
-    trend_up_allowed_actions: sortActions(draft.regime.action_policy.trend_up_allowed_actions),
-    trend_down_allowed_actions: sortActions(draft.regime.action_policy.trend_down_allowed_actions),
-    uncertain_allowed_actions: sortActions(draft.regime.action_policy.uncertain_allowed_actions),
+    range_normal_allowed_actions: sortActions(draft.regime.action_policy.range_normal_allowed_actions, actionOptions),
+    range_high_volatility_allowed_actions: sortActions(draft.regime.action_policy.range_high_volatility_allowed_actions, actionOptions),
+    trend_up_allowed_actions: sortActions(draft.regime.action_policy.trend_up_allowed_actions, actionOptions),
+    trend_down_allowed_actions: sortActions(draft.regime.action_policy.trend_down_allowed_actions, actionOptions),
+    uncertain_allowed_actions: sortActions(draft.regime.action_policy.uncertain_allowed_actions, actionOptions),
   };
   return {
     schema_version: "regime-adaptation-config/v2",
@@ -339,11 +321,11 @@ function buildGridLabDraft(configuration: StudioConfiguration): GridLabDraft {
         minimum_range_width_change_fraction: defaults.gates.minimum_range_width_change_fraction,
       },
       action_policy: {
-        range_normal_allowed_actions: sortActions(defaults.action_policy.range_normal_allowed_actions ?? []),
-        range_high_volatility_allowed_actions: sortActions(defaults.action_policy.range_high_volatility_allowed_actions ?? []),
-        trend_up_allowed_actions: sortActions(defaults.action_policy.trend_up_allowed_actions ?? []),
-        trend_down_allowed_actions: sortActions(defaults.action_policy.trend_down_allowed_actions ?? []),
-        uncertain_allowed_actions: sortActions(defaults.action_policy.uncertain_allowed_actions ?? []),
+        range_normal_allowed_actions: sortActions(defaults.action_policy.range_normal_allowed_actions ?? [], configuration.action_options ?? []),
+        range_high_volatility_allowed_actions: sortActions(defaults.action_policy.range_high_volatility_allowed_actions ?? [], configuration.action_options ?? []),
+        trend_up_allowed_actions: sortActions(defaults.action_policy.trend_up_allowed_actions ?? [], configuration.action_options ?? []),
+        trend_down_allowed_actions: sortActions(defaults.action_policy.trend_down_allowed_actions ?? [], configuration.action_options ?? []),
+        uncertain_allowed_actions: sortActions(defaults.action_policy.uncertain_allowed_actions ?? [], configuration.action_options ?? []),
       },
     },
   };
@@ -440,14 +422,16 @@ export function buildGridLabSubmissionPayload({
   selection,
   draft,
   strictReplay,
+  actionOptions = [],
 }: {
   selection: GridLabDatasetSelectionResponse;
   draft: GridLabDraft;
   strictReplay: boolean;
+  actionOptions?: ActionOption[];
 }): GridLabSubmissionPayload {
   const grid: GridSpec = {
     adaptation_mode: draft.adaptation_mode,
-    regime: buildRegimeSpec(draft),
+    regime: buildRegimeSpec(draft, actionOptions),
   };
   return {
     dataset_identity: selection.dataset_identity,
@@ -458,20 +442,22 @@ export function buildGridLabSubmissionPayload({
 }
 
 function buildGridLabComparisonPayload({
-  selection,
-  strictReplay,
+  anchor,
   mode,
 }: {
-  selection: GridLabDatasetSelectionResponse;
-  strictReplay: boolean;
+  anchor: GridLabRunRequest;
   mode: ComparisonMode;
 }): GridLabSubmissionPayload {
+  const anchorGrid = { ...(anchor.spec?.grid ?? {}) };
+  delete (anchorGrid as Record<string, unknown>).regime;
   return {
-    dataset_identity: selection.dataset_identity,
-    range_identity: selection.range_identity,
-    strict_replay: strictReplay,
+    dataset_identity: anchor.dataset_identity,
+    range_identity: anchor.range_identity,
+    strict_replay: anchor.strict_replay,
     spec: {
+      ...(anchor.spec ?? {}),
       grid: {
+        ...anchorGrid,
         adaptation_mode: mode,
       },
     },
@@ -498,6 +484,8 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
   const [effectiveConfig, setEffectiveConfig] = useState<GridLabRunConfigurationEvidence>();
   const [effectiveConfigError, setEffectiveConfigError] = useState<string>();
   const [reviewRequestId, setReviewRequestId] = useState(0);
+  const [reviewedPayload, setReviewedPayload] = useState<GridLabSubmissionPayload>();
+  const [reviewStale, setReviewStale] = useState(false);
   const [pollNonce, setPollNonce] = useState(0);
 
   useEffect(() => {
@@ -524,8 +512,9 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
     void research.getGridLabRunJobs()
       .then((jobs) => {
         if (!active) return;
-        const activeJob = jobs.find((job) => !["COMPLETED", "FAILED", "CANCELLED"].includes(job.status));
-        if (activeJob) setRunJob(activeJob);
+        const attachedJob = jobs.find((job) => !["COMPLETED", "FAILED", "CANCELLED"].includes(job.status))
+          ?? jobs.find((job) => job.status === "COMPLETED");
+        if (attachedJob) setRunJob(attachedJob);
       })
       .catch(() => {
         // Reattach is best-effort: if listing fails, the operator can still submit a new run.
@@ -599,6 +588,20 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
   const validationErrors = useMemo(() => (draft ? validateDraft(draft) : {}), [draft]);
   const selectionReady = selection?.readiness === "ready" || (!strictReplay && selection?.readiness === "pending");
   const canPreview = !!selection && !!draft && selectionReady && Object.keys(validationErrors).length === 0;
+  const currentPayload = useMemo(
+    () => selection && draft ? buildGridLabSubmissionPayload({ selection, draft, strictReplay, actionOptions: configuration?.action_options }) : undefined,
+    [selection, draft, strictReplay, configuration?.action_options],
+  );
+  const payloadsMatch = !!currentPayload && !!reviewedPayload
+    && JSON.stringify(currentPayload) === JSON.stringify(reviewedPayload);
+
+  useEffect(() => {
+    if (!reviewedPayload || payloadsMatch) return;
+    setEffectiveConfig(undefined);
+    setEffectiveConfigError(undefined);
+    setReviewedPayload(undefined);
+    setReviewStale(true);
+  }, [payloadsMatch, reviewedPayload]);
 
   function updateDraft<K extends keyof GridLabDraft>(key: K, value: GridLabDraft[K]) {
     setDraft((current) => current ? { ...current, [key]: value } : current);
@@ -622,10 +625,13 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
 
   function reviewConfiguration() {
     if (!selection || !draft) return;
-    const next = buildGridLabSubmissionPayload({ selection, draft, strictReplay });
+    const next = buildGridLabSubmissionPayload({ selection, draft, strictReplay, actionOptions: configuration?.action_options });
     setPayload(next);
     setSubmitError(undefined);
     setEffectiveConfigError(undefined);
+    setEffectiveConfig(undefined);
+    setReviewedPayload(undefined);
+    setReviewStale(false);
     const requestId = reviewRequestId + 1;
     setReviewRequestId(requestId);
     if (!research.previewGridLabRunConfiguration) return;
@@ -634,17 +640,26 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
         // Guard against a stale response: only apply this result if no newer
         // review has been requested in the meantime.
         setReviewRequestId((current) => {
-          if (current === requestId) setEffectiveConfig(evidence);
+          if (current === requestId) {
+            setEffectiveConfig(evidence);
+            setReviewedPayload(next);
+            setReviewStale(false);
+          }
           return current;
         });
       })
       .catch((reason) => {
-        setEffectiveConfigError(reason instanceof Error ? reason.message : "Effective configuration preview unavailable");
+        setReviewRequestId((current) => {
+          if (current === requestId) {
+            setEffectiveConfigError(reason instanceof Error ? reason.message : "Effective configuration preview unavailable");
+          }
+          return current;
+        });
       });
   }
 
   const regimeErrors = draft ? validateDraft(draft) : {};
-  const canRun = canPreview && selection?.readiness === "ready";
+  const canRun = canPreview && selection?.readiness === "ready" && !!effectiveConfig && payloadsMatch;
 
   async function cancelRun() {
     if (!runJob || !research.cancelGridLabRunJob) return;
@@ -746,11 +761,9 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
   }, [comparisonJobs, research]);
 
   function runBacktest() {
-    if (!canRun || !selection || !draft || !research.createGridLabRunJob) return;
-    const next = buildGridLabSubmissionPayload({ selection, draft, strictReplay });
-    setPayload(next);
+    if (!canRun || !reviewedPayload || !research.createGridLabRunJob) return;
     setSubmitError(undefined);
-    void research.createGridLabRunJob(next)
+    void research.createGridLabRunJob(reviewedPayload)
       .then((job) => setRunJob(job))
       .catch((reason) => {
         setSubmitError(reason instanceof Error ? reason.message : "Grid Lab run unavailable");
@@ -759,14 +772,14 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
 
   async function runBaselines() {
     const createGridLabRunJob = research.createGridLabRunJob;
-    if (!selection || !draft || !createGridLabRunJob) return;
-    if (draft.adaptation_mode !== "regime_aware") return;
+    const anchor = runJob?.request;
+    if (!runJob || runJob.status !== "COMPLETED" || !anchor || anchor.spec?.grid?.adaptation_mode !== "regime_aware" || !createGridLabRunJob) return;
     setComparisonError(undefined);
     setComparisonRunning(true);
     try {
       const requests: Array<{ mode: ComparisonMode; label: string; request: GridLabSubmissionPayload }> = [
-        { mode: "fixed", label: "Fixed", request: buildGridLabComparisonPayload({ selection, strictReplay, mode: "fixed" }) },
-        { mode: "legacy_price_drift", label: "Legacy price drift", request: buildGridLabComparisonPayload({ selection, strictReplay, mode: "legacy_price_drift" }) },
+        { mode: "fixed", label: "Fixed", request: buildGridLabComparisonPayload({ anchor, mode: "fixed" }) },
+        { mode: "legacy_price_drift", label: "Legacy price drift", request: buildGridLabComparisonPayload({ anchor, mode: "legacy_price_drift" }) },
       ];
       const jobs = await Promise.all(requests.map(async ({ request }) => createGridLabRunJob(request)));
       setComparisonJobs(requests.map((entry, index) => ({ mode: entry.mode, label: entry.label, job: jobs[index]! })));
@@ -778,8 +791,9 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
   }
 
   const comparisonRuns = useMemo(() => {
+    const currentMode = runJob?.request.spec?.grid?.adaptation_mode;
+    if (!runJob || !currentMode) return [];
     const current: GridLabRunEvidence | undefined = runJob?.result ?? undefined;
-    const currentMode = draft?.adaptation_mode ?? "fixed";
     const currentRun = {
       label: ADAPTATION_MODE_LABELS[currentMode],
       mode: currentMode,
@@ -793,15 +807,15 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
       .filter((entry) => entry.mode !== currentMode)
       .map((entry) => ({ label: entry.label, mode: entry.mode, job: entry.job, evidence: entry.job.result ?? undefined }));
     return [currentRun, ...baselineRuns];
-  }, [comparisonJobs, draft?.adaptation_mode, runJob]);
+  }, [comparisonJobs, runJob]);
 
   // Fixed/Legacy baselines exist to contrast against a Regime aware result;
   // requesting them before a genuine Regime aware run would only ever
   // produce duplicate Fixed/Legacy rows, so the action is disabled with an
   // explanatory prompt instead.
   const regimeAwareRequiredHint =
-    draft?.adaptation_mode !== "regime_aware"
-      ? "Run Regime aware above to enable Fixed and Legacy price-drift baseline comparison."
+    !runJob || runJob.status !== "COMPLETED" || runJob.request.spec?.grid?.adaptation_mode !== "regime_aware"
+      ? "Complete a Regime aware run above to enable Fixed and Legacy price-drift baseline comparison."
       : undefined;
 
   return (
@@ -1043,11 +1057,11 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
                 increase exposure place new buy or sell rungs; reduce-exposure actions only sell down; suspend
                 placement pauses new orders while preserving existing obligations.
               </p>
-              <ActionPolicyField label="Range normal allowed actions" value={draft.regime.action_policy.range_normal_allowed_actions} onChange={(value) => updatePolicy("range_normal_allowed_actions", value)} hint="Actions permitted while price stays inside a normal-volatility range." error={regimeErrors.range_normal_allowed_actions} />
-              <ActionPolicyField label="Range high volatility allowed actions" value={draft.regime.action_policy.range_high_volatility_allowed_actions} onChange={(value) => updatePolicy("range_high_volatility_allowed_actions", value)} hint="Actions permitted while the range is classified as high volatility." error={regimeErrors.range_high_volatility_allowed_actions} />
-              <ActionPolicyField label="Trend up allowed actions" value={draft.regime.action_policy.trend_up_allowed_actions} onChange={(value) => updatePolicy("trend_up_allowed_actions", value)} hint="Actions permitted while the classifier detects an up trend." error={regimeErrors.trend_up_allowed_actions} />
-              <ActionPolicyField label="Trend down allowed actions" value={draft.regime.action_policy.trend_down_allowed_actions} onChange={(value) => updatePolicy("trend_down_allowed_actions", value)} hint="Actions permitted while the classifier detects a down trend." error={regimeErrors.trend_down_allowed_actions} />
-              <ActionPolicyField label="Uncertain allowed actions" value={draft.regime.action_policy.uncertain_allowed_actions} onChange={(value) => updatePolicy("uncertain_allowed_actions", value)} hint="Fail-closed actions used whenever the classifier cannot confidently assign a regime." error={regimeErrors.uncertain_allowed_actions} />
+              <ActionPolicyField actionOptions={configuration?.action_options ?? []} label="Range normal allowed actions" value={draft.regime.action_policy.range_normal_allowed_actions} onChange={(value) => updatePolicy("range_normal_allowed_actions", value)} hint="Actions permitted while price stays inside a normal-volatility range." error={regimeErrors.range_normal_allowed_actions} />
+              <ActionPolicyField actionOptions={configuration?.action_options ?? []} label="Range high volatility allowed actions" value={draft.regime.action_policy.range_high_volatility_allowed_actions} onChange={(value) => updatePolicy("range_high_volatility_allowed_actions", value)} hint="Actions permitted while the range is classified as high volatility." error={regimeErrors.range_high_volatility_allowed_actions} />
+              <ActionPolicyField actionOptions={configuration?.action_options ?? []} label="Trend up allowed actions" value={draft.regime.action_policy.trend_up_allowed_actions} onChange={(value) => updatePolicy("trend_up_allowed_actions", value)} hint="Actions permitted while the classifier detects an up trend." error={regimeErrors.trend_up_allowed_actions} />
+              <ActionPolicyField actionOptions={configuration?.action_options ?? []} label="Trend down allowed actions" value={draft.regime.action_policy.trend_down_allowed_actions} onChange={(value) => updatePolicy("trend_down_allowed_actions", value)} hint="Actions permitted while the classifier detects a down trend." error={regimeErrors.trend_down_allowed_actions} />
+              <ActionPolicyField actionOptions={configuration?.action_options ?? []} label="Uncertain allowed actions" value={draft.regime.action_policy.uncertain_allowed_actions} onChange={(value) => updatePolicy("uncertain_allowed_actions", value)} hint="Fail-closed actions used whenever the classifier cannot confidently assign a regime." error={regimeErrors.uncertain_allowed_actions} />
             </fieldset>
           </details>
         </>
@@ -1077,7 +1091,9 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
         <p className="field-help" id="run-backtest-disabled-reason">
           {!selectionReady && selection?.readiness
             ? "Run backtest is disabled until the selection is ready. Strict replay requires a ready selection by default — uncheck the box above to allow a pending selection."
-            : "Run backtest is disabled until dataset/range selection and configuration validation succeed above."}
+            : reviewStale
+              ? "Configuration changed. Review it again before running."
+              : "Review this configuration before running."}
         </p>
       )}
 

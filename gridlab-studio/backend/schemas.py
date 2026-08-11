@@ -156,6 +156,31 @@ class RegimeActionPolicySpec(_Block):
     trend_down_allowed_actions: Optional[list[str]] = None
     uncertain_allowed_actions: Optional[list[str]] = None
 
+    @model_validator(mode="after")
+    def _reject_unknown_actions(self) -> "RegimeActionPolicySpec":
+        # Fail visibly on an unknown action token rather than silently
+        # filtering it out: an operator (or a stale frontend build) sending
+        # a value outside the canonical vocabulary must see an explicit
+        # error, not have the value quietly disappear from the submission.
+        from gridlab.config.regime import _VALID_ACTIONS
+
+        for field_name in (
+            "range_normal_allowed_actions",
+            "range_high_volatility_allowed_actions",
+            "trend_up_allowed_actions",
+            "trend_down_allowed_actions",
+            "uncertain_allowed_actions",
+        ):
+            actions = getattr(self, field_name)
+            if actions is None:
+                continue
+            unknown = [action for action in actions if action not in _VALID_ACTIONS]
+            if unknown:
+                raise ValueError(
+                    f"{field_name} contains unsupported actions: {', '.join(unknown)}"
+                )
+        return self
+
 
 class RegimeSpec(_Block):
     schema_version: Optional[Literal["regime-adaptation-config/v2"]] = None
@@ -625,12 +650,28 @@ class ArchiveSyncJob(_Block):
     error: Optional[str] = None
 
 
+class GridLabActionOption(_Block):
+    """One entry in the backend-owned canonical action vocabulary.
+
+    Mirrors ``gridlab.config.regime.ACTION_OPTIONS`` exactly: stable key,
+    deterministic display order (list order), operator-facing label and
+    description, and a consequence category. The browser renders action
+    checkboxes from this list instead of hardcoding its own token set/order.
+    """
+
+    key: str
+    label: str
+    description: str
+    category: Literal["hold_preserve", "exposure_increase", "exposure_reduction"]
+
+
 class StudioConfiguration(_Block):
     default_spec: BacktestRequest
     adaptation_modes: list[Literal["fixed", "legacy_price_drift", "regime_aware"]]
     spacing: list[Literal["geometric", "arithmetic"]]
     data_regimes: list[Literal["range", "trend", "random"]]
     regime_defaults: RegimeConfigurationPresentation
+    action_options: list[GridLabActionOption] = Field(default_factory=list)
 
 
 class CanonicalAdaptiveRequest(_Block):
@@ -1580,6 +1621,21 @@ class GridLabRunConfigurationEvidence(_Block):
     effective: dict[str, Any]
     submitted_identity: str
     effective_identity: str
+    # Fields whose value actually influences execution/identity for this
+    # submission (e.g. range_lookback_bars only when range_policy=rolling).
+    active_fields: list[str] = Field(default_factory=list)
+    # Fields present in the effective configuration but inert for this
+    # submission (e.g. range_atr_multiplier when range_policy=rolling).
+    # Ignored fields are normalized to backend defaults before identity
+    # calculation so an ignored value can never change execution or cache
+    # identity.
+    ignored_fields: list[str] = Field(default_factory=list)
+    # Backend-prepared human-readable summary of the economically important
+    # effective values. The browser renders this directly; it never
+    # recomputes or interprets these values itself. Values that are not part
+    # of the current configuration are the literal string "Not configured"
+    # rather than an invented default.
+    summary: dict[str, str] = Field(default_factory=dict)
 
 
 class GridLabRunDatasetEvidence(_Block):

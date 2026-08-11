@@ -366,6 +366,42 @@ async function routeConfigurationPreview(page: import("@playwright/test").Page, 
   }));
 }
 
+async function routeRunJob(page: import("@playwright/test").Page) {
+  await page.route("**/api/studio/gridlab/runs", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const request = route.request().postDataJSON();
+    return route.fulfill({
+      status: 202,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: "keyboard-job-001",
+        status: "COMPLETED",
+        created_at: "2026-08-01T12:00:00Z",
+        updated_at: "2026-08-01T12:00:01Z",
+        started_at: "2026-08-01T12:00:00Z",
+        completed_at: "2026-08-01T12:00:01Z",
+        elapsed_seconds: 1,
+        progress: 100,
+        phase: "SEALED",
+        checkpoint: "sealed-result",
+        worker_history: [],
+        error: null,
+        request,
+        identity: {
+          code: "gridlab-run/v1",
+          configuration: "c".repeat(64),
+          dataset: datasetB,
+          request: "r".repeat(64),
+          cache_key: "k".repeat(64),
+        },
+        cache_hit: false,
+        cached_from_job_id: null,
+        result: null,
+      }),
+    });
+  });
+}
+
 test("Grid Lab view reaches symbol and range selection", async ({ page }) => {
   await routeConfiguration(page);
   await routeArchive(page);
@@ -386,6 +422,115 @@ test("Grid Lab view reaches symbol and range selection", async ({ page }) => {
   const payloadPre = page.locator("details", { hasText: "View raw request JSON" }).locator("pre");
   await expect(payloadPre).toContainText('"dataset_identity"');
   await expect(payloadPre).toContainText(datasetB);
+});
+
+test("Grid Lab workflow is operable with keyboard-only navigation", async ({ page }) => {
+  await routeConfiguration(page);
+  await routeArchive(page);
+  await routeSelection(page);
+  await routeConfigurationPreview(page, datasetB, rangeB);
+  await routeRunJob(page);
+
+  await page.goto("/studio/#/research/grid-lab");
+  await expect(page.locator("#grid-lab-heading")).toBeVisible();
+
+  // Start at the document body and walk the real page tab order to the form.
+  const tabUntil = async (predicate: (active: { id: string; text: string }) => boolean) => {
+    for (let index = 0; index < 80; index += 1) {
+      await page.keyboard.press("Tab");
+      const active = await page.evaluate(() => {
+        const element = document.activeElement as HTMLElement | null;
+        return { id: element?.id ?? "", text: element?.textContent?.trim() ?? "" };
+      });
+      if (predicate(active)) return active;
+    }
+    throw new Error("Keyboard tab order did not reach the expected control");
+  };
+
+  await tabUntil((active) => active.id === "grid-lab-symbol");
+  await expect(page.locator(":focus")).toHaveAttribute("id", "grid-lab-symbol");
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByLabel("Symbol")).toHaveValue(datasetB);
+
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveAttribute("id", "grid-lab-range");
+  await expect(page.getByLabel("Verified range")).toHaveValue(rangeBValue);
+
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveAttribute("type", "checkbox");
+  await page.keyboard.press("Space");
+  await expect(page.locator(":focus")).not.toBeChecked();
+  await page.keyboard.press("Space");
+  await expect(page.locator(":focus")).toBeChecked();
+
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveText(/Technical details/);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("details.disclosure-section").first()).toHaveAttribute("open", "");
+
+  // The first radio is fixed; native radio-group arrows move and select.
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveAttribute("id", "adaptation-mode-fixed");
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator("#adaptation-mode-legacy_price_drift")).toBeChecked();
+  await expect(page.locator(":focus")).toHaveAttribute("id", "adaptation-mode-legacy_price_drift");
+
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveRole("button", { name: "Review run configuration" });
+  await expect(page.getByRole("button", { name: "Review run configuration" })).toBeEnabled();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Effective run basis" })).toBeVisible();
+
+  const runButton = page.getByRole("button", { name: "Run backtest" });
+  await expect(runButton).toBeEnabled();
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveText("Run backtest");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Durable job status" })).toBeVisible();
+  await expect(page.locator('[aria-live="polite"][role="status"]')).toContainText("keyboard-job-001");
+});
+
+test("Grid Lab remains usable without page overflow at 200% zoom-equivalent width", async ({ page }) => {
+  await routeConfiguration(page);
+  await routeArchive(page);
+  await routeSelection(page);
+  await routeConfigurationPreview(page, datasetB, rangeB);
+
+  // 640px approximates 200% zoom on a 1280px-wide laptop viewport.
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.goto("/studio/#/research/grid-lab");
+  await expect(page.locator("#grid-lab-heading")).toBeVisible();
+
+  const overflow = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+  expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+
+  const reviewButton = page.getByRole("button", { name: "Review run configuration" });
+  await expect(reviewButton).toBeEnabled();
+  const reviewBox = await reviewButton.boundingBox();
+  expect(reviewBox).not.toBeNull();
+  expect(reviewBox!.x).toBeGreaterThanOrEqual(0);
+  expect(reviewBox!.x + reviewBox!.width).toBeLessThanOrEqual(640);
+
+  await reviewButton.press("Enter");
+  await expect(page.getByRole("heading", { name: "Effective run basis" })).toBeVisible();
+  await page.getByText("View raw request JSON").press("Enter");
+  const payloadDetails = page.locator("details", { hasText: "View raw request JSON" });
+  await expect(payloadDetails).toHaveAttribute("open", "");
+  const payloadPre = payloadDetails.locator("pre");
+  await expect(payloadPre).toBeVisible();
+
+  // The raw JSON block must be internally scrollable rather than forcing the
+  // whole document to overflow horizontally once expanded.
+  // The raw JSON block must be internally scrollable rather than forcing the
+  // whole document to overflow horizontally once expanded.
+  const overflowAfterExpand = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+  expect(overflowAfterExpand.scrollWidth).toBeLessThanOrEqual(overflowAfterExpand.clientWidth);
 });
 
 test("Experiments tab remains reachable and the synthetic action still works", async ({ page }) => {

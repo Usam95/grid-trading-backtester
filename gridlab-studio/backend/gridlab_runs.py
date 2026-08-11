@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from backend.presets import PRESET_INDEX
 from backend.schemas import (
     DatasetBrowserResponse,
+    GridLabActionOption,
     GridLabArchiveSyncGuidance,
     GridLabDatasetSelectionResponse,
     GridLabIndicatorSnapshotEvidence,
@@ -35,7 +36,7 @@ from backend.studio_analysis import DatasetAnalysisService
 from backend.studio_runs import SqliteStudioRunStore
 from gridlab.api.facade import BacktestSpec, _build_config, _build_strategy
 from gridlab.api.facade import result_to_dict as facade_result_to_dict
-from gridlab.config import RegimeAdaptationConfig
+from gridlab.config import ACTION_OPTIONS, RegimeAdaptationConfig
 from gridlab.data.binance_panel import (
     create_production_snapshot_manifest,
     load_production_snapshot_candles,
@@ -68,6 +69,9 @@ def build_gridlab_studio_configuration() -> StudioConfiguration:
                 "fingerprint": regime_defaults.fingerprint,
             }
         ),
+        action_options=[
+            GridLabActionOption.model_validate(option) for option in ACTION_OPTIONS
+        ],
     )
 
 
@@ -352,6 +356,16 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
+# Range-policy determines which of these two fields the canonical engine
+# actually reads (gridlab.strategy.policies.regime_aware.RegimeAwarePolicy.
+# build_candidate_grid branches on range_policy and only ever consults one).
+# The other is inert: it must not change execution behaviour or identity.
+_RANGE_POLICY_IGNORED_FIELD = {
+    "rolling": "range_atr_multiplier",
+    "atr": "range_lookback_bars",
+}
+
+
 def _effective_grid_config(
     request: GridLabRunRequest, configuration: StudioConfiguration
 ) -> dict[str, Any]:
@@ -373,9 +387,105 @@ def _effective_grid_config(
         submitted_grid = dict(submitted_grid)
         submitted_grid["regime"] = _deep_merge(regime_defaults, submitted_regime)
     effective_grid = _deep_merge(effective_grid, submitted_grid)
+    regime = effective_grid.get("regime")
+    if isinstance(regime, dict):
+        ignored_field = _RANGE_POLICY_IGNORED_FIELD.get(regime.get("range_policy"))
+        if ignored_field is not None:
+            # Normalize the inert field to the backend default *before*
+            # identity is computed, so editing an ignored value can never
+            # change execution behaviour or cache/configuration identity.
+            default_value = configuration.regime_defaults.model_dump().get(ignored_field)
+            if default_value is not None and regime.get(ignored_field) != default_value:
+                regime = dict(regime)
+                regime[ignored_field] = default_value
+                effective_grid["regime"] = regime
     effective["grid"] = effective_grid
     effective.pop("data", None)
     return effective
+
+
+def _regime_field_activity(effective_grid: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Report which regime range-policy field is active vs. ignored.
+
+    Only meaningful when ``adaptation_mode == "regime_aware"``; returns two
+    empty lists otherwise (Fixed/Legacy submissions have no regime block to
+    mark).
+    """
+    regime = effective_grid.get("regime")
+    if not isinstance(regime, dict):
+        return [], []
+    ignored_field = _RANGE_POLICY_IGNORED_FIELD.get(regime.get("range_policy"))
+    if ignored_field is None:
+        return [], []
+    active_field = "range_lookback_bars" if ignored_field == "range_atr_multiplier" else "range_atr_multiplier"
+    return [f"grid.regime.{active_field}"], [f"grid.regime.{ignored_field}"]
+
+
+def _not_configured(value: Any) -> str:
+    if value is None:
+        return "Not configured"
+    return str(value)
+
+
+def build_gridlab_run_configuration_summary(
+    request: GridLabRunRequest, effective: dict[str, Any]
+) -> dict[str, str]:
+    """Backend-prepared human-readable summary of the effective configuration.
+
+    Every value here is read directly from the already-merged effective
+    configuration (the same dict used for identity/execution) — nothing is
+    recomputed or invented. Absent values are reported as the literal
+    string "Not configured" rather than a fabricated default.
+    """
+    grid = effective.get("grid", {}) if isinstance(effective.get("grid"), dict) else {}
+    sizing = effective.get("sizing", {}) if isinstance(effective.get("sizing"), dict) else {}
+    fees = effective.get("fees", {}) if isinstance(effective.get("fees"), dict) else {}
+    bootstrap = effective.get("bootstrap", {}) if isinstance(effective.get("bootstrap"), dict) else {}
+    fill = effective.get("fill", {}) if isinstance(effective.get("fill"), dict) else {}
+    constraints = effective.get("constraints", {}) if isinstance(effective.get("constraints"), dict) else {}
+    regime = grid.get("regime") if isinstance(grid.get("regime"), dict) else None
+
+    summary: dict[str, str] = {
+        "adaptation_mode": _not_configured(grid.get("adaptation_mode")),
+        "dataset_identity": _not_configured(request.dataset_identity),
+        "range_identity": _not_configured(request.range_identity),
+        "strict_replay": str(request.strict_replay),
+        "initial_quote_allocation": _not_configured(effective.get("initial_cash")),
+        "base_holdings_bootstrap_allocation": (
+            f"{bootstrap.get('base_fraction')} of initial allocation ({bootstrap.get('side')})"
+            if bootstrap.get("base_fraction") is not None
+            else "Not configured"
+        ),
+        "direction": _not_configured(grid.get("direction")),
+        "spacing": _not_configured(grid.get("spacing")),
+        "grid_levels": _not_configured(grid.get("levels")),
+        "sizing_mode": _not_configured(sizing.get("mode")),
+        "sizing_value": _not_configured(sizing.get("value")),
+        "maker_fee": _not_configured(fees.get("maker")),
+        "taker_fee": _not_configured(fees.get("taker")),
+        "fill_mode": _not_configured(fill.get("mode")),
+        "take_profit_fraction": _not_configured(grid.get("take_profit_frac")),
+        "stop_loss_fraction": _not_configured(grid.get("stop_loss_frac")),
+        "max_base_inventory": _not_configured(constraints.get("max_base_inventory")),
+    }
+    if regime is not None:
+        active_field, ignored_field = _regime_field_activity(grid)
+        active_name = active_field[0].rsplit(".", 1)[-1] if active_field else None
+        ignored_name = ignored_field[0].rsplit(".", 1)[-1] if ignored_field else None
+        summary["range_policy"] = _not_configured(regime.get("range_policy"))
+        summary["active_range_parameter"] = (
+            f"{active_name} = {regime.get(active_name)}" if active_name else "Not configured"
+        )
+        summary["ignored_range_parameter"] = (
+            f"{ignored_name} (inactive for this range policy)" if ignored_name else "Not configured"
+        )
+        summary["spacing_atr_multiplier"] = _not_configured(regime.get("spacing_atr_multiplier"))
+        action_policy = regime.get("action_policy") if isinstance(regime.get("action_policy"), dict) else {}
+        summary["classifier_fingerprint"] = _not_configured(regime.get("schema_version"))
+        summary["action_policy_fingerprint"] = _canonical_identity(
+            "gridlab-action-policy/v1", action_policy
+        ) if action_policy else "Not configured"
+    return summary
 
 
 def build_gridlab_run_configuration_preview(
@@ -398,11 +508,16 @@ def build_gridlab_run_configuration_preview(
     effective = _effective_grid_config(request, configuration)
     if symbol is not None:
         effective = {**effective, "symbol": symbol}
+    active_fields, ignored_fields = _regime_field_activity(effective.get("grid", {}))
+    summary = build_gridlab_run_configuration_summary(request, effective)
     return GridLabRunConfigurationEvidence(
         submitted=submitted,
         effective=effective,
         submitted_identity=_canonical_identity("gridlab-submitted/v1", submitted),
         effective_identity=_canonical_identity("gridlab-effective/v1", effective),
+        active_fields=active_fields,
+        ignored_fields=ignored_fields,
+        summary=summary,
     )
 
 
@@ -640,6 +755,9 @@ def _run_engine(
             effective=effective,
             submitted_identity=_canonical_identity("gridlab-submitted/v1", submitted),
             effective_identity=_canonical_identity("gridlab-effective/v1", effective),
+            active_fields=_regime_field_activity(effective.get("grid", {}))[0],
+            ignored_fields=_regime_field_activity(effective.get("grid", {}))[1],
+            summary=build_gridlab_run_configuration_summary(request, effective),
         ),
         dataset=GridLabRunDatasetEvidence(
             selection=selection,

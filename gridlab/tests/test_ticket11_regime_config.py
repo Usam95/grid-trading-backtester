@@ -10,6 +10,7 @@ import pytest
 
 from gridlab.config.models import GridConfig
 from gridlab.config.regime import (
+    ACTION_OPTIONS,
     RegimeActionPolicyConfig,
     RegimeAdaptationConfig,
     RegimeGateConfig,
@@ -251,3 +252,44 @@ def test_regime_action_policy_defaults_are_fail_closed() -> None:
 
     assert "exposure_increasing_buy" not in policy.trend_down_allowed_actions
     assert policy.uncertain_allowed_actions == ("hold",)
+
+
+def test_regime_action_policy_canonicalizes_order_and_duplicates() -> None:
+    policy = RegimeActionPolicyConfig(
+        uncertain_allowed_actions=(
+            "exposure_increasing_buy",
+            "hold",
+            "hold",
+        )
+    )
+
+    assert policy.uncertain_allowed_actions == (
+        "hold",
+        "exposure_increasing_buy",
+    )
+    assert tuple(option["key"] for option in ACTION_OPTIONS) == (
+        "hold",
+        "exposure_increasing_buy",
+        "exposure_increasing_sell",
+        "reduce_only_sell",
+    )
+
+
+def test_regime_action_policy_identity_is_order_robust_but_content_sensitive() -> None:
+    first = RegimeAdaptationConfig(
+        action_policy=RegimeActionPolicyConfig(
+            uncertain_allowed_actions=("exposure_increasing_buy", "hold")
+        )
+    )
+    reordered = RegimeAdaptationConfig(
+        action_policy=RegimeActionPolicyConfig(
+            uncertain_allowed_actions=("hold", "exposure_increasing_buy")
+        )
+    )
+    reduced = RegimeAdaptationConfig(
+        action_policy=RegimeActionPolicyConfig(uncertain_allowed_actions=("hold",))
+    )
+
+    assert first.action_policy.uncertain_allowed_actions == reordered.action_policy.uncertain_allowed_actions
+    assert first.fingerprint == reordered.fingerprint
+    assert first.fingerprint != reduced.fingerprint

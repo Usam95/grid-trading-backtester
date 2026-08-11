@@ -8,14 +8,52 @@ from typing import Any
 from gridlab.canonical._identity import content_identity
 
 _VALID_RANGE_POLICIES = frozenset(("rolling", "atr"))
-_VALID_ACTIONS = frozenset(
-    (
-        "hold",
-        "exposure_increasing_buy",
-        "exposure_increasing_sell",
-        "reduce_only_sell",
-    )
+
+# Canonical, backend-owned action vocabulary. This is the single source of
+# truth for the regime action policy: stable key, deterministic display
+# order (tuple order below), operator-facing label/description, and a
+# consequence category used to group actions by economic effect. The Studio
+# API exposes this list (see ``backend.gridlab_runs.build_gridlab_studio_configuration``)
+# so the browser never hardcodes or reorders the action vocabulary.
+ACTION_OPTIONS: tuple[dict[str, str], ...] = (
+    {
+        "key": "hold",
+        "label": "Hold",
+        "description": "No new orders. Preserves existing obligations without changing exposure.",
+        "category": "hold_preserve",
+    },
+    {
+        "key": "exposure_increasing_buy",
+        "label": "Exposure-increasing buy",
+        "description": "Places buy orders that increase base-asset exposure.",
+        "category": "exposure_increase",
+    },
+    {
+        "key": "exposure_increasing_sell",
+        "label": "Exposure-increasing sell",
+        "description": "Places sell orders that increase exposure on the sell side of the ladder.",
+        "category": "exposure_increase",
+    },
+    {
+        "key": "reduce_only_sell",
+        "label": "Reduce-only sell",
+        "description": "Sell-only orders that reduce exposure; never rebuilds or extends the grid plan.",
+        "category": "exposure_reduction",
+    },
 )
+_VALID_ACTIONS = frozenset(option["key"] for option in ACTION_OPTIONS)
+_ACTION_ORDER: dict[str, int] = {option["key"]: index for index, option in enumerate(ACTION_OPTIONS)}
+
+
+def canonicalize_actions(actions: "tuple[str, ...] | list[str]") -> tuple[str, ...]:
+    """Deduplicate and order an action collection by the canonical vocabulary order.
+
+    Semantically equivalent selections (same set of actions, any input
+    order, with or without duplicates) always canonicalize to the same
+    tuple, so configuration identity/fingerprint hashing never depends on
+    the order actions were submitted or clicked in.
+    """
+    return tuple(sorted(set(actions), key=lambda action: _ACTION_ORDER.get(action, len(_ACTION_ORDER))))
 
 
 def _coerce_block(value: Any, cls: type[Any], field_name: str) -> Any:
@@ -135,12 +173,15 @@ class RegimeActionPolicyConfig:
             "uncertain_allowed_actions",
         ):
             actions = tuple(getattr(self, field_name))
-            object.__setattr__(self, field_name, actions)
             if not actions:
                 raise ValueError(f"{field_name} must not be empty")
             invalid = [action for action in actions if action not in _VALID_ACTIONS]
             if invalid:
                 raise ValueError(f"{field_name} contains unsupported actions: {', '.join(invalid)}")
+            # Canonicalize (dedupe + canonical order) so that semantically
+            # equivalent action sets always produce the same identity,
+            # regardless of the order they were submitted/clicked in.
+            object.__setattr__(self, field_name, canonicalize_actions(actions))
 
 
 @dataclass(frozen=True, slots=True)

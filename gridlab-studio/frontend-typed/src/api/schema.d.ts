@@ -2454,6 +2454,28 @@ export interface components {
             /** Symbols */
             symbols: string[];
         };
+        /**
+         * GridLabActionOption
+         * @description One entry in the backend-owned canonical action vocabulary.
+         *
+         *     Mirrors ``gridlab.config.regime.ACTION_OPTIONS`` exactly: stable key,
+         *     deterministic display order (list order), operator-facing label and
+         *     description, and a consequence category. The browser renders action
+         *     checkboxes from this list instead of hardcoding its own token set/order.
+         */
+        GridLabActionOption: {
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "hold_preserve" | "exposure_increase" | "exposure_reduction";
+            /** Description */
+            description: string;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+        };
         /** GridLabArchiveSyncGuidance */
         GridLabArchiveSyncGuidance: {
             /** Create Job Path */
@@ -2682,18 +2704,26 @@ export interface components {
         };
         /** GridLabRunConfigurationEvidence */
         GridLabRunConfigurationEvidence: {
+            /** Active Fields */
+            active_fields?: string[];
             /** Effective */
             effective: {
                 [key: string]: unknown;
             };
             /** Effective Identity */
             effective_identity: string;
+            /** Ignored Fields */
+            ignored_fields?: string[];
             /** Submitted */
             submitted: {
                 [key: string]: unknown;
             };
             /** Submitted Identity */
             submitted_identity: string;
+            /** Summary */
+            summary?: {
+                [key: string]: string;
+            };
         };
         /** GridLabRunDatasetEvidence */
         GridLabRunDatasetEvidence: {
@@ -3918,6 +3948,8 @@ export interface components {
         };
         /** StudioConfiguration */
         StudioConfiguration: {
+            /** Action Options */
+            action_options?: components["schemas"]["GridLabActionOption"][];
             /** Adaptation Modes */
             adaptation_modes: ("fixed" | "legacy_price_drift" | "regime_aware")[];
             /** Data Regimes */

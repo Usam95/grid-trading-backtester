@@ -602,7 +602,6 @@ function NumberField({
   );
 }
 
-export { IdentityValue };
 
 function ExpandableInfo({
   title,

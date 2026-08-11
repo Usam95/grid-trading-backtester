@@ -4260,6 +4260,40 @@
         "title": "FrozenProductionPanel",
         "type": "object"
       },
+      "GridLabActionOption": {
+        "description": "One entry in the backend-owned canonical action vocabulary.\n\nMirrors ``gridlab.config.regime.ACTION_OPTIONS`` exactly: stable key,\ndeterministic display order (list order), operator-facing label and\ndescription, and a consequence category. The browser renders action\ncheckboxes from this list instead of hardcoding its own token set/order.",
+        "properties": {
+          "category": {
+            "enum": [
+              "hold_preserve",
+              "exposure_increase",
+              "exposure_reduction"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "description",
+          "category"
+        ],
+        "title": "GridLabActionOption",
+        "type": "object"
+      },
       "GridLabArchiveSyncGuidance": {
         "properties": {
           "create_job_path": {
@@ -5232,6 +5266,13 @@
       },
       "GridLabRunConfigurationEvidence": {
         "properties": {
+          "active_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Active Fields",
+            "type": "array"
+          },
           "effective": {
             "additionalProperties": true,
             "title": "Effective",
@@ -5241,6 +5282,13 @@
             "title": "Effective Identity",
             "type": "string"
           },
+          "ignored_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ignored Fields",
+            "type": "array"
+          },
           "submitted": {
             "additionalProperties": true,
             "title": "Submitted",
@@ -5249,6 +5297,13 @@
           "submitted_identity": {
             "title": "Submitted Identity",
             "type": "string"
+          },
+          "summary": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Summary",
+            "type": "object"
           }
         },
         "required": [
@@ -8784,6 +8839,13 @@
       },
       "StudioConfiguration": {
         "properties": {
+          "action_options": {
+            "items": {
+              "$ref": "#/components/schemas/GridLabActionOption"
+            },
+            "title": "Action Options",
+            "type": "array"
+          },
           "adaptation_modes": {
             "items": {
               "enum": [

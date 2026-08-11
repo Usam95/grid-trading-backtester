@@ -1723,6 +1723,13 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   margin-top: 10px;
 }
 
+.disclosure-section pre {
+  overflow-x: auto;
+  max-width: 100%;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .button-row {
   display: flex;
   flex-wrap: wrap;

@@ -4,10 +4,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import app
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
+from backend.schemas import RegimeActionPolicySpec
+from pydantic import ValidationError
 
 
 SMALL_SPEC = {
@@ -121,6 +124,31 @@ def test_typed_studio_configuration_exposes_only_the_migrated_static_spot_path()
     assert configuration["default_spec"]["market_type"] == "spot"
     assert configuration["default_spec"]["grid"]["direction"] == "neutral"
     assert configuration["default_spec"]["sizing"]["mode"] == "fixed_quote"
+
+
+def test_studio_configuration_exposes_canonical_regime_action_options() -> None:
+    with TestClient(app) as client:
+        response = client.get("/api/studio/configuration")
+
+    assert response.status_code == 200, response.text
+    options = response.json()["action_options"]
+    assert [option["key"] for option in options] == [
+        "hold",
+        "exposure_increasing_buy",
+        "exposure_increasing_sell",
+        "reduce_only_sell",
+    ]
+    assert all(
+        option["label"] and option["description"] and option["category"]
+        for option in options
+    )
+
+
+def test_regime_action_policy_rejects_unknown_action() -> None:
+    with pytest.raises(ValidationError, match="nonexistent_action"):
+        RegimeActionPolicySpec(
+            uncertain_allowed_actions=["hold", "nonexistent_action"]
+        )
 
 
 def test_canonical_adaptive_contract_is_exact_typed_and_deterministic() -> None:

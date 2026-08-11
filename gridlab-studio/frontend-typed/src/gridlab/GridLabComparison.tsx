@@ -1,4 +1,5 @@
 import type { GridLabRunEvidence, GridLabRunJob } from "../research/port";
+import { IdentityValue } from "../components/IdentityValue";
 
 type ComparisonMode = "regime_aware" | "fixed" | "legacy_price_drift";
 
@@ -86,6 +87,13 @@ function evidenceStatus(evidence: GridLabRunEvidence | undefined): string {
   return "complete";
 }
 
+function effectiveAdaptationMode(evidence: GridLabRunEvidence | undefined): ComparisonMode | undefined {
+  const grid = evidence?.submitted_configuration.effective.grid;
+  if (!grid || typeof grid !== "object") return undefined;
+  const mode = (grid as Record<string, unknown>).adaptation_mode;
+  return mode === "fixed" || mode === "legacy_price_drift" || mode === "regime_aware" ? mode : undefined;
+}
+
 export function GridLabComparison({
   runs,
   quoteAsset = "USDT",
@@ -109,6 +117,12 @@ export function GridLabComparison({
   const regimeAware = runs.find((run) => run.mode === "regime_aware" && run.evidence);
   const baselines = runs.filter((run) => run.mode !== "regime_aware");
   const hasAnyEvidence = runs.some((run) => run.evidence);
+  const anchorJob = runs.find((run) => run.isCurrent)?.job;
+  const anchorRequest = anchorJob?.request;
+  const anchorEvidence = anchorJob?.result ?? undefined;
+  const effectiveMode = effectiveAdaptationMode(anchorEvidence);
+  const requestedMode = anchorRequest?.spec?.grid?.adaptation_mode;
+  const configurationIdentityMismatch = requestedMode && effectiveMode && requestedMode !== effectiveMode;
 
   const metrics = [
     { key: "bars", label: "Bars" },
@@ -136,6 +150,11 @@ export function GridLabComparison({
             Compare Fixed, Legacy price-drift, and Regime aware runs of the same dataset, range, and strict-replay
             setting. Regime-aware deltas only appear once a genuine Regime aware result exists.
           </p>
+          {configurationIdentityMismatch && (
+            <p className="error" role="alert">
+              Configuration identity mismatch: the submitted job requested {requestedMode}, but effective evidence reports {effectiveMode}.
+            </p>
+          )}
         </div>
         {regimeAwareRequiredHint ? (
           <p className="field-help" role="status">{regimeAwareRequiredHint}</p>
@@ -154,6 +173,22 @@ export function GridLabComparison({
       ) : (
         <>
           <div className="summary-grid">
+            {anchorRequest && (
+              <>
+                <article>
+                  <span>Comparison dataset identity</span>
+                  <IdentityValue value={anchorRequest.dataset_identity} />
+                </article>
+                <article>
+                  <span>Comparison range identity</span>
+                  <IdentityValue value={anchorRequest.range_identity} />
+                </article>
+                <article>
+                  <span>Strict replay</span>
+                  <strong>{anchorRequest.strict_replay ? "Enabled" : "Disabled"}</strong>
+                </article>
+              </>
+            )}
             {runs.map((run) => (
               <article key={`${run.mode}-${run.label}`}>
                 <span>{run.label}{run.isCurrent ? " (current)" : ""}</span>

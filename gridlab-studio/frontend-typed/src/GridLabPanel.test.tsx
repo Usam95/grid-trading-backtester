@@ -15,6 +15,12 @@ const configuration = {
   adaptation_modes: ["fixed", "legacy_price_drift", "regime_aware"],
   spacing: ["geometric", "arithmetic"],
   data_regimes: ["range", "trend", "random"],
+  action_options: [
+    { key: "hold", label: "Hold", description: "Hold description", category: "hold_preserve" },
+    { key: "exposure_increasing_buy", label: "Exposure-increasing buy", description: "Buy description", category: "exposure_increase" },
+    { key: "exposure_increasing_sell", label: "Exposure-increasing sell", description: "Sell description", category: "exposure_increase" },
+    { key: "reduce_only_sell", label: "Reduce-only sell", description: "Reduce description", category: "exposure_reduction" },
+  ],
   default_spec: {
     symbol: "ETHEUR",
     market_type: "spot",
@@ -282,14 +288,25 @@ const completedRunJob: GridLabRunJob = {
   result: runEvidence,
 };
 
-function createResearch(selection = readySelection): ResearchPort {
+function createResearch(selection = readySelection, configurationOverride = configuration): ResearchPort {
   return {
-    getConfiguration: vi.fn().mockResolvedValue(configuration),
+    getConfiguration: vi.fn().mockResolvedValue(configurationOverride),
     getProductionArchive: vi.fn().mockResolvedValue(archive),
     selectGridLabDataset: vi.fn().mockResolvedValue(selection),
+    previewGridLabRunConfiguration: vi.fn().mockResolvedValue(runEvidence.submitted_configuration),
     createGridLabRunJob: vi.fn().mockResolvedValue(completedRunJob),
     getGridLabRunJob: vi.fn().mockResolvedValue(completedRunJob),
   } as unknown as ResearchPort;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
 }
 
 describe("GridLabPanel", () => {
@@ -308,6 +325,51 @@ describe("GridLabPanel", () => {
     expect(screen.getByText("Trend down allowed actions")).toBeTruthy();
     expect(screen.getByText("Minimum center shift (ATR multiples)")).toBeTruthy();
     expect(screen.getByText("Minimum range width change (fraction)")).toBeTruthy();
+  });
+
+  it("renders action options in the backend-provided canonical order", async () => {
+    render(<GridLabPanel research={createResearch()} />);
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("radio", { name: /Regime aware/i }));
+    fireEvent.click(screen.getByText("Expert action policy"));
+    const group = screen.getAllByRole("group", { name: "Range normal allowed actions" }).find((element) => element.tagName === "DIV")!;
+    expect([...group.querySelectorAll("strong")].map((node) => node.textContent)).toEqual(
+      (configuration.action_options ?? []).map((option) => option.label),
+    );
+  });
+
+  it("follows a shuffled backend action option order rather than a frontend order", async () => {
+    const shuffledConfiguration = {
+      ...configuration,
+      action_options: [...(configuration.action_options ?? [])].reverse(),
+    };
+    render(<GridLabPanel research={createResearch(readySelection, shuffledConfiguration)} />);
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("radio", { name: /Regime aware/i }));
+    fireEvent.click(screen.getByText("Expert action policy"));
+    const group = screen.getAllByRole("group", { name: "Range normal allowed actions" }).find((element) => element.tagName === "DIV")!;
+    expect([...group.querySelectorAll("strong")].map((node) => node.textContent)).toEqual(
+      shuffledConfiguration.action_options.map((option) => option.label),
+    );
+  });
+
+  it("serializes selected actions in backend canonical order regardless of click order", async () => {
+    const research = createResearch();
+    render(<GridLabPanel research={research} />);
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("radio", { name: /Regime aware/i }));
+    fireEvent.click(screen.getByText("Expert action policy"));
+    const group = screen.getAllByRole("group", { name: "Range normal allowed actions" }).find((element) => element.tagName === "DIV")!;
+    const hold = group.querySelector('input[value="hold"]') as HTMLInputElement;
+    const buy = group.querySelector('input[value="exposure_increasing_buy"]') as HTMLInputElement;
+    fireEvent.click(hold);
+    fireEvent.click(buy);
+    fireEvent.click(buy);
+    fireEvent.click(hold);
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+    await waitFor(() => expect(research.previewGridLabRunConfiguration).toHaveBeenCalled());
+    const request = (research.previewGridLabRunConfiguration as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0];
+    expect(request.spec.grid.regime.action_policy.range_normal_allowed_actions).toEqual(["hold", "exposure_increasing_buy"]);
   });
 
   it("keeps preview disabled until strict replay selection is ready", async () => {
@@ -415,7 +477,9 @@ describe("GridLabPanel", () => {
     const research = createResearch();
     render(<GridLabPanel research={research} />);
 
-    await waitFor(() => expect((screen.getByRole("button", { name: /Run backtest/i }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+    await screen.findByRole("heading", { name: "Effective run basis" });
     fireEvent.click(screen.getByRole("button", { name: /Run backtest/i }));
 
     await waitFor(() => expect(research.createGridLabRunJob).toHaveBeenCalledOnce());
@@ -423,6 +487,120 @@ describe("GridLabPanel", () => {
     expect(screen.getByRole("heading", { name: "Evidence" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Baseline comparison" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Price with EMA overlay" })).toBeTruthy();
+    expect(screen.getAllByText("REGIME AWARE").length).toBeGreaterThan(0);
+
+    // The submitted job remains Regime aware even when the mutable form is
+    // changed after completion.
+    fireEvent.click(screen.getByRole("radio", { name: /Regime aware/i }));
+    expect(screen.getAllByText("REGIME AWARE").length).toBeGreaterThan(0);
+  });
+
+  it("anchors baseline requests to the completed regime-aware job", async () => {
+    const research = createResearch();
+    render(<GridLabPanel research={research} />);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+    await screen.findByRole("heading", { name: "Effective run basis" });
+    fireEvent.click(screen.getByRole("button", { name: /Run backtest/i }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Run fixed and legacy baselines/i })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Run fixed and legacy baselines/i }));
+
+    await waitFor(() => expect(research.createGridLabRunJob).toHaveBeenCalledTimes(3));
+    const baselineRequests = (research.createGridLabRunJob as ReturnType<typeof vi.fn>).mock.calls.slice(1).map(([request]) => request);
+    expect(baselineRequests).toHaveLength(2);
+    for (const request of baselineRequests) {
+      expect(request).toMatchObject({
+        dataset_identity: completedRunJob.request.dataset_identity,
+        range_identity: completedRunJob.request.range_identity,
+        strict_replay: completedRunJob.request.strict_replay,
+      });
+    }
+    expect(baselineRequests.map((request: GridLabRunJob["request"]) => request.spec?.grid?.adaptation_mode))
+      .toEqual(["fixed", "legacy_price_drift"]);
+  });
+
+  it("invalidates a successful review when the configuration is edited", async () => {
+    const research = createResearch();
+    render(<GridLabPanel research={research} />);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+    await screen.findByRole("heading", { name: "Effective run basis" });
+
+    fireEvent.click(screen.getByRole("radio", { name: /Regime aware/i }));
+    await waitFor(() => expect((screen.getByRole("button", { name: /Run backtest/i }) as HTMLButtonElement).disabled).toBe(true));
+    expect(screen.getByText("Configuration changed. Review it again before running.")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Effective run basis" })).toBeNull();
+  });
+
+  it("runs the exact payload from the latest successful review", async () => {
+    const research = createResearch();
+    render(<GridLabPanel research={research} />);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+    await screen.findByRole("heading", { name: "Effective run basis" });
+    fireEvent.click(screen.getByRole("radio", { name: /Regime aware/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+    await screen.findByRole("heading", { name: "Effective run basis" });
+    fireEvent.click(screen.getByRole("button", { name: /Run backtest/i }));
+
+    await waitFor(() => expect(research.createGridLabRunJob).toHaveBeenCalledOnce());
+    const previews = (research.previewGridLabRunConfiguration as ReturnType<typeof vi.fn>).mock.calls;
+    const runRequest = (research.createGridLabRunJob as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(runRequest).toEqual(previews[previews.length - 1][0]);
+    expect(runRequest.spec.grid.adaptation_mode).toBe("regime_aware");
+  });
+
+  it("ignores a stale preview success after a newer review succeeds", async () => {
+    const first = deferred<typeof runEvidence.submitted_configuration>();
+    const second = deferred<typeof runEvidence.submitted_configuration>();
+    const research = createResearch();
+    const preview = vi.fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    research.previewGridLabRunConfiguration = preview;
+    render(<GridLabPanel research={research} />);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /Regime aware/i }));
+    await screen.findByLabelText(/^Range policy/i);
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+    await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+
+    second.resolve(runEvidence.submitted_configuration);
+    await screen.findByRole("heading", { name: "Effective run basis" });
+    first.resolve({ ...runEvidence.submitted_configuration, effective_identity: "a".repeat(64) });
+    await waitFor(() => expect((screen.getByRole("button", { name: /Run backtest/i }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByText("e".repeat(16), { exact: false })).toBeTruthy();
+    expect(screen.queryByText("a".repeat(16), { exact: false })).toBeNull();
+  });
+
+  it("ignores a stale preview failure after a newer review succeeds", async () => {
+    const first = deferred<typeof runEvidence.submitted_configuration>();
+    const second = deferred<typeof runEvidence.submitted_configuration>();
+    const research = createResearch();
+    const preview = vi.fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    research.previewGridLabRunConfiguration = preview;
+    render(<GridLabPanel research={research} />);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /Regime aware/i }));
+    await screen.findByLabelText(/^Range policy/i);
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+    await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+
+    second.resolve(runEvidence.submitted_configuration);
+    await screen.findByRole("heading", { name: "Effective run basis" });
+    first.reject(new Error("stale preview failure"));
+    await waitFor(() => expect((screen.getByRole("button", { name: /Run backtest/i }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByRole("heading", { name: "Effective run basis" })).toBeTruthy();
+    expect(screen.queryByText("stale preview failure")).toBeNull();
   });
 
   it("completes the workflow using only keyboard-operable native controls", async () => {
@@ -430,7 +608,6 @@ describe("GridLabPanel", () => {
     render(<GridLabPanel research={research} />);
 
     await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
-
     // Native radios are keyboard-operable (Space/arrow keys) without any custom
     // role="radio" widget/roving-tabindex logic; verify none are excluded from the
     // tab order and that focusing + selecting one works exactly like a real keyboard
@@ -447,6 +624,8 @@ describe("GridLabPanel", () => {
     expect(document.activeElement).toBe(regimeRadio);
     fireEvent.click(regimeRadio);
     await waitFor(() => expect(regimeRadio.checked).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+    await screen.findByRole("heading", { name: "Effective run basis" });
 
     // The Review and Run buttons must remain reachable (not tabIndex=-1) and their
     // accessible names must not change once a valid configuration exists, matching
