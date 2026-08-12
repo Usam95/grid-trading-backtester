@@ -15,34 +15,45 @@ _VALID_RANGE_POLICIES = frozenset(("rolling", "atr"))
 # consequence category used to group actions by economic effect. The Studio
 # API exposes this list (see ``backend.gridlab_runs.build_gridlab_studio_configuration``)
 # so the browser never hardcodes or reorders the action vocabulary.
-ACTION_OPTIONS: tuple[dict[str, str], ...] = (
-    {
-        "key": "hold",
-        "label": "Hold",
-        "description": "No new orders. Preserves existing obligations without changing exposure.",
-        "category": "hold_preserve",
-    },
-    {
-        "key": "exposure_increasing_buy",
-        "label": "Exposure-increasing buy",
-        "description": "Places buy orders that increase base-asset exposure.",
-        "category": "exposure_increase",
-    },
-    {
-        "key": "exposure_increasing_sell",
-        "label": "Exposure-increasing sell",
-        "description": "Places sell orders that increase exposure on the sell side of the ladder.",
-        "category": "exposure_increase",
-    },
-    {
-        "key": "reduce_only_sell",
-        "label": "Reduce-only sell",
-        "description": "Sell-only orders that reduce exposure; never rebuilds or extends the grid plan.",
-        "category": "exposure_reduction",
-    },
+#
+# The raw rows below are a literal tuple-of-tuples of immutable primitives
+# (str fields only) so this module carries no mutable process-global state.
+# ``ACTION_OPTIONS`` and ``_ACTION_ORDER`` are derived from it via the
+# ``tuple(...)``/``frozenset(...)`` "freeze a generator" idiom used elsewhere
+# in this module (see ``_VALID_ACTIONS`` below), which never rebinds a
+# mutable dict/list/comprehension directly at module scope.
+_ACTION_FIELDS: tuple[str, str, str, str] = ("key", "label", "description", "category")
+_ACTION_ROWS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "hold",
+        "Hold",
+        "No new orders. Preserves existing obligations without changing exposure.",
+        "hold_preserve",
+    ),
+    (
+        "exposure_increasing_buy",
+        "Exposure-increasing buy",
+        "Places buy orders that increase base-asset exposure.",
+        "exposure_increase",
+    ),
+    (
+        "exposure_increasing_sell",
+        "Exposure-increasing sell",
+        "Places sell orders that increase exposure on the sell side of the ladder.",
+        "exposure_increase",
+    ),
+    (
+        "reduce_only_sell",
+        "Reduce-only sell",
+        "Sell-only orders that reduce exposure; never rebuilds or extends the grid plan.",
+        "exposure_reduction",
+    ),
+)
+ACTION_OPTIONS: tuple[dict[str, str], ...] = tuple(
+    dict(zip(_ACTION_FIELDS, row)) for row in _ACTION_ROWS
 )
 _VALID_ACTIONS = frozenset(option["key"] for option in ACTION_OPTIONS)
-_ACTION_ORDER: dict[str, int] = {option["key"]: index for index, option in enumerate(ACTION_OPTIONS)}
+_ACTION_ORDER: tuple[str, ...] = tuple(option["key"] for option in ACTION_OPTIONS)
 
 
 def canonicalize_actions(actions: "tuple[str, ...] | list[str]") -> tuple[str, ...]:
@@ -53,7 +64,14 @@ def canonicalize_actions(actions: "tuple[str, ...] | list[str]") -> tuple[str, .
     tuple, so configuration identity/fingerprint hashing never depends on
     the order actions were submitted or clicked in.
     """
-    return tuple(sorted(set(actions), key=lambda action: _ACTION_ORDER.get(action, len(_ACTION_ORDER))))
+
+    def _rank(action: str) -> int:
+        try:
+            return _ACTION_ORDER.index(action)
+        except ValueError:
+            return len(_ACTION_ORDER)
+
+    return tuple(sorted(set(actions), key=_rank))
 
 
 def _coerce_block(value: Any, cls: type[Any], field_name: str) -> Any:

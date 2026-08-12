@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { GridLabPanel, buildGridLabSubmissionPayload } from "./gridlab/GridLabPanel";
+import { GridLabPanel } from "./gridlab/GridLabPanel";
+import { buildGridLabSubmissionPayload } from "./gridlab/configuration";
 import type {
   FrozenProductionPanel,
   GridLabDatasetSelectionResponse,
@@ -288,12 +289,16 @@ const completedRunJob: GridLabRunJob = {
   result: runEvidence,
 };
 
-function createResearch(selection = readySelection, configurationOverride = configuration): ResearchPort {
+function createResearch(
+  selection = readySelection,
+  configurationOverride = configuration,
+  evidence = runEvidence,
+): ResearchPort {
   return {
     getConfiguration: vi.fn().mockResolvedValue(configurationOverride),
     getProductionArchive: vi.fn().mockResolvedValue(archive),
     selectGridLabDataset: vi.fn().mockResolvedValue(selection),
-    previewGridLabRunConfiguration: vi.fn().mockResolvedValue(runEvidence.submitted_configuration),
+    previewGridLabRunConfiguration: vi.fn().mockResolvedValue(evidence.submitted_configuration),
     createGridLabRunJob: vi.fn().mockResolvedValue(completedRunJob),
     getGridLabRunJob: vi.fn().mockResolvedValue(completedRunJob),
   } as unknown as ResearchPort;
@@ -495,6 +500,50 @@ describe("GridLabPanel", () => {
     expect(screen.getAllByText("REGIME AWARE").length).toBeGreaterThan(0);
   });
 
+  it("renders the backend configuration summary and regime field disclosures", async () => {
+    const evidence = {
+      ...runEvidence,
+      submitted_configuration: {
+        ...runEvidence.submitted_configuration,
+        summary: {
+          adaptation_mode: "regime_aware",
+          initial_quote_allocation: "250 USDT",
+          range_policy: "rolling",
+          active_range_parameter: "range_lookback_bars = 100",
+          ignored_range_parameter: "range_atr_multiplier (inactive for this range policy)",
+        },
+        active_fields: ["grid.regime.range_lookback_bars"],
+        ignored_fields: ["grid.regime.range_atr_multiplier"],
+      },
+    } as GridLabRunEvidence;
+    render(<GridLabPanel research={createResearch(readySelection, configuration, evidence)} />);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+
+    expect((await screen.findAllByText("Adaptation mode")).length).toBeGreaterThan(0);
+    expect(screen.getByText("250 USDT")).toBeTruthy();
+    expect(screen.getByText("Active range parameter")).toBeTruthy();
+    expect(screen.getByText("range_lookback_bars = 100")).toBeTruthy();
+    expect(screen.getByText("Active for this policy")).toBeTruthy();
+    expect(screen.getByText("grid.regime.range_lookback_bars")).toBeTruthy();
+    expect(screen.getByText("Ignored for this policy")).toBeTruthy();
+    expect(screen.getByText("grid.regime.range_atr_multiplier")).toBeTruthy();
+    expect(screen.getAllByText("Technical details").length).toBeGreaterThan(0);
+  });
+
+  it("renders older evidence without optional summary or regime field disclosures", async () => {
+    render(<GridLabPanel research={createResearch()} />);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: /Review run configuration/i }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Review run configuration/i }));
+
+    expect(await screen.findByRole("heading", { name: "Effective run basis" })).toBeTruthy();
+    expect(screen.queryByText("Active for this policy")).toBeNull();
+    expect(screen.queryByText("Ignored for this policy")).toBeNull();
+    expect(screen.getAllByText("Technical details").length).toBeGreaterThan(0);
+  });
+
   it("anchors baseline requests to the completed regime-aware job", async () => {
     const research = createResearch();
     render(<GridLabPanel research={research} />);
@@ -651,5 +700,38 @@ describe("GridLabPanel", () => {
     // keyboard-reachable rather than being mouse-only affordances.
     const jobHeading = screen.getByRole("heading", { name: "Durable job status" });
     expect(jobHeading).toBeTruthy();
+  });
+
+  it("shows an informational note when a reattached job differs from the current form", async () => {
+    const research = createResearch();
+    research.getGridLabRunJobs = vi.fn().mockResolvedValue([completedRunJob]);
+
+    render(<GridLabPanel research={research} />);
+
+    await screen.findByRole("heading", { name: "Durable job status" });
+    expect(await screen.findByText(/The form below no longer matches this job's original configuration/i)).toBeTruthy();
+  });
+
+  it("does not show a divergence note when the reattached job matches the current form", async () => {
+    const research = createResearch();
+    const matchingJob: GridLabRunJob = {
+      ...completedRunJob,
+      request: {
+        ...completedRunJob.request,
+        spec: {
+          ...completedRunJob.request.spec,
+          grid: {
+            ...completedRunJob.request.spec?.grid,
+            adaptation_mode: "fixed",
+          },
+        },
+      },
+    };
+    research.getGridLabRunJobs = vi.fn().mockResolvedValue([matchingJob]);
+
+    render(<GridLabPanel research={research} />);
+
+    await screen.findByRole("heading", { name: "Durable job status" });
+    await waitFor(() => expect(screen.queryByText(/The form below no longer matches this job's original configuration/i)).toBeNull());
   });
 });

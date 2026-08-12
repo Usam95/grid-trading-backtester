@@ -1,7 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
 
+import {
+  ADAPTATION_MODE_LABELS,
+  ADAPTATION_MODE_OPTIONS,
+  buildGridLabComparisonPayload,
+  buildGridLabDraft,
+  buildGridLabSubmissionPayload,
+  numberToBarsText,
+  rangeKey,
+  validateDraft,
+} from "./configuration";
+import type {
+  ComparisonMode,
+  GridLabDraft,
+  GridLabSubmissionPayload,
+  RegimeActionPolicyDraft,
+  RegimeDraft,
+} from "./configuration";
+
 import { GridLabAnalysis } from "./GridLabAnalysis";
 import { GridLabComparison } from "./GridLabComparison";
+import { EffectiveConfigurationReview } from "./EffectiveConfigurationReview";
+import { ActionPolicyField, NumberField } from "./GridLabFormFields";
+import { useGridLabJobPolling } from "./useGridLabJobPolling";
 import { IdentityValue } from "../components/IdentityValue";
 import type {
   FrozenProductionPanel,
@@ -9,460 +30,10 @@ import type {
   GridLabDatasetSelectionResponse,
   GridLabRunConfigurationEvidence,
   GridLabRunEvidence,
-  GridLabRunRequest,
   GridLabRunJob,
-  GridSpec,
-  RegimeActionPolicySpec,
-  RegimeGateSpec,
-  RegimeIndicatorSpec,
-  RegimeSpec,
   ResearchPort,
   StudioConfiguration,
 } from "../research/port";
-
-type AdaptationMode = "fixed" | "legacy_price_drift" | "regime_aware";
-type ActionOption = NonNullable<StudioConfiguration["action_options"]>[number];
-
-// Canonical display label per mode. This is the single source of truth used
-// when labelling the current run for comparison — the label and mode must
-// always be derived from the submitted/effective adaptation mode, never
-// hardcoded to "Regime aware".
-const ADAPTATION_MODE_LABELS: Record<AdaptationMode, string> = {
-  fixed: "Fixed",
-  legacy_price_drift: "Legacy price drift",
-  regime_aware: "Regime aware",
-};
-
-// Plain-language explanation of each mode's semantics, shown directly beside
-// its radio option so the distinction between the three modes is explicit
-// rather than left implicit in a label alone.
-const ADAPTATION_MODE_OPTIONS: Array<{ value: AdaptationMode; label: string; description: string }> = [
-  { value: "fixed", label: "Fixed", description: "One grid plan for the entire replay; the ladder never moves." },
-  { value: "legacy_price_drift", label: "Legacy price drift", description: "Moves the range using the legacy drift policy, without regime classification." },
-  { value: "regime_aware", label: "Regime aware", description: "Uses past-only market classification and guarded transitions to adapt the range over time." },
-];
-
-function sortActions(
-  values: readonly string[],
-  actionOptions: ActionOption[] = [],
-): string[] {
-  if (actionOptions.length === 0) return [...values];
-  const order = actionOptions.map((option) => option.key);
-  return [...values]
-    .filter((value) => order.includes(value))
-    .sort((a, b) => order.indexOf(a) - order.indexOf(b));
-}
-
-type RegimeActionPolicyDraft = {
-  range_normal_allowed_actions: string[];
-  range_high_volatility_allowed_actions: string[];
-  trend_up_allowed_actions: string[];
-  trend_down_allowed_actions: string[];
-  uncertain_allowed_actions: string[];
-};
-
-type RegimeDraft = {
-  range_policy: "rolling" | "atr";
-  range_lookback_bars: number | undefined;
-  range_atr_multiplier: number | undefined;
-  spacing_atr_multiplier: number | undefined;
-  indicators: {
-    fast_ema_period: number | undefined;
-    slow_ema_period: number | undefined;
-    ema_slope_lookback: number | undefined;
-    rsi_period: number | undefined;
-    rsi_trend_up_threshold: number | undefined;
-    rsi_trend_down_threshold: number | undefined;
-    adx_period: number | undefined;
-    adx_trend_enter_threshold: number | undefined;
-    adx_trend_exit_threshold: number | undefined;
-    atr_period: number | undefined;
-    volatility_window: number | undefined;
-    high_volatility_enter_percentile: number | undefined;
-    high_volatility_exit_percentile: number | undefined;
-    high_volatility_atr_pct_threshold: number | undefined | null;
-  };
-  gates: {
-    persistence_bars: number | undefined;
-    minimum_epoch_age_bars: number | undefined;
-    cooldown_bars: number | undefined;
-    minimum_center_shift_atr: number | undefined;
-    minimum_range_width_change_fraction: number | undefined;
-  };
-  action_policy: RegimeActionPolicyDraft;
-};
-
-type GridLabDraft = {
-  adaptation_mode: AdaptationMode;
-  regime: RegimeDraft;
-};
-
-export type GridLabSubmissionPayload = GridLabRunRequest;
-
-type ComparisonMode = AdaptationMode;
-
-function rangeKey(range: { start: string; end: string }): string {
-  return `${range.start}|${range.end}`;
-}
-
-function numberToBarsText(value: number | undefined): string {
-  if (value === undefined || !Number.isFinite(value) || value <= 0) return "Enter a whole 1-minute bar count.";
-  const hours = value / 60;
-  const days = value / 1440;
-  const duration = value >= 1440
-    ? `${days.toFixed(days >= 10 ? 0 : 2)} days`
-    : value >= 60
-      ? `${hours.toFixed(hours >= 10 ? 0 : 2)} hours`
-      : `${value.toFixed(0)} minutes`;
-  return `${value.toFixed(0)} bars ≈ ${duration} at 1-minute resolution.`;
-}
-
-function numberFieldError(value: number | undefined, label: string, min?: number, max?: number): string | undefined {
-  if (value === undefined || Number.isNaN(value)) return `${label} is required.`;
-  if (typeof min === "number" && value < min) return `${label} must be at least ${min}.`;
-  if (typeof max === "number" && value > max) return `${label} must be at most ${max}.`;
-  return undefined;
-}
-
-function NumberField({
-  label,
-  value,
-  onChange,
-  min,
-  max,
-  step,
-  hint,
-  error,
-}: {
-  label: string;
-  value: number | undefined;
-  onChange(value: number | undefined): void;
-  min?: number;
-  max?: number;
-  step?: number;
-  hint?: string;
-  error?: string;
-}) {
-  const fieldId = label.replace(/\s+/g, "-").toLowerCase();
-  const hintId = `${fieldId}-hint`;
-  const errorId = `${fieldId}-error`;
-  const [text, setText] = useState(value === undefined ? "" : String(value));
-
-  useEffect(() => {
-    setText(value === undefined ? "" : String(value));
-  }, [value]);
-
-  const computedError = error ?? numberFieldError(value, label, min, max);
-  const describedBy = [hint ? hintId : undefined, computedError ? errorId : undefined].filter(Boolean).join(" ") || undefined;
-
-  return (
-    <label htmlFor={fieldId} className={computedError ? "field-invalid" : undefined}>
-      {label}
-      <input
-        id={fieldId}
-        type="number"
-        step={step}
-        inputMode="decimal"
-        value={text}
-        aria-invalid={computedError ? true : undefined}
-        aria-describedby={describedBy}
-        onChange={(event) => {
-          const raw = event.currentTarget.value;
-          setText(raw);
-          if (raw.trim() === "") {
-            onChange(undefined);
-            return;
-          }
-          const parsed = Number(raw.replace(",", "."));
-          onChange(Number.isFinite(parsed) ? parsed : undefined);
-        }}
-      />
-      {hint && <small id={hintId} className="field-hint">{hint}</small>}
-      {computedError && <small id={errorId} className="field-error" role="alert">{computedError}</small>}
-    </label>
-  );
-}
-
-function ActionPolicyField({
-  label,
-  value,
-  onChange,
-  actionOptions,
-  hint,
-  error,
-}: {
-  label: string;
-  value: string[];
-  onChange(value: string[]): void;
-  actionOptions: ActionOption[];
-  hint?: string;
-  error?: string;
-}) {
-  const groupId = label.replace(/\s+/g, "-").toLowerCase();
-  const hintId = `${groupId}-hint`;
-  const errorId = `${groupId}-error`;
-  const describedBy = [hint ? hintId : undefined, error ? errorId : undefined].filter(Boolean).join(" ") || undefined;
-
-  function toggle(token: string, checked: boolean) {
-    const next = checked ? [...value, token] : value.filter((item) => item !== token);
-    onChange(sortActions(next, actionOptions));
-  }
-
-  return (
-    <fieldset
-      className={error ? "action-policy-field field-invalid" : "action-policy-field"}
-      aria-describedby={describedBy}
-    >
-      <legend>{label}</legend>
-      <div className="action-token-list" role="group" aria-label={label}>
-        {actionOptions.map((option) => (
-          <label key={option.key} className="action-token-option" htmlFor={`${groupId}-${option.key}`}>
-            <input
-              id={`${groupId}-${option.key}`}
-              type="checkbox"
-              value={option.key}
-              checked={value.includes(option.key)}
-              aria-invalid={error ? true : undefined}
-              onChange={(event) => toggle(option.key, event.currentTarget.checked)}
-            />
-            <span>
-              <strong>{option.label}</strong>
-              <small>{option.description}</small>
-            </span>
-          </label>
-        ))}
-      </div>
-      {hint && <small id={hintId} className="field-hint">{hint}</small>}
-      {error && <small id={errorId} className="field-error" role="alert">{error}</small>}
-    </fieldset>
-  );
-}
-
-function buildRegimeSpec(
-  draft: GridLabDraft,
-  actionOptions: ActionOption[] = [],
-): RegimeSpec | undefined {
-  if (draft.adaptation_mode !== "regime_aware") return undefined;
-  const indicators: RegimeIndicatorSpec = {
-    schema_version: "regime-indicators/v2",
-    fast_ema_period: draft.regime.indicators.fast_ema_period,
-    slow_ema_period: draft.regime.indicators.slow_ema_period,
-    ema_slope_lookback: draft.regime.indicators.ema_slope_lookback,
-    rsi_period: draft.regime.indicators.rsi_period,
-    rsi_trend_up_threshold: draft.regime.indicators.rsi_trend_up_threshold,
-    rsi_trend_down_threshold: draft.regime.indicators.rsi_trend_down_threshold,
-    adx_period: draft.regime.indicators.adx_period,
-    adx_trend_enter_threshold: draft.regime.indicators.adx_trend_enter_threshold,
-    adx_trend_exit_threshold: draft.regime.indicators.adx_trend_exit_threshold,
-    atr_period: draft.regime.indicators.atr_period,
-    volatility_window: draft.regime.indicators.volatility_window,
-    high_volatility_enter_percentile: draft.regime.indicators.high_volatility_enter_percentile,
-    high_volatility_exit_percentile: draft.regime.indicators.high_volatility_exit_percentile,
-    high_volatility_atr_pct_threshold: draft.regime.indicators.high_volatility_atr_pct_threshold,
-  };
-  const gates: RegimeGateSpec = {
-    schema_version: "regime-gates/v3",
-    persistence_bars: draft.regime.gates.persistence_bars,
-    minimum_epoch_age_bars: draft.regime.gates.minimum_epoch_age_bars,
-    cooldown_bars: draft.regime.gates.cooldown_bars,
-    minimum_center_shift_atr: draft.regime.gates.minimum_center_shift_atr,
-    minimum_range_width_change_fraction: draft.regime.gates.minimum_range_width_change_fraction,
-  };
-  const action_policy: RegimeActionPolicySpec = {
-    schema_version: "regime-action-policy/v1",
-    range_normal_allowed_actions: sortActions(draft.regime.action_policy.range_normal_allowed_actions, actionOptions),
-    range_high_volatility_allowed_actions: sortActions(draft.regime.action_policy.range_high_volatility_allowed_actions, actionOptions),
-    trend_up_allowed_actions: sortActions(draft.regime.action_policy.trend_up_allowed_actions, actionOptions),
-    trend_down_allowed_actions: sortActions(draft.regime.action_policy.trend_down_allowed_actions, actionOptions),
-    uncertain_allowed_actions: sortActions(draft.regime.action_policy.uncertain_allowed_actions, actionOptions),
-  };
-  return {
-    schema_version: "regime-adaptation-config/v2",
-    range_policy: draft.regime.range_policy,
-    range_lookback_bars: draft.regime.range_lookback_bars,
-    range_atr_multiplier: draft.regime.range_atr_multiplier,
-    spacing_atr_multiplier: draft.regime.spacing_atr_multiplier,
-    indicators,
-    gates,
-    action_policy,
-  };
-}
-
-function buildGridLabDraft(configuration: StudioConfiguration): GridLabDraft {
-  const defaults = configuration.regime_defaults;
-  return {
-    adaptation_mode: "fixed",
-    regime: {
-      range_policy: defaults.range_policy,
-      range_lookback_bars: defaults.range_lookback_bars,
-      range_atr_multiplier: defaults.range_atr_multiplier,
-      spacing_atr_multiplier: defaults.spacing_atr_multiplier,
-      indicators: {
-        fast_ema_period: defaults.indicators.fast_ema_period,
-        slow_ema_period: defaults.indicators.slow_ema_period,
-        ema_slope_lookback: defaults.indicators.ema_slope_lookback,
-        rsi_period: defaults.indicators.rsi_period,
-        rsi_trend_up_threshold: defaults.indicators.rsi_trend_up_threshold,
-        rsi_trend_down_threshold: defaults.indicators.rsi_trend_down_threshold,
-        adx_period: defaults.indicators.adx_period,
-        adx_trend_enter_threshold: defaults.indicators.adx_trend_enter_threshold,
-        adx_trend_exit_threshold: defaults.indicators.adx_trend_exit_threshold,
-        atr_period: defaults.indicators.atr_period,
-        volatility_window: defaults.indicators.volatility_window,
-        high_volatility_enter_percentile: defaults.indicators.high_volatility_enter_percentile,
-        high_volatility_exit_percentile: defaults.indicators.high_volatility_exit_percentile,
-        high_volatility_atr_pct_threshold: defaults.indicators.high_volatility_atr_pct_threshold,
-      },
-      gates: {
-        persistence_bars: defaults.gates.persistence_bars,
-        minimum_epoch_age_bars: defaults.gates.minimum_epoch_age_bars,
-        cooldown_bars: defaults.gates.cooldown_bars,
-        minimum_center_shift_atr: defaults.gates.minimum_center_shift_atr,
-        minimum_range_width_change_fraction: defaults.gates.minimum_range_width_change_fraction,
-      },
-      action_policy: {
-        range_normal_allowed_actions: sortActions(defaults.action_policy.range_normal_allowed_actions ?? [], configuration.action_options ?? []),
-        range_high_volatility_allowed_actions: sortActions(defaults.action_policy.range_high_volatility_allowed_actions ?? [], configuration.action_options ?? []),
-        trend_up_allowed_actions: sortActions(defaults.action_policy.trend_up_allowed_actions ?? [], configuration.action_options ?? []),
-        trend_down_allowed_actions: sortActions(defaults.action_policy.trend_down_allowed_actions ?? [], configuration.action_options ?? []),
-        uncertain_allowed_actions: sortActions(defaults.action_policy.uncertain_allowed_actions ?? [], configuration.action_options ?? []),
-      },
-    },
-  };
-}
-
-function validateDraft(draft: GridLabDraft): Record<string, string> {
-  const errors: Record<string, string> = {};
-  if (draft.adaptation_mode === "regime_aware") {
-    if (!draft.regime.range_policy) {
-      errors.range_policy = "Range policy is required.";
-    }
-    if (draft.regime.range_lookback_bars === undefined) {
-      errors.range_lookback_bars = "Range lookback bars is required.";
-    } else if (!Number.isInteger(draft.regime.range_lookback_bars)) {
-      errors.range_lookback_bars = "Range lookback bars must be a whole number.";
-    } else if (draft.regime.range_lookback_bars < 1) {
-      errors.range_lookback_bars = "Range lookback bars must be at least 1.";
-    }
-    if (draft.regime.range_atr_multiplier === undefined) {
-      errors.range_atr_multiplier = "Range ATR multiplier is required.";
-    } else if (draft.regime.range_atr_multiplier <= 0) {
-      errors.range_atr_multiplier = "Range ATR multiplier must be greater than 0.";
-    }
-    if (draft.regime.spacing_atr_multiplier === undefined) {
-      errors.spacing_atr_multiplier = "Spacing ATR multiplier is required.";
-    } else if (draft.regime.spacing_atr_multiplier <= 0) {
-      errors.spacing_atr_multiplier = "Spacing ATR multiplier must be greater than 0.";
-    }
-    const indicators = draft.regime.indicators;
-    if (indicators.fast_ema_period === undefined) errors.fast_ema_period = "fast ema period is required.";
-    else if (indicators.fast_ema_period < 2) errors.fast_ema_period = "Fast EMA period must be at least 2.";
-    if (indicators.slow_ema_period === undefined) errors.slow_ema_period = "slow ema period is required.";
-    else if (indicators.slow_ema_period < 2) errors.slow_ema_period = "Slow EMA period must be at least 2.";
-    if (indicators.fast_ema_period !== undefined && indicators.slow_ema_period !== undefined && indicators.fast_ema_period >= indicators.slow_ema_period) {
-      errors.fast_ema_period = "Fast EMA period must be less than the slow EMA period.";
-    }
-    if (indicators.ema_slope_lookback === undefined) errors.ema_slope_lookback = "ema slope lookback is required.";
-    else if (indicators.ema_slope_lookback < 1) errors.ema_slope_lookback = "EMA slope lookback must be at least 1.";
-    if (indicators.ema_slope_lookback !== undefined && indicators.fast_ema_period !== undefined && indicators.ema_slope_lookback >= indicators.fast_ema_period) {
-      errors.ema_slope_lookback = "EMA slope lookback must be less than the fast EMA period.";
-    }
-    if (indicators.rsi_period === undefined) errors.rsi_period = "rsi period is required.";
-    else if (indicators.rsi_period < 2) errors.rsi_period = "RSI period must be at least 2.";
-    if (indicators.rsi_trend_up_threshold === undefined) errors.rsi_trend_up_threshold = "rsi trend up threshold is required.";
-    else if (indicators.rsi_trend_up_threshold < 0 || indicators.rsi_trend_up_threshold > 100) errors.rsi_trend_up_threshold = "RSI trend up threshold must be between 0 and 100.";
-    if (indicators.rsi_trend_down_threshold === undefined) errors.rsi_trend_down_threshold = "rsi trend down threshold is required.";
-    else if (indicators.rsi_trend_down_threshold < 0 || indicators.rsi_trend_down_threshold > 100) errors.rsi_trend_down_threshold = "RSI trend down threshold must be between 0 and 100.";
-    if (indicators.rsi_trend_down_threshold !== undefined && indicators.rsi_trend_up_threshold !== undefined && indicators.rsi_trend_down_threshold >= indicators.rsi_trend_up_threshold) {
-      errors.rsi_trend_down_threshold = "RSI down threshold must be less than the RSI up threshold.";
-    }
-    if (indicators.adx_period === undefined) errors.adx_period = "adx period is required.";
-    else if (indicators.adx_period < 2) errors.adx_period = "ADX period must be at least 2.";
-    if (indicators.adx_trend_enter_threshold === undefined) errors.adx_trend_enter_threshold = "adx trend enter threshold is required.";
-    else if (indicators.adx_trend_enter_threshold < 0) errors.adx_trend_enter_threshold = "ADX trend enter threshold must be at least 0.";
-    if (indicators.adx_trend_exit_threshold === undefined) errors.adx_trend_exit_threshold = "adx trend exit threshold is required.";
-    else if (indicators.adx_trend_exit_threshold < 0) errors.adx_trend_exit_threshold = "ADX trend exit threshold must be at least 0.";
-    if (indicators.adx_trend_exit_threshold !== undefined && indicators.adx_trend_enter_threshold !== undefined && indicators.adx_trend_exit_threshold >= indicators.adx_trend_enter_threshold) {
-      errors.adx_trend_exit_threshold = "ADX exit threshold must be less than the ADX enter threshold.";
-    }
-    if (indicators.atr_period === undefined) errors.atr_period = "atr period is required.";
-    else if (indicators.atr_period < 2) errors.atr_period = "ATR period must be at least 2.";
-    if (indicators.volatility_window === undefined) errors.volatility_window = "volatility window is required.";
-    else if (indicators.volatility_window < 2) errors.volatility_window = "Volatility window must be at least 2.";
-    if (indicators.high_volatility_enter_percentile === undefined) errors.high_volatility_enter_percentile = "high volatility enter percentile is required.";
-    else if (indicators.high_volatility_enter_percentile < 0 || indicators.high_volatility_enter_percentile > 1) errors.high_volatility_enter_percentile = "High-volatility enter percentile must be between 0 and 1.";
-    if (indicators.high_volatility_exit_percentile === undefined) errors.high_volatility_exit_percentile = "high volatility exit percentile is required.";
-    else if (indicators.high_volatility_exit_percentile < 0 || indicators.high_volatility_exit_percentile > 1) errors.high_volatility_exit_percentile = "High-volatility exit percentile must be between 0 and 1.";
-    if (indicators.high_volatility_exit_percentile !== undefined && indicators.high_volatility_enter_percentile !== undefined && indicators.high_volatility_exit_percentile >= indicators.high_volatility_enter_percentile) {
-      errors.high_volatility_exit_percentile = "High-volatility exit percentile must be less than the enter percentile.";
-    }
-    if (indicators.high_volatility_atr_pct_threshold !== undefined && indicators.high_volatility_atr_pct_threshold !== null && indicators.high_volatility_atr_pct_threshold < 0) {
-      errors.high_volatility_atr_pct_threshold = "High-volatility ATR pct threshold must be at least 0.";
-    }
-    if (draft.regime.gates.persistence_bars === undefined) errors.persistence_bars = "persistence bars is required.";
-    else if (draft.regime.gates.persistence_bars < 1) errors.persistence_bars = "Persistence bars must be at least 1.";
-    if (draft.regime.gates.minimum_epoch_age_bars === undefined) errors.minimum_epoch_age_bars = "minimum epoch age bars is required.";
-    else if (draft.regime.gates.minimum_epoch_age_bars < 0) errors.minimum_epoch_age_bars = "Minimum epoch age bars must be at least 0.";
-    if (draft.regime.gates.cooldown_bars === undefined) errors.cooldown_bars = "cooldown bars is required.";
-    else if (draft.regime.gates.cooldown_bars < 0) errors.cooldown_bars = "Cooldown bars must be at least 0.";
-    if (draft.regime.gates.minimum_center_shift_atr === undefined) errors.minimum_center_shift_atr = "minimum center shift atr is required.";
-    else if (draft.regime.gates.minimum_center_shift_atr <= 0) errors.minimum_center_shift_atr = "Minimum center shift must be greater than 0.";
-    if (draft.regime.gates.minimum_range_width_change_fraction === undefined) errors.minimum_range_width_change_fraction = "minimum range width change fraction is required.";
-    else if (draft.regime.gates.minimum_range_width_change_fraction <= 0) errors.minimum_range_width_change_fraction = "Minimum range width change fraction must be greater than 0.";
-    for (const [key, value] of Object.entries(draft.regime.action_policy)) {
-      if (value.length === 0) {
-        errors[key] = `${key.replaceAll("_", " ")} is required.`;
-      }
-    }
-  }
-  return errors;
-}
-
-export function buildGridLabSubmissionPayload({
-  selection,
-  draft,
-  strictReplay,
-  actionOptions = [],
-}: {
-  selection: GridLabDatasetSelectionResponse;
-  draft: GridLabDraft;
-  strictReplay: boolean;
-  actionOptions?: ActionOption[];
-}): GridLabSubmissionPayload {
-  const grid: GridSpec = {
-    adaptation_mode: draft.adaptation_mode,
-    regime: buildRegimeSpec(draft, actionOptions),
-  };
-  return {
-    dataset_identity: selection.dataset_identity,
-    range_identity: selection.range_identity,
-    strict_replay: strictReplay,
-    spec: { grid },
-  };
-}
-
-function buildGridLabComparisonPayload({
-  anchor,
-  mode,
-}: {
-  anchor: GridLabRunRequest;
-  mode: ComparisonMode;
-}): GridLabSubmissionPayload {
-  const anchorGrid = { ...(anchor.spec?.grid ?? {}) };
-  delete (anchorGrid as Record<string, unknown>).regime;
-  return {
-    dataset_identity: anchor.dataset_identity,
-    range_identity: anchor.range_identity,
-    strict_replay: anchor.strict_replay,
-    spec: {
-      ...(anchor.spec ?? {}),
-      grid: {
-        ...anchorGrid,
-        adaptation_mode: mode,
-      },
-    },
-  };
-}
 
 export function GridLabPanel({ research }: { research: ResearchPort }) {
   const [configuration, setConfiguration] = useState<StudioConfiguration>();
@@ -479,14 +50,12 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
   const [comparisonError, setComparisonError] = useState<string>();
   const [comparisonRunning, setComparisonRunning] = useState(false);
   const [submitError, setSubmitError] = useState<string>();
-  const [pollConnectionLost, setPollConnectionLost] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [effectiveConfig, setEffectiveConfig] = useState<GridLabRunConfigurationEvidence>();
   const [effectiveConfigError, setEffectiveConfigError] = useState<string>();
   const [reviewRequestId, setReviewRequestId] = useState(0);
   const [reviewedPayload, setReviewedPayload] = useState<GridLabSubmissionPayload>();
   const [reviewStale, setReviewStale] = useState(false);
-  const [pollNonce, setPollNonce] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -552,6 +121,16 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
       ?? selectedDataset?.verified_ranges[0],
     [selectedDataset, selectedRangeKey],
   );
+  const formDiffersFromJob = !!runJob && !!selection && !!draft
+    && (
+      runJob.request.dataset_identity !== selection.dataset_identity
+      || runJob.request.range_identity !== selection.range_identity
+      || runJob.request.spec?.grid?.adaptation_mode !== draft.adaptation_mode
+    );
+  const jobDatasetRangeAvailable = runJob && archive
+    ? archive.datasets.some((dataset) => dataset.dataset_id === runJob.request.dataset_identity
+      && dataset.verified_ranges.some((range) => rangeKey(range) === runJob.request.range_identity))
+    : undefined;
 
   useEffect(() => {
     if (!selectedDataset || !selectedDataset.verified_ranges.length) return;
@@ -667,7 +246,6 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
     try {
       const next = await research.cancelGridLabRunJob(runJob.id);
       setRunJob(next);
-      setPollConnectionLost(false);
     } catch (reason) {
       setSubmitError(reason instanceof Error ? reason.message : "Unable to cancel Grid Lab run");
     } finally {
@@ -675,90 +253,29 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
     }
   }
 
-  useEffect(() => {
-    if (!runJob || !research.getGridLabRunJob) return;
-    if (["COMPLETED", "FAILED", "CANCELLED"].includes(runJob.status)) return;
-    let active = true;
-    let attempt = 0;
-    let timeoutId: number | undefined;
-    const jobId = runJob.id;
-    const poll = async () => {
-      try {
-        const next = await research.getGridLabRunJob!(jobId);
-        // Stale-response guard: if the tracked job changed (or the effect
-        // was torn down) while this request was in flight, drop the result.
-        if (!active) return;
-        attempt = 0;
-        setPollConnectionLost(false);
-        setRunJob((current) => (current && current.id === jobId ? next : current));
-        if (["COMPLETED", "FAILED", "CANCELLED"].includes(next.status)) {
-          return;
-        }
-        timeoutId = window.setTimeout(() => {
-          void poll();
-        }, 1000);
-      } catch (error) {
-        if (!active) return;
-        attempt += 1;
-        if (attempt >= 3) {
-          // Bounded retry/backoff exhausted: surface an explicit
-          // connection-lost state with a manual retry rather than retrying
-          // forever or silently going quiet.
-          setPollConnectionLost(true);
-          setSubmitError(error instanceof Error ? error.message : "Grid Lab run status unavailable");
-          return;
-        }
-        const backoffMs = Math.min(1000 * 2 ** attempt, 8000);
-        timeoutId = window.setTimeout(() => {
-          void poll();
-        }, backoffMs);
-      }
-    };
-    void poll();
-    return () => {
-      active = false;
-      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
-    };
-  }, [research, runJob?.id, runJob?.status, pollNonce]);
+  const isTerminal = (job: GridLabRunJob) => ["COMPLETED", "FAILED", "CANCELLED"].includes(job.status);
+  const primaryPolling = useGridLabJobPolling({
+    jobs: runJob ? [{ key: "primary", job: runJob }] : [],
+    fetchJob: research.getGridLabRunJob,
+    isTerminal,
+    onUpdate: (_key, next) => setRunJob((current) => (current && current.id === next.id ? next : current)),
+    onError: (_key, error) => setSubmitError(error instanceof Error ? error.message : "Grid Lab run status unavailable"),
+  });
+  const comparisonPolling = useGridLabJobPolling({
+    jobs: comparisonJobs.map((entry) => ({ key: entry.mode, job: entry.job })),
+    fetchJob: research.getGridLabRunJob,
+    isTerminal,
+    onUpdate: (key, next) => setComparisonJobs((current) => {
+      const updated = current.map((entry) => entry.mode === key ? { ...entry, job: next } : entry);
+      setComparisonRunning(updated.some(({ job }) => !isTerminal(job)));
+      return updated;
+    }),
+    onError: (_key, error) => setComparisonError(error instanceof Error ? error.message : "Grid Lab comparison unavailable"),
+  });
 
   function retryPolling() {
-    setPollConnectionLost(false);
-    setPollNonce((current) => current + 1);
+    primaryPolling.retry();
   }
-
-  useEffect(() => {
-    if (!research.getGridLabRunJob) return;
-    const activeJobs = comparisonJobs.filter(({ job }) => !["COMPLETED", "FAILED", "CANCELLED"].includes(job.status));
-    if (activeJobs.length === 0) {
-      setComparisonRunning(false);
-      return;
-    }
-    let active = true;
-    const timeout = window.setTimeout(async () => {
-      try {
-        const next = await Promise.all(comparisonJobs.map(async (entry) => {
-          if (["COMPLETED", "FAILED", "CANCELLED"].includes(entry.job.status)) return entry;
-          return { ...entry, job: await research.getGridLabRunJob!(entry.job.id) };
-        }));
-        if (!active) return;
-        setComparisonJobs(next);
-        if (next.some(({ job }) => !["COMPLETED", "FAILED", "CANCELLED"].includes(job.status))) {
-          setComparisonRunning(true);
-        } else {
-          setComparisonRunning(false);
-        }
-      } catch (reason) {
-        if (active) {
-          setComparisonError(reason instanceof Error ? reason.message : "Grid Lab comparison unavailable");
-          setComparisonRunning(false);
-        }
-      }
-    }, 1000);
-    return () => {
-      active = false;
-      window.clearTimeout(timeout);
-    };
-  }, [comparisonJobs, research]);
 
   function runBacktest() {
     if (!canRun || !reviewedPayload || !research.createGridLabRunJob) return;
@@ -1108,34 +625,7 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
 
       {effectiveConfigError && <p className="error" role="alert">{effectiveConfigError}</p>}
 
-      {effectiveConfig && (
-        <section className="production-data" aria-labelledby="effective-config-heading">
-          <h2 id="effective-config-heading">Effective run basis</h2>
-          <p className="section-copy">
-            Submitted overrides merged with backend defaults, using the same canonical merge path the engine executes
-            with. This identity binds the review, the submitted job, and the final result together.
-          </p>
-          <div className="summary-grid">
-            <article>
-              <span>Configuration identity</span>
-              <IdentityValue value={effectiveConfig.effective_identity} />
-            </article>
-            <article>
-              <span>Submitted-only identity</span>
-              <IdentityValue value={effectiveConfig.submitted_identity} />
-            </article>
-          </div>
-          <details className="disclosure-section">
-            <summary>Technical details<small className="field-help">Raw submitted and effective configuration JSON</small></summary>
-            <div className="chart-table-wrap">
-              <p><strong>Submitted overrides</strong></p>
-              <pre>{JSON.stringify(effectiveConfig.submitted, null, 2)}</pre>
-              <p><strong>Effective configuration (submitted + inherited defaults)</strong></p>
-              <pre>{JSON.stringify(effectiveConfig.effective, null, 2)}</pre>
-            </div>
-          </details>
-        </section>
-      )}
+      <EffectiveConfigurationReview effectiveConfig={effectiveConfig} />
 
       {payload && (
         <details className="disclosure-section">
@@ -1155,13 +645,25 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
             <article><span>Elapsed</span><strong>{runJob.elapsed_seconds}s</strong></article>
             <article><span>Configuration identity</span><IdentityValue value={runJob.identity.configuration} /></article>
           </div>
+          {formDiffersFromJob && (
+            <p className="section-copy" role="status">
+              The form below no longer matches this job&apos;s original configuration (dataset, range, or mode differs).
+              Editing the form will not change this displayed job&apos;s historical evidence.
+            </p>
+          )}
+          {jobDatasetRangeAvailable === false && (
+            <p className="section-copy" role="status">
+              This job&apos;s original dataset and verified range are not currently available in the dataset browser.
+              The historical job remains displayed, but that dataset/range may not be selectable for a new run.
+            </p>
+          )}
           <p className="visually-hidden" role="status" aria-live="polite">
             Grid Lab run {runJob.id} is {runJob.status.toLowerCase()}, {runJob.progress}% complete, phase {runJob.phase}.
           </p>
           {runJob.status === "FAILED" && runJob.error && (
             <p className="error" role="alert">Run failed: {runJob.error}</p>
           )}
-          {pollConnectionLost && (
+          {primaryPolling.connectionLost && (
             <div className="validation-warning" role="alert">
               <strong>Connection to the run status endpoint was lost.</strong>
               <p>The job may still be running on the backend. Retry to resume watching its progress.</p>
@@ -1185,6 +687,13 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
         regimeAwareRequiredHint={regimeAwareRequiredHint}
       />
       {comparisonError && <p className="error" role="alert">{comparisonError}</p>}
+      {comparisonPolling.connectionLost && (
+        <div className="validation-warning" role="alert">
+          <strong>Connection to a comparison status endpoint was lost.</strong>
+          <p>Comparison jobs remain active on the backend. Retry to resume watching them.</p>
+          <button type="button" onClick={comparisonPolling.retry}>Retry comparisons</button>
+        </div>
+      )}
 
       {configuration && (
         <details className="disclosure-section">

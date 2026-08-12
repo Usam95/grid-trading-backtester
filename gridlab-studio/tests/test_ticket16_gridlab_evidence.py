@@ -262,6 +262,31 @@ def test_gridlab_run_provenance_treats_zero_transitions_as_computed(
     assert artifact.epochs and all(epoch.status is None for epoch in artifact.epochs)
 
 
+def _preview(client: TestClient, request: GridLabRunRequest) -> dict[str, object]:
+    response = client.post(
+        "/api/studio/gridlab/runs/preview",
+        json=request.model_dump(mode="json"),
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _preview_selection():
+    root = ARCHIVE
+    browser = DatasetAnalysisService(root).datasets()
+    panel = read_synchronized_production_archive(root)
+    dataset = next(item for item in browser["datasets"] if item["symbol"] == "DOGEEUR")
+    verified = dataset["verified_ranges"][0]
+    selection = _select(
+        browser,
+        panel,
+        "DOGEEUR",
+        datetime.fromisoformat(verified["start"]),
+        datetime.fromisoformat(verified["end"]),
+    )
+    return selection
+
+
 def test_gridlab_run_uses_regime_lookback_in_effective_config_and_strategy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -491,6 +516,136 @@ def test_gridlab_run_preview_route_default_only_request_uses_all_backend_default
 
     assert legacy_preview["effective_identity"] != preview["effective_identity"]
     assert legacy_preview["effective"]["grid"]["adaptation_mode"] == "legacy_price_drift"
+
+
+@pytest.mark.parametrize(
+    ("range_policy", "active_fields", "ignored_fields", "active_summary", "ignored_summary"),
+    [
+        (
+            "rolling",
+            ["grid.regime.range_lookback_bars"],
+            ["grid.regime.range_atr_multiplier"],
+            "range_lookback_bars = 100",
+            "range_atr_multiplier (inactive for this range policy)",
+        ),
+        (
+            "atr",
+            ["grid.regime.range_atr_multiplier"],
+            ["grid.regime.range_lookback_bars"],
+            "range_atr_multiplier = 2.0",
+            "range_lookback_bars (inactive for this range policy)",
+        ),
+    ],
+)
+def test_gridlab_run_preview_reports_range_policy_field_activity_and_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    range_policy: str,
+    active_fields: list[str],
+    ignored_fields: list[str],
+    active_summary: str,
+    ignored_summary: str,
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    selection = _preview_selection()
+    request = _request(selection)
+    request.spec.grid.regime.range_policy = range_policy
+
+    with _client(tmp_path) as client:
+        preview = _preview(client, request)
+
+    assert preview["active_fields"] == active_fields
+    assert preview["ignored_fields"] == ignored_fields
+    summary = preview["summary"]
+    expected_keys = {
+        "adaptation_mode",
+        "dataset_identity",
+        "range_identity",
+        "strict_replay",
+        "initial_quote_allocation",
+        "base_holdings_bootstrap_allocation",
+        "direction",
+        "spacing",
+        "grid_levels",
+        "sizing_mode",
+        "sizing_value",
+        "maker_fee",
+        "taker_fee",
+        "fill_mode",
+        "take_profit_fraction",
+        "stop_loss_fraction",
+        "max_base_inventory",
+        "range_policy",
+        "active_range_parameter",
+        "ignored_range_parameter",
+        "spacing_atr_multiplier",
+        "classifier_fingerprint",
+        "action_policy_fingerprint",
+    }
+    assert expected_keys.issubset(summary)
+    assert all(isinstance(value, str) for value in summary.values())
+    assert summary["range_policy"] == range_policy
+    assert summary["active_range_parameter"] == active_summary
+    assert summary["ignored_range_parameter"] == ignored_summary
+
+
+def test_gridlab_run_preview_ignored_range_field_does_not_change_effective_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    selection = _preview_selection()
+    first_request = _request(selection)
+    second_request = _request(selection)
+    second_request.spec.grid.regime.range_atr_multiplier = 99.0
+
+    with _client(tmp_path) as client:
+        first_preview = _preview(client, first_request)
+        second_preview = _preview(client, second_request)
+
+    assert first_preview["effective_identity"] == second_preview["effective_identity"]
+    assert first_preview["submitted"]["spec"]["grid"]["regime"]["range_atr_multiplier"] == 2.0
+    assert second_preview["submitted"]["spec"]["grid"]["regime"]["range_atr_multiplier"] == 99.0
+
+
+def test_gridlab_run_preview_active_range_field_changes_effective_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    selection = _preview_selection()
+    first_request = _request(selection)
+    second_request = _request(selection)
+    second_request.spec.grid.regime.range_lookback_bars = 101
+
+    with _client(tmp_path) as client:
+        first_preview = _preview(client, first_request)
+        second_preview = _preview(client, second_request)
+
+    assert first_preview["effective_identity"] != second_preview["effective_identity"]
+    assert first_preview["effective"]["grid"]["regime"]["range_lookback_bars"] == 100
+    assert second_preview["effective"]["grid"]["regime"]["range_lookback_bars"] == 101
+
+
+def test_gridlab_run_preview_missing_ignored_range_field_uses_stable_effective_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    selection = _preview_selection()
+    complete_request = _request(selection)
+    incomplete_request = _request(selection)
+    incomplete_payload = incomplete_request.model_dump(mode="json")
+    incomplete_payload["spec"]["grid"]["regime"].pop("range_atr_multiplier")
+
+    with _client(tmp_path) as client:
+        complete_preview = _preview(client, complete_request)
+        incomplete_response = client.post(
+            "/api/studio/gridlab/runs/preview",
+            json=incomplete_payload,
+        )
+        assert incomplete_response.status_code == 200, incomplete_response.text
+        incomplete_preview = incomplete_response.json()
+
+    assert incomplete_preview["effective_identity"] == complete_preview["effective_identity"]
+    assert incomplete_preview["effective"]["grid"]["regime"]["range_atr_multiplier"] == 2.0
 
 
 def test_gridlab_run_evidence_does_not_emit_spacing_warning_for_default_regime_spacing(

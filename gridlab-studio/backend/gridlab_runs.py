@@ -366,6 +366,13 @@ _RANGE_POLICY_IGNORED_FIELD = {
 }
 
 
+def _ignored_field_for_policy(range_policy: Any) -> str | None:
+    """Look up the inert range-policy field, tolerating a non-string value."""
+    if not isinstance(range_policy, str):
+        return None
+    return _RANGE_POLICY_IGNORED_FIELD.get(range_policy)
+
+
 def _effective_grid_config(
     request: GridLabRunRequest, configuration: StudioConfiguration
 ) -> dict[str, Any]:
@@ -389,12 +396,14 @@ def _effective_grid_config(
     effective_grid = _deep_merge(effective_grid, submitted_grid)
     regime = effective_grid.get("regime")
     if isinstance(regime, dict):
-        ignored_field = _RANGE_POLICY_IGNORED_FIELD.get(regime.get("range_policy"))
+        ignored_field = _ignored_field_for_policy(regime.get("range_policy"))
         if ignored_field is not None:
             # Normalize the inert field to the backend default *before*
             # identity is computed, so editing an ignored value can never
             # change execution behaviour or cache/configuration identity.
-            default_value = configuration.regime_defaults.model_dump().get(ignored_field)
+            default_value = configuration.regime_defaults.model_dump().get(
+                ignored_field
+            )
             if default_value is not None and regime.get(ignored_field) != default_value:
                 regime = dict(regime)
                 regime[ignored_field] = default_value
@@ -404,7 +413,9 @@ def _effective_grid_config(
     return effective
 
 
-def _regime_field_activity(effective_grid: dict[str, Any]) -> tuple[list[str], list[str]]:
+def _regime_field_activity(
+    effective_grid: dict[str, Any],
+) -> tuple[list[str], list[str]]:
     """Report which regime range-policy field is active vs. ignored.
 
     Only meaningful when ``adaptation_mode == "regime_aware"``; returns two
@@ -414,10 +425,14 @@ def _regime_field_activity(effective_grid: dict[str, Any]) -> tuple[list[str], l
     regime = effective_grid.get("regime")
     if not isinstance(regime, dict):
         return [], []
-    ignored_field = _RANGE_POLICY_IGNORED_FIELD.get(regime.get("range_policy"))
+    ignored_field = _ignored_field_for_policy(regime.get("range_policy"))
     if ignored_field is None:
         return [], []
-    active_field = "range_lookback_bars" if ignored_field == "range_atr_multiplier" else "range_atr_multiplier"
+    active_field = (
+        "range_lookback_bars"
+        if ignored_field == "range_atr_multiplier"
+        else "range_atr_multiplier"
+    )
     return [f"grid.regime.{active_field}"], [f"grid.regime.{ignored_field}"]
 
 
@@ -438,11 +453,21 @@ def build_gridlab_run_configuration_summary(
     string "Not configured" rather than a fabricated default.
     """
     grid = effective.get("grid", {}) if isinstance(effective.get("grid"), dict) else {}
-    sizing = effective.get("sizing", {}) if isinstance(effective.get("sizing"), dict) else {}
+    sizing = (
+        effective.get("sizing", {}) if isinstance(effective.get("sizing"), dict) else {}
+    )
     fees = effective.get("fees", {}) if isinstance(effective.get("fees"), dict) else {}
-    bootstrap = effective.get("bootstrap", {}) if isinstance(effective.get("bootstrap"), dict) else {}
+    bootstrap = (
+        effective.get("bootstrap", {})
+        if isinstance(effective.get("bootstrap"), dict)
+        else {}
+    )
     fill = effective.get("fill", {}) if isinstance(effective.get("fill"), dict) else {}
-    constraints = effective.get("constraints", {}) if isinstance(effective.get("constraints"), dict) else {}
+    constraints = (
+        effective.get("constraints", {})
+        if isinstance(effective.get("constraints"), dict)
+        else {}
+    )
     regime = grid.get("regime") if isinstance(grid.get("regime"), dict) else None
 
     summary: dict[str, str] = {
@@ -474,17 +499,31 @@ def build_gridlab_run_configuration_summary(
         ignored_name = ignored_field[0].rsplit(".", 1)[-1] if ignored_field else None
         summary["range_policy"] = _not_configured(regime.get("range_policy"))
         summary["active_range_parameter"] = (
-            f"{active_name} = {regime.get(active_name)}" if active_name else "Not configured"
+            f"{active_name} = {regime.get(active_name)}"
+            if active_name
+            else "Not configured"
         )
         summary["ignored_range_parameter"] = (
-            f"{ignored_name} (inactive for this range policy)" if ignored_name else "Not configured"
+            f"{ignored_name} (inactive for this range policy)"
+            if ignored_name
+            else "Not configured"
         )
-        summary["spacing_atr_multiplier"] = _not_configured(regime.get("spacing_atr_multiplier"))
-        action_policy = regime.get("action_policy") if isinstance(regime.get("action_policy"), dict) else {}
-        summary["classifier_fingerprint"] = _not_configured(regime.get("schema_version"))
-        summary["action_policy_fingerprint"] = _canonical_identity(
-            "gridlab-action-policy/v1", action_policy
-        ) if action_policy else "Not configured"
+        summary["spacing_atr_multiplier"] = _not_configured(
+            regime.get("spacing_atr_multiplier")
+        )
+        action_policy = (
+            regime.get("action_policy")
+            if isinstance(regime.get("action_policy"), dict)
+            else {}
+        )
+        summary["classifier_fingerprint"] = _not_configured(
+            regime.get("schema_version")
+        )
+        summary["action_policy_fingerprint"] = (
+            _canonical_identity("gridlab-action-policy/v1", action_policy)
+            if action_policy
+            else "Not configured"
+        )
     return summary
 
 
