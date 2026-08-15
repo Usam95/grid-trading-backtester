@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import math
 
 import pytest
 
@@ -259,6 +260,89 @@ def test_missing_indicator_data_fails_closed() -> None:
     assert final.state == "UNCERTAIN"
     assert final.missing_values is True
     assert "missing" in final.reason
+
+
+def test_initial_invalid_candle_does_not_invent_indicator_history() -> None:
+    config = RegimeIndicatorConfig()
+    candles = _range_normal_candles()
+    candles[0] = Candle(
+        timestamp=candles[0].timestamp,
+        open=candles[0].open,
+        high=candles[0].high,
+        low=candles[0].low,
+        close=float("nan"),
+        volume=candles[0].volume,
+        index=candles[0].index,
+    )
+
+    first = classify_regime_snapshots(candles, config)[0]
+
+    assert first.state == "UNCERTAIN"
+    assert first.missing_values is True
+    assert first.fast_ema is None
+    assert first.rsi is None
+    assert first.adx is None
+    assert first.reason == "missing or non-finite candle values"
+
+
+def test_zero_price_and_zero_range_remain_insufficient_without_nan() -> None:
+    config = RegimeIndicatorConfig(
+        fast_ema_period=2,
+        slow_ema_period=3,
+        ema_slope_lookback=1,
+        rsi_period=2,
+        adx_period=2,
+        atr_period=2,
+        volatility_window=2,
+    )
+    snapshots = classify_regime_snapshots(_candles_from_closes([0.0] * 8, spread=0.0), config)
+    final = snapshots[-1]
+
+    assert final.state == "UNCERTAIN"
+    assert final.missing_values is False
+    assert final.fast_ema == 0.0
+    assert final.slow_ema == 0.0
+    assert final.ema_relationship == "fast_below_slow"
+    assert final.ema_slope is None
+    assert final.atr == 0.0
+    assert final.atr_pct is None
+    assert final.volatility_percentile is None
+    assert final.reason == "insufficient indicator history"
+
+
+def test_finite_extreme_candle_values_fail_closed_when_derived_atr_overflows() -> None:
+    config = RegimeIndicatorConfig(
+        fast_ema_period=2,
+        slow_ema_period=3,
+        ema_slope_lookback=1,
+        rsi_period=2,
+        adx_period=2,
+        atr_period=2,
+        volatility_window=2,
+    )
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    limit = float.fromhex("0x1.fffffffffffffp+1023")
+    candles = [
+        Candle(
+            timestamp=start + timedelta(minutes=index),
+            open=1e-308,
+            high=limit,
+            low=-limit,
+            close=1e-308,
+            volume=1_000.0 + index,
+            index=index,
+        )
+        for index in range(4)
+    ]
+
+    final = classify_regime_snapshots(candles, config)[-1]
+
+    assert final.atr is not None and not math.isfinite(final.atr)
+    assert final.atr_pct is None
+    assert final.volatility_percentile is None
+    assert final.missing_values is True
+    assert final.state == "UNCERTAIN"
+    assert final.reason == "missing or non-finite indicator values"
 
 
 def test_classifier_is_deterministic() -> None:
