@@ -11,7 +11,7 @@ this ticket — see "Why candidate eligibility is excluded" below.
 `GridLabRunEvidence`/`GridLabEpochEvidence` contract (Ticket 16/39) both already exist; this is additive
 evidence on top of a completed single run, not a new execution path.
 
-**Status:** open
+**Status:** resolved
 
 ## Why this ticket exists
 
@@ -52,7 +52,7 @@ ticket if pursued.
 
 ## Acceptance criteria
 
-- [ ] Backend `gridlab_runs.py` reads the real post-run accounting/cycle state (not a fixture, not a
+- [x] Backend `gridlab_runs.py` reads the real post-run accounting/cycle state (not a fixture, not a
       recomputation from raw trades in Python duplicate of the engine) and adds fields to
       `GridLabRunEvidence` (or a new sub-model referenced by it) covering:
   - Turnover (a real backend-defined metric — e.g. cumulative traded notional relative to allocation —
@@ -62,20 +62,47 @@ ticket if pursued.
   - Terminal disposal: whether/how remaining base inventory was disposed of at run end (or an honest "not
     applicable"/"no terminal disposal occurred" distinction, mirroring the existing transition-evidence
     honesty pattern — absence must never be silently rendered as zero).
-- [ ] These fields are present in the OpenAPI contract and regenerated TypeScript types via the repository's
+- [x] These fields are present in the OpenAPI contract and regenerated TypeScript types via the repository's
       existing generator (no hand-written duplicate types).
-- [ ] `GridLabAnalysis.tsx` renders these facts only from backend-provided values — no recalculation in
+- [x] `GridLabAnalysis.tsx` renders these facts only from backend-provided values — no recalculation in
       React — using the same "Not available in this evidence version" language pattern already used
       elsewhere in the panel, and preserves the existing "no transition occurred" vs. "transition evidence
       unavailable" distinction for any analogous zero-vs-missing cases here (e.g. "no paired cycles
       completed" vs. "paired-cycle evidence unavailable").
-- [ ] Regression tests prove the values come from real engine execution (materially different runs produce
+- [x] Regression tests prove the values come from real engine execution (materially different runs produce
       materially different turnover/cycle-count facts), not shape-only assertions.
-- [ ] No candidate-eligibility field or language is introduced by this ticket.
-- [ ] Ticket 17/18/20 gating, `panel_robustness.py`, and the audit conclusion remain untouched.
+- [x] No candidate-eligibility field or language is introduced by this ticket.
+- [x] Ticket 17/18/20 gating, `panel_robustness.py`, and the audit conclusion remain untouched.
 
 ## Notes
 
 Opened by the Grid Lab corrective-implementation session (2026-08 pass, Phases 1–7 complete) instead of
 silently rendering placeholder/fabricated evidence for Phase 8. See the session's Phase 8 audit for the
 exact schema/backend locations checked.
+
+## Answer
+
+Implemented backend-owned Ticket 48 evidence across the canonical engine, Ticket 08 accounting projection,
+Studio contract, generated TypeScript types, and Grid Lab analysis UI.
+
+- Turnover is the absolute executed quote notional of real fills, fees excluded, divided by the initial quote
+  allocation. Bootstrap, strategy/other, and generic flatten-or-margin-liquidation components remain explicit;
+  the latter is not presented as canonical terminal disposal.
+- Completed paired rung cycles come from `AllocationProjection.completed_cycles`. Actual accepted engine order
+  identities are bound to the canonical paired and replacement orders; identity/fingerprint compatibility with
+  historical Ticket 08 journals is covered by golden tests. Fixed runs compute real cycles. Adaptive runs whose
+  strategy re-enters a rung while a prior virtual pair remains unbound fail the paired-cycle section closed with
+  `unbound_paired_order_obligation` rather than reporting zero or fabricating a cycle.
+- Terminal evidence reports that no canonical terminal-disposal wave was triggered and preserves final base
+  holdings as an exact decimal string accumulated from executed fill quantities. Exact zero and a tiny retained
+  residual such as `0.0000000000000001` are distinct.
+- Missing cached evidence, computed zero cycles, and unavailable paired accounting are separate UI states using
+  the established “Not available in this evidence version” language. React renders backend facts only.
+- OpenAPI and `schema.d.ts` were regenerated through repository tools. Candidate eligibility and Ticket 17/18/20
+  gating were not changed.
+
+Verification evidence: focused Ticket 48/core/Studio tests passed; frontend typecheck, 88 Vitest tests, build,
+and 18 Playwright workflows passed (3 expected skips); the full Python branch-coverage run passed 725 tests
+(2 expected skips), and `check_quality_baseline.py --coverage` accepted the resulting artifact. The all-in-one
+complete-gate rerun encountered two transient Playwright timing failures; both passed immediately in the isolated
+browser rerun on the unchanged tree.

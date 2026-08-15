@@ -10,6 +10,8 @@ from gridlab.accounting.allocation import (
     ManagedOrderState,
     allocation_funding_batch,
     apply_posting_batch,
+    bind_paired_order_batch,
+    bind_replacement_order_batch,
     cumulative_grid_fill_batch,
     managed_order_state_batch,
 )
@@ -111,6 +113,424 @@ def buy_fill(
         origin_epoch_id=EPOCH_ID,
         order_state=state,
     )
+
+
+def completed_cycle_projection() -> AllocationProjection:
+    bought = apply_posting_batch(
+        with_buy_order(),
+        buy_fill(
+            position=3,
+            fill_id="fill:buy:completed",
+            source_event_id="event:buy:completed",
+            base_quantity="1.00000000",
+            quote_quantity="100.00",
+            fee_asset="EUR",
+            fee_quantity="0",
+            state=ManagedOrderState.FILLED,
+        ),
+    )
+    obligation = bought.pair_obligations[0]
+    return apply_posting_batch(
+        bought,
+        cumulative_grid_fill_batch(
+            run_id=RUN_ID,
+            allocation_id=ALLOCATION_ID,
+            grid_plan_epoch_id=EPOCH_ID,
+            source_event_id="event:sell:completed",
+            event_time=EVENT_TIME,
+            processing_position=4,
+            side="SELL",
+            base_asset="BTC",
+            quote_asset="EUR",
+            base_quantity=exact("1.00000000"),
+            quote_quantity=exact("110.00"),
+            fee_asset="EUR",
+            fee_quantity=exact("0.11"),
+            order_id=obligation.paired_order_id,
+            fill_id="fill:sell:completed",
+            lot_id="lot:buy",
+            origin_epoch_id=EPOCH_ID,
+            order_state=ManagedOrderState.FILLED,
+            paired_obligation_id=obligation.obligation_id,
+        ),
+    )
+
+
+def test_accepted_paired_order_binding_replaces_virtual_order_and_completes_cycle() -> None:
+    bought = apply_posting_batch(
+        with_buy_order(),
+        buy_fill(
+            position=3,
+            fill_id="fill:buy",
+            source_event_id="event:buy",
+            base_quantity="1.00000000",
+            quote_quantity="100.00",
+            fee_asset="BTC",
+            fee_quantity="0.01000000",
+            state=ManagedOrderState.FILLED,
+        ),
+    )
+    obligation = bought.pair_obligations[0]
+    virtual_order = bought.managed_order(obligation.paired_order_id)
+
+    bound = apply_posting_batch(
+        bought,
+        bind_paired_order_batch(
+            run_id=RUN_ID,
+            allocation_id=ALLOCATION_ID,
+            grid_plan_epoch_id=EPOCH_ID,
+            source_event_id="event:accepted-paired-sell",
+            event_time=EVENT_TIME,
+            processing_position=4,
+            obligation_id=obligation.obligation_id,
+            accepted_order_id="engine:o17",
+        ),
+    )
+
+    bound_obligation = bound.pair_obligations[0]
+    assert bound_obligation.paired_order_id == "engine:o17"
+    assert bound.last_batch is not None
+    assert bound.last_batch.postings == ()
+    assert bound.managed_order("engine:o17") == virtual_order.__class__(
+        order_id="engine:o17",
+        grid_plan_epoch_id=virtual_order.grid_plan_epoch_id,
+        rung_id=virtual_order.rung_id,
+        side=virtual_order.side,
+        state=virtual_order.state,
+        base_asset=virtual_order.base_asset,
+        quote_asset=virtual_order.quote_asset,
+        requested_base_quantity=virtual_order.requested_base_quantity,
+        fixed_quote_principal=virtual_order.fixed_quote_principal,
+        paired_rung_id=virtual_order.paired_rung_id,
+        paired_price=virtual_order.paired_price,
+        venue_quantity_step=virtual_order.venue_quantity_step,
+        venue_minimum_quantity=virtual_order.venue_minimum_quantity,
+        lot_id=virtual_order.lot_id,
+        paired_obligation_id=virtual_order.paired_obligation_id,
+        cumulative_base_quantity=virtual_order.cumulative_base_quantity,
+        cumulative_net_base_quantity=virtual_order.cumulative_net_base_quantity,
+    )
+    with pytest.raises(KeyError):
+        bound.managed_order(obligation.paired_order_id)
+
+    sold = apply_posting_batch(
+        bound,
+        cumulative_grid_fill_batch(
+            run_id=RUN_ID,
+            allocation_id=ALLOCATION_ID,
+            grid_plan_epoch_id=EPOCH_ID,
+            source_event_id="event:actual-paired-sell-fill",
+            event_time=EVENT_TIME,
+            processing_position=5,
+            side="SELL",
+            base_asset="BTC",
+            quote_asset="EUR",
+            base_quantity=exact("0.99000000"),
+            quote_quantity=exact("108.90"),
+            fee_asset="EUR",
+            fee_quantity=exact("0.1089"),
+            order_id="engine:o17",
+            fill_id="fill:actual-paired-sell",
+            lot_id="lot:buy",
+            origin_epoch_id=EPOCH_ID,
+            order_state=ManagedOrderState.FILLED,
+            paired_obligation_id=bound_obligation.obligation_id,
+        ),
+    )
+
+    assert len(sold.completed_cycles) == 1
+    cycle = sold.completed_cycles[0]
+    assert cycle.acquisition_quote_quantity == Decimal("100.00")
+    assert cycle.proceeds_quote_quantity == Decimal("108.90")
+    assert cycle.attributable_fees == (
+        ("BTC", Decimal("0.01000000")),
+        ("EUR", Decimal("0.1089")),
+    )
+
+
+def test_paired_order_binding_rejects_an_epoch_other_than_its_origin_epoch() -> None:
+    bought = apply_posting_batch(
+        with_buy_order(),
+        buy_fill(
+            position=3,
+            fill_id="fill:buy",
+            source_event_id="event:buy",
+            base_quantity="1.00000000",
+            quote_quantity="100.00",
+            fee_asset="EUR",
+            fee_quantity="0",
+            state=ManagedOrderState.FILLED,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="origin epoch"):
+        apply_posting_batch(
+            bought,
+            bind_paired_order_batch(
+                run_id=RUN_ID,
+                allocation_id=ALLOCATION_ID,
+                grid_plan_epoch_id="epoch:other",
+                source_event_id="event:wrong-epoch-binding",
+                event_time=EVENT_TIME,
+                processing_position=4,
+                obligation_id=bought.pair_obligations[0].obligation_id,
+                accepted_order_id="engine:o17",
+            ),
+        )
+
+
+def test_paired_order_binding_rejects_an_unknown_obligation() -> None:
+    bought = apply_posting_batch(
+        with_buy_order(),
+        buy_fill(
+            position=3,
+            fill_id="fill:buy",
+            source_event_id="event:buy",
+            base_quantity="1.00000000",
+            quote_quantity="100.00",
+            fee_asset="EUR",
+            fee_quantity="0",
+            state=ManagedOrderState.FILLED,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="unknown obligation"):
+        apply_posting_batch(
+            bought,
+            bind_paired_order_batch(
+                run_id=RUN_ID,
+                allocation_id=ALLOCATION_ID,
+                grid_plan_epoch_id=EPOCH_ID,
+                source_event_id="event:unknown-obligation-binding",
+                event_time=EVENT_TIME,
+                processing_position=4,
+                obligation_id="obligation:unknown",
+                accepted_order_id="engine:o17",
+            ),
+        )
+
+
+def test_paired_order_binding_rejects_rebinding_to_a_different_accepted_order() -> None:
+    bought = apply_posting_batch(
+        with_buy_order(),
+        buy_fill(
+            position=3,
+            fill_id="fill:buy",
+            source_event_id="event:buy",
+            base_quantity="1.00000000",
+            quote_quantity="100.00",
+            fee_asset="EUR",
+            fee_quantity="0",
+            state=ManagedOrderState.FILLED,
+        ),
+    )
+    obligation = bought.pair_obligations[0]
+    bound = apply_posting_batch(
+        bought,
+        bind_paired_order_batch(
+            run_id=RUN_ID,
+            allocation_id=ALLOCATION_ID,
+            grid_plan_epoch_id=EPOCH_ID,
+            source_event_id="event:first-binding",
+            event_time=EVENT_TIME,
+            processing_position=4,
+            obligation_id=obligation.obligation_id,
+            accepted_order_id="engine:o17",
+        ),
+    )
+
+    with pytest.raises(ValueError, match="collides"):
+        apply_posting_batch(
+            bound,
+            bind_paired_order_batch(
+                run_id=RUN_ID,
+                allocation_id=ALLOCATION_ID,
+                grid_plan_epoch_id=EPOCH_ID,
+                source_event_id="event:replacement-binding",
+                event_time=EVENT_TIME,
+                processing_position=5,
+                obligation_id=obligation.obligation_id,
+                accepted_order_id="engine:o18",
+            ),
+        )
+
+
+def test_paired_order_binding_rejects_an_accepted_id_owned_by_another_order() -> None:
+    with_other_order = apply_posting_batch(
+        with_buy_order(),
+        managed_order_state_batch(
+            run_id=RUN_ID,
+            allocation_id=ALLOCATION_ID,
+            grid_plan_epoch_id=EPOCH_ID,
+            source_event_id="event:other-order",
+            event_time=EVENT_TIME,
+            processing_position=3,
+            order_id="engine:o17",
+            rung_id="rung:other",
+            side="BUY",
+            state=ManagedOrderState.ACTIVE,
+            base_asset="BTC",
+            quote_asset="EUR",
+            requested_base_quantity=exact("0.50000000"),
+            fixed_quote_principal=exact("50.00"),
+            paired_rung_id="rung:other-sell",
+            paired_price=exact("115.00"),
+            venue_quantity_step=exact("0.00100000"),
+            venue_minimum_quantity=exact("0.00100000"),
+            lot_id="lot:other",
+        ),
+    )
+    bought = apply_posting_batch(
+        with_other_order,
+        buy_fill(
+            position=4,
+            fill_id="fill:buy",
+            source_event_id="event:buy",
+            base_quantity="1.00000000",
+            quote_quantity="100.00",
+            fee_asset="EUR",
+            fee_quantity="0",
+            state=ManagedOrderState.FILLED,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="collides with a managed order"):
+        apply_posting_batch(
+            bought,
+            bind_paired_order_batch(
+                run_id=RUN_ID,
+                allocation_id=ALLOCATION_ID,
+                grid_plan_epoch_id=EPOCH_ID,
+                source_event_id="event:colliding-binding",
+                event_time=EVENT_TIME,
+                processing_position=5,
+                obligation_id=bought.pair_obligations[0].obligation_id,
+                accepted_order_id="engine:o17",
+            ),
+        )
+
+
+def test_identical_paired_order_binding_replay_is_a_projection_no_op() -> None:
+    bought = apply_posting_batch(
+        with_buy_order(),
+        buy_fill(
+            position=3,
+            fill_id="fill:buy",
+            source_event_id="event:buy",
+            base_quantity="1.00000000",
+            quote_quantity="100.00",
+            fee_asset="EUR",
+            fee_quantity="0",
+            state=ManagedOrderState.FILLED,
+        ),
+    )
+    binding = bind_paired_order_batch(
+        run_id=RUN_ID,
+        allocation_id=ALLOCATION_ID,
+        grid_plan_epoch_id=EPOCH_ID,
+        source_event_id="event:accepted-paired-sell",
+        event_time=EVENT_TIME,
+        processing_position=4,
+        obligation_id=bought.pair_obligations[0].obligation_id,
+        accepted_order_id="engine:o17",
+    )
+    bound = apply_posting_batch(bought, binding)
+
+    assert apply_posting_batch(bound, binding) == bound
+    assert len(bound.pair_obligations) == 1
+    assert len(bound.managed_orders) == 2
+
+
+def test_paired_order_binding_preserves_the_accepted_order_contract() -> None:
+    bought = apply_posting_batch(
+        with_buy_order(),
+        buy_fill(
+            position=3,
+            fill_id="fill:buy",
+            source_event_id="event:buy",
+            base_quantity="1.00000000",
+            quote_quantity="100.00",
+            fee_asset="EUR",
+            fee_quantity="0",
+            state=ManagedOrderState.FILLED,
+        ),
+    )
+    obligation = bought.pair_obligations[0]
+    bound = apply_posting_batch(
+        bought,
+        bind_paired_order_batch(
+            run_id=RUN_ID,
+            allocation_id=ALLOCATION_ID,
+            grid_plan_epoch_id=EPOCH_ID,
+            source_event_id="event:accepted-paired-sell",
+            event_time=EVENT_TIME,
+            processing_position=4,
+            obligation_id=obligation.obligation_id,
+            accepted_order_id="engine:o17",
+        ),
+    )
+
+    with pytest.raises(ValueError, match="immutable contract"):
+        apply_posting_batch(
+            bound,
+            managed_order_state_batch(
+                run_id=RUN_ID,
+                allocation_id=ALLOCATION_ID,
+                grid_plan_epoch_id=EPOCH_ID,
+                source_event_id="event:changed-accepted-order",
+                event_time=EVENT_TIME,
+                processing_position=5,
+                order_id="engine:o17",
+                rung_id="rung:sell",
+                side="SELL",
+                state=ManagedOrderState.ACTIVE,
+                base_asset="BTC",
+                quote_asset="EUR",
+                requested_base_quantity=exact("1.00000000"),
+                fixed_quote_principal=exact("100.00"),
+                paired_rung_id="rung:buy",
+                paired_price=exact("120.00"),
+                venue_quantity_step=exact("0.00100000"),
+                venue_minimum_quantity=exact("0.00100000"),
+                lot_id="lot:buy",
+                paired_obligation_id=obligation.obligation_id,
+            ),
+        )
+
+
+def test_paired_order_binding_rejects_a_mismatched_actual_accepted_contract() -> None:
+    bought = apply_posting_batch(
+        with_buy_order(),
+        buy_fill(
+            position=3,
+            fill_id="fill:buy:contract-mismatch",
+            source_event_id="event:buy:contract-mismatch",
+            base_quantity="1.00000000",
+            quote_quantity="100.00",
+            fee_asset="EUR",
+            fee_quantity="0",
+            state=ManagedOrderState.FILLED,
+        ),
+    )
+    obligation = bought.pair_obligations[0]
+
+    with pytest.raises(ValueError, match="accepted paired order contract"):
+        apply_posting_batch(
+            bought,
+            bind_paired_order_batch(
+                run_id=RUN_ID,
+                allocation_id=ALLOCATION_ID,
+                grid_plan_epoch_id=EPOCH_ID,
+                source_event_id="event:mismatched-accepted-pair",
+                event_time=EVENT_TIME,
+                processing_position=4,
+                obligation_id=obligation.obligation_id,
+                accepted_order_id="engine:o-mismatch",
+                accepted_rung_id=obligation.paired_rung_id,
+                accepted_base_quantity=exact("0.50000000"),
+                accepted_price=exact("110.00"),
+            ),
+        )
 
 
 def test_partial_fills_accumulate_monotonically_under_one_paired_obligation() -> None:
@@ -349,6 +769,242 @@ def test_cycle_completes_once_with_exact_result_and_fixed_principal_replacement(
         paired_obligation_id=obligation.obligation_id,
     )
     assert apply_posting_batch(sold, duplicate) == sold
+
+
+def test_accepted_replacement_buy_binding_replaces_virtual_cycle_order() -> None:
+    bought = apply_posting_batch(
+        with_buy_order(),
+        buy_fill(
+            position=3,
+            fill_id="fill:buy",
+            source_event_id="event:buy",
+            base_quantity="1.00000000",
+            quote_quantity="100.00",
+            fee_asset="EUR",
+            fee_quantity="0",
+            state=ManagedOrderState.FILLED,
+        ),
+    )
+    obligation = bought.pair_obligations[0]
+    completed = apply_posting_batch(
+        bought,
+        cumulative_grid_fill_batch(
+            run_id=RUN_ID,
+            allocation_id=ALLOCATION_ID,
+            grid_plan_epoch_id=EPOCH_ID,
+            source_event_id="event:sell",
+            event_time=EVENT_TIME,
+            processing_position=4,
+            side="SELL",
+            base_asset="BTC",
+            quote_asset="EUR",
+            base_quantity=exact("1.00000000"),
+            quote_quantity=exact("110.00"),
+            fee_asset="EUR",
+            fee_quantity=exact("0.11"),
+            order_id=obligation.paired_order_id,
+            fill_id="fill:sell",
+            lot_id="lot:buy",
+            origin_epoch_id=EPOCH_ID,
+            order_state=ManagedOrderState.FILLED,
+            paired_obligation_id=obligation.obligation_id,
+        ),
+    )
+    cycle = completed.completed_cycles[0]
+    virtual_replacement = completed.managed_order(cycle.replacement_order_id)
+
+    bound = apply_posting_batch(
+        completed,
+        bind_replacement_order_batch(
+            run_id=RUN_ID,
+            allocation_id=ALLOCATION_ID,
+            grid_plan_epoch_id=EPOCH_ID,
+            source_event_id="event:accepted-replacement-buy",
+            event_time=EVENT_TIME,
+            processing_position=5,
+            cycle_id=cycle.cycle_id,
+            accepted_order_id="engine:o21",
+        ),
+    )
+
+    assert bound.completed_cycles[0].replacement_order_id == "engine:o21"
+    assert bound.managed_order("engine:o21") == virtual_replacement.__class__(
+        order_id="engine:o21",
+        grid_plan_epoch_id=virtual_replacement.grid_plan_epoch_id,
+        rung_id=virtual_replacement.rung_id,
+        side=virtual_replacement.side,
+        state=virtual_replacement.state,
+        base_asset=virtual_replacement.base_asset,
+        quote_asset=virtual_replacement.quote_asset,
+        requested_base_quantity=virtual_replacement.requested_base_quantity,
+        fixed_quote_principal=virtual_replacement.fixed_quote_principal,
+        paired_rung_id=virtual_replacement.paired_rung_id,
+        paired_price=virtual_replacement.paired_price,
+        venue_quantity_step=virtual_replacement.venue_quantity_step,
+        venue_minimum_quantity=virtual_replacement.venue_minimum_quantity,
+        lot_id=virtual_replacement.lot_id,
+        paired_obligation_id=virtual_replacement.paired_obligation_id,
+        cumulative_base_quantity=virtual_replacement.cumulative_base_quantity,
+        cumulative_net_base_quantity=virtual_replacement.cumulative_net_base_quantity,
+    )
+    with pytest.raises(KeyError):
+        bound.managed_order(cycle.replacement_order_id)
+
+
+def test_replacement_order_binding_rejects_an_epoch_other_than_its_origin_epoch() -> None:
+    completed = completed_cycle_projection()
+    cycle = completed.completed_cycles[0]
+
+    with pytest.raises(ValueError, match="origin epoch"):
+        apply_posting_batch(
+            completed,
+            bind_replacement_order_batch(
+                run_id=RUN_ID,
+                allocation_id=ALLOCATION_ID,
+                grid_plan_epoch_id="epoch:other",
+                source_event_id="event:wrong-replacement-epoch",
+                event_time=EVENT_TIME,
+                processing_position=5,
+                cycle_id=cycle.cycle_id,
+                accepted_order_id="engine:o21",
+            ),
+        )
+
+
+def test_replacement_order_binding_rejects_an_unknown_completed_cycle() -> None:
+    completed = completed_cycle_projection()
+
+    with pytest.raises(ValueError, match="unknown completed cycle"):
+        apply_posting_batch(
+            completed,
+            bind_replacement_order_batch(
+                run_id=RUN_ID,
+                allocation_id=ALLOCATION_ID,
+                grid_plan_epoch_id=EPOCH_ID,
+                source_event_id="event:unknown-replacement-cycle",
+                event_time=EVENT_TIME,
+                processing_position=5,
+                cycle_id="cycle:unknown",
+                accepted_order_id="engine:o21",
+            ),
+        )
+
+
+def test_replacement_order_binding_rejects_a_managed_order_id_collision() -> None:
+    completed = completed_cycle_projection()
+    cycle = completed.completed_cycles[0]
+
+    with pytest.raises(ValueError, match="collides with a managed order"):
+        apply_posting_batch(
+            completed,
+            bind_replacement_order_batch(
+                run_id=RUN_ID,
+                allocation_id=ALLOCATION_ID,
+                grid_plan_epoch_id=EPOCH_ID,
+                source_event_id="event:colliding-replacement-order",
+                event_time=EVENT_TIME,
+                processing_position=5,
+                cycle_id=cycle.cycle_id,
+                accepted_order_id="order:buy",
+            ),
+        )
+
+
+def test_replacement_order_binding_rejects_rebinding_to_a_different_order() -> None:
+    completed = completed_cycle_projection()
+    cycle = completed.completed_cycles[0]
+    bound = apply_posting_batch(
+        completed,
+        bind_replacement_order_batch(
+            run_id=RUN_ID,
+            allocation_id=ALLOCATION_ID,
+            grid_plan_epoch_id=EPOCH_ID,
+            source_event_id="event:first-replacement-binding",
+            event_time=EVENT_TIME,
+            processing_position=5,
+            cycle_id=cycle.cycle_id,
+            accepted_order_id="engine:o21",
+        ),
+    )
+
+    with pytest.raises(ValueError, match="already bound"):
+        apply_posting_batch(
+            bound,
+            bind_replacement_order_batch(
+                run_id=RUN_ID,
+                allocation_id=ALLOCATION_ID,
+                grid_plan_epoch_id=EPOCH_ID,
+                source_event_id="event:second-replacement-binding",
+                event_time=EVENT_TIME,
+                processing_position=6,
+                cycle_id=cycle.cycle_id,
+                accepted_order_id="engine:o22",
+            ),
+        )
+
+
+def test_identical_replacement_order_binding_replay_is_a_projection_no_op() -> None:
+    completed = completed_cycle_projection()
+    cycle = completed.completed_cycles[0]
+    binding = bind_replacement_order_batch(
+        run_id=RUN_ID,
+        allocation_id=ALLOCATION_ID,
+        grid_plan_epoch_id=EPOCH_ID,
+        source_event_id="event:accepted-replacement-buy",
+        event_time=EVENT_TIME,
+        processing_position=5,
+        cycle_id=cycle.cycle_id,
+        accepted_order_id="engine:o21",
+    )
+    bound = apply_posting_batch(completed, binding)
+
+    assert apply_posting_batch(bound, binding) == bound
+    assert len(bound.completed_cycles) == 1
+
+
+def test_replacement_order_binding_preserves_the_accepted_order_contract() -> None:
+    completed = completed_cycle_projection()
+    cycle = completed.completed_cycles[0]
+    bound = apply_posting_batch(
+        completed,
+        bind_replacement_order_batch(
+            run_id=RUN_ID,
+            allocation_id=ALLOCATION_ID,
+            grid_plan_epoch_id=EPOCH_ID,
+            source_event_id="event:accepted-replacement-buy",
+            event_time=EVENT_TIME,
+            processing_position=5,
+            cycle_id=cycle.cycle_id,
+            accepted_order_id="engine:o21",
+        ),
+    )
+    replacement = bound.managed_order("engine:o21")
+
+    with pytest.raises(ValueError, match="immutable contract"):
+        apply_posting_batch(
+            bound,
+            managed_order_state_batch(
+                run_id=RUN_ID,
+                allocation_id=ALLOCATION_ID,
+                grid_plan_epoch_id=EPOCH_ID,
+                source_event_id="event:changed-replacement-order",
+                event_time=EVENT_TIME,
+                processing_position=6,
+                order_id=replacement.order_id,
+                rung_id=replacement.rung_id,
+                side=replacement.side,
+                state=replacement.state,
+                base_asset=replacement.base_asset,
+                quote_asset=replacement.quote_asset,
+                requested_base_quantity=exact(format(replacement.requested_base_quantity, "f")),
+                fixed_quote_principal=exact(format(replacement.fixed_quote_principal, "f")),
+                paired_rung_id=replacement.paired_rung_id,
+                paired_price=exact("120.00"),
+                venue_quantity_step=exact(format(replacement.venue_quantity_step, "f")),
+                venue_minimum_quantity=exact(format(replacement.venue_minimum_quantity, "f")),
+                lot_id=replacement.lot_id,
+            ),
+        )
 
 
 def test_cycle_completion_waits_for_later_terminal_order_evidence() -> None:

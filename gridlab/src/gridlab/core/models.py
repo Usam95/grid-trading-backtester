@@ -48,6 +48,24 @@ class Candle:
 # Order
 # ---------------------------------------------------------------------------
 
+@dataclass(frozen=True, slots=True)
+class GridOrderProvenance:
+    """Identity-bound accounting provenance assigned after order acceptance."""
+
+    run_id: str
+    allocation_id: str
+    grid_plan_epoch_id: str
+    rung_id: str
+    paired_rung_id: str
+    role: str
+    lot_id: str
+    fixed_quote_principal: float
+    paired_price: float
+    quantity_precision_provenance: str
+    origin_order_id: str | None = None
+    paired_obligation_id: str | None = None
+
+
 @dataclass(slots=True)
 class Order:
     """A working order. `qty` is the original size; `filled_qty` accumulates fills."""
@@ -68,6 +86,7 @@ class Order:
     created_at: Optional[datetime] = None
     created_bar: int = -1
     triggered: bool = False              # for STOP / STOP_LIMIT
+    grid_provenance: GridOrderProvenance | None = None
 
     @property
     def remaining_qty(self) -> float:
@@ -100,6 +119,7 @@ class Fill:
     bar_index: int
     client_tag: Optional[str] = None
     reason: str = "limit"   # limit | market | stop | liquidation | flatten | bootstrap
+    grid_provenance: GridOrderProvenance | None = None
 
     @property
     def notional(self) -> float:

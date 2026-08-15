@@ -10,6 +10,8 @@ from gridlab.accounting.allocation import (
     ManagedOrderState,
     allocation_funding_batch,
     apply_posting_batch,
+    bind_paired_order_batch,
+    bind_replacement_order_batch,
     cumulative_grid_fill_batch,
     managed_order_state_batch,
     spot_fill_batch,
@@ -125,6 +127,41 @@ def test_legacy_v1_batch_and_projection_fingerprints_remain_compatible() -> None
             "last_batch": legacy_batch.legacy_identity_payload(),
             "last_invariants": projection.last_invariants,
         },
+    )
+
+
+def test_historical_managed_order_v2_identity_and_projection_fingerprint_remain_golden() -> None:
+    order = managed_order_state_batch(
+        run_id=RUN_ID,
+        allocation_id=ALLOCATION_ID,
+        grid_plan_epoch_id=EPOCH_ID,
+        source_event_id="event:historical-managed-order",
+        event_time=EVENT_TIME,
+        processing_position=2,
+        order_id="order:historical-buy",
+        rung_id="rung:buy",
+        side="BUY",
+        state=ManagedOrderState.ACTIVE,
+        base_asset="BTC",
+        quote_asset="EUR",
+        requested_base_quantity=exact("1.00000000"),
+        fixed_quote_principal=exact("100.00"),
+        paired_rung_id="rung:sell",
+        paired_price=exact("110.00"),
+        venue_quantity_step=exact("0.01000000"),
+        venue_minimum_quantity=exact("0.01000000"),
+        lot_id="lot:historical-buy",
+    )
+    projection = apply_posting_batch(
+        apply_posting_batch(AllocationProjection.initial(RUN_ID, ALLOCATION_ID), funding()),
+        order,
+    )
+
+    assert order.batch_id == (
+        "sha256:927605c372e86c8f8df4059c5415536221e5a5e5f7d95cd8064bdec7caadddf5"
+    )
+    assert projection.fingerprint == (
+        "sha256:1e275295c37c55bf95850fa06e236360fc5063fa93d17644566f99ff009670f4"
     )
 
 
@@ -308,3 +345,156 @@ def test_cumulative_cycle_projection_replays_with_identical_fingerprints(tmp_pat
     )
     assert first.append(duplicate) == before
     assert first.replay() == (funding(), order, fill_batch, sell_batch)
+
+
+def test_accepted_paired_order_binding_round_trips_through_the_journal(tmp_path) -> None:
+    journal = SQLiteAllocationJournal(tmp_path / "binding.db", RUN_ID, ALLOCATION_ID)
+    order = managed_order_state_batch(
+        run_id=RUN_ID,
+        allocation_id=ALLOCATION_ID,
+        grid_plan_epoch_id=EPOCH_ID,
+        source_event_id="event:order",
+        event_time=EVENT_TIME,
+        processing_position=2,
+        order_id="order:buy",
+        rung_id="rung:buy",
+        side="BUY",
+        state=ManagedOrderState.ACTIVE,
+        base_asset="BTC",
+        quote_asset="EUR",
+        requested_base_quantity=exact("1.00000000"),
+        fixed_quote_principal=exact("100.00"),
+        paired_rung_id="rung:sell",
+        paired_price=exact("110.00"),
+        venue_quantity_step=exact("0.01000000"),
+        venue_minimum_quantity=exact("0.01000000"),
+        lot_id="lot:buy",
+    )
+    fill_batch = cumulative_grid_fill_batch(
+        run_id=RUN_ID,
+        allocation_id=ALLOCATION_ID,
+        grid_plan_epoch_id=EPOCH_ID,
+        source_event_id="event:fill",
+        event_time=EVENT_TIME,
+        processing_position=3,
+        side="BUY",
+        base_asset="BTC",
+        quote_asset="EUR",
+        base_quantity=exact("1.00000000"),
+        quote_quantity=exact("100.00"),
+        fee_asset="EUR",
+        fee_quantity=exact("0"),
+        order_id="order:buy",
+        fill_id="fill:buy",
+        lot_id="lot:buy",
+        origin_epoch_id=EPOCH_ID,
+        order_state=ManagedOrderState.FILLED,
+    )
+
+    journal.append(funding())
+    journal.append(order)
+    journal.append(fill_batch)
+    obligation = journal.projection().pair_obligations[0]
+    binding = bind_paired_order_batch(
+        run_id=RUN_ID,
+        allocation_id=ALLOCATION_ID,
+        grid_plan_epoch_id=EPOCH_ID,
+        source_event_id="event:accepted-paired-sell",
+        event_time=EVENT_TIME,
+        processing_position=4,
+        obligation_id=obligation.obligation_id,
+        accepted_order_id="engine:o17",
+    )
+
+    bound = journal.append(binding)
+    assert bound.pair_obligations[0].paired_order_id == "engine:o17"
+    assert journal.replay() == (funding(), order, fill_batch, binding)
+    assert journal.rebuild_projection() == bound
+
+
+def test_accepted_replacement_order_binding_round_trips_through_the_journal(tmp_path) -> None:
+    journal = SQLiteAllocationJournal(tmp_path / "replacement-binding.db", RUN_ID, ALLOCATION_ID)
+    order = managed_order_state_batch(
+        run_id=RUN_ID,
+        allocation_id=ALLOCATION_ID,
+        grid_plan_epoch_id=EPOCH_ID,
+        source_event_id="event:order",
+        event_time=EVENT_TIME,
+        processing_position=2,
+        order_id="order:buy",
+        rung_id="rung:buy",
+        side="BUY",
+        state=ManagedOrderState.ACTIVE,
+        base_asset="BTC",
+        quote_asset="EUR",
+        requested_base_quantity=exact("1.00000000"),
+        fixed_quote_principal=exact("100.00"),
+        paired_rung_id="rung:sell",
+        paired_price=exact("110.00"),
+        venue_quantity_step=exact("0.01000000"),
+        venue_minimum_quantity=exact("0.01000000"),
+        lot_id="lot:buy",
+    )
+    buy_fill = cumulative_grid_fill_batch(
+        run_id=RUN_ID,
+        allocation_id=ALLOCATION_ID,
+        grid_plan_epoch_id=EPOCH_ID,
+        source_event_id="event:buy-fill",
+        event_time=EVENT_TIME,
+        processing_position=3,
+        side="BUY",
+        base_asset="BTC",
+        quote_asset="EUR",
+        base_quantity=exact("1.00000000"),
+        quote_quantity=exact("100.00"),
+        fee_asset="EUR",
+        fee_quantity=exact("0"),
+        order_id="order:buy",
+        fill_id="fill:buy",
+        lot_id="lot:buy",
+        origin_epoch_id=EPOCH_ID,
+        order_state=ManagedOrderState.FILLED,
+    )
+
+    journal.append(funding())
+    journal.append(order)
+    journal.append(buy_fill)
+    obligation = journal.projection().pair_obligations[0]
+    sell_fill = cumulative_grid_fill_batch(
+        run_id=RUN_ID,
+        allocation_id=ALLOCATION_ID,
+        grid_plan_epoch_id=EPOCH_ID,
+        source_event_id="event:sell-fill",
+        event_time=EVENT_TIME,
+        processing_position=4,
+        side="SELL",
+        base_asset="BTC",
+        quote_asset="EUR",
+        base_quantity=exact("1.00000000"),
+        quote_quantity=exact("110.00"),
+        fee_asset="EUR",
+        fee_quantity=exact("0.11"),
+        order_id=obligation.paired_order_id,
+        fill_id="fill:sell",
+        lot_id="lot:buy",
+        origin_epoch_id=EPOCH_ID,
+        order_state=ManagedOrderState.FILLED,
+        paired_obligation_id=obligation.obligation_id,
+    )
+    completed = journal.append(sell_fill)
+    cycle = completed.completed_cycles[0]
+    binding = bind_replacement_order_batch(
+        run_id=RUN_ID,
+        allocation_id=ALLOCATION_ID,
+        grid_plan_epoch_id=EPOCH_ID,
+        source_event_id="event:accepted-replacement-buy",
+        event_time=EVENT_TIME,
+        processing_position=5,
+        cycle_id=cycle.cycle_id,
+        accepted_order_id="engine:o21",
+    )
+
+    bound = journal.append(binding)
+    assert bound.completed_cycles[0].replacement_order_id == "engine:o21"
+    assert journal.replay() == (funding(), order, buy_fill, sell_fill, binding)
+    assert journal.rebuild_projection() == bound

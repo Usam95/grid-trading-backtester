@@ -39,6 +39,18 @@ FROZEN_EUR_SYMBOLS = (
     "XLMEUR",
     "LTCEUR",
 )
+FROZEN_EUR_BASE_ASSETS = {
+    "BTCEUR": "BTC",
+    "ETHEUR": "ETH",
+    "SOLEUR": "SOL",
+    "XRPEUR": "XRP",
+    "ADAEUR": "ADA",
+    "PEPEEUR": "PEPE",
+    "BNBEUR": "BNB",
+    "DOGEEUR": "DOGE",
+    "XLMEUR": "XLM",
+    "LTCEUR": "LTC",
+}
 QUOTE_ASSET = "EUR"
 INTERVAL = "1m"
 ARCHIVE_ID = hashlib.sha256(
@@ -228,6 +240,7 @@ def _symbols_dir(root: Path) -> Path:
 def _dataset_template(symbol: str, coverage: ArchiveCoverage, order: int) -> dict[str, object]:
     return {
         "symbol": symbol,
+        "base_asset": FROZEN_EUR_BASE_ASSETS[symbol],
         "dataset_id": _dataset_id(symbol),
         "quote_asset": QUOTE_ASSET,
         "display_order": order,
@@ -251,6 +264,17 @@ def _read_index(root: Path) -> dict[str, object] | None:
     index = cast(dict[str, object], json.loads(path.read_text(encoding="utf-8")))
     changed = False
     for dataset in cast(list[dict[str, object]], index.get("datasets", [])):
+        symbol = dataset.get("symbol")
+        expected_base_asset = (
+            FROZEN_EUR_BASE_ASSETS.get(symbol) if isinstance(symbol, str) else None
+        )
+        if expected_base_asset is not None and "base_asset" not in dataset:
+            dataset["base_asset"] = expected_base_asset
+            changed = True
+        elif expected_base_asset is not None and dataset.get("base_asset") != expected_base_asset:
+            raise ProductionArchiveError(
+                f"{symbol} persisted base asset disagrees with the frozen contract"
+            )
         if "analysis_ranges" not in dataset and "verified_ranges" in dataset:
             dataset["analysis_ranges"] = list(
                 cast(list[dict[str, object]], dataset["verified_ranges"])
@@ -421,6 +445,8 @@ def _validate_symbol_metadata(symbol: str, raw: Mapping[str, object]) -> list[st
         problems.append("symbol_mismatch")
     if raw.get("quoteAsset") != QUOTE_ASSET:
         problems.append("quote_asset_not_eur")
+    if raw.get("baseAsset") != FROZEN_EUR_BASE_ASSETS[symbol]:
+        problems.append("base_asset_mismatch")
     if raw.get("status") != "TRADING":
         problems.append("not_trading")
     if raw.get("isSpotTradingAllowed") is not True:
@@ -1544,6 +1570,12 @@ def create_production_snapshot_manifest(
     if index is None:
         raise ProductionArchiveError("synchronized production archive is not initialized")
     dataset = _dataset_by_id(index, dataset_id)
+    symbol = cast(str, dataset["symbol"])
+    expected_base_asset = FROZEN_EUR_BASE_ASSETS.get(symbol)
+    if expected_base_asset is None or dataset.get("base_asset") != expected_base_asset:
+        raise ProductionArchiveError(
+            "dataset base asset does not match the frozen production panel contract"
+        )
     verified_ranges = cast(list[dict[str, str]], dataset["verified_ranges"])
     if not _range_is_covered(verified_ranges, start, end):
         raise ProductionArchiveError(
@@ -1595,10 +1627,11 @@ def create_production_snapshot_manifest(
         }
     )
     snapshot = {
-        "schema_version": "gridlab.production-archive-snapshot.v1",
+        "schema_version": "gridlab.production-archive-snapshot.v2",
         "archive_id": ARCHIVE_ID,
         "dataset_id": dataset_id,
-        "symbol": dataset["symbol"],
+        "symbol": symbol,
+        "base_asset": expected_base_asset,
         "quote_asset": QUOTE_ASSET,
         "interval": INTERVAL,
         "source_provider": "official Binance public archive",
@@ -1649,6 +1682,20 @@ def load_production_snapshot_candles(manifest_path: Path) -> list[Candle]:
     if _sha256(_canonical_json(manifest)) != manifest_identity:
         raise ProductionArchiveError("snapshot manifest checksum mismatch")
     manifest["manifest_sha256"] = manifest_identity
+    schema_version = manifest.get("schema_version")
+    if schema_version not in {
+        "gridlab.production-archive-snapshot.v1",
+        "gridlab.production-archive-snapshot.v2",
+    }:
+        raise ProductionArchiveError("snapshot schema version is unsupported")
+    if schema_version == "gridlab.production-archive-snapshot.v2":
+        symbol = manifest.get("symbol")
+        if not isinstance(symbol, str) or manifest.get("base_asset") != FROZEN_EUR_BASE_ASSETS.get(
+            symbol
+        ):
+            raise ProductionArchiveError(
+                "snapshot base asset does not match the frozen production panel contract"
+            )
     start = datetime.fromisoformat(
         cast(dict[str, str], manifest["requested_range"])["start_inclusive"]
     )

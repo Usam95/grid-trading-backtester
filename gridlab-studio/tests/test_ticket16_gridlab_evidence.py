@@ -235,7 +235,14 @@ def test_gridlab_run_provenance_marks_missing_transition_sections(
     )
 
     assert computed.provenance.computed is True
-    assert computed.provenance.unverified_sections == []
+    assert computed.provenance.unverified_sections == ["paired_cycles"]
+    assert computed.paired_cycles is not None
+    assert computed.paired_cycles.status == "unavailable"
+    assert (
+        computed.paired_cycles.unavailable_reason
+        == "unbound_paired_order_obligation"
+    )
+    assert "paired_cycles" not in computed.provenance.required_sections
     assert computed.transition_evidence is not None
     assert any(epoch.status == "activated" for epoch in computed.epochs)
 

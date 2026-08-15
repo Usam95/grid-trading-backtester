@@ -19,10 +19,13 @@ JSON serialization.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from datetime import datetime
 from typing import Optional
 
 from gridlab.config.config import BacktestConfig
+from gridlab.accounting.allocation import AllocationProjection
+from gridlab.canonical.events import DomainTime
 from gridlab.core.actions import ActionType, EngineAction
 from gridlab.core.enums import (
     FillMode, Liquidity, MarketType, OrderStatus, OrderType, Side,
@@ -39,6 +42,7 @@ from gridlab.execution.fills import resolve_fill
 from gridlab.execution.exchange_rules import ExchangeQuantizer
 from gridlab.execution.margin import MarginModel
 from gridlab.execution.slippage import SlippageModel
+from gridlab.engine.projection_accounting import GridProjectionAccounting
 from gridlab.strategy.base import Strategy, StrategyContext
 
 
@@ -64,6 +68,20 @@ class EngineResult:
     periods_per_year: float
     bars: int
     liquidated: bool = False
+    executed_quote_notional: float = 0.0
+    bootstrap_executed_quote_notional: float = 0.0
+    strategy_or_other_executed_quote_notional: float = 0.0
+    # Generic engine flatten and futures margin liquidation are deliberately
+    # distinct from the canonical operator-run terminal-disposal evidence.
+    flatten_or_margin_liquidation_executed_quote_notional: float = 0.0
+    turnover_ratio: float | None = None
+    final_base_holdings: Decimal = Decimal("0")
+    # This is an observation of ledger state, not a claim that terminal
+    # disposal was requested, authorized, or reconciled.
+    end_of_run_base_holdings_status: str = "no_remaining_base_holdings"
+    allocation_projection: AllocationProjection | None = None
+    paired_cycle_evidence_available: bool = False
+    paired_cycle_evidence_unavailable_reason: str | None = "not_requested"
 
 
 class BacktestEngine:
@@ -79,7 +97,13 @@ class BacktestEngine:
 
     # ------------------------------------------------------------------ run
 
-    def run(self, data: DataSource, strategy: Strategy) -> EngineResult:
+    def run(
+        self,
+        data: DataSource,
+        strategy: Strategy,
+        *,
+        accounting: GridProjectionAccounting | None = None,
+    ) -> EngineResult:
         cfg = self.config
         candles: list[Candle] = list(data.candles())
         n = len(candles)
@@ -183,9 +207,13 @@ class BacktestEngine:
                 else:
                     res = self.quantizer.apply(ref_price, action.qty)
                     if not res.ok:
-                        record_rejection(RejectReason.MIN_NOTIONAL
-                                         if res.reason == "min_notional"
-                                         else RejectReason.MIN_QTY)
+                        record_rejection(
+                            RejectReason.MIN_NOTIONAL
+                            if res.reason == "min_notional"
+                            else RejectReason.MIN_QTY
+                        )
+                        if accounting is not None and action.grid_intent is not None:
+                            accounting.rejected_order(action.grid_intent)
                         return
                     q_qty = res.qty
                     if action.price is not None:
@@ -196,55 +224,101 @@ class BacktestEngine:
 
             acct = make_account(candle, idx)
             reason = self.constraints.check(
-                side=action.side, qty=q_qty, price=limit_price,
-                base_inventory=ledger.net_qty, equity=acct.equity,
+                side=action.side,
+                qty=q_qty,
+                price=limit_price,
+                base_inventory=ledger.net_qty,
+                equity=acct.equity,
                 last_price=price_ref,
                 open_orders=len(open_orders),
                 available_cash=acct.available_cash,
-                available_base=acct.available_cash if cfg.market_type is not MarketType.SPOT
+                available_base=acct.available_cash
+                if cfg.market_type is not MarketType.SPOT
                 else (ledger.long_qty - reserved_base_total()),
             )
             if action.reduce_only:
                 # reduce-only orders never need fresh cash/inventory checks beyond qty
-                if reason in (RejectReason.INSUFFICIENT_CASH, RejectReason.INSUFFICIENT_BASE,
-                              RejectReason.MAX_INVENTORY, RejectReason.MAX_EXPOSURE,
-                              RejectReason.SHORT_NOT_ALLOWED):
+                if reason in (
+                    RejectReason.INSUFFICIENT_CASH,
+                    RejectReason.INSUFFICIENT_BASE,
+                    RejectReason.MAX_INVENTORY,
+                    RejectReason.MAX_EXPOSURE,
+                    RejectReason.SHORT_NOT_ALLOWED,
+                ):
                     reason = RejectReason.OK
             if reason is not RejectReason.OK:
                 record_rejection(reason)
+                if accounting is not None and action.grid_intent is not None:
+                    accounting.rejected_order(action.grid_intent)
                 return
             order_seq += 1
             oid = f"o{order_seq}"
             order = Order(
-                symbol=cfg.symbol, side=action.side, type=action.order_type,
-                qty=q_qty, price=q_price, stop_price=q_stop,
-                tif=action.tif, reduce_only=action.reduce_only, id=oid,
-                client_tag=action.client_tag, status=OrderStatus.OPEN,
-                created_at=candle.timestamp, created_bar=created_bar,
+                symbol=cfg.symbol,
+                side=action.side,
+                type=action.order_type,
+                qty=q_qty,
+                price=q_price,
+                stop_price=q_stop,
+                tif=action.tif,
+                reduce_only=action.reduce_only,
+                id=oid,
+                client_tag=action.client_tag,
+                status=OrderStatus.OPEN,
+                created_at=candle.timestamp,
+                created_bar=created_bar,
             )
+            if accounting is not None and action.grid_intent is not None:
+                order.grid_provenance = accounting.accepted_order(
+                    order,
+                    action.grid_intent,
+                    event_time=DomainTime(candle.timestamp),
+                )
             # Market orders execute immediately at the reference price.
             if order.type is OrderType.MARKET:
-                _execute(order, self.slip_model.apply(price_ref, order.side),
-                         Liquidity.TAKER, candle, idx, "market")
+                _execute(
+                    order,
+                    self.slip_model.apply(price_ref, order.side),
+                    Liquidity.TAKER,
+                    candle,
+                    idx,
+                    "market",
+                )
                 return
             if not action.reduce_only:
                 reserve_for(order, price_ref)
             open_orders[oid] = order
-            events.append(OrderPlacedEvent(idx, candle.timestamp, oid, order.side,
-                                           limit_price, order.qty, order.client_tag))
+            events.append(
+                OrderPlacedEvent(
+                    idx, candle.timestamp, oid, order.side, limit_price, order.qty, order.client_tag
+                )
+            )
 
         def cancel_order(oid: str, idx: int, ts: datetime, why: str = "cancel") -> None:
             order = open_orders.pop(oid, None)
             if order is None:
                 return
             order.status = OrderStatus.CANCELLED
+            if accounting is not None:
+                accounting.cancelled_order(order, event_time=DomainTime(ts))
             release_reservation(oid)
             events.append(OrderCancelledEvent(idx, ts, oid, why))
 
-        def _execute(order: Order, price: float, liq: Liquidity, candle: Candle,
-                     idx: int, reason: str, qty_override: Optional[float] = None) -> float:
+        def _execute(
+            order: Order,
+            price: float,
+            liq: Liquidity,
+            candle: Candle,
+            idx: int,
+            reason: str,
+            qty_override: Optional[float] = None,
+        ) -> float:
             """Fill (part of) an order at `price`. Returns filled qty."""
-            qty = order.remaining_qty if qty_override is None else min(qty_override, order.remaining_qty)
+            qty = (
+                order.remaining_qty
+                if qty_override is None
+                else min(qty_override, order.remaining_qty)
+            )
             if qty <= 0:
                 return 0.0
             # Partial-fill liquidity cap.
@@ -255,10 +329,20 @@ class BacktestEngine:
                     return 0.0
             notional = price * qty
             fee = self.fee_model.fee(notional, liq)
-            fill = Fill(order_id=order.id, symbol=order.symbol, side=order.side,
-                        price=price, qty=qty, fee=fee, liquidity=liq,
-                        timestamp=candle.timestamp, bar_index=idx,
-                        client_tag=order.client_tag, reason=reason)
+            fill = Fill(
+                order_id=order.id,
+                symbol=order.symbol,
+                side=order.side,
+                price=price,
+                qty=qty,
+                fee=fee,
+                liquidity=liq,
+                timestamp=candle.timestamp,
+                bar_index=idx,
+                client_tag=order.client_tag,
+                reason=reason,
+                grid_provenance=order.grid_provenance,
+            )
             ledger.apply_fill(fill, bar_index=idx)
             fills_log.append(fill)
             events.append(OrderFilledEvent(idx, candle.timestamp, fill))
@@ -270,6 +354,8 @@ class BacktestEngine:
                 open_orders.pop(order.id, None)
             else:
                 order.status = OrderStatus.PARTIALLY_FILLED
+            if accounting is not None:
+                accounting.filled_order(fill, order)
             return qty
 
         def match_resting(candle: Candle, idx: int) -> None:
@@ -283,25 +369,34 @@ class BacktestEngine:
             # bar the high is reached first; for an up bar the low is first.
             # Build eligible order list.
             eligible = [
-                o for o in list(open_orders.values())
+                o
+                for o in list(open_orders.values())
                 if o.is_active and (not conservative or o.created_bar < idx)
             ]
 
             def try_fill(o: Order) -> None:
-                res = resolve_fill(o, candle, cfg.fill, self.slip_model,
-                                   market_ref_price=candle.open)
+                res = resolve_fill(
+                    o, candle, cfg.fill, self.slip_model, market_ref_price=candle.open
+                )
                 if res.filled:
                     _execute(o, res.price, res.liquidity, candle, idx, res.reason)
 
             # Process in two passes following the adverse path. For a down bar the
             # price rises to the high first (sell limits / buy stops), then falls
             # to the low (buy limits / sell stops). For an up bar, vice versa.
+            upward_leg = sorted(
+                (o for o in eligible if _hits_high_leg(o)),
+                key=_trigger_price,
+            )
+            downward_leg = sorted(
+                (o for o in eligible if not _hits_high_leg(o)),
+                key=_trigger_price,
+                reverse=True,
+            )
             if down_bar:
-                first_pass = [o for o in eligible if _hits_high_leg(o)]
-                second_pass = [o for o in eligible if not _hits_high_leg(o)]
+                first_pass, second_pass = upward_leg, downward_leg
             else:
-                first_pass = [o for o in eligible if not _hits_high_leg(o)]
-                second_pass = [o for o in eligible if _hits_high_leg(o)]
+                first_pass, second_pass = downward_leg, upward_leg
 
             for o in first_pass:
                 if o.is_active:
@@ -318,29 +413,46 @@ class BacktestEngine:
             if pos is None:
                 return
             liq_price = self.margin_model.liquidation_price(
-                pos.side, pos.entry_price, pos.qty, ledger.cash)
+                pos.side, pos.entry_price, pos.qty, ledger.cash
+            )
             if liq_price is None:
                 return
-            breached = (candle.low <= liq_price) if pos.side.name == "LONG" else (candle.high >= liq_price)
+            breached = (
+                (candle.low <= liq_price) if pos.side.name == "LONG" else (candle.high >= liq_price)
+            )
             if not breached:
                 return
             equity_before = ledger.equity(liq_price)
             fee_rate = self.fee_model.rate(Liquidity.TAKER) + cfg.margin.liquidation_fee_frac
-            fill = ledger.force_flatten_fill(liq_price, fee_rate, candle.timestamp, idx, "liquidation")
+            fill = ledger.force_flatten_fill(
+                liq_price, fee_rate, candle.timestamp, idx, "liquidation"
+            )
             if fill is not None:
                 ledger.apply_fill(fill, bar_index=idx)
                 fills_log.append(fill)
+                if accounting is not None:
+                    accounting.unprovenanced_fill(fill)
                 # Cancel all open orders on liquidation.
                 for oid in list(open_orders.keys()):
                     cancel_order(oid, idx, candle.timestamp, "liquidation")
                 equity_after = ledger.equity(candle.close)
-                events.append(LiquidationEvent(idx, candle.timestamp, cfg.symbol,
-                                               pos.side, pos.qty, liq_price,
-                                               equity_before, equity_after))
+                events.append(
+                    LiquidationEvent(
+                        idx,
+                        candle.timestamp,
+                        cfg.symbol,
+                        pos.side,
+                        pos.qty,
+                        liq_price,
+                        equity_before,
+                        equity_after,
+                    )
+                )
                 liquidated = True
 
-        def apply_actions(actions: list[EngineAction], candle: Candle, idx: int,
-                          created_bar: int) -> None:
+        def apply_actions(
+            actions: list[EngineAction], candle: Candle, idx: int, created_bar: int
+        ) -> None:
             for a in actions:
                 if a.type is ActionType.PLACE_ORDER:
                     place_order(a, candle, idx, created_bar)
@@ -358,9 +470,16 @@ class BacktestEngine:
                 return
             side = Side.SELL if net > 0 else Side.BUY
             price = self.slip_model.apply(candle.close, side)
-            tmp = Order(symbol=cfg.symbol, side=side, type=OrderType.MARKET,
-                        qty=abs(net), id="flatten", reduce_only=True,
-                        created_bar=idx, status=OrderStatus.OPEN)
+            tmp = Order(
+                symbol=cfg.symbol,
+                side=side,
+                type=OrderType.MARKET,
+                qty=abs(net),
+                id="flatten",
+                reduce_only=True,
+                created_bar=idx,
+                status=OrderStatus.OPEN,
+            )
             _execute(tmp, price, Liquidity.TAKER, candle, idx, "flatten")
 
         def record_equity(candle: Candle) -> None:
@@ -385,27 +504,47 @@ class BacktestEngine:
 
         # -- bootstrap inventory -------------------------------------------
 
+        if n and accounting is not None:
+            accounting.start(
+                initial_quote_allocation=cfg.initial_cash,
+                event_time=DomainTime(candles[0].timestamp),
+            )
+        elif accounting is not None:
+            accounting.no_candles()
+
         if n and cfg.bootstrap.base_fraction > 0:
             c0 = candles[0]
             spend = cfg.bootstrap.base_fraction * cfg.initial_cash
             qty = spend / c0.open if c0.open > 0 else 0.0
             if self.quantizer.enabled:
-                qty = self.quantizer.quantize_qty(qty)   # respect exchange lot size
+                qty = self.quantizer.quantize_qty(qty)  # respect exchange lot size
             if qty > 0:
                 side = Side.BUY if cfg.bootstrap.side.name == "LONG" else Side.SELL
                 price = self.slip_model.apply(c0.open, side)
                 fee = self.fee_model.fee(price * qty, Liquidity.TAKER)
-                boot = Fill(order_id="bootstrap", symbol=cfg.symbol, side=side,
-                            price=price, qty=qty, fee=fee, liquidity=Liquidity.TAKER,
-                            timestamp=c0.timestamp, bar_index=0, reason="bootstrap")
+                boot = Fill(
+                    order_id="bootstrap",
+                    symbol=cfg.symbol,
+                    side=side,
+                    price=price,
+                    qty=qty,
+                    fee=fee,
+                    liquidity=Liquidity.TAKER,
+                    timestamp=c0.timestamp,
+                    bar_index=0,
+                    reason="bootstrap",
+                )
                 ledger.apply_fill(boot, bar_index=0)
                 fills_log.append(boot)
+                if accounting is not None:
+                    accounting.bootstrap_fill(boot)
 
         # -- on_start (seed orders) ----------------------------------------
 
         if n:
-            ctx0 = StrategyContext(candles[0], make_account(candles[0], 0),
-                                   tuple(open_orders.values()), (), 0)
+            ctx0 = StrategyContext(
+                candles[0], make_account(candles[0], 0), tuple(open_orders.values()), (), 0
+            )
             apply_actions(strategy.on_start(ctx0), candles[0], 0, created_bar=-1)
 
         # -- main loop ------------------------------------------------------
@@ -417,12 +556,18 @@ class BacktestEngine:
                 match_resting(candle, idx)
                 check_liquidation(candle, idx)
                 fills_this_bar = tuple(fills_log[bar_fills_start:])
-                ctx = StrategyContext(candle, make_account(candle, idx),
-                                      tuple(open_orders.values()), fills_this_bar, idx)
+                ctx = StrategyContext(
+                    candle,
+                    make_account(candle, idx),
+                    tuple(open_orders.values()),
+                    fills_this_bar,
+                    idx,
+                )
                 apply_actions(strategy.on_bar(ctx), candle, idx, created_bar=idx)
             else:  # optimistic same-bar
-                ctx = StrategyContext(candle, make_account(candle, idx),
-                                      tuple(open_orders.values()), (), idx)
+                ctx = StrategyContext(
+                    candle, make_account(candle, idx), tuple(open_orders.values()), (), idx
+                )
                 apply_actions(strategy.on_bar(ctx), candle, idx, created_bar=idx - 1)
                 match_resting(candle, idx)
                 check_liquidation(candle, idx)
@@ -433,24 +578,68 @@ class BacktestEngine:
 
         if n:
             last = candles[-1]
-            ctx_end = StrategyContext(last, make_account(last, n - 1),
-                                      tuple(open_orders.values()), (), n - 1)
+            ctx_end = StrategyContext(
+                last, make_account(last, n - 1), tuple(open_orders.values()), (), n - 1
+            )
             apply_actions(strategy.on_finish(ctx_end), last, n - 1, created_bar=n - 1)
             if equity_curve:
                 equity_curve[-1] = ledger.equity(last.close)
 
+        if accounting is not None:
+            accounting.finalize()
+
         periods = cfg.periods_per_year or _infer_periods_per_year(timestamps)
         final_equity = equity_curve[-1] if equity_curve else cfg.initial_cash
+        (
+            executed_quote_notional,
+            bootstrap_quote_notional,
+            grid_quote_notional,
+            end_of_run_quote_notional,
+            turnover_ratio,
+        ) = _turnover_evidence(fills_log, cfg.initial_cash)
+        final_base_holdings = _final_base_holdings(fills_log)
+        end_of_run_base_holdings_status = (
+            "no_remaining_base_holdings"
+            if final_base_holdings == Decimal("0")
+            else "retained_base_holdings"
+        )
 
         return EngineResult(
-            config=cfg, symbol=cfg.symbol, timestamps=timestamps,
-            equity=equity_curve, equity_high=equity_high, equity_low=equity_low,
-            close=closes, invested_frac=invested_curve,
-            closed_trades=ledger.closed_trades, fills=fills_log,
-            events=events, rejections=rejections, initial_cash=cfg.initial_cash,
-            final_equity=final_equity, fees_paid=ledger.fees_paid,
-            realized_pnl=ledger.realized_pnl, periods_per_year=periods,
-            bars=n, liquidated=liquidated,
+            config=cfg,
+            symbol=cfg.symbol,
+            timestamps=timestamps,
+            equity=equity_curve,
+            equity_high=equity_high,
+            equity_low=equity_low,
+            close=closes,
+            invested_frac=invested_curve,
+            closed_trades=ledger.closed_trades,
+            fills=fills_log,
+            events=events,
+            rejections=rejections,
+            initial_cash=cfg.initial_cash,
+            final_equity=final_equity,
+            fees_paid=ledger.fees_paid,
+            realized_pnl=ledger.realized_pnl,
+            periods_per_year=periods,
+            bars=n,
+            liquidated=liquidated,
+            executed_quote_notional=executed_quote_notional,
+            bootstrap_executed_quote_notional=bootstrap_quote_notional,
+            strategy_or_other_executed_quote_notional=grid_quote_notional,
+            flatten_or_margin_liquidation_executed_quote_notional=end_of_run_quote_notional,
+            turnover_ratio=turnover_ratio,
+            final_base_holdings=final_base_holdings,
+            end_of_run_base_holdings_status=end_of_run_base_holdings_status,
+            allocation_projection=(
+                accounting.projection if accounting is not None and accounting.available else None
+            ),
+            paired_cycle_evidence_available=(
+                accounting.available if accounting is not None else False
+            ),
+            paired_cycle_evidence_unavailable_reason=(
+                accounting.unavailable_reason if accounting is not None else "not_requested"
+            ),
         )
 
 
@@ -467,13 +656,50 @@ def _hits_high_leg(order: Order) -> bool:
     return False
 
 
+def _trigger_price(order: Order) -> float:
+    if order.type is OrderType.LIMIT:
+        return float(order.price or 0.0)
+    return float(order.stop_price or order.price or 0.0)
+
+
+def _turnover_evidence(
+    fills: list[Fill], quote_allocation: float
+) -> tuple[float, float, float, float, float | None]:
+    """Derive one run's executed quote notional directly from canonical fills."""
+    bootstrap = sum(abs(fill.notional) for fill in fills if fill.reason == "bootstrap")
+    terminal = sum(
+        abs(fill.notional) for fill in fills if fill.reason in {"flatten", "liquidation"}
+    )
+    grid = sum(
+        abs(fill.notional)
+        for fill in fills
+        if fill.reason != "bootstrap" and fill.reason not in {"flatten", "liquidation"}
+    )
+    executed = bootstrap + grid + terminal
+    return (
+        executed,
+        bootstrap,
+        grid,
+        terminal,
+        executed / quote_allocation if quote_allocation > 0 else None,
+    )
+
+
+def _final_base_holdings(fills: list[Fill]) -> Decimal:
+    """Preserve the engine's executed base flow at a deterministic decimal boundary."""
+    return sum(
+        (
+            Decimal(str(fill.qty)) if fill.side is Side.BUY else -Decimal(str(fill.qty))
+            for fill in fills
+        ),
+        start=Decimal("0"),
+    )
+
+
 def _infer_periods_per_year(timestamps: list[datetime]) -> float:
     if len(timestamps) < 2:
         return 365.0
-    secs = [
-        (timestamps[i + 1] - timestamps[i]).total_seconds()
-        for i in range(len(timestamps) - 1)
-    ]
+    secs = [(timestamps[i + 1] - timestamps[i]).total_seconds() for i in range(len(timestamps) - 1)]
     secs = [s for s in secs if s > 0]
     if not secs:
         return 365.0

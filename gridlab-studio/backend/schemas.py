@@ -9,7 +9,7 @@ API never silently disagrees with the engine about what a default is.
 from __future__ import annotations
 
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Optional
 
 from pydantic import (
@@ -61,12 +61,17 @@ class GridSpec(_Block):
                 raise ValueError(
                     "adaptation_mode='fixed' cannot include regime configuration"
                 )
-            if any(
-                value is not None
-                for value in (self.range_policy, self.lookback, self.atr_period)
-            ) or self.atr_mult not in (None, 2.0) or self.recenter_drift_frac not in (
-                None,
-                0.0,
+            if (
+                any(
+                    value is not None
+                    for value in (self.range_policy, self.lookback, self.atr_period)
+                )
+                or self.atr_mult not in (None, 2.0)
+                or self.recenter_drift_frac
+                not in (
+                    None,
+                    0.0,
+                )
             ):
                 raise ValueError(
                     "adaptation_mode='fixed' cannot be combined with legacy adaptive fields"
@@ -96,12 +101,17 @@ class GridSpec(_Block):
                 raise ValueError(
                     "adaptation_mode='regime_aware' requires regime configuration"
                 )
-            if any(
-                value is not None
-                for value in (self.range_policy, self.lookback, self.atr_period)
-            ) or self.atr_mult not in (None, 2.0) or self.recenter_drift_frac not in (
-                None,
-                0.0,
+            if (
+                any(
+                    value is not None
+                    for value in (self.range_policy, self.lookback, self.atr_period)
+                )
+                or self.atr_mult not in (None, 2.0)
+                or self.recenter_drift_frac
+                not in (
+                    None,
+                    0.0,
+                )
             ):
                 raise ValueError(
                     "adaptation_mode='regime_aware' cannot include legacy adaptive fields"
@@ -1682,10 +1692,166 @@ class GridLabRunEngineEvidence(_Block):
     benchmarks: dict[str, Any]
     equity_curve: list[float]
     price_curve: list[float]
-    indicator_snapshots: list[GridLabIndicatorSnapshotEvidence] = Field(default_factory=list)
+    indicator_snapshots: list[GridLabIndicatorSnapshotEvidence] = Field(
+        default_factory=list
+    )
     rejections: dict[str, int]
     trades: list[dict[str, Any]]
     liquidated: bool
+
+
+class GridLabTurnoverEvidence(_Block):
+    """Absolute executed fill notional, fees excluded, over quote allocation."""
+
+    definition: Literal["executed_quote_notional_divided_by_initial_quote_allocation"]
+    quote_asset: str
+    initial_quote_allocation: float
+    executed_quote_notional: float
+    bootstrap_executed_quote_notional: float
+    strategy_or_other_executed_quote_notional: float
+    flatten_or_margin_liquidation_executed_quote_notional: float
+    turnover_ratio: Optional[float] = None
+
+
+class GridLabAttributedFeeEvidence(_Block):
+    asset: str
+    quantity: str
+
+
+class GridLabCompletedPairedCycleEvidence(_Block):
+    """A verbatim presentation of one Ticket-08 completed paired rung cycle."""
+
+    cycle_id: str
+    pair_obligation_id: str
+    origin_epoch_id: str
+    lot_id: str
+    acquisition_quote_quantity: str
+    proceeds_quote_quantity: str
+    attributable_fees: list[GridLabAttributedFeeEvidence] = Field(default_factory=list)
+    realized_quote_result: str
+    replacement_order_id: str
+    fixed_quote_principal: str
+
+
+class GridLabPairedCycleEvidence(_Block):
+    """Availability is explicit so zero cycles is never rendered as missing evidence."""
+
+    status: Literal["computed", "unavailable"]
+    available: bool
+    unavailable_reason: Optional[str] = None
+    completed_cycle_count: Optional[int] = Field(default=None, ge=0)
+    completed_cycles: Optional[list[GridLabCompletedPairedCycleEvidence]] = None
+
+    @model_validator(mode="after")
+    def enforce_availability_state(self) -> "GridLabPairedCycleEvidence":
+        if self.status == "computed":
+            if not self.available:
+                raise ValueError("computed paired cycles must be available")
+            if self.unavailable_reason is not None:
+                raise ValueError(
+                    "computed paired cycles cannot have an unavailable reason"
+                )
+            if self.completed_cycle_count is None or self.completed_cycles is None:
+                raise ValueError(
+                    "computed paired cycles require a count and cycle list"
+                )
+            if self.completed_cycle_count != len(self.completed_cycles):
+                raise ValueError(
+                    "paired cycle count must match the completed cycle list"
+                )
+        else:
+            if self.available:
+                raise ValueError("unavailable paired cycles cannot be available")
+            if not self.unavailable_reason or not self.unavailable_reason.strip():
+                raise ValueError("unavailable paired cycles require a reason")
+            if (
+                self.completed_cycle_count is not None
+                or self.completed_cycles is not None
+            ):
+                raise ValueError(
+                    "unavailable paired cycles cannot claim computed results"
+                )
+        return self
+
+
+class GridLabTerminalDispositionEvidence(_Block):
+    """Current Grid Lab records terminal holdings, not a Ticket-10 disposal wave."""
+
+    terminal_disposal_status: Literal[
+        "not_triggered",
+        "not_applicable",
+        "disposed",
+        "partially_disposed",
+        "unavailable",
+    ]
+    final_base_holdings: StrictStr
+    final_base_holdings_status: Literal[
+        "retained_base_holdings", "no_remaining_base_holdings"
+    ]
+    # These are deliberately optional.  Current Grid Lab runs do not initiate
+    # a Ticket-10 terminal-disposal wave; a later canonical wave can populate
+    # them without changing the evidence envelope.
+    terminal_disposal_wave_id: Optional[str] = None
+    disposed_base_quantity: Optional[StrictStr] = None
+    disposal_quote_proceeds: Optional[StrictStr] = None
+
+    @model_validator(mode="after")
+    def enforce_terminal_disposal_state(self) -> "GridLabTerminalDispositionEvidence":
+        try:
+            final_base_holdings = Decimal(self.final_base_holdings)
+        except InvalidOperation as exc:
+            raise ValueError(
+                "final base holdings must be an exact decimal string"
+            ) from exc
+        if not final_base_holdings.is_finite():
+            raise ValueError("final base holdings must be finite")
+        has_remaining_holdings = final_base_holdings != Decimal("0")
+        if (
+            self.final_base_holdings_status == "retained_base_holdings"
+        ) != has_remaining_holdings:
+            raise ValueError("final base holdings status contradicts the quantity")
+        wave_values = (
+            self.terminal_disposal_wave_id,
+            self.disposed_base_quantity,
+            self.disposal_quote_proceeds,
+        )
+        if self.terminal_disposal_status in {
+            "not_triggered",
+            "not_applicable",
+            "unavailable",
+        }:
+            if any(value is not None for value in wave_values):
+                raise ValueError(
+                    "a non-disposal terminal status cannot claim disposal-wave evidence"
+                )
+        else:
+            try:
+                disposed_base_quantity = Decimal(self.disposed_base_quantity or "")
+                disposal_quote_proceeds = Decimal(self.disposal_quote_proceeds or "")
+            except InvalidOperation as exc:
+                raise ValueError(
+                    "terminal disposal quantities must be exact decimal strings"
+                ) from exc
+            if (
+                not self.terminal_disposal_wave_id
+                or not disposed_base_quantity.is_finite()
+                or disposed_base_quantity <= Decimal("0")
+                or not disposal_quote_proceeds.is_finite()
+                or disposal_quote_proceeds < Decimal("0")
+            ):
+                raise ValueError(
+                    "a disposal status requires a wave, positive quantity, and proceeds"
+                )
+            expected_holdings_status = (
+                "no_remaining_base_holdings"
+                if self.terminal_disposal_status == "disposed"
+                else "retained_base_holdings"
+            )
+            if self.final_base_holdings_status != expected_holdings_status:
+                raise ValueError(
+                    "terminal disposal status contradicts final base holdings"
+                )
+        return self
 
 
 class GridLabGateEvidence(_Block):
@@ -1710,7 +1876,9 @@ class GridLabEpochEvidence(_Block):
     cancelled_order_tags: list[str] = Field(default_factory=list)
     active: Optional[bool] = None
     status: Optional[Literal["blocked", "pending_cancel", "activated", "failed"]] = None
-    decision_outcome: Optional[Literal["HOLD", "BLOCK_EXPOSURE", "REQUEST_TRANSITION"]] = None
+    decision_outcome: Optional[
+        Literal["HOLD", "BLOCK_EXPOSURE", "REQUEST_TRANSITION"]
+    ] = None
     confirmed_state: Optional[
         Literal[
             "RANGE_NORMAL",
@@ -1794,6 +1962,12 @@ class GridLabRunEvidence(_Block):
     engine: GridLabRunEngineEvidence
     epochs: list[GridLabEpochEvidence]
     transition_evidence: Optional[list[GridLabEpochEvidence]] = None
+    # Optional for cached evidence serialized before Ticket 48.  A present
+    # paired_cycles block distinguishes unavailable accounting from a computed
+    # zero-cycle result.
+    turnover: Optional[GridLabTurnoverEvidence] = None
+    paired_cycles: Optional[GridLabPairedCycleEvidence] = None
+    terminal_disposal: Optional[GridLabTerminalDispositionEvidence] = None
     warnings: list[str] = Field(default_factory=list)
 
 

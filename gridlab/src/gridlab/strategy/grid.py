@@ -18,9 +18,10 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
+from gridlab.canonical._identity import content_identity
 from gridlab.config.models import GridConfig
 from gridlab.config.config import BacktestConfig
-from gridlab.core.actions import EngineAction
+from gridlab.core.actions import EngineAction, GridOrderIntent
 from gridlab.core.enums import Side
 from gridlab.core.models import Fill
 from gridlab.execution.exchange_rules import ExchangeQuantizer
@@ -91,6 +92,7 @@ class GridStrategy(Strategy):
         self._stop_price: Optional[float] = None
         self._take_price: Optional[float] = None
         self._current_epoch_started_bar: int = -1
+        self._current_grid_plan_epoch_id: str | None = None
         self._last_transition_activated_bar: int | None = None
         self._transition_pending: bool = False
         self._transition_record: dict | None = None
@@ -318,15 +320,30 @@ class GridStrategy(Strategy):
         lower, upper, levels = candidate
         previous = self.plan
         preview_plan = GridPlan(lower=lower, upper=upper, levels=levels)
-        preview_actions = self._draft_seed_actions(preview_plan, ctx)
+        grid_plan_epoch_id = content_identity(
+            "grid-plan-epoch/v1",
+            {
+                "epoch_index": len(self.epochs),
+                "bar_index": ctx.bar_index,
+                "reason": reason,
+                "lower": lower,
+                "upper": upper,
+                "levels": tuple(levels),
+            },
+        )
+        preview_actions = self._draft_seed_actions(
+            preview_plan, ctx, grid_plan_epoch_id=grid_plan_epoch_id
+        )
         if self._regime_mode and not preview_actions:
             return []
         self.plan = preview_plan
         self._stop_price = None
         self._take_price = None
         self._current_epoch_started_bar = ctx.bar_index
+        self._current_grid_plan_epoch_id = grid_plan_epoch_id
         self.epochs.append(
             {
+                "grid_plan_epoch_id": grid_plan_epoch_id,
                 "epoch_index": len(self.epochs),
                 "bar_index": ctx.bar_index,
                 "timestamp": ctx.candle.timestamp,
@@ -350,7 +367,13 @@ class GridStrategy(Strategy):
         lower, upper, levels = candidate
         return (lower, upper, tuple(levels))
 
-    def _draft_seed_actions(self, plan: GridPlan, ctx: StrategyContext) -> list[EngineAction]:
+    def _draft_seed_actions(
+        self,
+        plan: GridPlan,
+        ctx: StrategyContext,
+        *,
+        grid_plan_epoch_id: str,
+    ) -> list[EngineAction]:
         price = ctx.candle.close
         center = len(plan.levels) // 2
         actions: list[EngineAction] = []
@@ -371,14 +394,36 @@ class GridStrategy(Strategy):
             qty = self.sizing_policy.size(lv, abs(i - center), ctx)
             if qty <= 0:
                 continue
-            actions.append(EngineAction.place_limit(side, lv, qty, client_tag=f"grid:{i}"))
+            paired_index = i + 1 if side is Side.BUY else i - 1
+            if paired_index < 0 or paired_index >= len(plan.levels):
+                continue
+            role = "origin_buy" if side is Side.BUY else "seeded_sell"
+            actions.append(
+                EngineAction.place_limit(
+                    side,
+                    lv,
+                    qty,
+                    client_tag=f"grid:{i}",
+                    grid_intent=GridOrderIntent(
+                        grid_plan_epoch_id=grid_plan_epoch_id,
+                        rung_id=f"rung:{i}",
+                        paired_rung_id=f"rung:{paired_index}",
+                        paired_price=plan.levels[paired_index],
+                        role=role,
+                    ),
+                )
+            )
         return actions
 
     def _seed(self, ctx: StrategyContext) -> list[EngineAction]:
         """Place the initial ladder of resting orders straddling current price."""
         plan = self.plan
         assert plan is not None
-        actions = self._draft_seed_actions(plan, ctx)
+        if self._current_grid_plan_epoch_id is None:
+            raise RuntimeError("grid plan epoch identity is unavailable")
+        actions = self._draft_seed_actions(
+            plan, ctx, grid_plan_epoch_id=self._current_grid_plan_epoch_id
+        )
         self._seeded = True
         return actions
 
@@ -514,7 +559,20 @@ class GridStrategy(Strategy):
                 return []
             lower, upper, levels = candidate
             preview_plan = GridPlan(lower=lower, upper=upper, levels=levels)
-            preview_actions = self._draft_seed_actions(preview_plan, ctx)
+            preview_epoch_id = content_identity(
+                "grid-plan-epoch/v1",
+                {
+                    "epoch_index": len(self.epochs),
+                    "bar_index": ctx.bar_index,
+                    "reason": "regime_transition",
+                    "lower": lower,
+                    "upper": upper,
+                    "levels": tuple(levels),
+                },
+            )
+            preview_actions = self._draft_seed_actions(
+                preview_plan, ctx, grid_plan_epoch_id=preview_epoch_id
+            )
             ok, reason, details = self._validate_candidate(preview_actions, ctx)
             if not ok:
                 self._transition_record.update(
@@ -751,8 +809,29 @@ class GridStrategy(Strategy):
                     if self.filter_policy.allow(Side.SELL, ctx):
                         price = self._level_price(j)
                         qty = fill.qty
+                        provenance = fill.grid_provenance
+                        epoch_id = (
+                            provenance.grid_plan_epoch_id
+                            if provenance is not None
+                            else self._current_grid_plan_epoch_id
+                        )
+                        if epoch_id is None:
+                            continue
                         actions.append(
-                            EngineAction.place_limit(Side.SELL, price, qty, client_tag=f"grid:{j}")
+                            EngineAction.place_limit(
+                                Side.SELL,
+                                price,
+                                qty,
+                                client_tag=f"grid:{j}",
+                                grid_intent=GridOrderIntent(
+                                    grid_plan_epoch_id=epoch_id,
+                                    rung_id=f"rung:{j}",
+                                    paired_rung_id=f"rung:{i}",
+                                    paired_price=fill.price,
+                                    role="paired_sell",
+                                    origin_order_id=fill.order_id,
+                                ),
+                            )
                         )
                         active_tags.add(f"grid:{j}")
             else:
@@ -765,8 +844,27 @@ class GridStrategy(Strategy):
                     if allow_buy:
                         price = self._level_price(j)
                         qty = self.sizing_policy.size(price, abs(j - len(plan.levels) // 2), ctx)
+                        epoch_id = (
+                            fill.grid_provenance.grid_plan_epoch_id
+                            if fill.grid_provenance is not None
+                            else self._current_grid_plan_epoch_id
+                        )
+                        if epoch_id is None:
+                            continue
                         actions.append(
-                            EngineAction.place_limit(Side.BUY, price, qty, client_tag=f"grid:{j}")
+                            EngineAction.place_limit(
+                                Side.BUY,
+                                price,
+                                qty,
+                                client_tag=f"grid:{j}",
+                                grid_intent=GridOrderIntent(
+                                    grid_plan_epoch_id=epoch_id,
+                                    rung_id=f"rung:{j}",
+                                    paired_rung_id=f"rung:{i}",
+                                    paired_price=fill.price,
+                                    role="origin_buy",
+                                ),
+                            )
                         )
                         active_tags.add(f"grid:{j}")
         return actions

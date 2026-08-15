@@ -14,6 +14,28 @@ from typing import Optional
 from gridlab.core.enums import Side, OrderType, TimeInForce
 
 
+@dataclass(frozen=True, slots=True)
+class GridOrderIntent:
+    """Strategy-declared grid provenance before the venue assigns an order id."""
+
+    grid_plan_epoch_id: str
+    rung_id: str
+    paired_rung_id: str
+    paired_price: float
+    role: str
+    origin_order_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.grid_plan_epoch_id or not self.rung_id or not self.paired_rung_id:
+            raise ValueError("grid order intent requires epoch and rung identities")
+        if self.paired_price <= 0:
+            raise ValueError("grid order intent paired price must be positive")
+        if self.role not in {"origin_buy", "paired_sell", "seeded_sell"}:
+            raise ValueError("unsupported grid order intent role")
+        if self.role == "paired_sell" and not self.origin_order_id:
+            raise ValueError("paired sell intent requires its origin order identity")
+
+
 class ActionType(str, Enum):
     PLACE_ORDER = "PLACE_ORDER"
     CANCEL_ORDER = "CANCEL_ORDER"
@@ -39,6 +61,7 @@ class EngineAction:
     tif: TimeInForce = TimeInForce.GTC
     reduce_only: bool = False
     client_tag: Optional[str] = None
+    grid_intent: GridOrderIntent | None = None
 
     # CANCEL_ORDER field
     order_id: Optional[str] = None
@@ -62,10 +85,11 @@ class EngineAction:
     @classmethod
     def place_limit(cls, side: Side, price: float, qty: float, *,
                     reduce_only: bool = False, client_tag: str | None = None,
+                    grid_intent: GridOrderIntent | None = None,
                     tif: TimeInForce = TimeInForce.GTC) -> "EngineAction":
         return cls(ActionType.PLACE_ORDER, side=side, order_type=OrderType.LIMIT,
                    price=price, qty=qty, reduce_only=reduce_only,
-                   client_tag=client_tag, tif=tif)
+                   client_tag=client_tag, grid_intent=grid_intent, tif=tif)
 
     @classmethod
     def place_market(cls, side: Side, qty: float, *, reduce_only: bool = False,

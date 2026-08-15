@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -16,6 +16,8 @@ from backend.schemas import (
     DatasetBrowserResponse,
     GridLabActionOption,
     GridLabArchiveSyncGuidance,
+    GridLabAttributedFeeEvidence,
+    GridLabCompletedPairedCycleEvidence,
     GridLabDatasetSelectionResponse,
     GridLabIndicatorSnapshotEvidence,
     GridLabEpochEvidence,
@@ -27,6 +29,9 @@ from backend.schemas import (
     GridLabRunJob,
     GridLabRunJobIdentity,
     GridLabRunRequest,
+    GridLabPairedCycleEvidence,
+    GridLabTerminalDispositionEvidence,
+    GridLabTurnoverEvidence,
     RegimeConfigurationPresentation,
     StudioConfiguration,
     StudioVerifiedRange,
@@ -43,9 +48,118 @@ from gridlab.data.binance_panel import (
     read_synchronized_production_archive,
 )
 from gridlab.data.source import InMemoryDataSource
-from gridlab.engine.engine import BacktestEngine
+from gridlab.engine.engine import BacktestEngine, EngineResult
+from gridlab.engine.projection_accounting import (
+    GridProjectionAccounting,
+    GridProjectionAccountingContext,
+)
 from gridlab.results.benchmarks import buy_and_hold, dca_benchmark
 from gridlab.results.metrics import compute_metrics
+
+
+@dataclass(frozen=True, slots=True)
+class GridLabEngineEvidenceBlocks:
+    """Ticket-48 evidence derived only from one completed engine result."""
+
+    turnover: GridLabTurnoverEvidence
+    paired_cycles: GridLabPairedCycleEvidence
+    terminal_disposal: GridLabTerminalDispositionEvidence
+
+
+def _decimal_evidence(value: Any) -> str:
+    rendered = format(value, "f")
+    if "." in rendered:
+        rendered = rendered.rstrip("0").rstrip(".")
+    return rendered or "0"
+
+
+def build_gridlab_engine_evidence(
+    result: EngineResult,
+    *,
+    quote_asset: str,
+    paired_cycles_unavailable_reason: str | None = None,
+) -> GridLabEngineEvidenceBlocks:
+    """Serialize backend-computed turnover, Ticket-08 cycles, and holdings.
+
+    The quote asset is deliberately supplied by the admitted dataset contract;
+    it is never inferred from the engine symbol.
+    """
+    if not quote_asset:
+        raise ValueError("quote asset identity is required for Grid Lab evidence")
+
+    turnover = GridLabTurnoverEvidence(
+        definition="executed_quote_notional_divided_by_initial_quote_allocation",
+        quote_asset=quote_asset,
+        initial_quote_allocation=result.initial_cash,
+        executed_quote_notional=result.executed_quote_notional,
+        bootstrap_executed_quote_notional=result.bootstrap_executed_quote_notional,
+        strategy_or_other_executed_quote_notional=(
+            result.strategy_or_other_executed_quote_notional
+        ),
+        flatten_or_margin_liquidation_executed_quote_notional=(
+            result.flatten_or_margin_liquidation_executed_quote_notional
+        ),
+        turnover_ratio=result.turnover_ratio,
+    )
+
+    if (
+        result.paired_cycle_evidence_available
+        and result.allocation_projection is not None
+    ):
+        completed_cycles = [
+            GridLabCompletedPairedCycleEvidence(
+                cycle_id=cycle.cycle_id,
+                pair_obligation_id=cycle.pair_obligation_id,
+                origin_epoch_id=cycle.origin_epoch_id,
+                lot_id=cycle.lot_id,
+                acquisition_quote_quantity=_decimal_evidence(
+                    cycle.acquisition_quote_quantity
+                ),
+                proceeds_quote_quantity=_decimal_evidence(
+                    cycle.proceeds_quote_quantity
+                ),
+                attributable_fees=[
+                    GridLabAttributedFeeEvidence(
+                        asset=asset, quantity=_decimal_evidence(quantity)
+                    )
+                    for asset, quantity in cycle.attributable_fees
+                ],
+                realized_quote_result=_decimal_evidence(cycle.realized_quote_result),
+                replacement_order_id=cycle.replacement_order_id,
+                fixed_quote_principal=_decimal_evidence(cycle.fixed_quote_principal),
+            )
+            for cycle in result.allocation_projection.completed_cycles
+        ]
+        paired_cycles = GridLabPairedCycleEvidence(
+            status="computed",
+            available=True,
+            completed_cycle_count=len(completed_cycles),
+            completed_cycles=completed_cycles,
+        )
+    else:
+        paired_cycles = GridLabPairedCycleEvidence(
+            status="unavailable",
+            available=False,
+            unavailable_reason=(
+                paired_cycles_unavailable_reason
+                or result.paired_cycle_evidence_unavailable_reason
+                or "ticket08_cycle_accounting_is_unavailable"
+            ),
+        )
+
+    terminal_disposal = GridLabTerminalDispositionEvidence(
+        terminal_disposal_status="not_triggered",
+        final_base_holdings=_decimal_evidence(result.final_base_holdings),
+        final_base_holdings_status=cast(
+            Literal["retained_base_holdings", "no_remaining_base_holdings"],
+            result.end_of_run_base_holdings_status,
+        ),
+    )
+    return GridLabEngineEvidenceBlocks(
+        turnover=turnover,
+        paired_cycles=paired_cycles,
+        terminal_disposal=terminal_disposal,
+    )
 
 
 def build_gridlab_studio_configuration() -> StudioConfiguration:
@@ -658,6 +772,71 @@ def _load_snapshot(
     return snapshot, data
 
 
+def _authoritative_base_asset(
+    dataset: dict[str, Any], snapshot: dict[str, Any]
+) -> str | None:
+    """Read an admitted base-asset identity without decomposing a symbol."""
+    candidates = [
+        dataset.get("base_asset"),
+        (dataset.get("symbol_metadata") or {}).get("base_asset")
+        if isinstance(dataset.get("symbol_metadata"), dict)
+        else None,
+        snapshot.get("base_asset"),
+        (snapshot.get("symbol_metadata") or {}).get("base_asset")
+        if isinstance(snapshot.get("symbol_metadata"), dict)
+        else None,
+    ]
+    identities = {
+        value.strip()
+        for value in candidates
+        if isinstance(value, str) and value.strip()
+    }
+    if len(identities) > 1:
+        raise ValueError("admitted dataset base-asset identities disagree")
+    return next(iter(identities), None)
+
+
+def _projection_accounting_for_gridlab(
+    *,
+    dataset: dict[str, Any],
+    snapshot: dict[str, Any],
+    config: Any,
+    request_identity: str,
+    dataset_identity: str,
+) -> tuple[GridProjectionAccounting | None, str | None]:
+    quote_asset = dataset.get("quote_asset")
+    if not isinstance(quote_asset, str) or not quote_asset:
+        return None, "authoritative_quote_asset_is_unavailable"
+    base_asset = _authoritative_base_asset(dataset, snapshot)
+    if base_asset is None:
+        return None, "authoritative_base_asset_is_unavailable"
+    if base_asset == quote_asset:
+        return None, "admitted_base_and_quote_asset_identities_are_equal"
+
+    rules = config.exchange_rules
+    run_identity = _canonical_identity(
+        "gridlab-ticket08-run/v1",
+        {"request": request_identity, "dataset": dataset_identity},
+    )
+    return (
+        GridProjectionAccounting(
+            GridProjectionAccountingContext(
+                run_id=run_identity,
+                allocation_id=f"{run_identity}:grid-allocation",
+                base_asset=base_asset,
+                quote_asset=quote_asset,
+                venue_quantity_step=(
+                    str(rules.step_size)
+                    if rules.enabled and rules.step_size > 0
+                    else None
+                ),
+                venue_minimum_quantity=(str(rules.min_qty) if rules.enabled else None),
+            )
+        ),
+        None,
+    )
+
+
 def _run_engine(
     request: GridLabRunRequest,
     selection: GridLabDatasetSelectionResponse,
@@ -696,7 +875,20 @@ def _run_engine(
     config = _build_config(run_spec)
     strategy = _build_strategy(run_spec)
     engine = BacktestEngine(config)
-    result = engine.run(data, strategy)
+    submitted_identity = _canonical_identity("gridlab-submitted/v1", submitted)
+    accounting, accounting_unavailable_reason = _projection_accounting_for_gridlab(
+        dataset=dataset,
+        snapshot=snapshot,
+        config=config,
+        request_identity=submitted_identity,
+        dataset_identity=selection.dataset_identity,
+    )
+    result = engine.run(data, strategy, accounting=accounting)
+    ticket48 = build_gridlab_engine_evidence(
+        result,
+        quote_asset=cast(str, dataset["quote_asset"]),
+        paired_cycles_unavailable_reason=accounting_unavailable_reason,
+    )
     metrics = compute_metrics(result)
     benchmarks = {
         "buy_and_hold": buy_and_hold(
@@ -774,25 +966,39 @@ def _run_engine(
         )
     if result.fees_paid > 0:
         warnings.append("fees_paid_recorded")
+    if ticket48.paired_cycles.status == "unavailable":
+        warnings.append(
+            f"paired_cycles_unavailable:{ticket48.paired_cycles.unavailable_reason}"
+        )
     warnings.extend(_economic_spacing_warnings(config, strategy))
+    unverified_sections = [] if run_completed else ["transition_evidence"]
+    if not ticket48.paired_cycles.available:
+        unverified_sections.append("paired_cycles")
     evidence = GridLabRunEvidence(
-        schema_version="gridlab-run-evidence/v1",
+        schema_version="gridlab-run-evidence/v2",
         provenance=GridLabEvidenceProvenance(
             computed=run_completed,
-            unverified_sections=[] if run_completed else ["transition_evidence"],
+            unverified_sections=unverified_sections,
             required_sections=[
                 "submitted_configuration",
                 "dataset",
                 "engine",
                 "epochs",
                 "transition_evidence",
+                "turnover",
+                *(
+                    ["paired_cycles"]
+                    if ticket48.paired_cycles.status == "computed"
+                    else []
+                ),
+                "terminal_disposal",
                 "warnings",
             ],
         ),
         submitted_configuration=GridLabRunConfigurationEvidence(
             submitted=submitted,
             effective=effective,
-            submitted_identity=_canonical_identity("gridlab-submitted/v1", submitted),
+            submitted_identity=submitted_identity,
             effective_identity=_canonical_identity("gridlab-effective/v1", effective),
             active_fields=_regime_field_activity(effective.get("grid", {}))[0],
             ignored_fields=_regime_field_activity(effective.get("grid", {}))[1],
@@ -805,6 +1011,9 @@ def _run_engine(
         engine=engine_evidence,
         epochs=epochs,
         transition_evidence=transition_evidence if run_completed else None,
+        turnover=ticket48.turnover,
+        paired_cycles=ticket48.paired_cycles,
+        terminal_disposal=ticket48.terminal_disposal,
         warnings=warnings,
     )
     return evidence

@@ -185,6 +185,112 @@ function markerStyle(percent: number, color: string): CSSProperties {
   };
 }
 
+function Ticket48Evidence({ evidence }: { evidence: GridLabRunEvidence }) {
+  const turnover = evidence.turnover;
+  const pairedCycles = evidence.paired_cycles;
+  const terminalDisposal = evidence.terminal_disposal;
+  const pairedQuoteLabel = turnover ? ` (${turnover.quote_asset})` : " (quote quantity)";
+  const terminalDisposalSummary = terminalDisposal
+    ? terminalDisposal.terminal_disposal_status === "not_triggered"
+      ? terminalDisposal.final_base_holdings_status === "retained_base_holdings"
+        ? "No terminal disposal was triggered; base holdings were retained."
+        : "No terminal disposal was triggered; no base holdings remained."
+      : terminalDisposal.terminal_disposal_status === "not_applicable"
+        ? "Terminal disposal was not applicable to this run."
+        : terminalDisposal.terminal_disposal_status === "disposed"
+          ? "Terminal disposal completed."
+          : terminalDisposal.terminal_disposal_status === "partially_disposed"
+            ? "Terminal disposal completed only partially."
+            : "Terminal disposal evidence is unavailable."
+    : null;
+
+  return (
+    <section aria-labelledby="run-accounting-evidence-heading">
+      <h3 id="run-accounting-evidence-heading">Run accounting evidence</h3>
+      <p className="section-copy">
+        Backend-computed turnover, completed paired rung cycles, and terminal holdings for this single run.
+      </p>
+
+      <section aria-labelledby="turnover-evidence-heading">
+        <h4 id="turnover-evidence-heading">Turnover</h4>
+        {!turnover ? (
+          <p className="note">Turnover: Not available in this evidence version.</p>
+        ) : (
+          <dl className="production-provenance">
+            <div><dt>Definition</dt><dd>Executed quote notional divided by initial quote allocation; fees excluded.</dd></div>
+            <div><dt>Quote asset</dt><dd>{turnover.quote_asset}</dd></div>
+            <div><dt>Initial quote allocation</dt><dd>{turnover.initial_quote_allocation} {turnover.quote_asset}</dd></div>
+            <div><dt>Executed quote notional</dt><dd>{turnover.executed_quote_notional} {turnover.quote_asset}</dd></div>
+            <div><dt>Bootstrap executed quote notional</dt><dd>{turnover.bootstrap_executed_quote_notional} {turnover.quote_asset}</dd></div>
+            <div><dt>Strategy or other executed quote notional</dt><dd>{turnover.strategy_or_other_executed_quote_notional} {turnover.quote_asset}</dd></div>
+            <div><dt>Flatten or margin-liquidation executed quote notional</dt><dd>{turnover.flatten_or_margin_liquidation_executed_quote_notional} {turnover.quote_asset}</dd></div>
+            <div><dt>Turnover ratio</dt><dd>{turnover.turnover_ratio === null || turnover.turnover_ratio === undefined ? "Unavailable" : turnover.turnover_ratio}</dd></div>
+          </dl>
+        )}
+      </section>
+
+      <section aria-labelledby="paired-cycle-evidence-heading">
+        <h4 id="paired-cycle-evidence-heading">Completed paired rung cycles</h4>
+        {!pairedCycles ? (
+          <p className="note">Paired rung cycles: Not available in this evidence version.</p>
+        ) : pairedCycles.status === "unavailable" ? (
+          <p className="note">
+            Paired rung cycle evidence is unavailable for this run. Backend reason: {pairedCycles.unavailable_reason ?? "not provided"}.
+          </p>
+        ) : pairedCycles.completed_cycle_count === 0 ? (
+          <p>0 completed paired rung cycles. The backend computed this section and found no completed cycles.</p>
+        ) : (
+          <>
+            <p>{pairedCycles.completed_cycle_count} completed paired rung cycles.</p>
+            <div className="chart-table-wrap">
+              <table className="chart-table">
+                <caption>Backend-computed completed paired rung cycle details</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Cycle</th>
+                    <th scope="col">Acquisition quote quantity{pairedQuoteLabel}</th>
+                    <th scope="col">Proceeds quote quantity{pairedQuoteLabel}</th>
+                    <th scope="col">Realized quote result{pairedQuoteLabel}</th>
+                    <th scope="col">Fixed quote principal{pairedQuoteLabel}</th>
+                    <th scope="col">Attributable fees</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(pairedCycles.completed_cycles ?? []).map((cycle) => (
+                    <tr key={cycle.cycle_id}>
+                      <th scope="row">{cycle.cycle_id}</th>
+                      <td>{cycle.acquisition_quote_quantity}</td>
+                      <td>{cycle.proceeds_quote_quantity}</td>
+                      <td>{cycle.realized_quote_result}</td>
+                      <td>{cycle.fixed_quote_principal}</td>
+                      <td>{(cycle.attributable_fees ?? []).length === 0 ? "None" : (cycle.attributable_fees ?? []).map((fee) => `${fee.quantity} ${fee.asset}`).join(", ")}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
+
+      <section aria-labelledby="terminal-disposal-evidence-heading">
+        <h4 id="terminal-disposal-evidence-heading">Terminal disposal</h4>
+        {!terminalDisposal ? (
+          <p className="note">Terminal disposal: Not available in this evidence version.</p>
+        ) : (
+          <>
+            <p>{terminalDisposalSummary}</p>
+            <dl className="production-provenance">
+              <div><dt>Final base holdings status</dt><dd>{terminalDisposal.final_base_holdings_status === "retained_base_holdings" ? "Retained base holdings" : "No remaining base holdings"}</dd></div>
+              <div><dt>Final base holdings</dt><dd>{terminalDisposal.final_base_holdings}</dd></div>
+            </dl>
+          </>
+        )}
+      </section>
+    </section>
+  );
+}
+
 export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence }) {
   const [selectedTransitionIndex, setSelectedTransitionIndex] = useState(0);
 
@@ -288,6 +394,8 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
           <article><span>Average bars between activations</span><strong>{summary.averageBarsBetweenTransitions === null ? "—" : formatNumber(summary.averageBarsBetweenTransitions, 2)}</strong></article>
         </div>
       )}
+
+      <Ticket48Evidence evidence={evidence} />
 
       <section>
         <h3>Price with EMA overlay</h3>

@@ -14,6 +14,7 @@ import pytest
 
 from gridlab.data.binance_catalog import ArchiveCoverage
 from gridlab.data.binance_panel import (
+    FROZEN_EUR_BASE_ASSETS,
     FROZEN_EUR_SYMBOLS,
     ProductionArchiveError,
     create_production_snapshot_manifest,
@@ -71,8 +72,37 @@ def test_archive_read_reuses_persisted_inventory_without_parquet_scan(
     status = read_synchronized_production_archive(tmp_path)
 
     assert status["datasets"][0]["verified_ranges"] == index["datasets"][0]["verified_ranges"]
+    assert status["datasets"][0]["base_asset"] == "BTC"
     assert status["datasets"][0]["total_rows"] == 44_640
     assert status["datasets"][0]["stored_bytes"] == 123_456
+
+
+def test_archive_read_rejects_persisted_base_asset_that_disagrees_with_contract(
+    tmp_path: Path,
+) -> None:
+    index = {
+        "archive_id": "persisted",
+        "retrieved_at": NOW.isoformat(),
+        "sources": [],
+        "preview": {"pending_partitions": 0},
+        "blocking_reasons": [],
+        "datasets": [
+            {
+                "symbol": "BTCEUR",
+                "base_asset": "ETH",
+                "dataset_id": "dataset",
+                "quote_asset": "EUR",
+                "partitions": [],
+                "verified_ranges": [],
+                "total_rows": 0,
+                "stored_bytes": 0,
+            }
+        ],
+    }
+    (tmp_path / "index.json").write_text(json.dumps(index), encoding="utf-8")
+
+    with pytest.raises(ProductionArchiveError, match="base asset disagrees"):
+        read_synchronized_production_archive(tmp_path)
 
 
 def _symbol(symbol: str) -> dict[str, object]:
@@ -128,6 +158,15 @@ class SelectedSymbolCatalogClient(FixtureCatalogClient):
         if symbol != self.selected_symbol:
             raise AssertionError(f"selected-symbol sync queried unrelated {symbol}")
         return super().archive_coverage(symbol, as_of)
+
+
+class WrongBaseAssetCatalogClient(FixtureCatalogClient):
+    def production_exchange_info(self) -> dict[str, object]:
+        payload = super().production_exchange_info()
+        symbols = payload["symbols"]
+        assert isinstance(symbols, list)
+        symbols[0]["baseAsset"] = "ETH"
+        return payload
 
 
 class FixtureArchiveClient:
@@ -291,8 +330,26 @@ def test_preview_reports_ten_symbol_eur_work_before_download(tmp_path: Path) -> 
     assert preview["preview"]["estimated_download_bytes"] > 0
     assert preview["preview"]["estimated_storage_bytes"] > 0
     assert preview["datasets"][0]["coverage"]["first_date"] == "2024-12-31"
+    assert preview["datasets"][0]["base_asset"] == FROZEN_EUR_BASE_ASSETS["BTCEUR"]
     assert preview["preview"]["symbols"][0]["plans"][0]["month"] == "2024-12"
     assert (tmp_path / "previews").is_dir()
+
+
+def test_preview_rejects_base_asset_metadata_that_disagrees_with_frozen_contract(
+    tmp_path: Path,
+) -> None:
+    preview = preview_synchronized_production_archive(
+        WrongBaseAssetCatalogClient(last_date=date(2025, 2, 3)),
+        FixtureArchiveClient(),
+        tmp_path,
+        retrieved_at=NOW,
+    )
+
+    assert preview["status"] == "blocked"
+    assert any(
+        "BTCEUR metadata invalid: base_asset_mismatch" in reason
+        for reason in preview["blocking_reasons"]
+    )
 
 
 def test_sync_publishes_monthly_partitions_and_snapshot_ranges(tmp_path: Path) -> None:
@@ -330,6 +387,7 @@ def test_sync_publishes_monthly_partitions_and_snapshot_ranges(tmp_path: Path) -
         retrieved_at=NOW,
     )
     assert snapshot["candle_count"] == 33 * 1440
+    assert snapshot["base_asset"] == "ETH"
     assert snapshot["partition_identities"]
     candles = load_production_snapshot_candles(Path(snapshot["manifest_path"]))
     assert len(candles) == 33 * 1440

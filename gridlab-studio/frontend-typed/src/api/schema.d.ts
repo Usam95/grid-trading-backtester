@@ -2485,6 +2485,39 @@ export interface components {
             /** List Jobs Path */
             list_jobs_path: string;
         };
+        /** GridLabAttributedFeeEvidence */
+        GridLabAttributedFeeEvidence: {
+            /** Asset */
+            asset: string;
+            /** Quantity */
+            quantity: string;
+        };
+        /**
+         * GridLabCompletedPairedCycleEvidence
+         * @description A verbatim presentation of one Ticket-08 completed paired rung cycle.
+         */
+        GridLabCompletedPairedCycleEvidence: {
+            /** Acquisition Quote Quantity */
+            acquisition_quote_quantity: string;
+            /** Attributable Fees */
+            attributable_fees?: components["schemas"]["GridLabAttributedFeeEvidence"][];
+            /** Cycle Id */
+            cycle_id: string;
+            /** Fixed Quote Principal */
+            fixed_quote_principal: string;
+            /** Lot Id */
+            lot_id: string;
+            /** Origin Epoch Id */
+            origin_epoch_id: string;
+            /** Pair Obligation Id */
+            pair_obligation_id: string;
+            /** Proceeds Quote Quantity */
+            proceeds_quote_quantity: string;
+            /** Realized Quote Result */
+            realized_quote_result: string;
+            /** Replacement Order Id */
+            replacement_order_id: string;
+        };
         /** GridLabDatasetSelectionRequest */
         GridLabDatasetSelectionRequest: {
             /** Catalog Id */
@@ -2702,6 +2735,25 @@ export interface components {
             /** Warmup */
             warmup: boolean;
         };
+        /**
+         * GridLabPairedCycleEvidence
+         * @description Availability is explicit so zero cycles is never rendered as missing evidence.
+         */
+        GridLabPairedCycleEvidence: {
+            /** Available */
+            available: boolean;
+            /** Completed Cycle Count */
+            completed_cycle_count?: number | null;
+            /** Completed Cycles */
+            completed_cycles?: components["schemas"]["GridLabCompletedPairedCycleEvidence"][] | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "computed" | "unavailable";
+            /** Unavailable Reason */
+            unavailable_reason?: string | null;
+        };
         /** GridLabRunConfigurationEvidence */
         GridLabRunConfigurationEvidence: {
             /** Active Fields */
@@ -2780,12 +2832,15 @@ export interface components {
             engine: components["schemas"]["GridLabRunEngineEvidence"];
             /** Epochs */
             epochs: components["schemas"]["GridLabEpochEvidence"][];
+            paired_cycles?: components["schemas"]["GridLabPairedCycleEvidence"] | null;
             provenance: components["schemas"]["GridLabEvidenceProvenance"];
             /** Schema Version */
             schema_version: string;
             submitted_configuration: components["schemas"]["GridLabRunConfigurationEvidence"];
+            terminal_disposal?: components["schemas"]["GridLabTerminalDispositionEvidence"] | null;
             /** Transition Evidence */
             transition_evidence?: components["schemas"]["GridLabEpochEvidence"][] | null;
+            turnover?: components["schemas"]["GridLabTurnoverEvidence"] | null;
             /** Warnings */
             warnings?: string[];
         };
@@ -2869,6 +2924,55 @@ export interface components {
         /** GridLabRunSubmissionSpec */
         GridLabRunSubmissionSpec: {
             grid?: components["schemas"]["GridSpec"];
+        };
+        /**
+         * GridLabTerminalDispositionEvidence
+         * @description Current Grid Lab records terminal holdings, not a Ticket-10 disposal wave.
+         */
+        GridLabTerminalDispositionEvidence: {
+            /** Disposal Quote Proceeds */
+            disposal_quote_proceeds?: string | null;
+            /** Disposed Base Quantity */
+            disposed_base_quantity?: string | null;
+            /** Final Base Holdings */
+            final_base_holdings: string;
+            /**
+             * Final Base Holdings Status
+             * @enum {string}
+             */
+            final_base_holdings_status: "retained_base_holdings" | "no_remaining_base_holdings";
+            /**
+             * Terminal Disposal Status
+             * @enum {string}
+             */
+            terminal_disposal_status: "not_triggered" | "not_applicable" | "disposed" | "partially_disposed" | "unavailable";
+            /** Terminal Disposal Wave Id */
+            terminal_disposal_wave_id?: string | null;
+        };
+        /**
+         * GridLabTurnoverEvidence
+         * @description Absolute executed fill notional, fees excluded, over quote allocation.
+         */
+        GridLabTurnoverEvidence: {
+            /** Bootstrap Executed Quote Notional */
+            bootstrap_executed_quote_notional: number;
+            /**
+             * Definition
+             * @constant
+             */
+            definition: "executed_quote_notional_divided_by_initial_quote_allocation";
+            /** Executed Quote Notional */
+            executed_quote_notional: number;
+            /** Flatten Or Margin Liquidation Executed Quote Notional */
+            flatten_or_margin_liquidation_executed_quote_notional: number;
+            /** Initial Quote Allocation */
+            initial_quote_allocation: number;
+            /** Quote Asset */
+            quote_asset: string;
+            /** Strategy Or Other Executed Quote Notional */
+            strategy_or_other_executed_quote_notional: number;
+            /** Turnover Ratio */
+            turnover_ratio?: number | null;
         };
         /**
          * GridPreviewBody

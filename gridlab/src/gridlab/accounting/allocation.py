@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 from typing import Iterable, Mapping, TypedDict
 
-from gridlab.canonical._identity import content_identity
+from gridlab.canonical._identity import content_identity, identity_payload
 from gridlab.canonical.events import DomainTime
 from gridlab.canonical.values import ExactDecimal
 
@@ -275,6 +275,52 @@ class FillEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class PairedOrderBindingEvidence:
+    obligation_id: str
+    accepted_order_id: str
+    grid_plan_epoch_id: str
+    accepted_rung_id: str | None = None
+    accepted_base_quantity: ExactDecimal | None = None
+    accepted_price: ExactDecimal | None = None
+
+    def __post_init__(self) -> None:
+        if not self.obligation_id or not self.accepted_order_id or not self.grid_plan_epoch_id:
+            raise ValueError("paired order binding identities are required")
+        contract = (
+            self.accepted_rung_id,
+            self.accepted_base_quantity,
+            self.accepted_price,
+        )
+        if any(item is not None for item in contract) and not all(
+            item is not None for item in contract
+        ):
+            raise ValueError("accepted paired order contract must be complete")
+
+
+@dataclass(frozen=True, slots=True)
+class ReplacementOrderBindingEvidence:
+    cycle_id: str
+    accepted_order_id: str
+    grid_plan_epoch_id: str
+    accepted_rung_id: str | None = None
+    accepted_base_quantity: ExactDecimal | None = None
+    accepted_fixed_quote_principal: ExactDecimal | None = None
+
+    def __post_init__(self) -> None:
+        if not self.cycle_id or not self.accepted_order_id or not self.grid_plan_epoch_id:
+            raise ValueError("replacement order binding identities are required")
+        contract = (
+            self.accepted_rung_id,
+            self.accepted_base_quantity,
+            self.accepted_fixed_quote_principal,
+        )
+        if any(item is not None for item in contract) and not all(
+            item is not None for item in contract
+        ):
+            raise ValueError("accepted replacement order contract must be complete")
+
+
+@dataclass(frozen=True, slots=True)
 class PostingBatch:
     schema_version: str
     run_id: str
@@ -285,6 +331,8 @@ class PostingBatch:
     postings: tuple[AssetPosting, ...]
     managed_order_evidence: ManagedOrderEvidence | None = None
     fill_evidence: FillEvidence | None = None
+    paired_order_binding_evidence: PairedOrderBindingEvidence | None = None
+    replacement_order_binding_evidence: ReplacementOrderBindingEvidence | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "postings", tuple(self.postings))
@@ -292,7 +340,11 @@ class PostingBatch:
             raise ValueError("unsupported posting batch schema")
         if not self.run_id or not self.allocation_id or not self.source_event_id:
             raise ValueError("posting batch identities are required")
-        if self.processing_position <= 0 or not self.postings:
+        if self.processing_position <= 0 or (
+            not self.postings
+            and self.paired_order_binding_evidence is None
+            and self.replacement_order_binding_evidence is None
+        ):
             raise ValueError("posting batch position and postings are required")
         if any(
             (
@@ -305,6 +357,19 @@ class PostingBatch:
             for item in self.postings
         ):
             raise ValueError("posting metadata conflicts with its atomic batch")
+        binding_count = sum(
+            item is not None
+            for item in (
+                self.paired_order_binding_evidence,
+                self.replacement_order_binding_evidence,
+            )
+        )
+        if binding_count and (
+            self.managed_order_evidence is not None
+            or self.fill_evidence is not None
+            or binding_count != 1
+        ):
+            raise ValueError("virtual order binding requires its own atomic batch")
         if (
             self.managed_order_evidence is not None
             and self.managed_order_evidence.grid_plan_epoch_id
@@ -320,9 +385,14 @@ class PostingBatch:
 
     @property
     def batch_id(self) -> str:
-        if self.managed_order_evidence is None and self.fill_evidence is None:
+        if (
+            self.managed_order_evidence is None
+            and self.fill_evidence is None
+            and self.paired_order_binding_evidence is None
+            and self.replacement_order_binding_evidence is None
+        ):
             return content_identity("posting-batch/v1", self.legacy_identity_payload())
-        return content_identity("posting-batch/v2", self)
+        return content_identity("posting-batch/v2", self.identity_payload())
 
     def legacy_identity_payload(self) -> dict[str, object]:
         return {
@@ -334,6 +404,28 @@ class PostingBatch:
             "processing_position": self.processing_position,
             "postings": self.postings,
         }
+
+    def identity_payload(self) -> dict[str, object]:
+        """Keep pre-Ticket-48 v2 identities stable when no binding is present."""
+        payload: dict[str, object] = {
+            "schema_version": self.schema_version,
+            "run_id": self.run_id,
+            "allocation_id": self.allocation_id,
+            "source_event_id": self.source_event_id,
+            "event_time": self.event_time,
+            "processing_position": self.processing_position,
+            "postings": self.postings,
+            "managed_order_evidence": self.managed_order_evidence,
+            "fill_evidence": self.fill_evidence,
+        }
+        if self.paired_order_binding_evidence is not None:
+            payload["paired_order_binding_evidence"] = self.paired_order_binding_evidence
+        if self.replacement_order_binding_evidence is not None:
+            payload["replacement_order_binding_evidence"] = self.replacement_order_binding_evidence
+        normalized = identity_payload(payload)
+        if not isinstance(normalized, dict):
+            raise TypeError("posting batch identity payload must be a mapping")
+        return normalized
 
 
 @dataclass(frozen=True, slots=True)
@@ -555,7 +647,28 @@ class AllocationProjection:
                     "last_invariants": self.last_invariants,
                 },
             )
-        return content_identity("allocation-projection/v2", self)
+        return content_identity(
+            "allocation-projection/v2",
+            {
+                "schema_version": self.schema_version,
+                "run_id": self.run_id,
+                "allocation_id": self.allocation_id,
+                "processing_position": self.processing_position,
+                "balances": self.balances,
+                "reservations": self.reservations,
+                "lots": self.lots,
+                "replay_fingerprint": self.replay_fingerprint,
+                "last_batch": (
+                    self.last_batch.identity_payload() if self.last_batch is not None else None
+                ),
+                "last_invariants": self.last_invariants,
+                "managed_orders": self.managed_orders,
+                "fills": self.fills,
+                "pair_obligations": self.pair_obligations,
+                "completed_cycles": self.completed_cycles,
+                "residuals": self.residuals,
+            },
+        )
 
     def balance(self, native_asset: str, account: Account | None = None) -> Decimal:
         accounts = _OWNED_ACCOUNTS if account is None else (account,)
@@ -811,8 +924,9 @@ def _assert_rung_occupancy(
 def _apply_managed_order_evidence(
     prior: AllocationProjection,
     evidence: ManagedOrderEvidence | None,
+    orders: dict[str, ManagedOrderRecord] | None = None,
 ) -> dict[str, ManagedOrderRecord]:
-    orders = {item.order_id: item for item in prior.managed_orders}
+    orders = {item.order_id: item for item in prior.managed_orders} if orders is None else orders
     if evidence is None:
         return orders
     existing = orders.get(evidence.order_id)
@@ -827,6 +941,197 @@ def _apply_managed_order_evidence(
     _assert_rung_occupancy(orders, candidate)
     orders[candidate.order_id] = candidate
     return orders
+
+
+def _binding_is_idempotent(
+    projection: AllocationProjection,
+    evidence: PairedOrderBindingEvidence,
+) -> bool:
+    obligation = next(
+        (
+            item
+            for item in projection.pair_obligations
+            if item.obligation_id == evidence.obligation_id
+        ),
+        None,
+    )
+    return (
+        obligation is not None
+        and obligation.paired_order_id == evidence.accepted_order_id
+        and any(
+            item.order_id == evidence.accepted_order_id
+            and item.paired_obligation_id == evidence.obligation_id
+            for item in projection.managed_orders
+        )
+    )
+
+
+def _apply_paired_order_binding(
+    projection: AllocationProjection,
+    evidence: PairedOrderBindingEvidence | None,
+    orders: dict[str, ManagedOrderRecord],
+) -> dict[str, PairObligation]:
+    obligations = {item.obligation_id: item for item in projection.pair_obligations}
+    if evidence is None:
+        return obligations
+
+    obligation = obligations.get(evidence.obligation_id)
+    if obligation is None:
+        raise ValueError("paired order binding references an unknown obligation")
+    if evidence.grid_plan_epoch_id != obligation.origin_epoch_id:
+        raise ValueError("paired order binding conflicts with its origin epoch")
+    virtual_order = orders.get(obligation.paired_order_id)
+    if virtual_order is None:
+        raise ValueError("paired order binding requires an active virtual paired order")
+    expected_virtual_order_id = content_identity(
+        "cumulative-paired-order/v2",
+        {
+            "obligation_id": obligation.obligation_id,
+            "remaining_quantity": format(
+                obligation.paired_base_quantity - obligation.cumulative_sold_base_quantity,
+                "f",
+            ),
+        },
+    )
+    if virtual_order.order_id != expected_virtual_order_id:
+        raise ValueError("paired order binding collides with an already bound obligation")
+    if evidence.accepted_order_id == virtual_order.order_id:
+        raise ValueError("paired order binding requires an accepted order identity")
+    if evidence.accepted_order_id in orders:
+        raise ValueError("accepted paired order identity collides with a managed order")
+    if any(
+        item.obligation_id != obligation.obligation_id
+        and item.paired_order_id == evidence.accepted_order_id
+        for item in obligations.values()
+    ):
+        raise ValueError("accepted paired order identity collides with another obligation")
+    remaining_quantity = obligation.paired_base_quantity - obligation.cumulative_sold_base_quantity
+    if (
+        virtual_order.side != "SELL"
+        or virtual_order.state not in _EFFECTIVE_ORDER_STATES
+        or virtual_order.grid_plan_epoch_id != obligation.origin_epoch_id
+        or virtual_order.rung_id != obligation.paired_rung_id
+        or virtual_order.base_asset != obligation.base_asset
+        or virtual_order.quote_asset != obligation.quote_asset
+        or virtual_order.requested_base_quantity != remaining_quantity
+        or virtual_order.fixed_quote_principal != obligation.fixed_quote_principal
+        or virtual_order.lot_id != obligation.lot_id
+        or virtual_order.paired_obligation_id != obligation.obligation_id
+    ):
+        raise ValueError("paired order binding immutable contract conflicts with its obligation")
+    if evidence.accepted_rung_id is not None and (
+        evidence.accepted_rung_id != virtual_order.rung_id
+        or evidence.accepted_base_quantity is None
+        or evidence.accepted_base_quantity.decimal != virtual_order.requested_base_quantity
+        or evidence.accepted_price is None
+        or evidence.accepted_price.decimal != virtual_order.paired_price
+    ):
+        raise ValueError("accepted paired order contract conflicts with its obligation")
+
+    orders.pop(virtual_order.order_id)
+    orders[evidence.accepted_order_id] = replace(
+        virtual_order,
+        order_id=evidence.accepted_order_id,
+    )
+    obligations[obligation.obligation_id] = replace(
+        obligation,
+        paired_order_id=evidence.accepted_order_id,
+    )
+    return obligations
+
+
+def _replacement_binding_is_idempotent(
+    projection: AllocationProjection,
+    evidence: ReplacementOrderBindingEvidence,
+) -> bool:
+    cycle = next(
+        (item for item in projection.completed_cycles if item.cycle_id == evidence.cycle_id),
+        None,
+    )
+    return (
+        cycle is not None
+        and cycle.replacement_order_id == evidence.accepted_order_id
+        and any(item.order_id == evidence.accepted_order_id for item in projection.managed_orders)
+    )
+
+
+def _apply_replacement_order_binding(
+    projection: AllocationProjection,
+    evidence: ReplacementOrderBindingEvidence | None,
+    orders: dict[str, ManagedOrderRecord],
+) -> dict[str, CompletedCycle]:
+    cycles = {item.cycle_id: item for item in projection.completed_cycles}
+    if evidence is None:
+        return cycles
+
+    cycle = cycles.get(evidence.cycle_id)
+    if cycle is None:
+        raise ValueError("replacement order binding references an unknown completed cycle")
+    if evidence.grid_plan_epoch_id != cycle.origin_epoch_id:
+        raise ValueError("replacement order binding conflicts with its origin epoch")
+    virtual_order = orders.get(cycle.replacement_order_id)
+    if virtual_order is None:
+        raise ValueError("replacement order binding requires an active virtual replacement order")
+    expected_virtual_order_id = content_identity(
+        "fixed-principal-replacement/v1", cycle.pair_obligation_id
+    )
+    if virtual_order.order_id != expected_virtual_order_id:
+        raise ValueError("replacement order binding collides with an already bound cycle")
+    if evidence.accepted_order_id == virtual_order.order_id:
+        raise ValueError("replacement order binding requires an accepted order identity")
+    if evidence.accepted_order_id in orders:
+        raise ValueError("accepted replacement order identity collides with a managed order")
+
+    obligation = next(
+        (
+            item
+            for item in projection.pair_obligations
+            if item.obligation_id == cycle.pair_obligation_id
+        ),
+        None,
+    )
+    origin_order = orders.get(obligation.origin_order_id) if obligation is not None else None
+    expected_lot_id = content_identity("replacement-lot/v1", cycle.pair_obligation_id)
+    if (
+        obligation is None
+        or origin_order is None
+        or virtual_order.side != "BUY"
+        or virtual_order.state not in _EFFECTIVE_ORDER_STATES
+        or virtual_order.grid_plan_epoch_id != cycle.origin_epoch_id
+        or virtual_order.rung_id != origin_order.rung_id
+        or virtual_order.base_asset != origin_order.base_asset
+        or virtual_order.quote_asset != origin_order.quote_asset
+        or virtual_order.requested_base_quantity != origin_order.requested_base_quantity
+        or virtual_order.fixed_quote_principal != cycle.fixed_quote_principal
+        or virtual_order.paired_rung_id != origin_order.paired_rung_id
+        or virtual_order.paired_price != origin_order.paired_price
+        or virtual_order.venue_quantity_step != origin_order.venue_quantity_step
+        or virtual_order.venue_minimum_quantity != origin_order.venue_minimum_quantity
+        or virtual_order.lot_id != expected_lot_id
+        or virtual_order.paired_obligation_id is not None
+        or virtual_order.cumulative_base_quantity != 0
+        or virtual_order.cumulative_net_base_quantity != 0
+    ):
+        raise ValueError("replacement order binding immutable contract conflicts with its cycle")
+    if evidence.accepted_rung_id is not None and (
+        evidence.accepted_rung_id != virtual_order.rung_id
+        or evidence.accepted_base_quantity is None
+        or evidence.accepted_base_quantity.decimal != virtual_order.requested_base_quantity
+        or evidence.accepted_fixed_quote_principal is None
+        or evidence.accepted_fixed_quote_principal.decimal != virtual_order.fixed_quote_principal
+    ):
+        raise ValueError("accepted replacement order contract conflicts with its cycle")
+
+    orders.pop(virtual_order.order_id)
+    orders[evidence.accepted_order_id] = replace(
+        virtual_order,
+        order_id=evidence.accepted_order_id,
+    )
+    cycles[cycle.cycle_id] = replace(
+        cycle,
+        replacement_order_id=evidence.accepted_order_id,
+    )
+    return cycles
 
 
 def _replace_order(
@@ -1404,6 +1709,14 @@ def apply_posting_batch(
 ) -> AllocationProjection:
     if batch.run_id != projection.run_id or batch.allocation_id != projection.allocation_id:
         raise ValueError("posting batch run or allocation does not own this subledger")
+    if batch.paired_order_binding_evidence is not None and _binding_is_idempotent(
+        projection, batch.paired_order_binding_evidence
+    ):
+        return projection
+    if batch.replacement_order_binding_evidence is not None and _replacement_binding_is_idempotent(
+        projection, batch.replacement_order_binding_evidence
+    ):
+        return projection
     if batch.fill_evidence is not None:
         duplicate = next(
             (item for item in projection.fills if item.fill_id == batch.fill_evidence.fill_id),
@@ -1458,9 +1771,30 @@ def apply_posting_batch(
     reservations = _apply_reservations(projection, batch.postings)
     lots = _apply_lots(projection, batch.postings)
     _validate_projection(balances=balances, reservations=reservations, lots=lots)
-    orders = _apply_managed_order_evidence(projection, batch.managed_order_evidence)
+    orders = {item.order_id: item for item in projection.managed_orders}
+    obligations = _apply_paired_order_binding(
+        projection,
+        batch.paired_order_binding_evidence,
+        orders,
+    )
+    cycles = _apply_replacement_order_binding(
+        projection,
+        batch.replacement_order_binding_evidence,
+        orders,
+    )
+    orders = _apply_managed_order_evidence(
+        projection,
+        batch.managed_order_evidence,
+        orders,
+    )
     fills, obligations, cycles, residuals = _apply_fill_evidence(
-        projection, batch.fill_evidence, orders
+        replace(
+            projection,
+            pair_obligations=tuple(obligations.values()),
+            completed_cycles=tuple(cycles.values()),
+        ),
+        batch.fill_evidence,
+        orders,
     )
     _complete_ready_cycles(orders, fills, obligations, cycles, residuals)
     _validate_cycle_projection(
@@ -1678,6 +2012,72 @@ def managed_order_state_batch(
             ),
         ),
         managed_order_evidence=evidence,
+    )
+
+
+def bind_paired_order_batch(
+    *,
+    run_id: str,
+    allocation_id: str,
+    grid_plan_epoch_id: str,
+    source_event_id: str,
+    event_time: DomainTime,
+    processing_position: int,
+    obligation_id: str,
+    accepted_order_id: str,
+    accepted_rung_id: str | None = None,
+    accepted_base_quantity: ExactDecimal | None = None,
+    accepted_price: ExactDecimal | None = None,
+) -> PostingBatch:
+    return PostingBatch(
+        schema_version="posting-batch/v1",
+        run_id=run_id,
+        allocation_id=allocation_id,
+        source_event_id=source_event_id,
+        event_time=event_time,
+        processing_position=processing_position,
+        postings=(),
+        paired_order_binding_evidence=PairedOrderBindingEvidence(
+            obligation_id=obligation_id,
+            accepted_order_id=accepted_order_id,
+            grid_plan_epoch_id=grid_plan_epoch_id,
+            accepted_rung_id=accepted_rung_id,
+            accepted_base_quantity=accepted_base_quantity,
+            accepted_price=accepted_price,
+        ),
+    )
+
+
+def bind_replacement_order_batch(
+    *,
+    run_id: str,
+    allocation_id: str,
+    grid_plan_epoch_id: str,
+    source_event_id: str,
+    event_time: DomainTime,
+    processing_position: int,
+    cycle_id: str,
+    accepted_order_id: str,
+    accepted_rung_id: str | None = None,
+    accepted_base_quantity: ExactDecimal | None = None,
+    accepted_fixed_quote_principal: ExactDecimal | None = None,
+) -> PostingBatch:
+    return PostingBatch(
+        schema_version="posting-batch/v1",
+        run_id=run_id,
+        allocation_id=allocation_id,
+        source_event_id=source_event_id,
+        event_time=event_time,
+        processing_position=processing_position,
+        postings=(),
+        replacement_order_binding_evidence=ReplacementOrderBindingEvidence(
+            cycle_id=cycle_id,
+            accepted_order_id=accepted_order_id,
+            grid_plan_epoch_id=grid_plan_epoch_id,
+            accepted_rung_id=accepted_rung_id,
+            accepted_base_quantity=accepted_base_quantity,
+            accepted_fixed_quote_principal=accepted_fixed_quote_principal,
+        ),
     )
 
 

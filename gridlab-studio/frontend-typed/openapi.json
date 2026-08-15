@@ -4323,6 +4323,85 @@
         "title": "GridLabArchiveSyncGuidance",
         "type": "object"
       },
+      "GridLabAttributedFeeEvidence": {
+        "properties": {
+          "asset": {
+            "title": "Asset",
+            "type": "string"
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset",
+          "quantity"
+        ],
+        "title": "GridLabAttributedFeeEvidence",
+        "type": "object"
+      },
+      "GridLabCompletedPairedCycleEvidence": {
+        "description": "A verbatim presentation of one Ticket-08 completed paired rung cycle.",
+        "properties": {
+          "acquisition_quote_quantity": {
+            "title": "Acquisition Quote Quantity",
+            "type": "string"
+          },
+          "attributable_fees": {
+            "items": {
+              "$ref": "#/components/schemas/GridLabAttributedFeeEvidence"
+            },
+            "title": "Attributable Fees",
+            "type": "array"
+          },
+          "cycle_id": {
+            "title": "Cycle Id",
+            "type": "string"
+          },
+          "fixed_quote_principal": {
+            "title": "Fixed Quote Principal",
+            "type": "string"
+          },
+          "lot_id": {
+            "title": "Lot Id",
+            "type": "string"
+          },
+          "origin_epoch_id": {
+            "title": "Origin Epoch Id",
+            "type": "string"
+          },
+          "pair_obligation_id": {
+            "title": "Pair Obligation Id",
+            "type": "string"
+          },
+          "proceeds_quote_quantity": {
+            "title": "Proceeds Quote Quantity",
+            "type": "string"
+          },
+          "realized_quote_result": {
+            "title": "Realized Quote Result",
+            "type": "string"
+          },
+          "replacement_order_id": {
+            "title": "Replacement Order Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cycle_id",
+          "pair_obligation_id",
+          "origin_epoch_id",
+          "lot_id",
+          "acquisition_quote_quantity",
+          "proceeds_quote_quantity",
+          "realized_quote_result",
+          "replacement_order_id",
+          "fixed_quote_principal"
+        ],
+        "title": "GridLabCompletedPairedCycleEvidence",
+        "type": "object"
+      },
       "GridLabDatasetSelectionRequest": {
         "properties": {
           "catalog_id": {
@@ -5264,6 +5343,66 @@
         "title": "GridLabIndicatorSnapshotEvidence",
         "type": "object"
       },
+      "GridLabPairedCycleEvidence": {
+        "description": "Availability is explicit so zero cycles is never rendered as missing evidence.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "completed_cycle_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed Cycle Count"
+          },
+          "completed_cycles": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/GridLabCompletedPairedCycleEvidence"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed Cycles"
+          },
+          "status": {
+            "enum": [
+              "computed",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "required": [
+          "status",
+          "available"
+        ],
+        "title": "GridLabPairedCycleEvidence",
+        "type": "object"
+      },
       "GridLabRunConfigurationEvidence": {
         "properties": {
           "active_fields": {
@@ -5462,6 +5601,16 @@
             "title": "Epochs",
             "type": "array"
           },
+          "paired_cycles": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GridLabPairedCycleEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "provenance": {
             "$ref": "#/components/schemas/GridLabEvidenceProvenance"
           },
@@ -5471,6 +5620,16 @@
           },
           "submitted_configuration": {
             "$ref": "#/components/schemas/GridLabRunConfigurationEvidence"
+          },
+          "terminal_disposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GridLabTerminalDispositionEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "transition_evidence": {
             "anyOf": [
@@ -5485,6 +5644,16 @@
               }
             ],
             "title": "Transition Evidence"
+          },
+          "turnover": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GridLabTurnoverEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "warnings": {
             "items": {
@@ -5717,6 +5886,130 @@
           }
         },
         "title": "GridLabRunSubmissionSpec",
+        "type": "object"
+      },
+      "GridLabTerminalDispositionEvidence": {
+        "description": "Current Grid Lab records terminal holdings, not a Ticket-10 disposal wave.",
+        "properties": {
+          "disposal_quote_proceeds": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposal Quote Proceeds"
+          },
+          "disposed_base_quantity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposed Base Quantity"
+          },
+          "final_base_holdings": {
+            "title": "Final Base Holdings",
+            "type": "string"
+          },
+          "final_base_holdings_status": {
+            "enum": [
+              "retained_base_holdings",
+              "no_remaining_base_holdings"
+            ],
+            "title": "Final Base Holdings Status",
+            "type": "string"
+          },
+          "terminal_disposal_status": {
+            "enum": [
+              "not_triggered",
+              "not_applicable",
+              "disposed",
+              "partially_disposed",
+              "unavailable"
+            ],
+            "title": "Terminal Disposal Status",
+            "type": "string"
+          },
+          "terminal_disposal_wave_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Disposal Wave Id"
+          }
+        },
+        "required": [
+          "terminal_disposal_status",
+          "final_base_holdings",
+          "final_base_holdings_status"
+        ],
+        "title": "GridLabTerminalDispositionEvidence",
+        "type": "object"
+      },
+      "GridLabTurnoverEvidence": {
+        "description": "Absolute executed fill notional, fees excluded, over quote allocation.",
+        "properties": {
+          "bootstrap_executed_quote_notional": {
+            "title": "Bootstrap Executed Quote Notional",
+            "type": "number"
+          },
+          "definition": {
+            "const": "executed_quote_notional_divided_by_initial_quote_allocation",
+            "title": "Definition",
+            "type": "string"
+          },
+          "executed_quote_notional": {
+            "title": "Executed Quote Notional",
+            "type": "number"
+          },
+          "flatten_or_margin_liquidation_executed_quote_notional": {
+            "title": "Flatten Or Margin Liquidation Executed Quote Notional",
+            "type": "number"
+          },
+          "initial_quote_allocation": {
+            "title": "Initial Quote Allocation",
+            "type": "number"
+          },
+          "quote_asset": {
+            "title": "Quote Asset",
+            "type": "string"
+          },
+          "strategy_or_other_executed_quote_notional": {
+            "title": "Strategy Or Other Executed Quote Notional",
+            "type": "number"
+          },
+          "turnover_ratio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turnover Ratio"
+          }
+        },
+        "required": [
+          "definition",
+          "quote_asset",
+          "initial_quote_allocation",
+          "executed_quote_notional",
+          "bootstrap_executed_quote_notional",
+          "strategy_or_other_executed_quote_notional",
+          "flatten_or_margin_liquidation_executed_quote_notional"
+        ],
+        "title": "GridLabTurnoverEvidence",
         "type": "object"
       },
       "GridPreviewBody": {

@@ -235,4 +235,145 @@ describe("GridLabAnalysis", () => {
 
     expect(screen.getByText(/does not mean every regime cell had to occur/i)).toBeTruthy();
   });
+
+  it("distinguishes missing Ticket 48 evidence on cached v1 runs from computed zero", () => {
+    render(<GridLabAnalysis evidence={evidence()} />);
+
+    expect(screen.getByText("Turnover: Not available in this evidence version.")).toBeTruthy();
+    expect(screen.getByText("Paired rung cycles: Not available in this evidence version.")).toBeTruthy();
+    expect(screen.getByText("Terminal disposal: Not available in this evidence version.")).toBeTruthy();
+    expect(screen.queryByText(/0 completed paired rung cycles/)).toBeNull();
+  });
+
+  it("renders a backend-computed zero paired rung cycle count", () => {
+    render(
+      <GridLabAnalysis
+        evidence={evidence({
+          schema_version: "gridlab-run-evidence/v2",
+          paired_cycles: {
+            available: true,
+            status: "computed",
+            completed_cycle_count: 0,
+            completed_cycles: [],
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByText("0 completed paired rung cycles. The backend computed this section and found no completed cycles.")).toBeTruthy();
+    expect(screen.queryByText(/cycle evidence is unavailable for this run/i)).toBeNull();
+  });
+
+  it("renders unavailable paired rung cycle evidence and the backend reason without inventing zero", () => {
+    render(
+      <GridLabAnalysis
+        evidence={evidence({
+          schema_version: "gridlab-run-evidence/v2",
+          paired_cycles: {
+            available: false,
+            status: "unavailable",
+            unavailable_reason: "unbound_paired_order_obligation",
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByText(/Backend reason: unbound_paired_order_obligation/)).toBeTruthy();
+    expect(screen.queryByText(/0 completed paired rung cycles/)).toBeNull();
+  });
+
+  it("renders exact backend-provided completed cycle details", () => {
+    render(
+      <GridLabAnalysis
+        evidence={evidence({
+          schema_version: "gridlab-run-evidence/v2",
+          paired_cycles: {
+            available: true,
+            status: "computed",
+            completed_cycle_count: 1,
+            completed_cycles: [{
+              cycle_id: "cycle-7",
+              pair_obligation_id: "pair-7",
+              origin_epoch_id: "epoch-2",
+              lot_id: "lot-7",
+              acquisition_quote_quantity: "10.0100",
+              proceeds_quote_quantity: "10.2500",
+              attributable_fees: [{ asset: "EUR", quantity: "0.0100" }],
+              realized_quote_result: "0.2300",
+              replacement_order_id: "replacement-7",
+              fixed_quote_principal: "10.0000",
+            }],
+          },
+        })}
+      />,
+    );
+
+    const table = screen.getByRole("table", { name: "Backend-computed completed paired rung cycle details" });
+    expect(within(table).getByText("cycle-7")).toBeTruthy();
+    expect(within(table).getByText("10.0100")).toBeTruthy();
+    expect(within(table).getByText("10.2500")).toBeTruthy();
+    expect(within(table).getByText("0.2300")).toBeTruthy();
+    expect(within(table).getByText("0.0100 EUR")).toBeTruthy();
+  });
+
+  it("renders backend-provided turnover without deriving its totals or ratio", () => {
+    render(
+      <GridLabAnalysis
+        evidence={evidence({
+          schema_version: "gridlab-run-evidence/v2",
+          turnover: {
+            definition: "executed_quote_notional_divided_by_initial_quote_allocation",
+            quote_asset: "EUR",
+            initial_quote_allocation: 250,
+            executed_quote_notional: 62.5,
+            bootstrap_executed_quote_notional: 12.5,
+            strategy_or_other_executed_quote_notional: 40,
+            flatten_or_margin_liquidation_executed_quote_notional: 10,
+            turnover_ratio: 0.25,
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByText("62.5 EUR")).toBeTruthy();
+    expect(screen.getByText("12.5 EUR")).toBeTruthy();
+    expect(screen.getByText("40 EUR")).toBeTruthy();
+    expect(screen.getByText("10 EUR")).toBeTruthy();
+    expect(screen.getByText("0.25")).toBeTruthy();
+  });
+
+  it("distinguishes retained base holdings from no remaining base holdings", () => {
+    const { rerender } = render(
+      <GridLabAnalysis
+        evidence={evidence({
+          schema_version: "gridlab-run-evidence/v2",
+          terminal_disposal: {
+            terminal_disposal_status: "not_triggered",
+            final_base_holdings_status: "retained_base_holdings",
+            final_base_holdings: "0.125",
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Retained base holdings")).toBeTruthy();
+    expect(screen.getByText("No terminal disposal was triggered; base holdings were retained.")).toBeTruthy();
+    expect(screen.getByText("0.125")).toBeTruthy();
+
+    rerender(
+      <GridLabAnalysis
+        evidence={evidence({
+          schema_version: "gridlab-run-evidence/v2",
+          terminal_disposal: {
+            terminal_disposal_status: "not_triggered",
+            final_base_holdings_status: "no_remaining_base_holdings",
+            final_base_holdings: "0",
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByText("No remaining base holdings")).toBeTruthy();
+    expect(screen.getByText("No terminal disposal was triggered; no base holdings remained.")).toBeTruthy();
+  });
 });

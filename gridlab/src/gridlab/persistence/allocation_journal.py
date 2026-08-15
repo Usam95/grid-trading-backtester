@@ -21,10 +21,12 @@ from gridlab.accounting.allocation import (
     ManagedOrderEvidence,
     ManagedOrderRecord,
     ManagedOrderState,
+    PairedOrderBindingEvidence,
     PairObligation,
     PostingBatch,
     PostingCause,
     ResidualInventory,
+    ReplacementOrderBindingEvidence,
     ReservationRecord,
     ReservationState,
     apply_posting_batch,
@@ -121,6 +123,36 @@ def _encode_batch(batch: PostingBatch) -> dict[str, Any]:
             if batch.fill_evidence is not None
             else None
         ),
+        "paired_order_binding_evidence": (
+            {
+                field.name: (
+                    value.to_payload()
+                    if isinstance(
+                        (value := getattr(batch.paired_order_binding_evidence, field.name)),
+                        ExactDecimal,
+                    )
+                    else value
+                )
+                for field in fields(batch.paired_order_binding_evidence)
+            }
+            if batch.paired_order_binding_evidence is not None
+            else None
+        ),
+        "replacement_order_binding_evidence": (
+            {
+                field.name: (
+                    value.to_payload()
+                    if isinstance(
+                        (value := getattr(batch.replacement_order_binding_evidence, field.name)),
+                        ExactDecimal,
+                    )
+                    else value
+                )
+                for field in fields(batch.replacement_order_binding_evidence)
+            }
+            if batch.replacement_order_binding_evidence is not None
+            else None
+        ),
     }
 
 
@@ -133,6 +165,8 @@ def _decode_time(value: str) -> DomainTime:
 def _decode_batch(payload: Mapping[str, Any]) -> PostingBatch:
     order_payload = payload.get("managed_order_evidence")
     fill_payload = payload.get("fill_evidence")
+    binding_payload = payload.get("paired_order_binding_evidence")
+    replacement_binding_payload = payload.get("replacement_order_binding_evidence")
     return PostingBatch(
         schema_version=str(payload["schema_version"]),
         run_id=str(payload["run_id"]),
@@ -188,6 +222,50 @@ def _decode_batch(payload: Mapping[str, Any]) -> PostingBatch:
                 paired_obligation_id=fill_payload["paired_obligation_id"],
             )
             if fill_payload is not None
+            else None
+        ),
+        paired_order_binding_evidence=(
+            PairedOrderBindingEvidence(
+                obligation_id=str(binding_payload["obligation_id"]),
+                accepted_order_id=str(binding_payload["accepted_order_id"]),
+                grid_plan_epoch_id=str(binding_payload["grid_plan_epoch_id"]),
+                accepted_rung_id=binding_payload.get("accepted_rung_id"),
+                accepted_base_quantity=(
+                    ExactDecimal.from_payload(dict(binding_payload["accepted_base_quantity"]))
+                    if binding_payload.get("accepted_base_quantity") is not None
+                    else None
+                ),
+                accepted_price=(
+                    ExactDecimal.from_payload(dict(binding_payload["accepted_price"]))
+                    if binding_payload.get("accepted_price") is not None
+                    else None
+                ),
+            )
+            if binding_payload is not None
+            else None
+        ),
+        replacement_order_binding_evidence=(
+            ReplacementOrderBindingEvidence(
+                cycle_id=str(replacement_binding_payload["cycle_id"]),
+                accepted_order_id=str(replacement_binding_payload["accepted_order_id"]),
+                grid_plan_epoch_id=str(replacement_binding_payload["grid_plan_epoch_id"]),
+                accepted_rung_id=replacement_binding_payload.get("accepted_rung_id"),
+                accepted_base_quantity=(
+                    ExactDecimal.from_payload(
+                        dict(replacement_binding_payload["accepted_base_quantity"])
+                    )
+                    if replacement_binding_payload.get("accepted_base_quantity") is not None
+                    else None
+                ),
+                accepted_fixed_quote_principal=(
+                    ExactDecimal.from_payload(
+                        dict(replacement_binding_payload["accepted_fixed_quote_principal"])
+                    )
+                    if replacement_binding_payload.get("accepted_fixed_quote_principal") is not None
+                    else None
+                ),
+            )
+            if replacement_binding_payload is not None
             else None
         ),
     )
