@@ -164,8 +164,30 @@ Use the default triage labels from `docs/agents/triage-labels.md`:
 
 ## Verification commands
 
-After each implementation slice, run the situation-aware verifier from the
-repository root:
+Verification must be proportional to the change. Token, compute, and elapsed-time
+efficiency are project constraints, not optional conveniences.
+
+- During implementation, run only the smallest directly affected test module or
+  behavior seam. Do not repeatedly run broad suites after every edit.
+- Prefer one focused red/green loop and one final focused regression run. Do not
+  rerun a passing command unless relevant code changed afterward.
+- Run frontend unit tests only for affected components. Run Playwright only when
+  browser interaction, routing, accessibility, responsive layout, or a real
+  frontend/backend workflow changed.
+- Run backend or engine suites only for the packages and contracts changed. Do
+  not run unrelated research, production-archive, or browser suites merely
+  because they exist.
+- If a broad gate fails, rerun the failing component in isolation after the fix;
+  do not restart an expensive all-in-one gate unless an actual release decision
+  requires a single clean run.
+- A normal local commit does not by itself require the historical complete gate.
+  Run `verify_baseline.py` only when the user explicitly asks for complete,
+  merge-ready, release, or baseline verification, or when a named ticket's
+  acceptance criteria explicitly require it.
+
+At the final implementation checkpoint, the situation-aware verifier may be run
+once from the repository root when its selected profile is proportionate to the
+changed paths:
 
 ```powershell
 .\.venv\Scripts\python.exe tools\verify.py
@@ -174,12 +196,14 @@ repository root:
 Its default `auto` profile inspects the working-tree paths, selects the
 narrowest safe `docs`, `frontend`, `fast`, or `research-integrity` pipeline,
 and prints the selection and reasons. Run the directly affected test module as
-well; the bounded `fast` profile is a smoke result, not complete verification.
+well. Prefer the directly affected test when `auto` would select a materially
+broader research pipeline than the task needs. The bounded `fast` profile is a
+smoke result, not complete verification.
 See `docs/testing/verification-strategy.md` for routing, explicit profile
 commands, evidence meaning, advisory budgets, and interpretation rules.
 
-Before claiming complete merge or release verification, run the historical
-complete gate:
+Only when complete merge or release verification was explicitly requested, run
+the historical complete gate:
 
 ```powershell
 python tools/verify_baseline.py
@@ -187,8 +211,10 @@ python tools/verify_baseline.py
 
 The complete gate checks the lock, dependencies, version/architecture
 contracts, quality and branch-coverage baselines, all Python suites, full typed
-frontend verification, and Playwright. Never describe an `auto`, `fast`, or
-`research-integrity` pass as a complete-gate pass. If the frontend verifier
+frontend verification, and Playwright. It is intentionally expensive: do not run
+it speculatively, more than once for the same unchanged tree, or merely to create
+a local commit. Never describe an `auto`, `fast`, or `research-integrity` pass as
+a complete-gate pass. If the frontend verifier
 cannot find Node/pnpm on PATH, use the vendored toolchain:
 
 ```powershell
@@ -213,6 +239,26 @@ Browser tests that need the real backend require the Studio backend running on
 Do not treat a passing schema-only test as proof that a route executed or that
 an evidence number is computed. Add route-level and behavior/property tests for
 critical paths.
+
+## Token-efficient delegation and communication
+
+- Use the cheapest capable model for bounded exploration, mechanical edits,
+  focused test additions, formatting, contract generation, and read-only review.
+- Keep the stronger coordinator model responsible for architecture, financial
+  semantics, provenance/identity decisions, integration, and final acceptance.
+- Escalate delegated work to a stronger model only when the cheaper model is
+  blocked, returns an inadequate result, or the task requires high-risk domain
+  judgment. Do not use premium models by default for routine work.
+- Delegate only independent, non-overlapping tasks whose saved work exceeds the
+  orchestration overhead. Do trivial or tightly coupled edits directly.
+- Give workers narrow file ownership, explicit acceptance criteria, and one
+  focused verification command. Do not ask every worker to run repository-wide
+  verification.
+- Keep user updates sparse: announce the action, report a material blocker or
+  decision, and provide the final result. Do not narrate every poll, wait, test
+  dot, or unchanged status snapshot.
+- Summaries should lead with outcome, changed files, exact focused tests, and
+  remaining risks. Avoid repeating the same context across updates.
 
 ## Git, identity, and safety
 
