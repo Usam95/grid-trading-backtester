@@ -181,11 +181,52 @@ describe("GridLabAnalysis", () => {
     );
 
     expect(screen.getByRole("heading", { name: "Warnings" })).toBeTruthy();
-    expect(
-      screen.getByText(
-        "tight_spacing_economic_risk:epoch=0:rung_fraction=0.000800:round_trip_fee_fraction=0.001000",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText(/Grid spacing may not cover round-trip fees/i)).toBeTruthy();
+    const rawWarnings = screen.getByText(/Technical warning details \(1\)/i).closest("details");
+    expect(rawWarnings?.open).toBe(false);
+    fireEvent.click(screen.getByText(/Technical warning details \(1\)/i));
+    expect(rawWarnings?.open).toBe(true);
+    expect(screen.getByText("tight_spacing_economic_risk:epoch=0:rung_fraction=0.000800:round_trip_fee_fraction=0.001000")).toBeTruthy();
+  });
+
+  it("groups repeated warnings and progressively discloses exposure-blocked periods", () => {
+    const blockedPeriods = Array.from({ length: 64 }, (_, index) => ({
+      ...evidence().epochs[0]!,
+      epoch_index: index,
+      bar_index: index + 50,
+      activation_bar_index: index + 50,
+    }));
+    render(
+      <GridLabAnalysis
+        evidence={evidence({
+          warnings: [
+            "tight_spacing_economic_risk:epoch=0:rung_fraction=0.0008",
+            "tight_spacing_economic_risk:epoch=1:rung_fraction=0.0008",
+            "rejection:insufficient_base=14",
+          ],
+          epochs: blockedPeriods,
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Grid spacing may not cover round-trip fees").closest("li")?.textContent).toContain("2 occurrences");
+    expect(screen.getByText("Sell orders rejected for insufficient base asset").closest("li")?.textContent).toContain("14 rejected orders");
+    expect(screen.getByText(/64 exposure-blocked periods recorded/i)).toBeTruthy();
+    const preview = screen.getByRole("table", { name: "Exposure-blocked period preview" });
+    expect(within(preview).getAllByRole("row")).toHaveLength(13);
+    const allPeriods = screen.getByText("View all 64 exposure-blocked periods").closest("details");
+    expect(allPeriods?.open).toBe(false);
+    fireEvent.click(screen.getByText("View all 64 exposure-blocked periods"));
+    expect(allPeriods?.open).toBe(true);
+    expect(screen.getByText(/Showing 1–50 of 64.*Page 1 of 2/i)).toBeTruthy();
+    const paginated = screen.getByRole("table", { name: "Paginated exposure-blocked periods" });
+    expect(within(paginated).getAllByRole("row")).toHaveLength(51);
+    expect((screen.getByRole("button", { name: "Previous blocked periods" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Next blocked periods" }));
+    expect(screen.getByText(/Showing 51–64 of 64.*Page 2 of 2/i)).toBeTruthy();
+    expect(within(paginated).getAllByRole("row")).toHaveLength(15);
+    expect((screen.getByRole("button", { name: "Next blocked periods" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("provides an accessible timeline table alternative listing every transition", () => {

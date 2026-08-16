@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 
 import type {
   GridLabEpochEvidence,
@@ -185,6 +185,26 @@ function markerStyle(percent: number, color: string): CSSProperties {
   };
 }
 
+function summarizeWarnings(warnings: string[]): Array<{ label: string; description: string; count: number; affectedOrders?: number }> {
+  const groups = new Map<string, { label: string; description: string; count: number; affectedOrders?: number }>();
+  for (const warning of warnings) {
+    const group = warning.startsWith("tight_spacing_economic_risk")
+      ? { key: "tight-spacing", label: "Grid spacing may not cover round-trip fees", description: "Review spacing and the declared fee assumptions." }
+      : warning.startsWith("rejection:insufficient_base")
+        ? { key: "insufficient-base", label: "Sell orders rejected for insufficient base asset", description: "The replay did not have enough base asset for these sell attempts.", affectedOrders: Number(warning.match(/=(\d+)$/)?.[1] ?? 0) }
+        : warning.startsWith("fees_paid_recorded")
+          ? { key: "fees-recorded", label: "Fees were recorded", description: "The backend recorded fee evidence for this replay." }
+          : { key: "other", label: "Other backend warnings", description: "See the technical warning details for the original backend messages." };
+    const current = groups.get(group.key);
+    if (current) {
+      current.count += 1;
+      current.affectedOrders = (current.affectedOrders ?? 0) + (group.affectedOrders ?? 0);
+    }
+    else groups.set(group.key, { ...group, count: 1 });
+  }
+  return [...groups.values()];
+}
+
 function Ticket48Evidence({ evidence }: { evidence: GridLabRunEvidence }) {
   const turnover = evidence.turnover;
   const pairedCycles = evidence.paired_cycles;
@@ -293,6 +313,7 @@ function Ticket48Evidence({ evidence }: { evidence: GridLabRunEvidence }) {
 
 export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence }) {
   const [selectedTransitionIndex, setSelectedTransitionIndex] = useState(0);
+  const [blockedPage, setBlockedPage] = useState(0);
 
   const snapshots = buildTrendPoints(evidence);
   const transitionRecords = useMemo(
@@ -310,9 +331,23 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
   const metrics = (evidence?.engine.metrics ?? {}) as Record<string, unknown>;
   const unverifiedSections = evidence?.provenance.unverified_sections ?? [];
   const warnings = evidence?.warnings ?? [];
+  const warningSummary = summarizeWarnings(warnings);
+  const exposureBlockedPeriods = (evidence?.epochs ?? []).filter(
+    (epoch) => epoch.status === "blocked" || epoch.decision_outcome === "BLOCK_EXPOSURE",
+  );
+  const exposurePreview = exposureBlockedPeriods.slice(0, 12);
+  const blockedPageSize = 50;
+  const blockedPageCount = Math.max(1, Math.ceil(exposureBlockedPeriods.length / blockedPageSize));
+  const currentBlockedPage = Math.min(blockedPage, blockedPageCount - 1);
+  const blockedPageStart = currentBlockedPage * blockedPageSize;
+  const blockedPagePeriods = exposureBlockedPeriods.slice(blockedPageStart, blockedPageStart + blockedPageSize);
   const stateLegend = snapshots.length > 0
     ? Array.from(new Set(snapshots.map((snapshot) => snapshot.state)))
     : [];
+
+  useEffect(() => {
+    setBlockedPage(0);
+  }, [evidence?.submitted_configuration.effective_identity]);
 
   const trendOverlay = snapshots.length > 0
     ? {
@@ -366,19 +401,6 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
         </div>
       )}
 
-      {warnings.length > 0 && (
-        <section style={{ marginTop: 16 }}>
-          <h3>Warnings</h3>
-          <ul>
-            {warnings.map((warning) => (
-              <li key={warning}>
-                <code>{warning}</code>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
       <div className="summary-grid">
         <article><span>Final equity</span><strong>{formatMoney(evidence.engine.final_equity, quoteAsset)}</strong></article>
         <article><span>Fees paid</span><strong>{formatMoney(evidence.engine.fees_paid, quoteAsset)}</strong></article>
@@ -393,6 +415,27 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
           <article><span>Failed transitions</span><strong>{summary.failed}</strong></article>
           <article><span>Average bars between activations</span><strong>{summary.averageBarsBetweenTransitions === null ? "—" : formatNumber(summary.averageBarsBetweenTransitions, 2)}</strong></article>
         </div>
+      )}
+
+      {warnings.length > 0 && (
+        <section style={{ marginTop: 16 }}>
+          <h3>Warnings</h3>
+          <ul>
+            {warningSummary.map((warning) => (
+              <li key={warning.label}>
+                <strong>{warning.label}</strong> — {warning.affectedOrders
+                  ? `${warning.affectedOrders} rejected ${warning.affectedOrders === 1 ? "order" : "orders"}.`
+                  : `${warning.count} ${warning.count === 1 ? "occurrence" : "occurrences"}.`} {warning.description}
+              </li>
+            ))}
+          </ul>
+          <details className="disclosure-section">
+            <summary>Technical warning details ({warnings.length})</summary>
+            <ul>
+              {warnings.map((warning, index) => <li key={`${warning}-${index}`}><code>{warning}</code></li>)}
+            </ul>
+          </details>
+        </section>
       )}
 
       <Ticket48Evidence evidence={evidence} />
@@ -613,8 +656,41 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
 
       <section>
         <h3>Exposure-blocked periods</h3>
-        <div className="chart-table-wrap">
-          <table className="chart-table">
+        {exposureBlockedPeriods.length === 0 ? (
+          <p className="note">No exposure-blocked periods were recorded.</p>
+        ) : (
+          <>
+            <p className="section-copy">
+              {exposureBlockedPeriods.length} exposure-blocked {exposureBlockedPeriods.length === 1 ? "period" : "periods"} recorded.
+              {exposureBlockedPeriods.length > 1 && ` Bars ${exposureBlockedPeriods[0]?.bar_index ?? "—"} to ${exposureBlockedPeriods[exposureBlockedPeriods.length - 1]?.bar_index ?? "—"}.`}
+              {exposureBlockedPeriods.length > exposurePreview.length && ` Showing the first ${exposurePreview.length} below.`}
+            </p>
+            <BlockedPeriodsTable periods={exposurePreview} caption="Exposure-blocked period preview" />
+            {exposureBlockedPeriods.length > exposurePreview.length && (
+              <details className="disclosure-section">
+                <summary>View all {exposureBlockedPeriods.length} exposure-blocked periods</summary>
+                <p className="section-copy" role="status">
+                  Showing {blockedPageStart + 1}–{Math.min(blockedPageStart + blockedPageSize, exposureBlockedPeriods.length)} of {exposureBlockedPeriods.length}. Page {currentBlockedPage + 1} of {blockedPageCount}.
+                </p>
+                <BlockedPeriodsTable periods={blockedPagePeriods} caption="Paginated exposure-blocked periods" />
+                <p>
+                  <button type="button" disabled={currentBlockedPage === 0} onClick={() => setBlockedPage((page) => Math.max(0, page - 1))}>Previous blocked periods</button>{" "}
+                  <button type="button" disabled={currentBlockedPage >= blockedPageCount - 1} onClick={() => setBlockedPage((page) => Math.min(blockedPageCount - 1, page + 1))}>Next blocked periods</button>
+                </p>
+              </details>
+            )}
+          </>
+        )}
+      </section>
+    </section>
+  );
+}
+
+function BlockedPeriodsTable({ periods, caption }: { periods: GridLabEpochEvidence[]; caption: string }) {
+  return (
+    <div className="chart-table-wrap">
+      <table className="chart-table">
+        <caption className="visually-hidden">{caption}</caption>
             <thead>
               <tr>
                 <th>Epoch</th>
@@ -625,7 +701,7 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
               </tr>
             </thead>
             <tbody>
-              {evidence.epochs.filter((epoch) => epoch.status === "blocked" || epoch.decision_outcome === "BLOCK_EXPOSURE").map((epoch) => (
+              {periods.map((epoch) => (
                 <tr key={`blocked-${epoch.epoch_index}`}>
                   <th>{epoch.epoch_index}</th>
                   <td>{epoch.bar_index ?? "—"}</td>
@@ -637,7 +713,5 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
             </tbody>
           </table>
         </div>
-      </section>
-    </section>
   );
 }

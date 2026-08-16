@@ -115,7 +115,11 @@ aside {
 .authority.operations strong { color: var(--warn); }
 
 .workspace {
-  width: min(1180px, calc(100% - clamp(32px, 6vw, 80px)));
+  /* Keep the page aligned to the available browser width while retaining
+     comfortable gutters on large screens.  A fluid width is important when
+     browser zoom reduces the CSS viewport: the content should reflow instead
+     of becoming a narrow, visually detached column. */
+  width: calc(100% - clamp(24px, 4vw, 64px));
   margin: 38px auto 70px;
 }
 
@@ -1352,7 +1356,7 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 }
 
 @media (min-width: 1440px) {
-  .workspace { width: min(1180px, calc(100% - 96px)); }
+  .workspace { width: calc(100% - 64px); }
   .authority { padding-inline: 40px; }
 }
 

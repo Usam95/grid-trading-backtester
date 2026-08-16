@@ -35,6 +35,21 @@ import type {
   StudioConfiguration,
 } from "../research/port";
 
+function formatHistoricalTimestamp(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? `${value} (UTC)`
+    : new Intl.DateTimeFormat("en-US", {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZone: "UTC",
+        timeZoneName: "short",
+      }).format(date);
+}
+
 export function GridLabPanel({ research }: { research: ResearchPort }) {
   const [configuration, setConfiguration] = useState<StudioConfiguration>();
   const [archive, setArchive] = useState<FrozenProductionPanel>();
@@ -46,6 +61,8 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
   const [selectionError, setSelectionError] = useState<string>();
   const [payload, setPayload] = useState<GridLabSubmissionPayload>();
   const [runJob, setRunJob] = useState<GridLabRunJob>();
+  const [historicalJob, setHistoricalJob] = useState<GridLabRunJob>();
+  const [viewingHistoricalResult, setViewingHistoricalResult] = useState(false);
   const [comparisonJobs, setComparisonJobs] = useState<Array<{ mode: ComparisonMode; label: string; job: GridLabRunJob }>>([]);
   const [comparisonError, setComparisonError] = useState<string>();
   const [comparisonRunning, setComparisonRunning] = useState(false);
@@ -81,9 +98,14 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
     void research.getGridLabRunJobs()
       .then((jobs) => {
         if (!active) return;
-        const attachedJob = jobs.find((job) => !["COMPLETED", "FAILED", "CANCELLED"].includes(job.status))
-          ?? jobs.find((job) => job.status === "COMPLETED");
-        if (attachedJob) setRunJob(attachedJob);
+        const attachedJob = jobs.find((job) => !["COMPLETED", "FAILED", "CANCELLED"].includes(job.status));
+        if (attachedJob) {
+          setRunJob(attachedJob);
+        } else {
+          // Completed jobs remain available, but do not take over a fresh Grid
+          // Lab session. The operator explicitly opens historical evidence.
+          setHistoricalJob(jobs.find((job) => job.status === "COMPLETED"));
+        }
       })
       .catch(() => {
         // Reattach is best-effort: if listing fails, the operator can still submit a new run.
@@ -281,7 +303,11 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
     if (!canRun || !reviewedPayload || !research.createGridLabRunJob) return;
     setSubmitError(undefined);
     void research.createGridLabRunJob(reviewedPayload)
-      .then((job) => setRunJob(job))
+      .then((job) => {
+        setHistoricalJob(undefined);
+        setViewingHistoricalResult(false);
+        setRunJob(job);
+      })
       .catch((reason) => {
         setSubmitError(reason instanceof Error ? reason.message : "Grid Lab run unavailable");
       });
@@ -634,8 +660,43 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
         </details>
       )}
 
+      {historicalJob && !viewingHistoricalResult && (
+        <section className="validation-warning" aria-labelledby="historical-result-heading">
+          <strong id="historical-result-heading">Historical result available</strong>
+          <p role="status">A completed Grid Lab result is available from {formatHistoricalTimestamp(historicalJob.completed_at ?? historicalJob.updated_at)}. No new run was started in this browser session.</p>
+          <div className="summary-grid">
+            <article><span>Job ID</span><IdentityValue value={historicalJob.id} /></article>
+            <article><span>Configuration identity</span><IdentityValue value={historicalJob.identity.configuration} /></article>
+            <article><span>Dataset identity</span><IdentityValue value={historicalJob.request.dataset_identity} /></article>
+            <article><span>Range identity</span><IdentityValue value={historicalJob.request.range_identity} /></article>
+          </div>
+          <p>
+            <button type="button" onClick={() => {
+              setRunJob(historicalJob);
+              setViewingHistoricalResult(true);
+            }}>
+              View result
+            </button>{" "}
+            <a href="#/research/runs">Open in Runs</a>{" "}
+            <button type="button" onClick={() => setHistoricalJob(undefined)}>Start fresh</button>
+          </p>
+        </section>
+      )}
+
       {runJob && (
         <section className="production-data" aria-labelledby="run-status-heading">
+          {viewingHistoricalResult && (
+            <div className="validation-warning">
+              <strong>Historical result</strong>
+              <p role="status">No new run was started in this browser session. This evidence belongs to the completed job shown below.</p>
+              <button type="button" onClick={() => {
+                setRunJob(undefined);
+                setViewingHistoricalResult(false);
+              }}>
+                Close result
+              </button>
+            </div>
+          )}
           <h2 id="run-status-heading">Durable job status</h2>
           <div className="summary-grid">
             <article><span>Job ID</span><IdentityValue value={runJob.id} /></article>

@@ -702,20 +702,52 @@ describe("GridLabPanel", () => {
     expect(jobHeading).toBeTruthy();
   });
 
-  it("shows an informational note when a reattached job differs from the current form", async () => {
+  it("offers a completed job without automatically rendering its evidence, then lets the operator view, close, or dismiss it", async () => {
     const research = createResearch();
     research.getGridLabRunJobs = vi.fn().mockResolvedValue([completedRunJob]);
 
     render(<GridLabPanel research={research} />);
 
-    await screen.findByRole("heading", { name: "Durable job status" });
+    expect(await screen.findByText("Historical result available")).toBeTruthy();
+    expect(screen.getByText(/No new run was started in this browser session/i)).toBeTruthy();
+    expect(screen.getByText(/Jul 29, 2026, 12:00 PM UTC/i)).toBeTruthy();
+    expect(screen.getByText(completedRunJob.id)).toBeTruthy();
+    expect(screen.getByTitle(completedRunJob.identity.configuration)).toBeTruthy();
+    expect(screen.getByTitle(completedRunJob.request.dataset_identity)).toBeTruthy();
+    expect(screen.getByTitle(completedRunJob.request.range_identity)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Evidence" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "View result" }));
+    expect(await screen.findByRole("heading", { name: "Evidence" })).toBeTruthy();
+    expect(screen.getByText("Historical result")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close result" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Evidence" })).toBeNull());
+    expect(screen.getByText("Historical result available")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start fresh" }));
+    await waitFor(() => expect(screen.queryByText("Historical result available")).toBeNull());
+  });
+
+  it("still automatically reattaches an active job", async () => {
+    const research = createResearch();
+    research.getGridLabRunJobs = vi.fn().mockResolvedValue([{ ...completedRunJob, status: "RUNNING", phase: "REPLAY", progress: 50, result: null }]);
+
+    render(<GridLabPanel research={research} />);
+
+    expect(await screen.findByRole("heading", { name: "Durable job status" })).toBeTruthy();
+    expect(screen.queryByText("Historical result available")).toBeNull();
     expect(await screen.findByText(/The form below no longer matches this job's original configuration/i)).toBeTruthy();
   });
 
-  it("does not show a divergence note when the reattached job matches the current form", async () => {
+  it("does not show a divergence note when an active reattached job matches the current form", async () => {
     const research = createResearch();
     const matchingJob: GridLabRunJob = {
       ...completedRunJob,
+      status: "RUNNING",
+      phase: "REPLAY",
+      progress: 50,
+      result: null,
       request: {
         ...completedRunJob.request,
         spec: {
