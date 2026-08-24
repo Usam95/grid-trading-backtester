@@ -51,6 +51,21 @@
   `.\.venv\Scripts\python.exe -m pytest gridlab\tests\test_ticket21_online_runtime.py gridlab\tests\test_ticket22_operator_commands.py gridlab\tests\test_ticket22_control_gateway.py gridlab\tests\test_ticket23_runtime_health.py -q`
   passed `47`.
 
+- Ticket 24 — resolved (2026-08-25). Added the backend-only reconciliation case
+  model in `gridlab.runtime.reconciliation` plus `SQLiteModeIsolatedRuntime.reconciliation_case(...)`
+  so the online runtime now surfaces a complete structured case (expected vs
+  observed facts, source, times, processing boundary, difference, state,
+  materiality, deadline, resolution) for commands, orders, fills, fees,
+  balances, allocation, permissions, limits, foreign activity, history, and
+  shutdown classification. Planned/forced shutdowns stay fail-closed via
+  `stop_state=INCOMPLETE`; Studio wiring remains deferred because there is
+  still no existing runtime-to-Studio integration seam. Focused verification:
+  `pytest gridlab/tests/test_ticket21_online_runtime.py
+  gridlab/tests/test_ticket22_operator_commands.py
+  gridlab/tests/test_ticket22_control_gateway.py
+  gridlab/tests/test_ticket24_reconciliation.py -q` → 43 passed; ruff passed
+  on the changed runtime/test files.
+
 - Ticket 50 implementation — fixed the shared aggregation defect in
   `walk_forward._path_summary`: it multiplied `(1 + return)` across eight reset
   folds even though each fold reuses the same enforced 250 USDT allocation and the

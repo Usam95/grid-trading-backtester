@@ -38,6 +38,17 @@ from gridlab.canonical.plan import GridPlanEpoch, VenueRuleEvidence
 from gridlab.canonical.safety import SafetyEvaluation, SafetyPosture
 from gridlab.canonical.values import ExactDecimal
 from gridlab.persistence.journal import JournalCodec
+from gridlab.runtime.reconciliation import (
+    ReconciliationCase,
+    ReconciliationItem,
+    ReconciliationMateriality,
+    ReconciliationResolution,
+    ReconciliationScope,
+    ReconciliationSection,
+    ReconciliationSectionKind,
+    ReconciliationState,
+    ReconciliationStopState,
+)
 
 
 UTC = timezone.utc
@@ -2574,6 +2585,769 @@ class SQLiteModeIsolatedRuntime:
             )
             connection.commit()
         return final
+
+    def reconciliation_case(
+        self,
+        *,
+        evaluated_at: DomainTime,
+        runtime_phase: RuntimePhase | None = None,
+        operator_emergency_latched: bool | None = None,
+        dispatch_interlock_active: bool | None = None,
+    ) -> ReconciliationCase:
+        with self._connect() as connection:
+            projection = self._projection(connection)
+            operator_rows = connection.execute(
+                """
+                SELECT sequence, kind, operator_id, environment, run_id, idempotency_key, nonce,
+                       requested_at, expires_at, disposition, lifecycle, refusal_reason,
+                       preview_json, preview_expires_at, confirmed_at, applied_at, outcome_reason
+                FROM runtime_operator_commands
+                ORDER BY sequence
+                """
+            ).fetchall()
+            journal_rows = connection.execute(
+                """
+                SELECT processing_sequence, item_json, committed_at, changed_command_ids_json
+                FROM runtime_journal
+                ORDER BY processing_sequence
+                """
+            ).fetchall()
+
+        operator_commands = tuple(_decode_operator_command_record(row) for row in operator_rows)
+        effective_runtime_phase = projection.runtime_phase if runtime_phase is None else runtime_phase
+        effective_operator_emergency_latched = (
+            projection.operator_emergency_latched
+            if operator_emergency_latched is None
+            else operator_emergency_latched
+        )
+        effective_dispatch_interlock_active = (
+            projection.dispatch_interlock_active
+            if dispatch_interlock_active is None
+            else dispatch_interlock_active
+        )
+        journal_timings: dict[str, tuple[int, DomainTime, DomainTime | None]] = {}
+        for sequence, item_json, committed_at, changed_command_ids_json in journal_rows:
+            item = _decode_ingress_item(json.loads(item_json))
+            event_time = item.event.event_time if item.event is not None else None
+            command_ids = json.loads(changed_command_ids_json).get("command_ids", [])
+            for command_id in command_ids:
+                journal_timings[str(command_id)] = (
+                    int(sequence),
+                    _parse_domain_time(str(committed_at)),
+                    event_time,
+                )
+
+        def fact(mapping: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
+            return tuple((key, mapping[key]) for key in sorted(mapping))
+
+        def item(
+            *,
+            expected: dict[str, Any],
+            observed: dict[str, Any],
+            source: str,
+            event_time: DomainTime | None,
+            observed_at: DomainTime,
+            boundary: str,
+            difference: dict[str, Any] | None = None,
+            state: ReconciliationState = ReconciliationState.RECONCILED,
+            materiality: ReconciliationMateriality = ReconciliationMateriality.IMMATERIAL,
+            deadline: DomainTime | None = None,
+            resolution: ReconciliationResolution = ReconciliationResolution.NO_ACTION,
+            evidence_backed: bool = True,
+            history_preserving: bool = True,
+            non_exposure_increasing: bool = True,
+            operator_approval_required: bool = False,
+            managed_identity: str | None = None,
+        ) -> ReconciliationItem:
+            return ReconciliationItem(
+                schema_version="runtime-reconciliation-item/v1",
+                expected_fact=fact(expected),
+                observed_fact=fact(observed),
+                source=source,
+                event_time=event_time,
+                observed_at=observed_at,
+                processing_boundary=boundary,
+                difference=fact(difference or {}),
+                state=state,
+                materiality=materiality,
+                deadline=deadline,
+                resolution=resolution,
+                evidence_backed=evidence_backed,
+                history_preserving=history_preserving,
+                non_exposure_increasing=non_exposure_increasing,
+                operator_approval_required=operator_approval_required,
+                managed_identity=managed_identity,
+            )
+
+        def summary(
+            *,
+            section: ReconciliationSectionKind,
+            expected: dict[str, Any],
+            observed: dict[str, Any],
+            source: str,
+            boundary: str,
+            event_time: DomainTime | None = None,
+            difference: dict[str, Any] | None = None,
+            state: ReconciliationState = ReconciliationState.RECONCILED,
+            materiality: ReconciliationMateriality = ReconciliationMateriality.IMMATERIAL,
+            deadline: DomainTime | None = None,
+            resolution: ReconciliationResolution = ReconciliationResolution.NO_ACTION,
+            evidence_backed: bool = True,
+            history_preserving: bool = True,
+            non_exposure_increasing: bool = True,
+            operator_approval_required: bool = False,
+            managed_identity: str | None = None,
+        ) -> ReconciliationSection:
+            return ReconciliationSection(
+                schema_version="runtime-reconciliation-section/v1",
+                kind=section,
+                items=(
+                    item(
+                        expected=expected,
+                        observed=observed,
+                        source=source,
+                        event_time=event_time,
+                        observed_at=evaluated_at,
+                        boundary=boundary,
+                        difference=difference,
+                        state=state,
+                        materiality=materiality,
+                        deadline=deadline,
+                        resolution=resolution,
+                        evidence_backed=evidence_backed,
+                        history_preserving=history_preserving,
+                        non_exposure_increasing=non_exposure_increasing,
+                        operator_approval_required=operator_approval_required,
+                        managed_identity=managed_identity,
+                    ),
+                ),
+            )
+
+        sections: list[ReconciliationSection] = []
+
+        if operator_commands:
+            command_items = []
+            for record in operator_commands:
+                observed_at = record.confirmed_at or record.applied_at or record.preview_expires_at or evaluated_at
+                if record.lifecycle is OperatorCommandLifecycle.PREVIEW_ISSUED:
+                    state = ReconciliationState.PENDING_EVIDENCE
+                    resolution = ReconciliationResolution.RESOLVE_BY_ORIGINAL_MANAGED_IDENTITY
+                    materiality = ReconciliationMateriality.DECISION_MATERIAL
+                    operator_approval_required = True
+                elif record.lifecycle is OperatorCommandLifecycle.CONFIRMATION_EXPIRED:
+                    state = ReconciliationState.UNEXPLAINED_DIFFERENCE
+                    resolution = ReconciliationResolution.AWAIT_DISPOSITION
+                    materiality = ReconciliationMateriality.DECISION_MATERIAL
+                    operator_approval_required = True
+                elif record.lifecycle is OperatorCommandLifecycle.REFUSED:
+                    state = ReconciliationState.RECONCILED
+                    resolution = ReconciliationResolution.NO_ACTION
+                    materiality = ReconciliationMateriality.IMMATERIAL
+                    operator_approval_required = False
+                else:
+                    state = ReconciliationState.RECONCILED
+                    resolution = ReconciliationResolution.NO_ACTION
+                    materiality = ReconciliationMateriality.IMMATERIAL
+                    operator_approval_required = False
+                command_items.append(
+                    item(
+                        expected={
+                            "command_id": record.command_id,
+                            "kind": record.kind.value,
+                            "operator_id": record.operator_id,
+                            "environment": record.environment,
+                            "run_id": record.run_id,
+                            "idempotency_key": record.idempotency_key,
+                            "nonce": record.nonce,
+                            "requested_at": record.requested_at.identity_payload(),
+                            "expires_at": record.expires_at.identity_payload(),
+                            "disposition": record.disposition.value if record.disposition is not None else None,
+                        },
+                        observed={
+                            "lifecycle": record.lifecycle.value,
+                            "refusal_reason": record.refusal_reason,
+                            "outcome_reason": record.outcome_reason,
+                            "preview_issued": record.preview is not None,
+                            "confirmed_at": (
+                                record.confirmed_at.identity_payload()
+                                if record.confirmed_at is not None
+                                else None
+                            ),
+                            "applied_at": (
+                                record.applied_at.identity_payload()
+                                if record.applied_at is not None
+                                else None
+                            ),
+                        },
+                        source="runtime_operator_commands",
+                        event_time=record.requested_at,
+                        observed_at=observed_at,
+                        boundary=f"operator-command-sequence={record.sequence}",
+                        difference={
+                            "lifecycle": record.lifecycle.value,
+                            "refusal_reason": record.refusal_reason,
+                            "outcome_reason": record.outcome_reason,
+                        },
+                        state=state,
+                        materiality=materiality,
+                        deadline=record.preview_expires_at or record.expires_at,
+                        resolution=resolution,
+                        operator_approval_required=operator_approval_required,
+                        managed_identity=record.command_id,
+                    )
+                )
+            sections.append(
+                ReconciliationSection(
+                    schema_version="runtime-reconciliation-section/v1",
+                    kind=ReconciliationSectionKind.COMMANDS,
+                    items=tuple(command_items),
+                )
+            )
+        else:
+            sections.append(
+                summary(
+                    section=ReconciliationSectionKind.COMMANDS,
+                    expected={"command_count": 0},
+                    observed={"command_count": 0},
+                    source="runtime_operator_commands",
+                    boundary=f"processing_sequence={projection.processing_sequence}",
+                )
+            )
+
+        order_items = []
+        for command in projection.command_states:
+            timing = journal_timings.get(command.command_id)
+            state = (
+                ReconciliationState.RECONCILED
+                if command.lifecycle
+                in {
+                    CommandLifecycle.CONFIRMED_ACCEPTED,
+                    CommandLifecycle.CONFIRMED_REJECTED,
+                    CommandLifecycle.RESOLVED_ACCEPTED,
+                    CommandLifecycle.PROVEN_NO_EFFECT,
+                }
+                else ReconciliationState.PENDING_EVIDENCE
+            )
+            if state is ReconciliationState.RECONCILED:
+                resolution = ReconciliationResolution.NO_ACTION
+                materiality = ReconciliationMateriality.IMMATERIAL
+                operator_approval_required = False
+            else:
+                resolution = ReconciliationResolution.RESOLVE_BY_ORIGINAL_MANAGED_IDENTITY
+                materiality = ReconciliationMateriality.DECISION_MATERIAL
+                operator_approval_required = True
+            order_items.append(
+                item(
+                    expected={
+                        "command_id": command.command_id,
+                        "managed_order_id": command.managed_order_id,
+                        "command_kind": command.intent.command_kind.value,
+                        "side": command.intent.side,
+                        "quantity": command.intent.quantity.to_payload(),
+                        "price": command.intent.price.to_payload() if command.intent.price is not None else None,
+                        "order_style": command.intent.order_style,
+                    },
+                    observed={
+                        "lifecycle": command.lifecycle.value,
+                        "venue_order_id": command.venue_order_id,
+                        "venue_order_state": (
+                            command.venue_order_state.value if command.venue_order_state is not None else None
+                        ),
+                        "dispatch_attempts": command.dispatch_attempts,
+                        "last_reason": command.last_reason,
+                    },
+                    source="runtime_outbox/runtime_journal",
+                    event_time=timing[2] if timing is not None else None,
+                    observed_at=timing[1] if timing is not None else evaluated_at,
+                    boundary=(
+                        f"processing_sequence={timing[0]}"
+                        if timing is not None
+                        else f"runtime_phase={effective_runtime_phase.value}"
+                    ),
+                    difference={
+                        "lifecycle": command.lifecycle.value,
+                        "venue_order_state": (
+                            command.venue_order_state.value if command.venue_order_state is not None else None
+                        ),
+                    },
+                    state=state,
+                    materiality=materiality,
+                    resolution=resolution,
+                    operator_approval_required=operator_approval_required,
+                    managed_identity=command.command_id,
+                )
+            )
+        sections.append(
+            ReconciliationSection(
+                schema_version="runtime-reconciliation-section/v1",
+                kind=ReconciliationSectionKind.ORDERS,
+                items=tuple(order_items)
+                if order_items
+                else (
+                    item(
+                        expected={"effective_command_count": 0},
+                        observed={"effective_command_count": 0},
+                        source="runtime_outbox/runtime_journal",
+                        event_time=None,
+                        observed_at=evaluated_at,
+                        boundary=f"processing_sequence={projection.processing_sequence}",
+                    ),
+                ),
+            )
+        )
+
+        late_fill_items = []
+        for posting in self._seed.late_fill_postings:
+            late_fill_items.append(
+                item(
+                    expected={
+                        "fill_id": posting.fill_id,
+                        "order_id": posting.order_id,
+                        "original_epoch_id": posting.original_epoch_id,
+                        "posting_epoch_id": posting.posting_epoch_id,
+                    },
+                    observed={
+                        "fill_id": posting.fill_id,
+                        "order_id": posting.order_id,
+                        "original_epoch_id": posting.original_epoch_id,
+                        "posting_epoch_id": posting.posting_epoch_id,
+                    },
+                    source="seed.late_fill_postings",
+                    event_time=None,
+                    observed_at=evaluated_at,
+                    boundary=f"original_epoch={posting.original_epoch_id}",
+                    difference={},
+                    state=ReconciliationState.RECONCILED,
+                    materiality=ReconciliationMateriality.IMMATERIAL,
+                    resolution=ReconciliationResolution.APPEND_AUTHORITATIVE_EVIDENCE,
+                    managed_identity=posting.fill_id,
+                )
+            )
+        sections.append(
+            ReconciliationSection(
+                schema_version="runtime-reconciliation-section/v1",
+                kind=ReconciliationSectionKind.FILLS,
+                items=tuple(late_fill_items)
+                if late_fill_items
+                else (
+                    item(
+                        expected={"late_fill_postings": 0},
+                        observed={"late_fill_postings": 0},
+                        source="seed.late_fill_postings",
+                        event_time=None,
+                        observed_at=evaluated_at,
+                        boundary=f"processing_sequence={projection.processing_sequence}",
+                    ),
+                ),
+            )
+        )
+
+        sections.append(
+            summary(
+                section=ReconciliationSectionKind.FEES,
+                expected={
+                    "fee_reserve": self._seed.admission_context.still_effective_quote_commitment.to_payload(),
+                    "late_fill_posting_count": len(self._seed.late_fill_postings),
+                },
+                observed={
+                    "fee_reserve": self._seed.admission_context.still_effective_quote_commitment.to_payload(),
+                    "late_fill_posting_count": len(self._seed.late_fill_postings),
+                },
+                source="seed.admission_context",
+                boundary=f"processing_sequence={projection.processing_sequence}",
+                event_time=self._seed.safety.decision_time,
+            )
+        )
+
+        sections.append(
+            summary(
+                section=ReconciliationSectionKind.BALANCES,
+                expected={
+                    "inventory_basis_quantity": self._seed.inventory_basis.quantity.to_payload(),
+                    "inventory_basis_authoritative": self._seed.inventory_basis.authoritative,
+                },
+                observed={
+                    "inventory_basis_quantity": self._seed.inventory_basis.quantity.to_payload(),
+                    "inventory_basis_authoritative": self._seed.inventory_basis.authoritative,
+                    "reconciled_at": (
+                        self._seed.inventory_basis.reconciled_at.identity_payload()
+                        if self._seed.inventory_basis.reconciled_at is not None
+                        else None
+                    ),
+                },
+                source="seed.inventory_basis",
+                boundary=f"processing_sequence={projection.processing_sequence}",
+                event_time=self._seed.inventory_basis.reconciled_at,
+            )
+        )
+
+        sections.append(
+            summary(
+                section=ReconciliationSectionKind.ALLOCATION,
+                expected={
+                    "allocation_fingerprint": self._seed.inventory_basis.basis_id,
+                    "active_epoch_id": self._seed.active_epoch.epoch_id,
+                    "quote_commitment": self._seed.admission_context.still_effective_quote_commitment.to_payload(),
+                    "inventory_commitment": self._seed.admission_context.still_effective_inventory_commitment.to_payload(),
+                },
+                observed={
+                    "active_epoch_id": projection.active_epoch_id,
+                    "grid_lifecycle": projection.grid_lifecycle,
+                    "dispatch_interlock_active": effective_dispatch_interlock_active,
+                },
+                source="seed.inventory_basis/seed.admission_context",
+                boundary=f"processing_sequence={projection.processing_sequence}",
+                event_time=self._seed.inventory_basis.reconciled_at,
+            )
+        )
+
+        sections.append(
+            summary(
+                section=ReconciliationSectionKind.PERMISSIONS,
+                expected={
+                    "allowed_command_classes": [item.value for item in self._seed.safety.allowed_command_classes],
+                    "placement_allowed": self._seed.safety.placement_allowed,
+                    "replacement_allowed": self._seed.safety.replacement_allowed,
+                },
+                observed={
+                    "decision_readiness": projection.decision_readiness.value,
+                    "dispatch_interlock_active": effective_dispatch_interlock_active,
+                    "operator_paused": projection.operator_paused,
+                    "operator_emergency_latched": effective_operator_emergency_latched,
+                },
+                source="seed.safety",
+                boundary=f"processing_sequence={projection.processing_sequence}",
+                event_time=self._seed.safety.decision_time,
+            )
+        )
+
+        limits_difference = {
+            "effective_managed_orders": len(
+                [
+                    command
+                    for command in projection.command_states
+                    if command.lifecycle
+                    not in {
+                        CommandLifecycle.CONFIRMED_REJECTED,
+                        CommandLifecycle.RESOLVED_ACCEPTED,
+                        CommandLifecycle.PROVEN_NO_EFFECT,
+                    }
+                ]
+            ),
+            "foreign_open_orders": self._seed.venue_rules.foreign_open_orders,
+        }
+        limits_state = (
+            ReconciliationState.RECONCILED
+            if limits_difference["foreign_open_orders"] == 0
+            and (
+                self._seed.venue_rules.max_open_orders is None
+                or limits_difference["effective_managed_orders"] <= self._seed.venue_rules.max_open_orders
+            )
+            else ReconciliationState.UNEXPLAINED_DIFFERENCE
+        )
+        sections.append(
+            ReconciliationSection(
+                schema_version="runtime-reconciliation-section/v1",
+                kind=ReconciliationSectionKind.LIMITS,
+                items=(
+                    item(
+                        expected={
+                            "authenticated_order_limit": self._seed.venue_rules.max_open_orders,
+                            "venue_max_open_orders": self._seed.venue_rules.max_open_orders,
+                            "foreign_open_orders": self._seed.venue_rules.foreign_open_orders,
+                        },
+                        observed={
+                            "effective_managed_orders": limits_difference["effective_managed_orders"],
+                            "dispatch_interlock_active": effective_dispatch_interlock_active,
+                            "runtime_phase": effective_runtime_phase.value,
+                        },
+                        source="seed.venue_rules",
+                        event_time=self._seed.venue_rules.observed_at,
+                        observed_at=evaluated_at,
+                        boundary=f"processing_sequence={projection.processing_sequence}",
+                        difference=limits_difference,
+                        state=limits_state,
+                        materiality=(
+                            ReconciliationMateriality.IMMATERIAL
+                            if limits_state is ReconciliationState.RECONCILED
+                            else ReconciliationMateriality.DECISION_MATERIAL
+                        ),
+                        resolution=(
+                            ReconciliationResolution.NO_ACTION
+                            if limits_state is ReconciliationState.RECONCILED
+                            else ReconciliationResolution.OPERATOR_APPROVAL_REQUIRED
+                        ),
+                        operator_approval_required=limits_state is not ReconciliationState.RECONCILED,
+                    ),
+                ),
+            )
+        )
+
+        foreign_open_orders = self._seed.venue_rules.foreign_open_orders
+        sections.append(
+            ReconciliationSection(
+                schema_version="runtime-reconciliation-section/v1",
+                kind=ReconciliationSectionKind.FOREIGN_ACTIVITY,
+                items=(
+                    item(
+                        expected={"foreign_open_orders": 0},
+                        observed={"foreign_open_orders": foreign_open_orders},
+                        source="seed.venue_rules",
+                        event_time=self._seed.venue_rules.observed_at,
+                        observed_at=evaluated_at,
+                        boundary=f"processing_sequence={projection.processing_sequence}",
+                        difference={"foreign_open_orders": foreign_open_orders},
+                        state=(
+                            ReconciliationState.RECONCILED
+                            if foreign_open_orders == 0
+                            else ReconciliationState.VENUE_AHEAD
+                        ),
+                        materiality=(
+                            ReconciliationMateriality.IMMATERIAL
+                            if foreign_open_orders == 0
+                            else ReconciliationMateriality.DECISION_MATERIAL
+                        ),
+                        resolution=(
+                            ReconciliationResolution.NO_ACTION
+                            if foreign_open_orders == 0
+                            else ReconciliationResolution.OPERATOR_APPROVAL_REQUIRED
+                        ),
+                        operator_approval_required=foreign_open_orders > 0,
+                    ),
+                ),
+            )
+        )
+
+        journal_sequences = [int(sequence) for sequence, *_ in journal_rows]
+        contiguous = journal_sequences == list(range(1, len(journal_sequences) + 1))
+        sections.append(
+            ReconciliationSection(
+                schema_version="runtime-reconciliation-section/v1",
+                kind=ReconciliationSectionKind.RECENT_HISTORY,
+                items=(
+                    item(
+                        expected={
+                            "journal_processing_sequence": projection.processing_sequence,
+                            "journal_entries": len(journal_rows),
+                        },
+                        observed={
+                            "journal_processing_sequence": journal_sequences[-1] if journal_sequences else 0,
+                            "journal_entries": len(journal_rows),
+                            "last_input_id": projection.last_input_id,
+                        },
+                        source="runtime_journal",
+                        event_time=None,
+                        observed_at=evaluated_at,
+                        boundary=f"processing_sequence={projection.processing_sequence}",
+                        difference={"journal_contiguous": contiguous},
+                        state=(
+                            ReconciliationState.RECONCILED
+                            if contiguous
+                            else ReconciliationState.UNEXPLAINED_DIFFERENCE
+                        ),
+                        materiality=(
+                            ReconciliationMateriality.IMMATERIAL
+                            if contiguous
+                            else ReconciliationMateriality.DECISION_MATERIAL
+                        ),
+                        resolution=(
+                            ReconciliationResolution.NO_ACTION
+                            if contiguous
+                            else ReconciliationResolution.APPEND_AUTHORITATIVE_EVIDENCE
+                        ),
+                    ),
+                ),
+            )
+        )
+
+        terminal_command_ids = [
+            command.command_id
+            for command in projection.command_states
+            if command.lifecycle
+            in {
+                CommandLifecycle.CONFIRMED_ACCEPTED,
+                CommandLifecycle.CONFIRMED_REJECTED,
+                CommandLifecycle.RESOLVED_ACCEPTED,
+                CommandLifecycle.PROVEN_NO_EFFECT,
+            }
+        ]
+        unresolved_command_ids = [
+            command.command_id
+            for command in projection.command_states
+            if command.lifecycle
+            in {
+                CommandLifecycle.OUTCOME_UNKNOWN,
+                CommandLifecycle.RECONCILING,
+                CommandLifecycle.UNRESOLVED,
+                CommandLifecycle.DISPATCHING,
+                CommandLifecycle.DISPATCH_READY,
+                CommandLifecycle.COMMITTED,
+                CommandLifecycle.DEFERRED,
+            }
+        ]
+        sections.append(
+            ReconciliationSection(
+                schema_version="runtime-reconciliation-section/v1",
+                kind=ReconciliationSectionKind.TERMINAL_HISTORY,
+                items=(
+                    item(
+                        expected={
+                            "terminal_command_ids": terminal_command_ids,
+                            "unresolved_command_ids": unresolved_command_ids,
+                        },
+                        observed={
+                            "terminal_command_ids": terminal_command_ids,
+                            "unresolved_command_ids": unresolved_command_ids,
+                            "runtime_phase": effective_runtime_phase.value,
+                        },
+                        source="runtime_outbox",
+                        event_time=None,
+                        observed_at=evaluated_at,
+                        boundary=f"runtime_phase={effective_runtime_phase.value}",
+                        difference={"unresolved_command_count": len(unresolved_command_ids)},
+                        state=(
+                            ReconciliationState.RECONCILED
+                            if not unresolved_command_ids
+                            else ReconciliationState.PENDING_EVIDENCE
+                        ),
+                        materiality=(
+                            ReconciliationMateriality.IMMATERIAL
+                            if not unresolved_command_ids
+                            else ReconciliationMateriality.DECISION_MATERIAL
+                        ),
+                        resolution=(
+                            ReconciliationResolution.NO_ACTION
+                            if not unresolved_command_ids
+                            else ReconciliationResolution.RESOLVE_BY_ORIGINAL_MANAGED_IDENTITY
+                        ),
+                        operator_approval_required=bool(unresolved_command_ids),
+                    ),
+                ),
+            )
+        )
+
+        if effective_runtime_phase is RuntimePhase.SHUTTING_DOWN:
+            stop_state = ReconciliationStopState.INCOMPLETE
+            stop_source = "planned_shutdown"
+        elif effective_operator_emergency_latched or effective_dispatch_interlock_active:
+            stop_state = (
+                ReconciliationStopState.COMPLETE
+                if effective_runtime_phase is RuntimePhase.STOPPED and not unresolved_command_ids
+                else ReconciliationStopState.INCOMPLETE
+            )
+            stop_source = "forced_termination"
+        else:
+            stop_state = ReconciliationStopState.NOT_APPLICABLE
+            stop_source = "runtime_operating"
+        sections.append(
+            ReconciliationSection(
+                schema_version="runtime-reconciliation-section/v1",
+                kind=ReconciliationSectionKind.SHUTDOWN,
+                items=(
+                    item(
+                        expected={
+                            "runtime_phase": effective_runtime_phase.value,
+                            "dispatch_interlock_active": effective_dispatch_interlock_active,
+                            "operator_emergency_latched": effective_operator_emergency_latched,
+                        },
+                        observed={
+                            "runtime_phase": effective_runtime_phase.value,
+                            "dispatch_interlock_active": effective_dispatch_interlock_active,
+                            "operator_emergency_latched": effective_operator_emergency_latched,
+                        },
+                        source=stop_source,
+                        event_time=None,
+                        observed_at=evaluated_at,
+                        boundary=f"runtime_phase={effective_runtime_phase.value}",
+                        difference={"stop_state": stop_state.value},
+                        state=(
+                            ReconciliationState.RECONCILED
+                            if stop_state is ReconciliationStopState.NOT_APPLICABLE
+                            else ReconciliationState.PENDING_EVIDENCE
+                            if stop_state is ReconciliationStopState.INCOMPLETE
+                            else ReconciliationState.RECONCILED
+                        ),
+                        materiality=(
+                            ReconciliationMateriality.IMMATERIAL
+                            if stop_state is ReconciliationStopState.NOT_APPLICABLE
+                            else ReconciliationMateriality.DECISION_MATERIAL
+                        ),
+                        resolution=(
+                            ReconciliationResolution.NO_ACTION
+                            if stop_state is ReconciliationStopState.NOT_APPLICABLE
+                            else ReconciliationResolution.OPERATOR_APPROVAL_REQUIRED
+                        ),
+                        operator_approval_required=stop_state is not ReconciliationStopState.NOT_APPLICABLE,
+                    ),
+                ),
+            )
+        )
+
+        unresolved_item_count = sum(
+            1 for section in sections for record in section.items if record.state is not ReconciliationState.RECONCILED
+        )
+        material_item_count = sum(
+            1
+            for section in sections
+            for record in section.items
+            if record.materiality is ReconciliationMateriality.DECISION_MATERIAL
+        )
+        requires_operator_choice = any(
+            record.operator_approval_required
+            for section in sections
+            for record in section.items
+        )
+        if stop_state is ReconciliationStopState.INCOMPLETE:
+            requires_operator_choice = True
+
+        case = ReconciliationCase(
+            schema_version="runtime-reconciliation-case/v1",
+            case_id=content_identity(
+                "runtime-reconciliation-case/v1",
+                {
+                    "run_id": projection.run_id,
+                    "scope": (
+                        ReconciliationScope.PLANNED_SHUTDOWN
+                        if effective_runtime_phase is RuntimePhase.SHUTTING_DOWN
+                        else ReconciliationScope.FORCED_TERMINATION
+                        if effective_operator_emergency_latched
+                        else ReconciliationScope.RESTART
+                        if effective_runtime_phase is RuntimePhase.FROZEN_READY
+                        and projection.processing_sequence > 0
+                        else ReconciliationScope.STARTUP
+                        if projection.processing_sequence == 0
+                        else ReconciliationScope.PERIODIC
+                    ).value,
+                    "evaluated_at": evaluated_at,
+                    "processing_sequence": projection.processing_sequence,
+                    "sections": [section.section_id for section in sections],
+                },
+            ),
+            scope=(
+                ReconciliationScope.PLANNED_SHUTDOWN
+                if effective_runtime_phase is RuntimePhase.SHUTTING_DOWN
+                else ReconciliationScope.FORCED_TERMINATION
+                if effective_operator_emergency_latched
+                else ReconciliationScope.RESTART
+                if effective_runtime_phase is RuntimePhase.FROZEN_READY
+                and projection.processing_sequence > 0
+                else ReconciliationScope.STARTUP
+                if projection.processing_sequence == 0
+                else ReconciliationScope.PERIODIC
+            ),
+            run_id=projection.run_id,
+            environment=self._seed.environment,
+            evaluated_at=evaluated_at,
+            processing_sequence=projection.processing_sequence,
+            runtime_phase=effective_runtime_phase.value,
+            safety_posture=projection.safety_posture.value,
+            stop_state=stop_state,
+            requires_operator_choice=requires_operator_choice,
+            unresolved_item_count=unresolved_item_count,
+            material_item_count=material_item_count,
+            sections=tuple(sections),
+        )
+        return case
 
     def rebuild_projection(self) -> RuntimeProjection:
         with self._connect() as connection:
