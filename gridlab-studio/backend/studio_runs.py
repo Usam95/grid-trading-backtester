@@ -111,6 +111,21 @@ class SqliteStudioRunStore:
             ON studio_panel_robustness_jobs (cache_key, updated_at DESC)
             """
         )
+        # Lightweight summary rows (full `result` stripped) held in a *separate*
+        # table so listing durable jobs never reads the multi-hundred-MB per-bar
+        # evidence stored in the main tables' `payload_json` blobs. Keeping the
+        # summary out of the heavy row avoids SQLite traversing a job's overflow
+        # pages just to reach a trailing column.
+        for table in ("studio_experiments_job_summaries", "studio_gridlab_run_job_summaries"):
+            self._connection.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS {table} (
+                    job_id TEXT PRIMARY KEY,
+                    updated_at TEXT NOT NULL,
+                    summary_json TEXT NOT NULL
+                )
+                """
+            )
         self._connection.commit()
 
     def save(self, run: StudioBacktestRun) -> None:
@@ -150,7 +165,9 @@ class SqliteStudioRunStore:
 
     def save_experiments_job(self, job: ExperimentsJob) -> None:
         self._connection.execute(
-            "INSERT OR REPLACE INTO studio_experiments_jobs VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO studio_experiments_jobs "
+            "(job_id, updated_at, status, run_kind, cache_key, payload_json) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             (
                 job.id,
                 job.updated_at.isoformat(),
@@ -160,6 +177,7 @@ class SqliteStudioRunStore:
                 job.model_dump_json(),
             ),
         )
+        self._upsert_summary("studio_experiments_job_summaries", job)
         self._connection.commit()
 
     def get_experiments_job(self, job_id: str) -> ExperimentsJob | None:
@@ -176,6 +194,55 @@ class SqliteStudioRunStore:
             "SELECT payload_json FROM studio_experiments_jobs ORDER BY updated_at DESC"
         ).fetchall()
         return [ExperimentsJob.model_validate(json.loads(row[0])) for row in rows]
+
+    def list_experiments_job_summaries(self) -> list[ExperimentsJob]:
+        """List experiments jobs without their heavy ``result`` payloads.
+
+        The list/reattach view only needs status, identity, progress and
+        timing metadata. A completed experiment's ``result`` embeds the full
+        per-bar adaptive evidence (hundreds of thousands of epoch/recenter
+        records, ~200 MB), so returning every job's full result freezes the
+        browser on load. Summaries live in a separate table (legacy jobs are
+        backfilled lazily on first read) so no list call ever reads the
+        oversized blob. Full evidence is fetched on demand per job via
+        :meth:`get_experiments_job`.
+        """
+        return self._list_summaries(
+            "studio_experiments_jobs",
+            "studio_experiments_job_summaries",
+            ExperimentsJob,
+        )
+
+    def _list_summaries(
+        self,
+        table: str,
+        summary_table: str,
+        model: Any,
+        *,
+        migrate: Any | None = None,
+    ) -> list[Any]:
+        missing = self._connection.execute(
+            f"SELECT m.job_id FROM {table} m "
+            f"LEFT JOIN {summary_table} s ON m.job_id = s.job_id "
+            "WHERE s.job_id IS NULL"
+        ).fetchall()
+        for (job_id,) in missing:
+            payload_row = self._connection.execute(
+                f"SELECT payload_json FROM {table} WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if payload_row is None:
+                continue
+            summary = _load_job_summary(model, payload_row[0], migrate=migrate)
+            self._connection.execute(
+                f"INSERT OR REPLACE INTO {summary_table} VALUES (?, ?, ?)",
+                (job_id, summary.updated_at.isoformat(), summary.model_dump_json()),
+            )
+        if missing:
+            self._connection.commit()
+        rows = self._connection.execute(
+            f"SELECT summary_json FROM {summary_table} ORDER BY updated_at DESC"
+        ).fetchall()
+        return [model.model_validate_json(row[0]) for row in rows]
 
     def latest_experiments_job_by_cache_key(
         self, cache_key: str
@@ -245,7 +312,9 @@ class SqliteStudioRunStore:
 
     def save_gridlab_run_job(self, job: GridLabRunJob) -> None:
         self._connection.execute(
-            "INSERT OR REPLACE INTO studio_gridlab_run_jobs VALUES (?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO studio_gridlab_run_jobs "
+            "(job_id, updated_at, status, cache_key, payload_json) "
+            "VALUES (?, ?, ?, ?, ?)",
             (
                 job.id,
                 job.updated_at.isoformat(),
@@ -254,7 +323,14 @@ class SqliteStudioRunStore:
                 job.model_dump_json(),
             ),
         )
+        self._upsert_summary("studio_gridlab_run_job_summaries", job)
         self._connection.commit()
+
+    def _upsert_summary(self, table: str, job: Any) -> None:
+        self._connection.execute(
+            f"INSERT OR REPLACE INTO {table} VALUES (?, ?, ?)",
+            (job.id, job.updated_at.isoformat(), _summary_json(job)),
+        )
 
     def get_gridlab_run_job(self, job_id: str) -> GridLabRunJob | None:
         row = self._connection.execute(
@@ -279,6 +355,22 @@ class SqliteStudioRunStore:
             )
             for row in rows
         ]
+
+    def list_gridlab_run_job_summaries(self) -> list[GridLabRunJob]:
+        """List Grid Lab run jobs without their heavy ``result`` evidence.
+
+        A completed Grid Lab run's ``result`` embeds full per-bar adaptive
+        evidence (~20 MB each), so listing every job's full result makes the
+        boot response over 100 MB and freezes the browser. Summaries live in a
+        separate table (legacy jobs backfilled lazily); full evidence is
+        fetched on demand per job via :meth:`get_gridlab_run_job`.
+        """
+        return self._list_summaries(
+            "studio_gridlab_run_jobs",
+            "studio_gridlab_run_job_summaries",
+            GridLabRunJob,
+            migrate=_migrate_gridlab_run_job_payload,
+        )
 
     def latest_gridlab_run_job_by_cache_key(
         self, cache_key: str
@@ -427,3 +519,26 @@ def _migrate_gridlab_run_job_payload(payload: Any) -> Any:
     if isinstance(payload, list):
         return [_migrate_gridlab_run_job_payload(item) for item in payload]
     return payload
+
+
+def _summary_json(job: Any) -> str:
+    """Serialize a job with its heavy ``result`` dropped, for the list view."""
+    return job.model_copy(update={"result": None}).model_dump_json()
+
+
+def _load_job_summary(
+    model: Any, payload: str, *, migrate: Any | None = None
+) -> Any:
+    """Validate a job payload with its heavy ``result`` dropped.
+
+    Skips both the ~200 MB per-bar evidence in the response and the expensive
+    Pydantic construction of hundreds of thousands of nested evidence models,
+    which is what makes the durable job-list endpoints slow on boot. Callers
+    that need full evidence use the per-job detail loaders instead.
+    """
+    data = json.loads(payload)
+    if migrate is not None:
+        data = migrate(data)
+    if isinstance(data, dict):
+        data["result"] = None
+    return model.model_validate(data)

@@ -204,7 +204,7 @@ def resume_local_research_jobs() -> None:
     with SqliteStudioRunStore(database) as store:
         experiments_jobs = [
             job
-            for job in store.list_experiments_jobs()
+            for job in store.list_experiments_job_summaries()
             if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["experiments"]
         ]
     for experiments_job in experiments_jobs:
@@ -240,7 +240,7 @@ def resume_local_research_jobs() -> None:
     with SqliteStudioRunStore(database) as store:
         gridlab_jobs = [
             job
-            for job in store.list_gridlab_run_jobs()
+            for job in store.list_gridlab_run_job_summaries()
             if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["gridlab_runs"]
         ]
     gridlab_repository = studio_production_panel_repository()
@@ -1888,7 +1888,10 @@ def create_experiments_job(
 def list_experiments_jobs(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> list[ExperimentsJob]:
-    return [_materialize_experiments_job(job) for job in store.list_experiments_jobs()]
+    return [
+        _materialize_experiments_job(job)
+        for job in store.list_experiments_job_summaries()
+    ]
 
 
 @app.get("/api/studio/experiments/jobs/{job_id}", response_model=ExperimentsJob)
@@ -2022,7 +2025,10 @@ def create_gridlab_run_job(
 def list_gridlab_run_jobs(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> list[GridLabRunJob]:
-    return [materialize_gridlab_run_job(job) for job in store.list_gridlab_run_jobs()]
+    return [
+        materialize_gridlab_run_job(job)
+        for job in store.list_gridlab_run_job_summaries()
+    ]
 
 
 @app.get("/api/studio/gridlab/runs/{job_id}", response_model=GridLabRunJob)

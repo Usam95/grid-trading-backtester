@@ -350,6 +350,55 @@ def test_experiments_job_cancellation_and_resume_are_durable(
         app.dependency_overrides.clear()
 
 
+def test_experiments_job_list_returns_lightweight_summaries(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The job-list endpoint must not embed heavy per-job ``result`` payloads.
+
+    A completed experiment's ``result`` can be hundreds of megabytes (unbounded
+    per-bar adaptive evidence). Boot-time list requests previously embedded that
+    result for every job, producing 100+ MB responses that froze the browser.
+    The list must return the job metadata with ``result`` stripped, while the
+    per-job detail endpoint still returns the full result on demand.
+    """
+    database = tmp_path / "studio.sqlite3"
+    release = Event()
+
+    monkeypatch.setattr(
+        app_module,
+        "_resolve_experiments_request",
+        lambda *_args, **_kwargs: _resolved(),
+    )
+    monkeypatch.setattr(
+        app_module, "_make_studio_backtest_run", lambda *_a, **_k: _run("run-1")
+    )
+    release.set()
+
+    try:
+        with _client(database) as client:
+            created = client.post(
+                "/api/studio/experiments/jobs", json=_request()
+            ).json()
+            for _ in range(100):
+                detail = client.get(
+                    f"/api/studio/experiments/jobs/{created['id']}"
+                ).json()
+                if detail["status"] == "COMPLETED":
+                    break
+                time.sleep(0.02)
+            assert detail["status"] == "COMPLETED"
+            assert detail["result"] is not None
+
+            listing = client.get("/api/studio/experiments/jobs").json()
+            assert len(listing) == 1
+            summary = listing[0]
+            assert summary["id"] == created["id"]
+            assert summary["status"] == "COMPLETED"
+            assert summary["result"] is None
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_experiments_job_admits_large_replays(
     tmp_path: Path, monkeypatch
 ) -> None:

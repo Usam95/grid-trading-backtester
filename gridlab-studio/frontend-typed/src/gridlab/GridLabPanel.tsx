@@ -672,8 +672,22 @@ export function GridLabPanel({ research }: { research: ResearchPort }) {
           </div>
           <p>
             <button type="button" onClick={() => {
-              setRunJob(historicalJob);
-              setViewingHistoricalResult(true);
+              // The run list returns lightweight summaries (no heavy per-bar
+              // evidence). Fetch the full result on demand before viewing it.
+              if (research.getGridLabRunJob) {
+                void research.getGridLabRunJob(historicalJob.id)
+                  .then((full) => {
+                    setRunJob(full);
+                    setViewingHistoricalResult(true);
+                  })
+                  .catch(() => {
+                    setRunJob(historicalJob);
+                    setViewingHistoricalResult(true);
+                  });
+              } else {
+                setRunJob(historicalJob);
+                setViewingHistoricalResult(true);
+              }
             }}>
               View result
             </button>{" "}

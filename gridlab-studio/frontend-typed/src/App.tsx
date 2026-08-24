@@ -2910,10 +2910,19 @@ function ResearchWorkspace({ research, view }: { research: ResearchPort; view: R
       const latest = value.find((job) => !activeExperimentsJob(job) || owned.includes(job.id));
       if (!latest) return;
       setExperimentsJob(latest);
-      if (latest?.result) {
-        setRun(latest.result);
-        setMode(latest.run_kind === "production_archive" ? "production" : "synthetic");
-        setStage("results");
+      // The list endpoint returns lightweight summaries (no heavy per-bar
+      // evidence). Fetch the full result for a terminal job on demand so the
+      // last completed run can still be surfaced after a Studio restart.
+      if (!activeExperimentsJob(latest) && research.getExperimentsJob) {
+        research.getExperimentsJob(latest.id).then((full) => {
+          if (!current) return;
+          setExperimentsJob(full);
+          if (full.result) {
+            setRun(full.result);
+            setMode(full.run_kind === "production_archive" ? "production" : "synthetic");
+            setStage("results");
+          }
+        }).catch(() => undefined);
       }
     }).catch(() => undefined);
     research.getResearchJobs?.().then((value) => current && setResearchJobs(value)).catch(() => undefined);
