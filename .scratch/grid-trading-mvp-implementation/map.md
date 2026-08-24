@@ -11,6 +11,34 @@
   compatibility). Focused regression coverage proves a synthetic 8-fold/5-symbol
   panel stays bounded at `80.0` instead of exploding; focused pytest command
   `.\.venv\Scripts\python.exe -m pytest gridlab/tests/test_ticket16_walk_forward.py gridlab/tests/test_ticket17_panel_robustness.py -q` passed `40`.
+- Ticket 50 full-scale re-run (2026-08-24) — regenerated the 60-month panel
+  artifact (`analysis-reports/artifacts/ticket50-fullscale-verification.json`,
+  wall clock 1199 s) against the fixed code. Exponent-scale overflow is gone
+  (`ADAEUR` `4.28e34 → 185,557.45`; panel total `4.36e34 → 306,864.23`);
+  `concentration.max_symbol_share` fell `0.981 → 0.605` (still over the `0.35`
+  limit). Ticket 17's nine-gate verdict is **unchanged: 5/9, not passing**;
+  `positive_realized_paired_cycle_evidence.value = -16.55` is byte-identical
+  before/after (ledger-derived, never affected by the bug — a useful cross-check).
+  **New finding:** `XRPEUR`/`ADAEUR`/`SOLEUR` still report implausible five/six-figure
+  `expanding_return` values even under correct additive linking (e.g. `XRPEUR
+  = 119,872` over just 8 folds, ~15,000 average return *per single fold*) — this
+  cannot be a cross-fold defect (already fixed and regression-tested) and points to
+  a separate single-fold execution/computation defect roughly inverse to unit price.
+  Opened as Ticket 51 rather than expanded here since it's a different code path.
+  Ticket 50 itself is resolved for its own scope (cross-fold linking fix + re-run +
+  Ticket 17 verdict update).
+- Ticket 51 — opened (2026-08-24) to find and fix the newly surfaced single-fold
+  return-magnitude defect for low-unit-price panel symbols (`XRPEUR`, `ADAEUR`,
+  `SOLEUR`), distinct from and downstream of Ticket 50's already-fixed cross-fold
+  linking bug. Not started. Independent of Ticket 21/22.
+- Ticket 21 — resolved (2026-08-24). Built `gridlab/src/gridlab/runtime/isolated.py`:
+  a SQLite-backed mode-isolated store, bounded ingress sequencer with backpressure
+  signals, atomic input→consequence→projection→outbox commit, durable command
+  identities independent of venue-order state, a `ModeAdapter` contract plus
+  deterministic fake adapter, and crash-at-any-boundary recovery that always lands
+  in `FROZEN_READY` with no automatic dispatch replay. All 7 acceptance criteria
+  met; `pytest gridlab/tests/test_ticket21_online_runtime.py -q` → 13 passed.
+  Unblocks Ticket 22 (22-37 remain sequentially blocked behind it otherwise).
 
 - Ticket 49 — **RESOLVED (2026-08-24).** The daily-analysis coverage gate plus a parallel analysis-tolerant production snapshot path (`gridlab.production-archive-analysis-snapshot.v1`, distinct dataset identity; verifies partition checksums but drops the strict minute-completeness assertion) made the panel computable at 60-month scale without touching the 1-minute strict `verified_ranges`/loader used by Ticket 19 strict replay. First genuinely-computed full-scale run (artifact `analysis-reports/artifacts/ticket49-fullscale-verification.json`, wall clock 1281 s) yields `provenance.computed = true`, `unverified_sections = []`, all five panel symbols `VERIFIED` over `2021-07..2026-06` — closing the long-standing Ticket 17 provenance blocker. **Ticket 17 nine-gate result on real default-config data: 5 met, 4 not met** (breadth 0/5, uncertain-evidence freeze violated, positive cells 3/9 + concentration 0.981, realized paired-cycle negative). Recorded honestly; no gate or constant weakened. **Integrity caveat:** the flow-adjusted/expanding economics magnitudes are implausible (up to 4.28e34 vs a sane stress-combined 0.219), a pre-existing `panel_robustness.py` aggregation defect Ticket 49 only surfaced — a follow-up ticket should fix it before the economic gates are re-judged.
 

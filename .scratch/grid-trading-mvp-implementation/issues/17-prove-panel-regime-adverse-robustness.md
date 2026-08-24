@@ -211,3 +211,61 @@ untrustworthy until fixed. **Recommended next work:** a new ticket to fix the
 flow-adjusted/expanding aggregation, then re-judge the economic gates. Until then
 Ticket 17 stays open: computed and evaluatable, but not passing, and no gate or
 constant was weakened to claim otherwise.
+
+## Update — 2026-08-24 (Ticket 50 fix applied; full-scale re-run re-evaluated — magnitudes improved, still implausible, new deeper defect identified)
+
+Ticket 50 fixed the confirmed cross-fold compounding bug (`walk_forward._path_summary`
+multiplying `(1 + return)` across 8 reset folds that share one fixed 250 USDT
+allocation, when the folds' realized returns should be summed, not geometrically
+compounded). A fresh full-scale run was executed against the corrected code (fresh
+DB, output `analysis-reports/artifacts/ticket50-fullscale-verification.json`,
+proposed `BTCEUR`, window `2021-07..2026-06`, wall clock **1199 s**,
+`provenance.computed = true`, `unverified_sections = []`).
+
+**Corrected nine-gate result — still 5 met, 4 not met (same criteria as before; the
+Ticket 50 fix changed magnitudes and the concentration number, not which gates
+pass):**
+
+| # | Criterion | Result | Evidence (before → after Ticket 50) |
+|---|---|---|---|
+| 1 | Breadth ≥4/5 | **NOT MET** | `symbols_passing = 0` (unchanged); all 5 still `rolling_passed = false` |
+| 2 | Regime cells/coverage | **MET** | unchanged, `observed_cells = 9`, `coverage_complete = true` |
+| 3 | Cells separate from states | **MET** | unchanged |
+| 4 | Adaptation states + freeze | **NOT MET** | `uncertain_evidence_freeze.passed = false`, `new_exposure_intents = 11` (unchanged) |
+| 5 | ≥5 positive cells + concentration | **NOT MET** | `positive_regime_cells.actual = 3` (unchanged); `max_symbol_share`: `0.981 → 0.605` (still `> 0.35` limit) |
+| 6 | Flow-adjusted + realized paired-cycle | **NOT MET** | `positive_realized_paired_cycle_evidence.value = -16.55` — **byte-identical before and after** (this field is computed from the real trade ledger, not the buggy aggregation, so it was never affected) |
+| 7 | Five adverse settings | **MET** | unchanged, 5 settings |
+| 8 | Combined stress + invariants | **MET** | unchanged, `stress.combined.flow_adjusted_total_result = 0.219`, all six invariants pass |
+| 9 | Buy-and-hold attribution | **MET** | unchanged, `value = 0.811`, `attribution = benchmark_only` |
+
+**Per-symbol `expanding_return`/`flow_adjusted_return` after the fix** (still summed
+additively over 8 folds, no longer geometrically compounded):
+
+| Symbol | Before (Ticket 49) | After (Ticket 50) |
+|---|---|---|
+| BTCEUR | sane | `0.625` |
+| ETHEUR | `1.78e5` | `29.49` |
+| SOLEUR | `2.36e16` | `1,404.57` |
+| XRPEUR | `8.27e32` | `119,872.09` |
+| ADAEUR | `4.28e34` | `185,557.45` |
+| `economics.flow_adjusted_total_result` (panel aggregate) | `4.36e34` | `306,864.23` |
+
+**New finding: the exponent-scale overflow is fixed, but XRPEUR/ADAEUR/SOLEUR
+magnitudes are still economically implausible even without cross-fold compounding.**
+`XRPEUR`'s `expanding_return = 119,872.09` over exactly `total_folds = 8` averages to
+roughly `~15,000` *per single 3-month fold* on the fixed 250 USDT allocation — that
+is a single walk-forward fold reporting a ~1,500,000% quarterly return, which cannot
+be a cross-fold linking defect (Ticket 50 already made linking additive) and must
+originate inside a single fold's own backtest execution or `flow_adjusted_return`
+computation for these specific low-unit-price/high-volatility symbols. `BTCEUR` (the
+proposed symbol) and, to a lesser extent, `ETHEUR` are comparatively sane, while
+`SOLEUR`/`XRPEUR`/`ADAEUR` scale up roughly in inverse proportion to unit price —
+consistent with a defect tied to per-unit price scale, fixed-quote order sizing, or
+completed-cycle counting within one continuous backtest run, not the panel
+aggregation layer Ticket 50 fixed. This is evidence-backed but not yet root-caused;
+recorded as a new follow-up (see Ticket 51) rather than guessed at here.
+
+**Conclusion — Ticket 17 stays open, verdict unchanged (5/9, not passing) and now on
+firmer per-fold-magnitude evidence than before, though a further per-fold economics
+defect (Ticket 51) still limits full trust in gates #1 and #6's underlying
+magnitudes for three of five panel symbols.** No gate or constant was weakened.
