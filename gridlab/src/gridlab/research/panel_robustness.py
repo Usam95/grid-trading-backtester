@@ -154,17 +154,43 @@ def _candles(records: Records) -> Records:
     return [{key: row[key] for key in fields if key in row} for row in records]
 
 
+#: Relative half-width applied when a symbol's grid bounds must be derived from
+#: its own price instead of reused verbatim from the caller's declared grid.
+_AUTO_GRID_MARGIN = 0.1
+
+
 def _spec_for(base: dict[str, Any], symbol: str, records: Records) -> dict[str, Any]:
     spec = copy.deepcopy(base)
     spec.pop("panel_data", None)
     spec.pop("panel_space", None)
+    base_symbol = str(base.get("symbol") or "").upper()
     spec["symbol"] = symbol
     spec["initial_cash"] = float(base.get("initial_cash") or COMMON_ALLOCATION_USDT)
     spec["data"] = {"kind": "dataframe", "records": _candles(records)}
-    if not spec.get("grid"):
+    declared_grid = spec.get("grid")
+    # A caller-declared static grid's ``lower``/``upper`` are calibrated to the
+    # *proposed* symbol's own unit price (e.g. thousands of EUR for BTCEUR).
+    # Reusing that same absolute-price grid verbatim for a different, far
+    # cheaper panel symbol (e.g. sub-1-EUR XRPEUR/ADAEUR) leaves every rung
+    # priced orders of magnitude away from that symbol's real market, and the
+    # static stop-loss/take-profit levels derived from it
+    # (``StopTakeExit.stop_take_prices`` == ``plan.lower``/``plan.upper``
+    # scaled by ``stop_loss_frac``/``take_profit_frac``) end up detached from
+    # the traded range too — triggering on the very first bar and filling at
+    # that stale, absurd level instead of anywhere near the real price. That
+    # produced the implausible multi-thousand-x per-fold returns tracked by
+    # Ticket 51. Every symbol other than the one the grid was declared for
+    # must therefore get its own price-scaled bounds; only non-price grid
+    # parameters (levels, spacing, direction, stop/take fractions, ...) are
+    # inherited from the declared grid.
+    needs_price_scaled_bounds = not declared_grid or symbol.upper() != base_symbol
+    if needs_price_scaled_bounds:
         closes = [float(row["close"]) for row in records if "close" in row]
         centre = closes[0] if closes else 100.0
-        spec["grid"] = {"levels": 8, "lower": centre * 0.9, "upper": centre * 1.1}
+        rescaled_grid = dict(declared_grid) if declared_grid else {"levels": 8}
+        rescaled_grid["lower"] = centre * (1.0 - _AUTO_GRID_MARGIN)
+        rescaled_grid["upper"] = centre * (1.0 + _AUTO_GRID_MARGIN)
+        spec["grid"] = rescaled_grid
     return spec
 
 

@@ -472,6 +472,93 @@ def test_ticket17_panel_aggregation_does_not_compound_reset_fold_returns(
     assert artifact["economics"]["flow_adjusted_total_result"]["value"] < 100.0
 
 
+def _btc_scale_mismatched_base() -> dict[str, object]:
+    """A caller-declared grid calibrated for BTCEUR's own (thousands-of-EUR)
+    price, exactly as ``tools/run_ticket46_fullscale_verification.py`` builds it
+    for the proposed panel symbol.
+    """
+    return {
+        "symbol": "BTCEUR",
+        "initial_cash": 250.0,
+        "bootstrap": {"base_fraction": 0.5, "side": "LONG"},
+        "grid": {
+            "levels": 12,
+            "lower": 21064.5,
+            "upper": 67301.14,
+            "spacing": "arithmetic",
+            "direction": "neutral",
+            "stop_loss_frac": 0.12,
+        },
+        "sizing": {"mode": "fixed_quote", "value": 20.0},
+        "fees": {"maker": 0.001, "taker": 0.001},
+        "fill": {"mode": "conservative", "fill_on_touch": True},
+    }
+
+
+def test_ticket51_reusing_a_foreign_symbols_grid_bounds_reproduces_the_old_defect() -> None:
+    """Reproduces the Ticket 51 defect directly through the real engine.
+
+    Feeding a sub-1-EUR symbol the *unscaled* grid bounds calibrated for
+    BTCEUR leaves ``StopTakeExit.stop_take_prices``'s static stop level
+    (``plan.lower * (1 - stop_loss_frac)``) thousands of times above anything
+    the symbol actually trades. Because ``fills._resolve_stop`` triggers a SELL
+    stop whenever ``candle.low <= stop`` and then fills it *at that configured
+    stop price*, the very first bar closes the bootstrap position at a wildly
+    fictitious price — this is the exact single-fold mechanism behind the
+    reported ~15,000x XRPEUR / ~23,000x ADAEUR per-fold magnitudes, not a
+    shape-only assertion.
+    """
+    from gridlab.api.facade import run_backtest
+
+    base = _btc_scale_mismatched_base()
+    records = candles(1, start_price=0.35, step_days=1, bars=90)
+    unfixed_spec = dict(base)
+    unfixed_spec["symbol"] = "XRPEUR"
+    unfixed_spec["data"] = {"kind": "dataframe", "records": records}
+
+    result = run_backtest(unfixed_spec, include_trades=True)
+    flow_return = (result["metrics"]["final_equity"] - base["initial_cash"]) / base["initial_cash"]
+
+    assert len(result["trades"]) == 1
+    assert result["trades"][0]["exit_reason"] == "stop"
+    assert flow_return > 1_000.0
+
+
+def test_ticket51_spec_for_rescales_bounds_to_each_symbols_own_price() -> None:
+    """The fix: every symbol other than the one the grid was declared for gets
+    its own price-scaled bounds, while non-price grid parameters (levels,
+    spacing, stop/take fractions) are inherited unchanged from the declared
+    grid.
+    """
+    from gridlab.api.facade import run_backtest
+
+    base = _btc_scale_mismatched_base()
+    records = candles(1, start_price=0.35, step_days=1, bars=90)
+    closes = [row["close"] for row in records]
+
+    spec = panel_robustness_module._spec_for(base, "XRPEUR", records)
+
+    assert spec["grid"]["levels"] == 12
+    assert spec["grid"]["spacing"] == "arithmetic"
+    assert spec["grid"]["stop_loss_frac"] == 0.12
+    assert min(closes) * 0.5 < spec["grid"]["lower"] < max(closes) * 1.5
+    assert min(closes) * 0.5 < spec["grid"]["upper"] < max(closes) * 1.5
+    # Nowhere near the BTCEUR-scale bound the caller declared.
+    assert spec["grid"]["upper"] < 10.0
+
+    # The proposed/declaring symbol's own bounds are untouched.
+    btc_spec = panel_robustness_module._spec_for(base, "BTCEUR", records)
+    assert btc_spec["grid"]["lower"] == 21064.5
+    assert btc_spec["grid"]["upper"] == 67301.14
+
+    result = run_backtest(spec, include_trades=True)
+    flow_return = (result["metrics"]["final_equity"] - base["initial_cash"]) / base["initial_cash"]
+
+    # Plausible for a single ~3-month grid fold (comparable in order of
+    # magnitude to BTCEUR's own ~0.078 figure), never the old ~26,000x.
+    assert abs(flow_return) < 10.0
+
+
 def test_ticket17_realized_economics_are_attributed_to_real_months(evidence: dict) -> None:
     attributed = sum(
         cell["realized_pnl"]

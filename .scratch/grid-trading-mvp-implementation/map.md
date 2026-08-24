@@ -2,6 +2,29 @@
 
 ## Decisions so far
 
+- Ticket 51 — resolved (2026-08-25), code-fix scope. Root cause of the
+  implausible per-fold `XRPEUR`/`ADAEUR`/`SOLEUR` `flow_adjusted_return`
+  magnitudes (~15,000x/~23,000x/~176x) is `panel_robustness.py::_spec_for`
+  reusing one panel symbol's absolute-price grid `lower`/`upper` (calibrated
+  for the proposed symbol, e.g. BTCEUR's `21064.5`–`67301.14`) verbatim for
+  every other symbol. `sltp.py::StopTakeExit` derives its static stop-loss
+  from that same absolute grid bound, and `fills.py::_resolve_stop` fills a
+  triggered stop *at the configured stop price* regardless of how far the
+  real market actually is from it — so a sub-1-EUR symbol's bootstrap
+  position gets "sold" at a BTC-scale fictitious price on its very first
+  bar. Confirmed harness-specific (not an engine-layer defect): the same
+  low-price series through a self-scaled grid produces a plausible result.
+  Fixed by rescaling a symbol's grid bounds to its own price whenever the
+  declared grid belongs to a different symbol, preserving all non-price grid
+  parameters. Regression-tested end-to-end through the real engine (no
+  mocking) in `test_ticket17_panel_robustness.py`;
+  `pytest gridlab/tests/test_ticket16_walk_forward.py
+  gridlab/tests/test_ticket17_panel_robustness.py -q` → 42 passed;
+  `gridlab-studio/tests/test_ticket46_panel_robustness_jobs.py` → 12 passed.
+  Tickets 44/50 untouched and unweakened. Full 60-month/5-symbol re-run and
+  the Ticket 17 nine-gate table update are a deliberately deferred follow-up
+  (see Ticket 51's Answer for the exact command).
+
 - Ticket 23 — resolved (2026-08-25). Added `gridlab/src/gridlab/runtime/health.py`,
   an additive (not a parallel logging system) derivation layer over Tickets
   21/22's own durable evidence: secret-safe `DiagnosticRecord`s with an
