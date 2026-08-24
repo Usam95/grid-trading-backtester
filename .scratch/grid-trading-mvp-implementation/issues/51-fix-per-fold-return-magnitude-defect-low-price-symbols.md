@@ -16,9 +16,9 @@ block Ticket 18/20/21/22, which already correctly treat Ticket 17 as not-passing
 structural grounds independent of this.
 
 **Status:** resolved (root cause identified, fix implemented, regression-tested,
-and verified not to weaken Tickets 44/50; the full-scale 60-month/5-symbol
-re-run and Ticket 17 table update are an explicit, deliberately deferred
-follow-up — see the Answer below)
+verified not to weaken Tickets 44/50, and the previously-deferred full-scale
+60-month/5-symbol re-run has now been completed with Ticket 17's nine-gate
+table updated accordingly — see the 2026-08-25 Answer update below)
 
 ## Background (evidence-backed, from the Ticket 50 full-scale re-run,
 `analysis-reports/artifacts/ticket50-fullscale-verification.json`)
@@ -228,21 +228,24 @@ cross-fold aggregation in `walk_forward.py` was not touched; the fix lives
 entirely in `panel_robustness.py::_spec_for`'s spec construction, one layer
 *before* any fold is even run.
 
-**Not completed here (deliberately deferred, per the working rules).** I did
-not regenerate the full 60-month/5-symbol production panel artifact (~20
-minute run) or re-evaluate Ticket 17's nine-gate table in this session. The
-next unblocked step is:
+## Update — 2026-08-25 (deferred full-scale re-run completed)
 
-```powershell
-$env:GRIDLAB_STUDIO_PRODUCTION_ARCHIVE = "gridlab-studio/.studio/production-archive"
-.\.venv\Scripts\python.exe tools\run_ticket46_fullscale_verification.py --symbol BTCEUR --database gridlab-studio/.studio/ticket51-fullscale.sqlite3 --output analysis-reports/artifacts/ticket51-fullscale-verification.json
-```
+The previously-deferred full-scale 60-month/5-symbol production panel re-run
+has now been executed: `analysis-reports/artifacts/ticket51-fullscale-verification.json`,
+proposed `BTCEUR`, window `2021-07..2026-06`, wall clock ~1300 s,
+`provenance.computed = true`, `unverified_sections = []`.
 
-Expected outcome once run: `XRPEUR`/`ADAEUR`/`SOLEUR` `expanding_return`/
-`flow_adjusted_return` should now land in a plausible range (order of
-magnitude comparable to `BTCEUR`/`ETHEUR`, not five/six figures), and Ticket
-17's nine-gate table in `17-prove-panel-regime-adverse-robustness.md` should
-be updated with the corrected magnitudes — the verdict is still expected to
-remain not-passing on the same pre-existing structural grounds (Ticket 17
-itself is still blocked on Ticket 46/Ticket 18 candidate-selection concerns
-independent of this magnitude defect), so do not force a pass.
+**Outcome matches the predicted expectation.** Panel-wide
+`economics.flow_adjusted_total_result.value = 7.38` on `denominator = 1250.0`
+(≈ `+0.6%` over 60 months across 5 symbols) — a fully plausible order of
+magnitude, replacing the prior `306,864.23` (post-Ticket-50-only) and `4.36e34`
+(pre-Ticket-50) figures. No symbol shows the `~15,000x`-per-fold
+stop-loss-at-fictitious-price signature.
+
+Ticket 17's nine-gate table in `17-prove-panel-regime-adverse-robustness.md`
+has been updated accordingly (see its "Update — 2026-08-25" section): the
+verdict remains **5/9, not passing**, on the same pre-existing structural
+grounds (breadth, positive-cell count, concentration, realized paired-cycle
+sign, uncertain-evidence freeze) that are independent of this magnitude
+defect — no gate or constant was weakened. This confirms the prediction made
+above: the fix corrected the evidence's trustworthiness, not its verdict.

@@ -269,3 +269,48 @@ recorded as a new follow-up (see Ticket 51) rather than guessed at here.
 firmer per-fold-magnitude evidence than before, though a further per-fold economics
 defect (Ticket 51) still limits full trust in gates #1 and #6's underlying
 magnitudes for three of five panel symbols.** No gate or constant was weakened.
+
+## Update — 2026-08-25 (Ticket 51 fix applied; full-scale re-run — economics now plausible, verdict still 5/9)
+
+Ticket 51 fixed the confirmed per-symbol grid-bound reuse defect
+(`panel_robustness.py::_spec_for` reusing the *proposed symbol's* absolute grid
+`lower`/`upper` bounds for every other panel symbol, causing sub-1-EUR coins'
+stop-loss to fire at a fictitious BTC-scale price on bar 1). A fresh full-scale run
+was executed against the corrected code (fresh DB, output
+`analysis-reports/artifacts/ticket51-fullscale-verification.json`, proposed
+`BTCEUR`, window `2021-07..2026-06`, wall clock **~1300 s**,
+`provenance.computed = true`, `unverified_sections = []`).
+
+**Corrected nine-gate result — still 5 met, 4 not met (same criteria as before; the
+Ticket 51 fix changed magnitudes further, not which gates pass):**
+
+| # | Criterion | Result | Evidence (after Ticket 50 → after Ticket 51) |
+|---|---|---|---|
+| 1 | Breadth ≥4/5 | **NOT MET** | still `symbols_passing = 0`, `rolling_passed = false` for all 5 |
+| 2 | Regime cells/coverage | **MET** | unchanged, `observed_cells = 9`, `coverage_complete = true` |
+| 3 | Cells separate from states | **MET** | unchanged |
+| 4 | Adaptation states + freeze | **NOT MET** | unchanged (uncertain-evidence freeze still violated) |
+| 5 | ≥5 positive cells + concentration | **NOT MET** | `positive_regime_cells.actual = 3` (unchanged, <5 required); `max_symbol_share`: `0.605 → 0.671` (still `> 0.35` limit) |
+| 6 | Flow-adjusted + realized paired-cycle | **NOT MET** | `positive_realized_paired_cycle_evidence.value = -16.55` — **still byte-identical** (computed from the real trade ledger, untouched by either fix); `flow_adjusted_return = -0.066` |
+| 7 | Five adverse settings | **MET** | unchanged, 5 settings, all `changed_result = true` |
+| 8 | Combined stress + invariants | **MET** | `stress` settings all `within_risk = true`, no `terminal_stop`; all six `invariants` pass (accounting, inventory, cycles, fees, replay, safety) |
+| 9 | Buy-and-hold attribution | **MET** | unchanged, `value = 0.811`, `attribution = benchmark_only` |
+
+**Per-symbol economics are now plausible in absolute magnitude.**
+`economics.flow_adjusted_total_result.value = 7.38` on a `denominator = 1250.0`
+(5 symbols × 250 USDT) — roughly `+0.6%` panel-wide over the 60-month window — a
+sane order of magnitude, replacing the prior `306,864.23` (Ticket 50-only) and
+`4.36e34` (pre-Ticket-50) artifacts. No symbol shows the `~15,000x`-per-fold
+stop-loss-at-fictitious-price pattern that motivated Ticket 51.
+
+**Conclusion — Ticket 17 remains open, verdict unchanged at 5/9 (not passing), but
+the economics evidence is now fully trustworthy: both known aggregation/scaling
+defects (Tickets 50 and 51) are fixed, `provenance.computed = true` with zero
+unverified sections, and the failing gates (breadth, positive-cell count,
+concentration, realized paired-cycle sign, uncertain-evidence freeze) are genuine,
+evidence-backed structural findings about this specific five-symbol panel and grid
+configuration over 2021-07..2026-06 — not artifacts of a computation bug.** No gate
+or constant was weakened to claim otherwise. Passing Ticket 17 would require either
+a materially different panel/grid configuration or accepting the current negative
+verdict as the honest research conclusion; that decision is out of this ticket's
+scope.
