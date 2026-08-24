@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from importlib import import_module
 
 import pytest
 
@@ -10,6 +11,8 @@ from gridlab.core.models import Candle
 
 
 pytestmark = pytest.mark.research_integrity
+
+walk_forward_module = import_module("gridlab.research.walk_forward")
 
 
 def _monthly_candles(months: int = 60) -> list[Candle]:
@@ -79,3 +82,34 @@ def test_ticket16_requires_common_allocation_denominator() -> None:
     }
     with pytest.raises(ValueError, match=r"requires initial_cash to equal 250\.0 USDT; received 10000\.0"):
         walk_forward_evidence(spec, {"grid.levels": [8]})
+
+
+def test_ticket16_reset_folds_do_not_compound_returns(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = {
+        "symbol": "T",
+        "initial_cash": 250.0,
+        "grid": {"levels": 8, "lower": 85.0, "upper": 115.0, "direction": "neutral"},
+        "sizing": {"mode": "fixed_quote", "value": 50.0},
+        "data": {"kind": "dataframe", "records": [
+            {"timestamp": c.timestamp.isoformat(), "open": c.open, "high": c.high,
+             "low": c.low, "close": c.close, "volume": c.volume}
+            for c in _monthly_candles()
+        ]},
+    }
+
+    monkeypatch.setattr(walk_forward_module, "grid_search", lambda *args, **kwargs: [{"params": {}}])
+    monkeypatch.setattr(
+        walk_forward_module,
+        "run_backtest",
+        lambda *args, **kwargs: {
+            "metrics": {"max_drawdown": 0.0},
+            "final_equity": 750.0,
+            "trades": [],
+        },
+    )
+
+    evidence = walk_forward_evidence(spec, {"grid.levels": [8]})
+
+    assert evidence["summary"]["rolling_primary"]["linked_return"] == Decimal("16")
+    assert evidence["summary"]["expanding_sensitivity"]["linked_return"] == Decimal("16")
+    assert evidence["summary"]["rolling_primary"]["linked_annualized_return"] == Decimal("8")

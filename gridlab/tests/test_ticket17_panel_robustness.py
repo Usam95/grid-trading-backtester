@@ -10,10 +10,14 @@ engine actually did.
 from __future__ import annotations
 
 import copy
+from importlib import import_module
 
 import pytest
 
 pytestmark = pytest.mark.research_integrity
+
+panel_robustness_module = import_module("gridlab.research.panel_robustness")
+walk_forward_module = import_module("gridlab.research.walk_forward")
 
 from gridlab.research import adverse_execution
 from gridlab.research.candidate_selection import select_candidates
@@ -406,6 +410,66 @@ def test_ticket17_flow_adjusted_denominator_matches_the_allocation(evidence: dic
     flow = evidence["economics"]["flow_adjusted_total_result"]
     assert flow["per_symbol_allocation"] == 250.0
     assert flow["denominator"] == flow["per_symbol_allocation"] * max(flow["verified_symbols"], 1)
+
+
+def test_ticket17_panel_aggregation_does_not_compound_reset_fold_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = panel_base()
+
+    monkeypatch.setattr(walk_forward_module, "grid_search", lambda *args, **kwargs: [{"params": {}}])
+    monkeypatch.setattr(
+        walk_forward_module,
+        "run_backtest",
+        lambda *args, **kwargs: {
+            "metrics": {"max_drawdown": 0.0},
+            "final_equity": 750.0,
+            "trades": [],
+        },
+    )
+    monkeypatch.setattr(
+        panel_robustness_module,
+        "_run",
+        lambda spec: {
+            "metrics": {"total_return": 0.1, "final_equity": 260.0, "max_drawdown": -0.1},
+            "trades": [],
+            "benchmarks": {"buy_and_hold": {"total_return": 0.05}},
+        },
+    )
+
+    def _synthetic_stress(*args, **kwargs) -> list[dict[str, object]]:
+        return [
+            {
+                "name": name,
+                "assumption": {
+                    "description": f"synthetic {name}",
+                    "replay_inputs_transformed": True,
+                },
+                "execution_configuration_identity": f"execution/v1:{name}",
+                "changed_execution_configuration": False,
+                "changed_replay_inputs": True,
+                "changed_execution_path": True,
+                "changed_result": True,
+                "baseline_result": 0.1,
+                "result": 0.1 - index * 0.01,
+                "drawdown": -0.1,
+                "within_risk": True,
+                "terminal_stop": False,
+                "completed_cycles": index,
+            }
+            for index, name in enumerate(adverse_execution.STRESS_NAMES, start=1)
+        ]
+
+    monkeypatch.setattr(panel_robustness_module, "_stress", _synthetic_stress)
+
+    artifact = panel_regime_adverse_evidence(base)
+
+    verified = [item for item in artifact["panel"]["symbol_results"] if item["status"] == "VERIFIED"]
+    assert len(verified) == len(PANEL_SYMBOLS)
+    assert all(item["flow_adjusted_return"] == pytest.approx(16.0) for item in verified)
+    assert all(item["expanding_return"] == pytest.approx(16.0) for item in verified)
+    assert artifact["economics"]["flow_adjusted_total_result"]["value"] == pytest.approx(80.0)
+    assert artifact["economics"]["flow_adjusted_total_result"]["value"] < 100.0
 
 
 def test_ticket17_realized_economics_are_attributed_to_real_months(evidence: dict) -> None:

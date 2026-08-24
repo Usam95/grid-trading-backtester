@@ -220,6 +220,25 @@ def _fold_result(result: dict[str, Any], spec: dict[str, Any], window: dict[str,
     }
 
 
+def _fixed_allocation_summary(path_returns: list[Decimal]) -> tuple[Decimal, Decimal]:
+    """Aggregate returns from reset folds that all reuse one common allocation.
+
+    Each fold starts from the same declared 250 USDT allocation and the reset
+    proof records that no fold carries runtime state into the next one. These
+    are therefore fixed-allocation measurements, not a reinvested equity path:
+    multiplying ``(1 + r)`` across folds would fictitiously reinvest each
+    quarter's profit into the next reset fold and can explode to implausible
+    magnitudes. The historical field names are retained for compatibility, but
+    their values must reflect additive realized return on the common allocation.
+    """
+    total_return = sum(path_returns, Decimal("0"))
+    if not path_returns:
+        return total_return, Decimal("0")
+    elapsed_months = Decimal(len(path_returns) * TEST_MONTHS)
+    annualized_return = total_return * (Decimal("12") / elapsed_months)
+    return total_return, annualized_return
+
+
 def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | dict,
                           *, objective: str = "deflated_sharpe") -> dict[str, Any]:
     """Produce the Ticket 16 rolling/expanding evidence bundle.
@@ -281,10 +300,7 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
 
     def _path_summary(path_folds: list[dict[str, Any]]) -> dict[str, Any]:
         path_returns = [f["results"]["flow_adjusted_return"] for f in path_folds]
-        path_linked = Decimal("1")
-        for value in path_returns:
-            path_linked *= Decimal("1") + value
-        path_linked -= Decimal("1")
+        path_linked, annualized_return = _fixed_allocation_summary(path_returns)
         ordered = sorted(path_returns)
         median = ((ordered[len(ordered) // 2 - 1] + ordered[len(ordered) // 2]) / 2
                   if len(ordered) % 2 == 0 and ordered else (ordered[len(ordered) // 2] if ordered else None))
@@ -294,7 +310,7 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
             "quarterly_positive": sum(r > 0 for r in path_returns),
             "median_return": median,
             "linked_return": path_linked,
-            "linked_annualized_return": ((Decimal("1") + path_linked) ** (Decimal("12") / (len(path_returns) * TEST_MONTHS)) - Decimal("1") if path_returns and path_linked > -1 else Decimal("-1")),
+            "linked_annualized_return": annualized_return,
             "drawdown": worst_drawdown,
             "completed_cycle_breadth": {
                 "total_finalized_cycles": sum(f["results"]["completed_cycles"] for f in path_folds),
