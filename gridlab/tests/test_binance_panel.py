@@ -17,7 +17,9 @@ from gridlab.data.binance_panel import (
     FROZEN_EUR_BASE_ASSETS,
     FROZEN_EUR_SYMBOLS,
     ProductionArchiveError,
+    create_production_analysis_snapshot_manifest,
     create_production_snapshot_manifest,
+    load_production_analysis_snapshot_candles,
     load_production_snapshot_candles,
     preview_synchronized_production_archive,
     read_synchronized_production_archive,
@@ -497,6 +499,42 @@ def test_sync_admits_checksum_verified_gaps_for_analysis_but_not_strict_replay(
             datetime(2025, 2, 1, tzinfo=timezone.utc),
             retrieved_at=NOW,
         )
+
+
+def test_analysis_snapshot_admits_checksum_verified_gaps_that_strict_replay_rejects(
+    tmp_path: Path,
+) -> None:
+    archive = synchronize_synchronized_production_archive(
+        FixtureCatalogClient(last_date=date(2025, 2, 3)),
+        PartialQualityArchiveClient(),
+        tmp_path,
+        retrieved_at=NOW,
+        max_workers=2,
+        symbols=["XRPEUR"],
+    )
+    xrp = next(item for item in archive["datasets"] if item["symbol"] == "XRPEUR")
+    start = datetime(2025, 1, 10, tzinfo=timezone.utc)
+    end = datetime(2025, 2, 1, tzinfo=timezone.utc)
+
+    # Strict replay refuses the sub-daily-gapped month...
+    with pytest.raises(ProductionArchiveError, match="not fully covered"):
+        create_production_snapshot_manifest(
+            tmp_path, xrp["dataset_id"], start, end, retrieved_at=NOW
+        )
+
+    # ...but the analysis-tolerant panel snapshot admits it and reports the gaps.
+    snapshot = create_production_analysis_snapshot_manifest(
+        tmp_path, xrp["dataset_id"], start, end, retrieved_at=NOW
+    )
+    expected_minutes = int((end - start).total_seconds() // 60)
+    assert snapshot["schema_version"] == "gridlab.production-archive-analysis-snapshot.v1"
+    assert snapshot["admission"] == "daily-analysis-interval-coverage/v1"
+    assert snapshot["coverage"]["missing_minute_count"] > 0
+    assert snapshot["candle_count"] == expected_minutes - snapshot["coverage"]["missing_minute_count"]
+
+    candles = load_production_analysis_snapshot_candles(Path(snapshot["manifest_path"]))
+    assert len(candles) == snapshot["candle_count"]
+    assert len(candles) < expected_minutes
 
 
 def test_selected_symbol_sync_does_not_replan_unrelated_symbols(tmp_path: Path) -> None:

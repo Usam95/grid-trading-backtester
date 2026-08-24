@@ -1,0 +1,1791 @@
+{
+  "observed_started_at": "2026-08-24T20:13:19.844753+00:00",
+  "archive_root": "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\backtester\\gridlab-studio\\.studio\\production-archive",
+  "database": "gridlab-studio\\.studio\\ticket49-fullscale-v2.sqlite3",
+  "symbol": "BTCEUR",
+  "dataset_id": "53e99ecb7f4ddfb662a863dd71ebd57cab1dec103c2a395c9ca82c198899ad10",
+  "selected_verified_range": {
+    "end": "2026-07-29T00:00:00+00:00",
+    "end_close_price": "56084.280000000000000000",
+    "start": "2023-04-01T00:00:00+00:00",
+    "start_open_price": "26330.620000000000000000"
+  },
+  "request_body": {
+    "base": {
+      "symbol": "BTCEUR",
+      "market_type": "spot",
+      "initial_cash": 250.0,
+      "bootstrap": {
+        "base_fraction": 0.5,
+        "side": "LONG"
+      },
+      "grid": {
+        "levels": 12,
+        "lower": 21064.5,
+        "upper": 67301.14,
+        "spacing": "arithmetic",
+        "direction": "neutral",
+        "stop_loss_frac": 0.12
+      },
+      "sizing": {
+        "mode": "fixed_quote",
+        "value": 20.0
+      },
+      "fees": {
+        "maker": 0.001,
+        "taker": 0.001
+      },
+      "fill": {
+        "mode": "conservative",
+        "fill_on_touch": true
+      },
+      "n_trials": 1
+    },
+    "dataset_id": "53e99ecb7f4ddfb662a863dd71ebd57cab1dec103c2a395c9ca82c198899ad10",
+    "start": "2023-04-01T00:00:00+00:00",
+    "end": "2026-07-29T00:00:00+00:00",
+    "analysis_interval": "1d"
+  },
+  "wall_clock_seconds": 1281.016,
+  "phase_samples": [
+    {
+      "seconds_since_start": 0.0,
+      "status": "QUEUED",
+      "phase": "QUEUED",
+      "checkpoint": null,
+      "progress": 0
+    },
+    {
+      "seconds_since_start": 95.812,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 95
+    },
+    {
+      "seconds_since_start": 101.766,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 101
+    },
+    {
+      "seconds_since_start": 107.359,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 107
+    },
+    {
+      "seconds_since_start": 112.812,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 112
+    },
+    {
+      "seconds_since_start": 121.047,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 120
+    },
+    {
+      "seconds_since_start": 171.906,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 171
+    },
+    {
+      "seconds_since_start": 177.531,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 177
+    },
+    {
+      "seconds_since_start": 183.203,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 182
+    },
+    {
+      "seconds_since_start": 189.219,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 188
+    },
+    {
+      "seconds_since_start": 194.25,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 194
+    },
+    {
+      "seconds_since_start": 200.172,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 199
+    },
+    {
+      "seconds_since_start": 206.516,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 205
+    },
+    {
+      "seconds_since_start": 212.375,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR",
+      "progress": 14,
+      "elapsed_seconds": 212
+    },
+    {
+      "seconds_since_start": 302.312,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 301
+    },
+    {
+      "seconds_since_start": 308.016,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 307
+    },
+    {
+      "seconds_since_start": 313.328,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 313
+    },
+    {
+      "seconds_since_start": 319.594,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 319
+    },
+    {
+      "seconds_since_start": 324.594,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 324
+    },
+    {
+      "seconds_since_start": 376.891,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 376
+    },
+    {
+      "seconds_since_start": 382.609,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 382
+    },
+    {
+      "seconds_since_start": 388.187,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 387
+    },
+    {
+      "seconds_since_start": 393.812,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 393
+    },
+    {
+      "seconds_since_start": 399.203,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 398
+    },
+    {
+      "seconds_since_start": 404.844,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 404
+    },
+    {
+      "seconds_since_start": 411.266,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 410
+    },
+    {
+      "seconds_since_start": 417.078,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR",
+      "progress": 20,
+      "elapsed_seconds": 416
+    },
+    {
+      "seconds_since_start": 527.781,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 527
+    },
+    {
+      "seconds_since_start": 533.078,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 532
+    },
+    {
+      "seconds_since_start": 538.453,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 538
+    },
+    {
+      "seconds_since_start": 544.0,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 543
+    },
+    {
+      "seconds_since_start": 549.781,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 549
+    },
+    {
+      "seconds_since_start": 558.078,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 557
+    },
+    {
+      "seconds_since_start": 622.875,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 622
+    },
+    {
+      "seconds_since_start": 628.5,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 628
+    },
+    {
+      "seconds_since_start": 634.047,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 633
+    },
+    {
+      "seconds_since_start": 640.328,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 640
+    },
+    {
+      "seconds_since_start": 645.781,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 645
+    },
+    {
+      "seconds_since_start": 651.859,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 651
+    },
+    {
+      "seconds_since_start": 657.344,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 657
+    },
+    {
+      "seconds_since_start": 663.094,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 662
+    },
+    {
+      "seconds_since_start": 668.797,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 668
+    },
+    {
+      "seconds_since_start": 673.812,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR",
+      "progress": 25,
+      "elapsed_seconds": 673
+    },
+    {
+      "seconds_since_start": 780.891,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 780
+    },
+    {
+      "seconds_since_start": 786.203,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 786
+    },
+    {
+      "seconds_since_start": 791.75,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 791
+    },
+    {
+      "seconds_since_start": 797.687,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 797
+    },
+    {
+      "seconds_since_start": 804.953,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 804
+    },
+    {
+      "seconds_since_start": 860.562,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 860
+    },
+    {
+      "seconds_since_start": 866.641,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 866
+    },
+    {
+      "seconds_since_start": 872.594,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 872
+    },
+    {
+      "seconds_since_start": 878.125,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 877
+    },
+    {
+      "seconds_since_start": 884.594,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 884
+    },
+    {
+      "seconds_since_start": 891.641,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 891
+    },
+    {
+      "seconds_since_start": 897.016,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 896
+    },
+    {
+      "seconds_since_start": 902.656,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 902
+    },
+    {
+      "seconds_since_start": 909.469,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 909
+    },
+    {
+      "seconds_since_start": 914.906,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR",
+      "progress": 31,
+      "elapsed_seconds": 914
+    },
+    {
+      "seconds_since_start": 1009.453,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1009
+    },
+    {
+      "seconds_since_start": 1016.328,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1014
+    },
+    {
+      "seconds_since_start": 1021.937,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1021
+    },
+    {
+      "seconds_since_start": 1027.328,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1027
+    },
+    {
+      "seconds_since_start": 1032.766,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1032
+    },
+    {
+      "seconds_since_start": 1038.156,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1037
+    },
+    {
+      "seconds_since_start": 1043.797,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1043
+    },
+    {
+      "seconds_since_start": 1048.828,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1048
+    },
+    {
+      "seconds_since_start": 1122.781,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1122
+    },
+    {
+      "seconds_since_start": 1128.578,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1128
+    },
+    {
+      "seconds_since_start": 1135.187,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1134
+    },
+    {
+      "seconds_since_start": 1140.781,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1140
+    },
+    {
+      "seconds_since_start": 1146.219,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1145
+    },
+    {
+      "seconds_since_start": 1152.406,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1152
+    },
+    {
+      "seconds_since_start": 1158.891,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1158
+    },
+    {
+      "seconds_since_start": 1165.625,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1165
+    },
+    {
+      "seconds_since_start": 1171.234,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1170
+    },
+    {
+      "seconds_since_start": 1176.656,
+      "status": "RUNNING",
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR",
+      "progress": 36,
+      "elapsed_seconds": 1176
+    },
+    {
+      "seconds_since_start": 1182.062,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:BTCEUR",
+      "progress": 45,
+      "elapsed_seconds": 1181
+    },
+    {
+      "seconds_since_start": 1187.609,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:BTCEUR",
+      "progress": 45,
+      "elapsed_seconds": 1187
+    },
+    {
+      "seconds_since_start": 1193.328,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:BTCEUR",
+      "progress": 45,
+      "elapsed_seconds": 1193
+    },
+    {
+      "seconds_since_start": 1198.875,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:ETHEUR",
+      "progress": 51,
+      "elapsed_seconds": 1198
+    },
+    {
+      "seconds_since_start": 1204.406,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:ETHEUR",
+      "progress": 51,
+      "elapsed_seconds": 1204
+    },
+    {
+      "seconds_since_start": 1209.812,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:ETHEUR",
+      "progress": 51,
+      "elapsed_seconds": 1209
+    },
+    {
+      "seconds_since_start": 1215.578,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:ETHEUR",
+      "progress": 51,
+      "elapsed_seconds": 1215
+    },
+    {
+      "seconds_since_start": 1221.0,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:SOLEUR",
+      "progress": 57,
+      "elapsed_seconds": 1220
+    },
+    {
+      "seconds_since_start": 1226.656,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:SOLEUR",
+      "progress": 57,
+      "elapsed_seconds": 1226
+    },
+    {
+      "seconds_since_start": 1232.281,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:SOLEUR",
+      "progress": 57,
+      "elapsed_seconds": 1231
+    },
+    {
+      "seconds_since_start": 1237.922,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:XRPEUR",
+      "progress": 63,
+      "elapsed_seconds": 1237
+    },
+    {
+      "seconds_since_start": 1243.344,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:XRPEUR",
+      "progress": 63,
+      "elapsed_seconds": 1243
+    },
+    {
+      "seconds_since_start": 1248.609,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:XRPEUR",
+      "progress": 63,
+      "elapsed_seconds": 1248
+    },
+    {
+      "seconds_since_start": 1253.922,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:XRPEUR",
+      "progress": 63,
+      "elapsed_seconds": 1253
+    },
+    {
+      "seconds_since_start": 1259.406,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:ADAEUR",
+      "progress": 69,
+      "elapsed_seconds": 1259
+    },
+    {
+      "seconds_since_start": 1264.672,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "panel:ADAEUR",
+      "progress": 69,
+      "elapsed_seconds": 1264
+    },
+    {
+      "seconds_since_start": 1270.344,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "primary-run",
+      "progress": 75,
+      "elapsed_seconds": 1270
+    },
+    {
+      "seconds_since_start": 1275.984,
+      "status": "RUNNING",
+      "phase": "REPLAYING",
+      "checkpoint": "stress",
+      "progress": 85,
+      "elapsed_seconds": 1275
+    },
+    {
+      "seconds_since_start": 1281.0,
+      "status": "COMPLETED",
+      "phase": "SEALED",
+      "checkpoint": "sealed-result",
+      "progress": 100,
+      "elapsed_seconds": 1279
+    }
+  ],
+  "phase_history": [
+    {
+      "phase": "QUEUED",
+      "checkpoint": null
+    },
+    {
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:BTCEUR"
+    },
+    {
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ETHEUR"
+    },
+    {
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:SOLEUR"
+    },
+    {
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:XRPEUR"
+    },
+    {
+      "phase": "RESAMPLING",
+      "checkpoint": "resolve:ADAEUR"
+    },
+    {
+      "phase": "REPLAYING",
+      "checkpoint": "panel:BTCEUR"
+    },
+    {
+      "phase": "REPLAYING",
+      "checkpoint": "panel:ETHEUR"
+    },
+    {
+      "phase": "REPLAYING",
+      "checkpoint": "panel:SOLEUR"
+    },
+    {
+      "phase": "REPLAYING",
+      "checkpoint": "panel:XRPEUR"
+    },
+    {
+      "phase": "REPLAYING",
+      "checkpoint": "panel:ADAEUR"
+    },
+    {
+      "phase": "REPLAYING",
+      "checkpoint": "primary-run"
+    },
+    {
+      "phase": "REPLAYING",
+      "checkpoint": "stress"
+    },
+    {
+      "phase": "SEALED",
+      "checkpoint": "sealed-result"
+    }
+  ],
+  "terminal_job": {
+    "id": "df903ffe-94a9-407f-b1f3-f61e8ef3d23c",
+    "status": "COMPLETED",
+    "created_at": "2026-08-24T20:13:20.031967Z",
+    "updated_at": "2026-08-24T20:34:39.494934Z",
+    "started_at": "2026-08-24T20:13:20.046116Z",
+    "completed_at": "2026-08-24T20:34:39.494934Z",
+    "elapsed_seconds": 1279,
+    "progress": 100,
+    "phase": "SEALED",
+    "checkpoint": "sealed-result",
+    "worker_history": [
+      {
+        "phase": "ADMITTING",
+        "checkpoint": "validated-request"
+      },
+      {
+        "phase": "RESOLVING_PANEL",
+        "checkpoint": "panel-window-resolved"
+      },
+      {
+        "phase": "RESAMPLING",
+        "checkpoint": "resolve:BTCEUR"
+      },
+      {
+        "phase": "RESAMPLING",
+        "checkpoint": "resolve:ETHEUR"
+      },
+      {
+        "phase": "RESAMPLING",
+        "checkpoint": "resolve:SOLEUR"
+      },
+      {
+        "phase": "RESAMPLING",
+        "checkpoint": "resolve:XRPEUR"
+      },
+      {
+        "phase": "RESAMPLING",
+        "checkpoint": "resolve:ADAEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "panel:BTCEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "panel:ETHEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "panel:SOLEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "panel:XRPEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "panel:ADAEUR"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "primary-run"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "regimes"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "adaptation"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "stress"
+      },
+      {
+        "phase": "REPLAYING",
+        "checkpoint": "invariants"
+      },
+      {
+        "phase": "SEALED",
+        "checkpoint": "sealed-result"
+      }
+    ],
+    "error": null,
+    "request": {
+      "base": {
+        "symbol": "BTCEUR",
+        "market_type": "spot",
+        "venue": null,
+        "initial_cash": 250.0,
+        "grid": {
+          "levels": 12,
+          "lower": 21064.5,
+          "upper": 67301.14,
+          "spacing": "arithmetic",
+          "direction": "neutral",
+          "adaptive": null,
+          "adaptation_mode": null,
+          "range_policy": null,
+          "lookback": null,
+          "atr_period": null,
+          "atr_mult": null,
+          "recenter_drift_frac": null,
+          "regime": null,
+          "take_profit_frac": null,
+          "stop_loss_frac": 0.12
+        },
+        "sizing": {
+          "mode": "fixed_quote",
+          "value": 20.0,
+          "martingale_factor": null,
+          "max_martingale_steps": null
+        },
+        "fees": {
+          "maker": 0.001,
+          "taker": 0.001
+        },
+        "slippage": {
+          "spread_frac": null,
+          "impact_frac": null
+        },
+        "fill": {
+          "mode": "conservative",
+          "fill_on_touch": true,
+          "fill_gaps_at_open": null,
+          "participation": null
+        },
+        "margin": {
+          "leverage": null,
+          "maintenance_margin_frac": null,
+          "liquidation_fee_frac": null,
+          "allow_short": null
+        },
+        "bootstrap": {
+          "base_fraction": 0.5,
+          "side": "LONG"
+        },
+        "constraints": {
+          "max_base_inventory": null,
+          "max_gross_exposure_frac": null,
+          "max_open_orders": null,
+          "min_order_qty": null,
+          "min_notional": null
+        },
+        "exchange_rules": {
+          "enabled": null,
+          "tick_size": null,
+          "step_size": null,
+          "min_qty": null,
+          "min_notional": null
+        },
+        "data": {
+          "kind": null,
+          "dataset_id": null,
+          "n": null,
+          "start_price": null,
+          "seed": null,
+          "sigma": null,
+          "regime": null,
+          "interval_minutes": null,
+          "records": null,
+          "symbol": null,
+          "interval": null,
+          "start": null,
+          "end": null,
+          "max_candles": null,
+          "path": null
+        },
+        "filter": {
+          "kind": null,
+          "adx_threshold": null,
+          "oversold": null,
+          "overbought": null
+        },
+        "n_trials": 1,
+        "periods_per_year": null
+      },
+      "dataset_id": "53e99ecb7f4ddfb662a863dd71ebd57cab1dec103c2a395c9ca82c198899ad10",
+      "start": "2023-04-01T00:00:00Z",
+      "end": "2026-07-29T00:00:00Z",
+      "analysis_interval": "1d"
+    },
+    "identity": {
+      "code": "gridlab/ticket-46/panel-robustness-job/v1",
+      "configuration": "sha256:823e9e5526ddd72c1e3c4dc92bca9840c9d557fc1bbb0208dc0614c7a06008f3",
+      "contract": "sha256:3f996714b147eaf520e834c2a33e28a30fed5cd58a244f7c33acf8313519e710",
+      "request": "sha256:4d15013b052887ceaa628bcf9a6933e84f759f4d115795846a065d01b027424e",
+      "proposed_dataset": "53e99ecb7f4ddfb662a863dd71ebd57cab1dec103c2a395c9ca82c198899ad10",
+      "cache_key": "sha256:684ae58ab09f2a9c144474486bd64557c33c3e8028f3e45e9c3db761333fc916"
+    },
+    "cache_hit": false,
+    "cached_from_job_id": null,
+    "result": {
+      "schema": "panel-regime-adverse-evidence/v1",
+      "provenance": {
+        "computed": true,
+        "kind": "COMPUTED",
+        "computed_sections": [
+          "panel.symbol_results",
+          "regimes.cells",
+          "adaptation",
+          "economics",
+          "gates",
+          "concentration",
+          "stress",
+          "invariants"
+        ],
+        "unverified_sections": [],
+        "required_sections": [
+          "panel.symbol_results",
+          "regimes.cells",
+          "adaptation",
+          "economics",
+          "gates",
+          "concentration",
+          "stress",
+          "invariants"
+        ],
+        "headline": "Every reported value is computed from canonical engine executions.",
+        "detail": "Panel breadth comes from independent walk-forward executions per symbol; regime and interval economics are attributed from the real trade ledger; each adverse setting is a separate engine run over transformed inputs.",
+        "tracking_ticket": null,
+        "dataset_identities": {
+          "BTCEUR": "sha256:996d9fa118f627bf81daa28e6a2bde3a9faa9cfcf84a618099d9c848451339ee",
+          "ETHEUR": "sha256:77e9a6fbd6a31072aefdef1aaac4097d79c103505ed3c5521bac419e1b1b6300",
+          "SOLEUR": "sha256:a17fbffad512db56009c763cf40bbbfef960069695ecc4a3e69eceae23acf84e",
+          "XRPEUR": "sha256:7c4b220ee0c95c9546f14e73ae34ec6d0a593f6f9a7cca537f78a943a6c9e237",
+          "ADAEUR": "sha256:2ae5371dbfee04e5d4b955420d718569667b81d29bf614a829bd66b53459d0c7"
+        },
+        "execution_budget": {
+          "measured_seconds": 102.547,
+          "synchronous_budget_seconds": 5.0,
+          "mode": "durable_job_required",
+          "engine_runs": 12,
+          "walk_forward_runs": 5,
+          "supports_progress_and_cancellation": true
+        }
+      },
+      "method": {
+        "selection": "frozen-before-outcomes",
+        "non_duplicated": true,
+        "regime_classifiers": {
+          "trend": {
+            "classifier": "ema-slope-v1",
+            "span": 20,
+            "lookback": 20,
+            "flat_band": 0.02,
+            "minimum_observations": 40
+          },
+          "volatility": {
+            "classifier": "expanding-quantile-v1",
+            "window": 20,
+            "lower_quantile": 0.3333333333333333,
+            "upper_quantile": 0.6666666666666666,
+            "minimum_observations": 40
+          }
+        },
+        "attribution_basis": "realized pnl of completed cycles bucketed by real closed_at",
+        "panel_resolution": {
+          "kind": "production-panel-resampling/v1",
+          "source_interval": "1m",
+          "target_interval": "1d",
+          "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
+          "calendar_gap_policy": "preserve_missing_buckets",
+          "final_partial_bucket_policy": "drop",
+          "window_start": "2021-07-01T00:00:00+00:00",
+          "window_end": "2026-07-01T00:00:00+00:00",
+          "canonical_panel_symbols": [
+            "BTCEUR",
+            "ETHEUR",
+            "SOLEUR",
+            "XRPEUR",
+            "ADAEUR"
+          ],
+          "evaluation_symbols": [
+            "BTCEUR",
+            "ETHEUR",
+            "SOLEUR",
+            "XRPEUR",
+            "ADAEUR"
+          ],
+          "coverage_window": {
+            "start": "2021-07-01T00:00:00+00:00",
+            "end": "2026-07-01T00:00:00+00:00"
+          }
+        }
+      },
+      "panel": {
+        "symbols": [
+          "BTCEUR",
+          "ETHEUR",
+          "SOLEUR",
+          "XRPEUR",
+          "ADAEUR"
+        ],
+        "canonical_panel_symbols": [
+          "BTCEUR",
+          "ETHEUR",
+          "SOLEUR",
+          "XRPEUR",
+          "ADAEUR"
+        ],
+        "proposed_symbol": "BTCEUR",
+        "breadth_rule": {
+          "symbols_passing": 0,
+          "required_symbols": 4,
+          "proposed_symbol_passing": false,
+          "passed": false
+        },
+        "symbol_results": [
+          {
+            "symbol": "BTCEUR",
+            "calendar_months": 60,
+            "required_months": 60,
+            "calendar_coverage": "2021-07..2026-06",
+            "dataset_identity": "sha256:996d9fa118f627bf81daa28e6a2bde3a9faa9cfcf84a618099d9c848451339ee",
+            "configuration_identity": "configuration/v1:sha256:b8182ff3e75f720e49d372940c3a5e87324601ef035d0858f4be990c1c37688b",
+            "execution_configuration_identity": "execution/v1:sha256:998c2702c77f4b8eef2a45e0ffdb3ea93e5ddc41eb81883c4d259eca51f08706",
+            "status": "VERIFIED",
+            "rolling_positive_folds": 5,
+            "expanding_positive_folds": 5,
+            "total_folds": 8,
+            "rolling_passed": false,
+            "expanding_passed": true,
+            "flow_adjusted_return": 0.7202137169584248,
+            "expanding_return": 0.7202137169584248,
+            "max_drawdown": -0.1802682739161626,
+            "completed_cycles": 25
+          },
+          {
+            "symbol": "ETHEUR",
+            "calendar_months": 60,
+            "required_months": 60,
+            "calendar_coverage": "2021-07..2026-06",
+            "dataset_identity": "sha256:77e9a6fbd6a31072aefdef1aaac4097d79c103505ed3c5521bac419e1b1b6300",
+            "configuration_identity": "configuration/v1:sha256:08c3a21485492c332d24cf3d263ffa703ac7b1c426745dc4628b0b4467f948c3",
+            "execution_configuration_identity": "execution/v1:sha256:998c2702c77f4b8eef2a45e0ffdb3ea93e5ddc41eb81883c4d259eca51f08706",
+            "status": "VERIFIED",
+            "rolling_positive_folds": 8,
+            "expanding_positive_folds": 8,
+            "total_folds": 8,
+            "rolling_passed": false,
+            "expanding_passed": true,
+            "flow_adjusted_return": 178399.73786928112,
+            "expanding_return": 178399.73786928112,
+            "max_drawdown": -0.04339778874326135,
+            "completed_cycles": 8
+          },
+          {
+            "symbol": "SOLEUR",
+            "calendar_months": 60,
+            "required_months": 60,
+            "calendar_coverage": "2021-07..2026-06",
+            "dataset_identity": "sha256:a17fbffad512db56009c763cf40bbbfef960069695ecc4a3e69eceae23acf84e",
+            "configuration_identity": "configuration/v1:sha256:6fe032a20304d0e702415b0110f42e878ed1fd5ed561dc5118653cbe6c474b2f",
+            "execution_configuration_identity": "execution/v1:sha256:998c2702c77f4b8eef2a45e0ffdb3ea93e5ddc41eb81883c4d259eca51f08706",
+            "status": "VERIFIED",
+            "rolling_positive_folds": 8,
+            "expanding_positive_folds": 8,
+            "total_folds": 8,
+            "rolling_passed": false,
+            "expanding_passed": true,
+            "flow_adjusted_return": 2.364258623940425e+16,
+            "expanding_return": 2.364258623940425e+16,
+            "max_drawdown": -0.07323876340698099,
+            "completed_cycles": 8
+          },
+          {
+            "symbol": "XRPEUR",
+            "calendar_months": 60,
+            "required_months": 60,
+            "calendar_coverage": "2021-07..2026-06",
+            "dataset_identity": "sha256:7c4b220ee0c95c9546f14e73ae34ec6d0a593f6f9a7cca537f78a943a6c9e237",
+            "configuration_identity": "configuration/v1:sha256:5326f687becd23c963df649278b817709fe11b82491e5fb948c05a61dcf5fc5e",
+            "execution_configuration_identity": "execution/v1:sha256:998c2702c77f4b8eef2a45e0ffdb3ea93e5ddc41eb81883c4d259eca51f08706",
+            "status": "VERIFIED",
+            "rolling_positive_folds": 8,
+            "expanding_positive_folds": 8,
+            "total_folds": 8,
+            "rolling_passed": false,
+            "expanding_passed": true,
+            "flow_adjusted_return": 8.269021822671389e+32,
+            "expanding_return": 8.269021822671389e+32,
+            "max_drawdown": -0.061441873127734845,
+            "completed_cycles": 8
+          },
+          {
+            "symbol": "ADAEUR",
+            "calendar_months": 60,
+            "required_months": 60,
+            "calendar_coverage": "2021-07..2026-06",
+            "dataset_identity": "sha256:2ae5371dbfee04e5d4b955420d718569667b81d29bf614a829bd66b53459d0c7",
+            "configuration_identity": "configuration/v1:sha256:c95c0cca61f220b31cbb6faacbd6802d14b82164f6f69acf604456890c8bbbd6",
+            "execution_configuration_identity": "execution/v1:sha256:998c2702c77f4b8eef2a45e0ffdb3ea93e5ddc41eb81883c4d259eca51f08706",
+            "status": "VERIFIED",
+            "rolling_positive_folds": 8,
+            "expanding_positive_folds": 8,
+            "total_folds": 8,
+            "rolling_passed": false,
+            "expanding_passed": true,
+            "flow_adjusted_return": 4.281063446526263e+34,
+            "expanding_return": 4.281063446526263e+34,
+            "max_drawdown": -0.057380913277281925,
+            "completed_cycles": 8
+          }
+        ]
+      },
+      "regimes": {
+        "classifier": "past-only-trend-volatility/v1",
+        "threshold_identities": {
+          "trend": {
+            "classifier": "ema-slope-v1",
+            "span": 20,
+            "lookback": 20,
+            "flat_band": 0.02,
+            "minimum_observations": 40
+          },
+          "volatility": {
+            "classifier": "expanding-quantile-v1",
+            "window": 20,
+            "lower_quantile": 0.3333333333333333,
+            "upper_quantile": 0.6666666666666666,
+            "minimum_observations": 40
+          }
+        },
+        "cells": [
+          {
+            "cell": "DOWNTREND:LOW",
+            "trend": "DOWNTREND",
+            "volatility": "LOW",
+            "status": "VERIFIED",
+            "calendar_months": 15,
+            "months": [
+              "2022-01",
+              "2022-02",
+              "2022-09",
+              "2022-10",
+              "2022-12",
+              "2023-01",
+              "2023-08",
+              "2023-09",
+              "2024-07",
+              "2024-09",
+              "2025-03",
+              "2025-04",
+              "2025-09",
+              "2026-01",
+              "2026-06"
+            ],
+            "realized_pnl": -26.507494582347213,
+            "flow_adjusted_return": -0.10602997832938886,
+            "risk": {
+              "max_drawdown": 0.0
+            }
+          },
+          {
+            "cell": "DOWNTREND:NORMAL",
+            "trend": "DOWNTREND",
+            "volatility": "NORMAL",
+            "status": "VERIFIED",
+            "calendar_months": 9,
+            "months": [
+              "2021-12",
+              "2022-05",
+              "2022-06",
+              "2024-02",
+              "2024-05",
+              "2025-11",
+              "2025-12",
+              "2026-02",
+              "2026-03"
+            ],
+            "realized_pnl": -50.98235983044279,
+            "flow_adjusted_return": -0.20392943932177116,
+            "risk": {
+              "max_drawdown": 0.0
+            }
+          },
+          {
+            "cell": "DOWNTREND:HIGH",
+            "trend": "DOWNTREND",
+            "volatility": "HIGH",
+            "status": "VERIFIED",
+            "calendar_months": 2,
+            "months": [
+              "2021-10",
+              "2022-07"
+            ],
+            "realized_pnl": 33.57889552362944,
+            "flow_adjusted_return": 0.13431558209451777,
+            "risk": {
+              "max_drawdown": 0.0
+            }
+          },
+          {
+            "cell": "SIDEWAYS:LOW",
+            "trend": "SIDEWAYS",
+            "volatility": "LOW",
+            "status": "VERIFIED",
+            "calendar_months": 5,
+            "months": [
+              "2022-11",
+              "2023-06",
+              "2025-01",
+              "2025-07",
+              "2025-10"
+            ],
+            "realized_pnl": 0.0,
+            "flow_adjusted_return": 0.0,
+            "risk": {
+              "max_drawdown": 0.0
+            }
+          },
+          {
+            "cell": "SIDEWAYS:NORMAL",
+            "trend": "SIDEWAYS",
+            "volatility": "NORMAL",
+            "status": "VERIFIED",
+            "calendar_months": 1,
+            "months": [
+              "2026-04"
+            ],
+            "realized_pnl": 0.0,
+            "flow_adjusted_return": 0.0,
+            "risk": {
+              "max_drawdown": 0.0
+            }
+          },
+          {
+            "cell": "SIDEWAYS:HIGH",
+            "trend": "SIDEWAYS",
+            "volatility": "HIGH",
+            "status": "VERIFIED",
+            "calendar_months": 1,
+            "months": [
+              "2022-03"
+            ],
+            "realized_pnl": 1.2407616508800223,
+            "flow_adjusted_return": 0.004963046603520089,
+            "risk": {
+              "max_drawdown": 0.0
+            }
+          },
+          {
+            "cell": "UPTREND:LOW",
+            "trend": "UPTREND",
+            "volatility": "LOW",
+            "status": "VERIFIED",
+            "calendar_months": 17,
+            "months": [
+              "2021-09",
+              "2021-11",
+              "2022-04",
+              "2023-03",
+              "2023-05",
+              "2023-07",
+              "2023-10",
+              "2023-11",
+              "2024-01",
+              "2024-08",
+              "2024-10",
+              "2024-11",
+              "2025-02",
+              "2025-05",
+              "2025-06",
+              "2025-08",
+              "2026-05"
+            ],
+            "realized_pnl": 25.727423299267137,
+            "flow_adjusted_return": 0.10290969319706855,
+            "risk": {
+              "max_drawdown": -0.05488601338216592
+            }
+          },
+          {
+            "cell": "UPTREND:NORMAL",
+            "trend": "UPTREND",
+            "volatility": "NORMAL",
+            "status": "VERIFIED",
+            "calendar_months": 5,
+            "months": [
+              "2022-08",
+              "2023-02",
+              "2023-12",
+              "2024-03",
+              "2024-06"
+            ],
+            "realized_pnl": -12.093408569187003,
+            "flow_adjusted_return": -0.04837363427674801,
+            "risk": {
+              "max_drawdown": 0.0
+            }
+          },
+          {
+            "cell": "UPTREND:HIGH",
+            "trend": "UPTREND",
+            "volatility": "HIGH",
+            "status": "VERIFIED",
+            "calendar_months": 3,
+            "months": [
+              "2023-04",
+              "2024-04",
+              "2024-12"
+            ],
+            "realized_pnl": 0.0,
+            "flow_adjusted_return": 0.0,
+            "risk": {
+              "max_drawdown": 0.0
+            }
+          }
+        ],
+        "observed_cells": 9,
+        "total_cells": 9,
+        "coverage_complete": true,
+        "coverage_note": "Every analytical cell was observed in the declared calendar.",
+        "calendar_coverage_complete": true,
+        "analytical_cells_separate_from_adaptation_states": true,
+        "coverage_is_non_duplicated": true
+      },
+      "adaptation": {
+        "states": [
+          {
+            "state": "RANGE_NORMAL",
+            "covered": true,
+            "calendar_months": 6,
+            "realized_pnl": 0.0,
+            "flow_adjusted_return": 0.0
+          },
+          {
+            "state": "RANGE_HIGH_VOLATILITY",
+            "covered": true,
+            "calendar_months": 1,
+            "realized_pnl": 1.2407616508800223,
+            "flow_adjusted_return": 0.004963046603520089
+          },
+          {
+            "state": "TREND_UP",
+            "covered": true,
+            "calendar_months": 25,
+            "realized_pnl": 13.634014730080134,
+            "flow_adjusted_return": 0.05453605892032053
+          },
+          {
+            "state": "TREND_DOWN",
+            "covered": true,
+            "calendar_months": 26,
+            "realized_pnl": -43.91095888916056,
+            "flow_adjusted_return": -0.17564383555664226
+          },
+          {
+            "state": "UNCERTAIN",
+            "covered": true,
+            "calendar_months": 2,
+            "realized_pnl": 12.48518610682591,
+            "flow_adjusted_return": 0.04994074442730364
+          }
+        ],
+        "downtrend_no_chase": {
+          "rule": "no entry may fill below the declared grid lower bound during a TREND_DOWN month",
+          "exposure_increasing_buys": 0,
+          "passed": true
+        },
+        "uncertain_evidence_freeze": {
+          "rule": "no cycle may open in a month with insufficient history to classify",
+          "new_exposure_intents": 11,
+          "passed": false
+        },
+        "states_are_separate_from_regime_cells": true
+      },
+      "economics": {
+        "flow_adjusted_total_result": {
+          "value": 4.363753664752977e+34,
+          "denominator": 1250.0,
+          "per_symbol_allocation": 250.0,
+          "verified_symbols": 5,
+          "currency": "quote"
+        },
+        "positive_realized_paired_cycle_evidence": {
+          "value": -16.550996401374498,
+          "flow_adjusted_return": -0.06620398560549799,
+          "cycles": 46,
+          "separate_gate": true
+        },
+        "regime_attribution": {
+          "attributed_to_cells": -29.036182508200405,
+          "unattributed_warmup": 12.485186106825907,
+          "unclassified_months": 2,
+          "note": "Realized pnl from months whose preceding history was too short to classify is reported here rather than assigned to a cell, so the nine cells never appear to account for more than the run earned."
+        },
+        "buy_and_hold_base_appreciation": {
+          "value": 0.8114198665089807,
+          "attribution": "benchmark_only",
+          "note": "Base appreciation is reported beside, never inside, realized grid economics; a net-long grid inherits this exposure and it is not alpha."
+        }
+      },
+      "gates": {
+        "positive_regime_cells": {
+          "required": 5,
+          "actual": 3,
+          "observed_cells": 9,
+          "passed": false
+        },
+        "sideways_aggregate": {
+          "value": 0.004963046603520089,
+          "cells": 3,
+          "passed": true
+        },
+        "adverse_cells_within_risk": {
+          "required": true,
+          "actual": true,
+          "passed": true
+        },
+        "regime_coverage_complete": {
+          "required": 9,
+          "actual": 9,
+          "passed": true
+        }
+      },
+      "concentration": {
+        "one_symbol_or_interval_dominates": true,
+        "max_symbol_share": 0.9810506677096322,
+        "max_interval_share": 0.45044390149695857,
+        "contributing_symbols": 5,
+        "contributing_intervals": 8,
+        "accepted_limit": 0.35,
+        "passed": false
+      },
+      "stress": {
+        "settings": [
+          {
+            "name": "fee",
+            "assumption": {
+              "fees": {
+                "maker": 0.005,
+                "taker": 0.005
+              },
+              "fill": {
+                "mode": "conservative",
+                "fill_on_touch": true
+              },
+              "replay_inputs_transformed": false,
+              "description": "maker and taker fees multiplied by 5.0"
+            },
+            "execution_configuration_identity": "execution/v1:sha256:3e4790dffb8a7b7502241795fb24765f00472a086c2c8869c2adbe276baff25f",
+            "changed_execution_configuration": true,
+            "changed_replay_inputs": false,
+            "changed_execution_path": true,
+            "changed_result": true,
+            "baseline_result": 0.2483633816631341,
+            "result": 0.22926883358840722,
+            "drawdown": -0.30798854689216176,
+            "within_risk": true,
+            "terminal_stop": false,
+            "completed_cycles": 46
+          },
+          {
+            "name": "aggressive_execution_cost",
+            "assumption": {
+              "fees": {
+                "maker": 0.0025,
+                "taker": 0.001
+              },
+              "fill": {
+                "mode": "conservative",
+                "fill_on_touch": false,
+                "fill_gaps_at_open": false
+              },
+              "replay_inputs_transformed": false,
+              "description": "strict penetration required, no favourable gap fills, and the maker leg charged at the taker rate plus 0.0015 impact"
+            },
+            "execution_configuration_identity": "execution/v1:sha256:c7667c5a22edb35aa53a49d9094cd4c8eabebec56351fa1814c8d3e03f405333",
+            "changed_execution_configuration": true,
+            "changed_replay_inputs": false,
+            "changed_execution_path": true,
+            "changed_result": true,
+            "baseline_result": 0.2483633816631341,
+            "result": 0.24211692590710565,
+            "drawdown": -0.3030362506104437,
+            "within_risk": true,
+            "terminal_stop": false,
+            "completed_cycles": 46
+          },
+          {
+            "name": "participation_queue",
+            "assumption": {
+              "fees": {
+                "maker": 0.001,
+                "taker": 0.001
+              },
+              "fill": {
+                "mode": "conservative",
+                "fill_on_touch": true,
+                "participation": 1.9659696305648658e-07
+              },
+              "replay_inputs_transformed": false,
+              "description": "per-bar fill capped at 0.25 of one order's base quantity"
+            },
+            "execution_configuration_identity": "execution/v1:sha256:b82703fb7a8606fa9c824b8f1fc95484486054a99d739f4b1bdc206ff5674b89",
+            "changed_execution_configuration": true,
+            "changed_replay_inputs": false,
+            "changed_execution_path": true,
+            "changed_result": true,
+            "baseline_result": 0.2483633816631341,
+            "result": 0.19252777479326388,
+            "drawdown": -0.3328940219904827,
+            "within_risk": true,
+            "terminal_stop": false,
+            "completed_cycles": 106
+          },
+          {
+            "name": "latency",
+            "assumption": {
+              "fees": {
+                "maker": 0.001,
+                "taker": 0.001
+              },
+              "fill": {
+                "mode": "conservative",
+                "fill_on_touch": true
+              },
+              "replay_inputs_transformed": true,
+              "description": "only 0.25 of each bar's range remains reachable; wick extremes are missed"
+            },
+            "execution_configuration_identity": "execution/v1:sha256:998c2702c77f4b8eef2a45e0ffdb3ea93e5ddc41eb81883c4d259eca51f08706",
+            "changed_execution_configuration": false,
+            "changed_replay_inputs": true,
+            "changed_execution_path": true,
+            "changed_result": true,
+            "baseline_result": 0.2483633816631341,
+            "result": 0.32847071156260355,
+            "drawdown": -0.31512000198908646,
+            "within_risk": true,
+            "terminal_stop": false,
+            "completed_cycles": 32
+          },
+          {
+            "name": "combined",
+            "assumption": {
+              "fees": {
+                "maker": 0.006500000000000001,
+                "taker": 0.005
+              },
+              "fill": {
+                "mode": "conservative",
+                "fill_on_touch": false,
+                "fill_gaps_at_open": false,
+                "participation": 1.9659696305648658e-07
+              },
+              "replay_inputs_transformed": true,
+              "description": "all adverse assumptions applied together"
+            },
+            "execution_configuration_identity": "execution/v1:sha256:2db1b4356f1b84bd35a59e6853f564af88897e31909c3332eeca3375735649f8",
+            "changed_execution_configuration": true,
+            "changed_replay_inputs": true,
+            "changed_execution_path": true,
+            "changed_result": true,
+            "baseline_result": 0.2483633816631341,
+            "result": 0.2192923835942655,
+            "drawdown": -0.33200569956220677,
+            "within_risk": true,
+            "terminal_stop": false,
+            "completed_cycles": 78
+          }
+        ],
+        "every_setting_changed_execution_path": true,
+        "settings_without_execution_change": [],
+        "settings_without_result_change": [],
+        "combined": {
+          "positive": true,
+          "flow_adjusted_total_result": 0.2192923835942655,
+          "drawdown": -0.33200569956220677,
+          "terminal_stop": false,
+          "within_risk": true,
+          "event_capable": true
+        }
+      },
+      "invariants": {
+        "accounting": {
+          "checked": "final equity is finite and non-negative",
+          "passed": true
+        },
+        "inventory": {
+          "checked": "every completed cycle has a strictly positive quantity",
+          "passed": true
+        },
+        "cycles": {
+          "checked": "every completed cycle has both an entry and an exit price",
+          "passed": true
+        },
+        "fees": {
+          "checked": "net pnl never exceeds gross pnl, so fees only ever subtract",
+          "passed": true
+        },
+        "replay": {
+          "checked": "re-running the identical spec reproduces the identical result",
+          "passed": true
+        },
+        "safety": {
+          "checked": "the run did not terminate in liquidation",
+          "passed": true
+        }
+      },
+      "studio_seam": {
+        "evidence_artifact": "ticket17/panel-regime-adverse-evidence.json",
+        "stable_dimensions": [
+          "symbol",
+          "regime_cell",
+          "adaptation_state",
+          "stress"
+        ],
+        "failure_reasons": []
+      },
+      "identity": {
+        "artifact_id": "sha256:sha256:29a1db00d92730818469d6748a9a63681ad8fd6806ea3ae7d856b043f598730e",
+        "report_id": "sha256:sha256:29a1db00d92730818469d6748a9a63681ad8fd6806ea3ae7d856b043f598730e",
+        "schema_identity": "schema:sha256:65cae70d2742d521bdebf5bc7149d5c9decf6799fc4337f5d2716072e4657709",
+        "configuration_identity": "configuration/v1:sha256:b8182ff3e75f720e49d372940c3a5e87324601ef035d0858f4be990c1c37688b",
+        "execution_configuration_identity": "execution/v1:sha256:998c2702c77f4b8eef2a45e0ffdb3ea93e5ddc41eb81883c4d259eca51f08706"
+      }
+    }
+  }
+}

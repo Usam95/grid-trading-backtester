@@ -68,6 +68,25 @@ class StudioProductionPanelRepository:
             retrieved_at=datetime.now(timezone.utc),
         )
 
+    def create_analysis_snapshot(
+        self,
+        dataset_id: str,
+        start: datetime,
+        end: datetime,
+    ) -> dict[str, object]:
+        """Ticket 49 analysis-tolerant panel snapshot (daily-analysis admission).
+
+        Used only by the Ticket 46/49 panel-robustness job; the strict replay
+        snapshot (``create_snapshot``) is unchanged.
+        """
+        return service.create_production_analysis_snapshot_manifest(
+            self.root,
+            dataset_id,
+            start,
+            end,
+            retrieved_at=datetime.now(timezone.utc),
+        )
+
 
 def studio_production_panel_repository() -> StudioProductionPanelRepository:
     configured = os.environ.get("GRIDLAB_STUDIO_PRODUCTION_ARCHIVE")

@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 from backend.schemas import PanelRobustnessJobIdentity, PanelRobustnessJobRequest
 from gridlab.canonical._identity import content_identity
-from gridlab.data.binance_panel import load_production_snapshot_candles
+from gridlab.data.binance_panel import load_production_analysis_snapshot_candles
 from gridlab.research.panel_robustness import (
     EvidenceCancelled,
     PANEL_SYMBOLS,
@@ -128,12 +128,15 @@ def resolve_panel_robustness_request(
                 )
             )
             continue
-        verified_ranges = dataset.get("verified_ranges", [])
+        # Ticket 49: use daily-analysis-interval admission (analysis_ranges) instead of
+        # 1-minute strict verified_ranges for window selection. This is the declared
+        # daily-coverage gate distinct from strict replay (Ticket 19).
+        coverage_ranges = dataset.get("analysis_ranges") or dataset.get("verified_ranges", [])
         if not any(
-            _range_covers(item, window_start, window_end) for item in verified_ranges
+            _range_covers(item, window_start, window_end) for item in coverage_ranges
         ):
             available = (
-                ", ".join(f"{item['start']}..{item['end']}" for item in verified_ranges)
+                ", ".join(f"{item['start']}..{item['end']}" for item in coverage_ranges)
                 or "none"
             )
             resolved_symbols.append(
@@ -244,6 +247,8 @@ def resample_panel_minutes(
     records: list[dict[str, Any]] = []
     missing_bucket_starts: list[str] = []
     dropped_partial_bucket_start: str | None = None
+    sub_daily_gap_days = 0
+    sub_daily_gap_minutes = 0
     bucket_size = timedelta(days=1)
     expected_bucket_starts: list[datetime] = []
     cursor = start
@@ -270,8 +275,11 @@ def resample_panel_minutes(
             ):
                 dropped_partial_bucket_start = bucket_start.isoformat()
                 continue
-            missing_bucket_starts.append(bucket_start.isoformat())
-            continue
+            # Otherwise: emit daily bar with sub-daily gap tracking
+            sub_daily_gap_days += 1
+            sub_daily_gap_minutes += expected_minutes - len(bucket_candles)
+
+        # Emit the daily OHLCV record (for full and partial days >= 1 minute)
         first = bucket_candles[0]
         last = bucket_candles[-1]
         records.append(
@@ -331,6 +339,9 @@ def resample_panel_minutes(
             "dropped_partial_bucket_start": dropped_partial_bucket_start,
             "coverage_complete": coverage_complete,
             "coverage_note": note,
+            "sub_daily_gap_days": sub_daily_gap_days,
+            "sub_daily_gap_minutes": sub_daily_gap_minutes,
+            "window_admission": "analysis-interval-coverage/v1",
         },
     }
 
@@ -370,10 +381,10 @@ def build_panel_robustness_base(
                 },
             }
             continue
-        snapshot = panel_repository.create_snapshot(
+        snapshot = panel_repository.create_analysis_snapshot(
             item.dataset_id, resolved.window_start, resolved.window_end
         )
-        minute_candles = load_production_snapshot_candles(
+        minute_candles = load_production_analysis_snapshot_candles(
             Path(snapshot["manifest_path"])
         )
         panel_data[item.symbol] = resample_panel_minutes(

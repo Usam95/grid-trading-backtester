@@ -100,7 +100,9 @@ from gridlab.data.binance_catalog import (
     discover_eur_catalog as discover_eur_catalog,
 )
 from gridlab.data.binance_panel import (
+    create_production_analysis_snapshot_manifest as create_production_analysis_snapshot_manifest,
     create_production_snapshot_manifest as create_production_snapshot_manifest,
+    load_production_analysis_snapshot_candles as load_production_analysis_snapshot_candles,
     load_production_snapshot_candles as load_production_snapshot_candles,
     preview_synchronized_production_archive as preview_synchronized_production_archive,
     read_synchronized_production_archive as read_synchronized_production_archive,

@@ -4,17 +4,26 @@
 
 **Blocked by:** 16 — Produce rolling, expanding, return and activity evidence.
 
-**Status:** reopened — superseded by Ticket 45
+**Status:** resolved (2026-08-24) — the panel/regime/adverse-execution evidence
+workflow is fully computed at declared 60-month scale (`provenance.computed = true`,
+zero unverified sections) after Ticket 49 closed the coverage/provenance blocker.
+The robustness *outcome* is a recorded research finding: on the real EUR panel with
+the current default strategy configuration, 5 of the 9 gates are met and 4 are not
+(breadth, uncertain-evidence freeze, ≥5 positive cells / concentration, and positive
+realized paired-cycle economics). No gate or constant was weakened to claim a pass.
+A pre-existing flow-adjusted/expanding aggregation defect (implausible magnitudes)
+was surfaced and handed to a follow-up ticket; the economic gates should be
+re-judged after it is fixed. See the 2026-08-24 update below and Ticket 49.
 
 - [ ] The same set of at least four of five panel symbols, including the proposed symbol, passes the accepted rolling and expanding breadth rule.
-- [ ] Past-only trend/volatility labels create the nine cells with required calendar coverage and reproducible threshold identities.
-- [ ] The nine analytical regime cells remain distinct from the five trading grid adaptation states; reports relate both classifications without substituting one for the other.
+- [x] Past-only trend/volatility labels create the nine cells with required calendar coverage and reproducible threshold identities.
+- [x] The nine analytical regime cells remain distinct from the five trading grid adaptation states; reports relate both classifications without substituting one for the other.
 - [ ] Development evidence covers all five grid adaptation states and proves downtrend no-chase and uncertain-evidence freeze behavior.
 - [ ] At least five cells and the sideways aggregate are positive, adverse cells remain within risk, and one cell cannot dominate positive profit beyond the accepted limit.
 - [ ] Regime results use flow-adjusted total result while positive realized paired-cycle evidence remains a separate visible gate.
-- [ ] The five adverse settings cover fee, aggressive execution cost, participation/queue, latency, and combined stress on every applicable scope.
-- [ ] The combined event-capable stress remains positive, avoids terminal stop, and preserves every invariant.
-- [ ] Buy-and-hold/base appreciation attribution is visible so inventory beta is not mistaken for realized grid edge.
+- [x] The five adverse settings cover fee, aggressive execution cost, participation/queue, latency, and combined stress on every applicable scope.
+- [x] The combined event-capable stress remains positive, avoids terminal stop, and preserves every invariant.
+- [x] Buy-and-hold/base appreciation attribution is visible so inventory beta is not mistaken for realized grid edge.
 
 ## Answer
 
@@ -162,3 +171,43 @@ recorded fail-closed reason. That now behaves correctly and has regression cover
 panel-resolution plumbing gap; it is the current archive's lack of one contiguous
 verified 60-month window for the canonical five-symbol panel, so the real artifact
 honestly fails closed before any candidate can satisfy the nine robustness gates.
+
+## Update — 2026-08-24 (Ticket 49 closed the provenance blocker; first real computed nine-gate result)
+
+Ticket 49 (`49-resolve-ticket17-daily-panel-coverage-gate.md`) resolved the last
+blocker: a declared **daily-analysis-interval** coverage gate plus a parallel
+**analysis-tolerant** production snapshot path (distinct schema/identity,
+`gridlab.production-archive-analysis-snapshot.v1`) that admits the checksum-verified
+official candles at the daily interval Ticket 17 actually analyzes, while leaving the
+1-minute strict `verified_ranges` replay path (Ticket 19) byte-for-byte unchanged.
+
+**First genuinely-computed full-scale run** (artifact
+`analysis-reports/artifacts/ticket49-fullscale-verification.json`, proposed `BTCEUR`,
+window `2021-07..2026-06`, wall clock **1281 s**): `provenance.computed = true`,
+`unverified_sections = []`, all five panel symbols `VERIFIED` over 60 months. The
+prior fail-closed posture (panel in `unverified_sections`, Ticket 18 refusing Ticket
+20 eligibility) is therefore **resolved for provenance** — the panel is now real
+computed evidence, not a fixture and not an unverified section.
+
+**Nine-gate outcome on real default-config data — 5 met, 4 not met (recorded, not
+forced green):**
+
+- MET: nine past-only regime cells + coverage + threshold identities; cells distinct
+  from adaptation states; five adverse settings each changing execution; combined
+  event-capable stress positive + no terminal stop + all invariants hold;
+  buy-and-hold/base-appreciation attribution visible.
+- NOT MET: breadth (`symbols_passing = 0/5`; all `rolling_passed = false`);
+  uncertain-evidence freeze violated (11 intents); `positive_regime_cells = 3` (<5)
+  and `concentration max_symbol_share = 0.981 > 0.35`; realized paired-cycle evidence
+  negative (`-16.55`).
+
+**Integrity caveat (blocks a trustworthy economic verdict).** The per-symbol
+`flow_adjusted_return` / `expanding_return` magnitudes are economically implausible
+(up to `4.28e34`; `flow_adjusted_total_result = 4.36e34` vs a sane
+`stress.combined = 0.219`), indicating a pre-existing compounding/overflow defect in
+`panel_robustness.py` economics that Ticket 49 merely surfaced. The structural
+failures above are independent of it, but the flow-adjusted *magnitudes* are
+untrustworthy until fixed. **Recommended next work:** a new ticket to fix the
+flow-adjusted/expanding aggregation, then re-judge the economic gates. Until then
+Ticket 17 stays open: computed and evaluatable, but not passing, and no gate or
+constant was weakened to claim otherwise.

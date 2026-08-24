@@ -362,6 +362,13 @@ class FixedRepository:
             self.root, dataset_id, start, end, retrieved_at=END
         )
 
+    def create_analysis_snapshot(
+        self, dataset_id: str, start: datetime, end: datetime
+    ) -> dict[str, object]:
+        return service.create_production_analysis_snapshot_manifest(
+            self.root, dataset_id, start, end, retrieved_at=END
+        )
+
 
 @contextmanager
 def _client(root: Path) -> Iterator[TestClient]:
@@ -790,3 +797,174 @@ def test_ticket46_real_production_loader_path_yields_computed_true(
     assert job["status"] == "COMPLETED", job
     assert job["result"]["provenance"]["computed"] is True
     assert job["result"]["provenance"]["unverified_sections"] == []
+
+
+def test_ticket49_partial_day_emits_daily_bar_with_gap_tracking() -> None:
+    """Test A: a middle day missing some minutes still emits a daily bar and is counted as a
+    tolerated sub-daily gap, not a missing bucket."""
+    # Build 3 full-ish days over start=2025-01-01, end=2025-01-04 (UTC),
+    # but for the MIDDLE day (2025-01-02) include only 1400 of the 1440 minutes (drop the last 40).
+    # Day 1 and day 3 have all 1440 minutes.
+    candles = []
+    
+    # Day 1: 2025-01-01, 1440 minutes
+    for minute in range(1440):
+        candles.append(Candle(
+            timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=minute),
+            open=100.0 + minute,
+            high=100.0 + minute,
+            low=100.0 + minute,
+            close=100.0 + minute,
+            volume=1.0,
+            index=minute,
+        ))
+    
+    # Day 2: 2025-01-02, only 1400 of 1440 minutes (missing last 40)
+    for minute in range(1400):
+        candles.append(Candle(
+            timestamp=datetime(2025, 1, 2, tzinfo=timezone.utc) + timedelta(minutes=minute),
+            open=100.0 + minute,
+            high=100.0 + minute,
+            low=100.0 + minute,
+            close=100.0 + minute,
+            volume=1.0,
+            index=1440 + minute,
+        ))
+    
+    # Day 3: 2025-01-03, 1440 minutes
+    for minute in range(1440):
+        candles.append(Candle(
+            timestamp=datetime(2025, 1, 3, tzinfo=timezone.utc) + timedelta(minutes=minute),
+            open=100.0 + minute,
+            high=100.0 + minute,
+            low=100.0 + minute,
+            close=100.0 + minute,
+            volume=1.0,
+            index=2840 + minute,
+        ))
+    
+    result = resample_panel_minutes(
+        symbol="BTCEUR",
+        source_dataset_id="source-dataset",
+        source_manifest_identity="source-manifest",
+        partition_identities=["partition-a"],
+        start=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        end=datetime(2025, 1, 4, tzinfo=timezone.utc),
+        candles=candles,
+        contract={
+            "kind": "production-panel-resampling/v1",
+            "source_interval": "1m",
+            "target_interval": "1d",
+            "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
+            "calendar_gap_policy": "preserve_missing_buckets",
+            "final_partial_bucket_policy": "drop",
+        },
+    )
+    
+    assert len(result["records"]) == 3, f"Expected 3 daily bars, got {len(result['records'])}"
+    assert result["calendar"]["missing_bucket_starts"] == []
+    assert result["calendar"]["coverage_complete"] is True
+    assert result["calendar"]["sub_daily_gap_days"] == 1
+    assert result["calendar"]["sub_daily_gap_minutes"] == 40
+
+
+def test_ticket49_zero_minute_day_fails_closed() -> None:
+    """Test B: a fully-missing (zero-minute) middle day is a genuine daily gap: fails closed."""
+    # Same as A but include ZERO minutes for the middle day (2025-01-02):
+    # only days 1 and 3 have candles.
+    candles = []
+    
+    # Day 1: 2025-01-01, 1440 minutes
+    for minute in range(1440):
+        candles.append(Candle(
+            timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=minute),
+            open=100.0 + minute,
+            high=100.0 + minute,
+            low=100.0 + minute,
+            close=100.0 + minute,
+            volume=1.0,
+            index=minute,
+        ))
+    
+    # Day 2: 2025-01-02, ZERO minutes (missing entirely)
+    
+    # Day 3: 2025-01-03, 1440 minutes
+    for minute in range(1440):
+        candles.append(Candle(
+            timestamp=datetime(2025, 1, 3, tzinfo=timezone.utc) + timedelta(minutes=minute),
+            open=100.0 + minute,
+            high=100.0 + minute,
+            low=100.0 + minute,
+            close=100.0 + minute,
+            volume=1.0,
+            index=1440 + minute,
+        ))
+    
+    result = resample_panel_minutes(
+        symbol="BTCEUR",
+        source_dataset_id="source-dataset",
+        source_manifest_identity="source-manifest",
+        partition_identities=["partition-a"],
+        start=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        end=datetime(2025, 1, 4, tzinfo=timezone.utc),
+        candles=candles,
+        contract={
+            "kind": "production-panel-resampling/v1",
+            "source_interval": "1m",
+            "target_interval": "1d",
+            "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
+            "calendar_gap_policy": "preserve_missing_buckets",
+            "final_partial_bucket_policy": "drop",
+        },
+    )
+    
+    assert "2025-01-02T00:00:00+00:00" in result["calendar"]["missing_bucket_starts"]
+    assert result["calendar"]["coverage_complete"] is False
+    assert len(result["records"]) == 2, f"Expected 2 daily bars (missing day not emitted), got {len(result['records'])}"
+
+
+def test_ticket49_preflight_admission_uses_analysis_ranges() -> None:
+    """Test C: pre-flight admission uses analysis_ranges: a symbol whose verified_ranges are
+    FRAGMENTED but whose analysis_ranges span the window is admitted VERIFIED."""
+    archive = {
+        "datasets": [
+            {
+                "symbol": symbol,
+                "dataset_id": _dataset_id(symbol),
+                "verified_ranges": [
+                    {"start": START.isoformat(), "end": (START + timedelta(days=30)).isoformat()},
+                    {"start": (START + timedelta(days=60)).isoformat(), "end": (START + timedelta(days=90)).isoformat()},
+                ],
+                "analysis_ranges": [
+                    {
+                        "start": START.isoformat(),
+                        "end": END.isoformat(),
+                    }
+                ],
+                "partitions": [
+                    {
+                        "active": True,
+                        "coverage_start": START.isoformat(),
+                        "coverage_end": END.isoformat(),
+                        "partition_id": f"{symbol}-partition",
+                    }
+                ],
+            }
+            for symbol in PANEL_SYMBOLS
+        ]
+    }
+    
+    resolved = resolve_panel_robustness_request(
+        app_module.PanelRobustnessJobRequest(
+            base={"symbol": "BTCEUR"},
+            dataset_id=_dataset_id("BTCEUR"),
+            start=START,
+            end=END,
+            analysis_interval="1d",
+        ),
+        archive,
+    )
+    
+    for item in resolved.symbols:
+        if item.symbol in PANEL_SYMBOLS:
+            assert item.status == "VERIFIED", f"Expected {item.symbol} to be VERIFIED, got {item.status}: {item.reason}"

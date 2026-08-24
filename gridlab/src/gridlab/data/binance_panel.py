@@ -1764,3 +1764,237 @@ def load_production_snapshot_candles(manifest_path: Path) -> list[Candle]:
         )
         for index, row in enumerate(rows)
     ]
+
+
+ANALYSIS_SNAPSHOT_SCHEMA_VERSION = "gridlab.production-archive-analysis-snapshot.v1"
+_ANALYSIS_SNAPSHOT_NORMALIZATION_SCHEMA = (
+    "gridlab.production-archive-analysis-snapshot-normalization.v1"
+)
+
+
+def create_production_analysis_snapshot_manifest(
+    root: Path,
+    dataset_id: str,
+    start: datetime,
+    end: datetime,
+    *,
+    retrieved_at: datetime,
+) -> dict[str, object]:
+    """Analysis-tolerant panel snapshot (Ticket 49), distinct from strict replay.
+
+    Unlike :func:`create_production_snapshot_manifest`, this admits the window by
+    daily-analysis coverage (``analysis_ranges``) rather than the strictly-continuous
+    ``verified_ranges``, and it returns the official candles that exist in the range
+    **without** asserting minute-completeness. Sub-daily official gaps are preserved
+    and reported; the daily resampler turns them into daily bars and fails closed only
+    on a genuine zero-minute day. Every covering partition is still checksum-verified
+    exactly as in the strict path, and the snapshot carries its own schema and identity
+    so it can never be confused with, or cached as, a strict replay snapshot.
+    """
+    if start.tzinfo is None or start.utcoffset() != timedelta(0):
+        raise ValueError("start must be timezone-aware UTC")
+    if end.tzinfo is None or end.utcoffset() != timedelta(0):
+        raise ValueError("end must be timezone-aware UTC")
+    if end <= start:
+        raise ValueError("end must be after start")
+    index = _read_index(root)
+    if index is None:
+        raise ProductionArchiveError("synchronized production archive is not initialized")
+    dataset = _dataset_by_id(index, dataset_id)
+    symbol = cast(str, dataset["symbol"])
+    expected_base_asset = FROZEN_EUR_BASE_ASSETS.get(symbol)
+    if expected_base_asset is None or dataset.get("base_asset") != expected_base_asset:
+        raise ProductionArchiveError(
+            "dataset base asset does not match the frozen production panel contract"
+        )
+    coverage_ranges = cast(
+        list[dict[str, str]],
+        dataset.get("analysis_ranges") or dataset.get("verified_ranges") or [],
+    )
+    if not _range_is_covered(coverage_ranges, start, end):
+        raise ProductionArchiveError(
+            f"requested range {start.isoformat()} to {end.isoformat()} "
+            "is not covered by downloaded official analysis partitions"
+        )
+    partitions = [
+        item
+        for item in cast(list[dict[str, object]], dataset["partitions"])
+        if item.get("active") is True
+        and datetime.fromisoformat(cast(str, item["coverage_end"])) > start
+        and datetime.fromisoformat(cast(str, item["coverage_start"])) < end
+    ]
+    if not partitions:
+        raise ProductionArchiveError("requested range has no covering partitions")
+    verified_partitions = [
+        _read_verified_partition_manifest(
+            root,
+            item,
+            expected_dataset_id=dataset_id,
+            expected_symbol=symbol,
+        )
+        for item in partitions
+    ]
+    partition_paths = [str(root / cast(str, item["path"])) for item in verified_partitions]
+    table = ds.dataset(partition_paths, format="parquet").to_table(
+        filter=(ds.field("open_time") >= pa.scalar(start, type=pa.timestamp("us", tz="UTC")))
+        & (ds.field("open_time") < pa.scalar(end, type=pa.timestamp("us", tz="UTC")))
+    )
+    records = table.to_pylist()
+    records.sort(key=lambda row: (row["open_time"], row["source_sha256"], row["source_row"]))
+    if not records:
+        raise ProductionArchiveError(
+            "requested range has no admitted official candles locally"
+        )
+    expected_minutes = int((end - start).total_seconds() // 60)
+    candle_sequence_sha256 = _sequence_identity(records)
+    normalized_sha256 = _sha256(
+        {
+            "schema_version": _ANALYSIS_SNAPSHOT_NORMALIZATION_SCHEMA,
+            "dataset_id": dataset_id,
+            "requested_range": {
+                "start_inclusive": start.isoformat(),
+                "end_exclusive": end.isoformat(),
+            },
+            "partition_identities": [item["partition_id"] for item in verified_partitions],
+            "candle_sequence_sha256": candle_sequence_sha256,
+        }
+    )
+    snapshot = {
+        "schema_version": ANALYSIS_SNAPSHOT_SCHEMA_VERSION,
+        "archive_id": ARCHIVE_ID,
+        "dataset_id": dataset_id,
+        "symbol": symbol,
+        "base_asset": expected_base_asset,
+        "quote_asset": QUOTE_ASSET,
+        "interval": INTERVAL,
+        "source_provider": "official Binance public archive",
+        "history_environment": "production",
+        "admission": "daily-analysis-interval-coverage/v1",
+        "requested_range": {
+            "start_inclusive": start.isoformat(),
+            "end_exclusive": end.isoformat(),
+        },
+        "coverage": {
+            "first_official_open_time": records[0]["open_time"].isoformat(),
+            "last_official_open_time": records[-1]["open_time"].isoformat(),
+            "expected_minute_count": expected_minutes,
+            "admitted_minute_count": len(records),
+            "missing_minute_count": expected_minutes - len(records),
+        },
+        "retrieved_at": retrieved_at.isoformat(),
+        "candle_count": len(records),
+        "normalized_sha256": normalized_sha256,
+        "candle_sequence_sha256": candle_sequence_sha256,
+        "partition_identities": [item["partition_id"] for item in verified_partitions],
+        "partitions": [
+            {
+                "month": item["month"],
+                "partition_id": item["partition_id"],
+                "manifest_identity": item["manifest_sha256"],
+                "path": item["path"],
+                "manifest_path": item["manifest_path"],
+                "normalized_sha256": item["normalized_sha256"],
+                "row_count": item["row_count"],
+                "coverage_start": item["coverage_start"],
+                "coverage_end": item["coverage_end"],
+                "source_kind": item["source_kind"],
+                "source_urls": item["source_urls"],
+            }
+            for item in verified_partitions
+        ],
+    }
+    snapshot["manifest_sha256"] = _sha256(_canonical_json(snapshot))
+    directory = _snapshots_dir(root)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{snapshot['manifest_sha256']}.json"
+    if not path.exists():
+        _write_json_atomic(path, snapshot)
+    snapshot["manifest_path"] = str(path)
+    return snapshot
+
+
+def load_production_analysis_snapshot_candles(manifest_path: Path) -> list[Candle]:
+    """Load candles from a Ticket 49 analysis snapshot without minute-completeness.
+
+    Mirrors :func:`load_production_snapshot_candles` — verifying the manifest checksum,
+    every covering partition, the candle sequence identity, and the normalized identity —
+    but does **not** require every 1-minute position to be present, because the analysis
+    snapshot deliberately tolerates sparse official sub-daily gaps.
+    """
+    manifest = cast(dict[str, object], json.loads(manifest_path.read_text(encoding="utf-8")))
+    manifest_identity = cast(str, manifest.pop("manifest_sha256"))
+    if _sha256(_canonical_json(manifest)) != manifest_identity:
+        raise ProductionArchiveError("snapshot manifest checksum mismatch")
+    manifest["manifest_sha256"] = manifest_identity
+    if manifest.get("schema_version") != ANALYSIS_SNAPSHOT_SCHEMA_VERSION:
+        raise ProductionArchiveError("snapshot schema version is unsupported")
+    symbol = manifest.get("symbol")
+    if not isinstance(symbol, str) or manifest.get("base_asset") != FROZEN_EUR_BASE_ASSETS.get(
+        symbol
+    ):
+        raise ProductionArchiveError(
+            "snapshot base asset does not match the frozen production panel contract"
+        )
+    start = datetime.fromisoformat(
+        cast(dict[str, str], manifest["requested_range"])["start_inclusive"]
+    )
+    end = datetime.fromisoformat(cast(dict[str, str], manifest["requested_range"])["end_exclusive"])
+    root = manifest_path.parent.parent
+    verified_partitions = [
+        _read_verified_partition_manifest(
+            root,
+            partition,
+            expected_dataset_id=cast(str, manifest["dataset_id"]),
+            expected_symbol=symbol,
+        )
+        for partition in cast(list[dict[str, object]], manifest["partitions"])
+    ]
+    partition_paths = [
+        str(root / cast(str, partition["path"])) for partition in verified_partitions
+    ]
+    table = ds.dataset(partition_paths, format="parquet").to_table(
+        columns=[
+            "open_time",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "source_sha256",
+            "source_row",
+        ],
+        filter=(ds.field("open_time") >= pa.scalar(start, type=pa.timestamp("us", tz="UTC")))
+        & (ds.field("open_time") < pa.scalar(end, type=pa.timestamp("us", tz="UTC"))),
+    )
+    rows = table.to_pylist()
+    rows.sort(key=lambda row: (row["open_time"], row["source_sha256"], row["source_row"]))
+    if len(rows) != int(cast(int | str, manifest["candle_count"])):
+        raise ProductionArchiveError("snapshot candle count drifted from the manifest")
+    candle_sequence_sha256 = _sequence_identity(rows)
+    if candle_sequence_sha256 != manifest.get("candle_sequence_sha256"):
+        raise ProductionArchiveError("snapshot candle sequence checksum mismatch")
+    normalized_sha256 = _sha256(
+        {
+            "schema_version": _ANALYSIS_SNAPSHOT_NORMALIZATION_SCHEMA,
+            "dataset_id": manifest["dataset_id"],
+            "requested_range": cast(dict[str, str], manifest["requested_range"]),
+            "partition_identities": [
+                partition["partition_id"] for partition in verified_partitions
+            ],
+            "candle_sequence_sha256": candle_sequence_sha256,
+        }
+    )
+    if normalized_sha256 != manifest.get("normalized_sha256"):
+        raise ProductionArchiveError("snapshot normalization checksum mismatch")
+    return [
+        Candle(
+            timestamp=row["open_time"],
+            open=float(row["open"]),
+            high=float(row["high"]),
+            low=float(row["low"]),
+            close=float(row["close"]),
+            volume=float(row["volume"]),
+            index=index,
+        )
+        for index, row in enumerate(rows)
+    ]
