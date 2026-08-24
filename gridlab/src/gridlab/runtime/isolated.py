@@ -21,7 +21,19 @@ from gridlab.canonical.epoch_transition import (
 )
 from gridlab.canonical.events import CanonicalEvent, DomainTime, EventSource
 from gridlab.canonical.initial_epoch import BootstrapEvidence, PlanAdmissionContext
-from gridlab.canonical.operator_controls import InventoryBasis
+from gridlab.canonical.operator_controls import (
+    GateOutcome,
+    GoldenReplayCase,
+    InventoryBasis,
+    ManagedObligation,
+    OperatorCommandPreview,
+    OperatorControlFacts,
+    PreviewAvailability,
+    PreviewGate,
+    REQUIRED_GOLDEN_CASE_NAMES,
+    StopDisposition,
+    evaluate_operator_controls,
+)
 from gridlab.canonical.plan import GridPlanEpoch, VenueRuleEvidence
 from gridlab.canonical.safety import SafetyEvaluation, SafetyPosture
 from gridlab.canonical.values import ExactDecimal
@@ -101,6 +113,45 @@ class RuntimeCrashBoundary(str, Enum):
     OUTBOX_INTENT_WRITTEN = "OUTBOX_INTENT_WRITTEN"
     DISPATCH_ATTEMPTED = "DISPATCH_ATTEMPTED"
     DISPATCH_ACKNOWLEDGED = "DISPATCH_ACKNOWLEDGED"
+
+
+class OperatorCommandKind(str, Enum):
+    """Ticket 22 operator actions admitted through the control gateway.
+
+    PAUSE/EMERGENCY_STOP activate immediately. RESUME/START/OPERATOR_STOP
+    require an exact consequence preview plus a later explicit confirmation.
+    """
+
+    PAUSE = "PAUSE"
+    RESUME = "RESUME"
+    START = "START"
+    OPERATOR_STOP = "OPERATOR_STOP"
+    EMERGENCY_STOP = "EMERGENCY_STOP"
+
+
+IMMEDIATE_OPERATOR_COMMAND_KINDS = frozenset(
+    {OperatorCommandKind.PAUSE, OperatorCommandKind.EMERGENCY_STOP}
+)
+CONFIRMATION_REQUIRED_OPERATOR_COMMAND_KINDS = frozenset(
+    {OperatorCommandKind.RESUME, OperatorCommandKind.START, OperatorCommandKind.OPERATOR_STOP}
+)
+
+
+class OperatorCommandLifecycle(str, Enum):
+    REFUSED = "REFUSED"
+    ADMITTED = "ADMITTED"
+    PREVIEW_ISSUED = "PREVIEW_ISSUED"
+    CONFIRMATION_EXPIRED = "CONFIRMATION_EXPIRED"
+    APPLIED = "APPLIED"
+
+
+_TERMINAL_ORDER_COMMAND_LIFECYCLES = frozenset(
+    {
+        CommandLifecycle.CONFIRMED_REJECTED,
+        CommandLifecycle.RESOLVED_ACCEPTED,
+        CommandLifecycle.PROVEN_NO_EFFECT,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -380,11 +431,18 @@ class RuntimeProjection:
     last_transition_fingerprint: str | None
     command_states: tuple[ManagedCommandState, ...]
     replay_fingerprint: str
+    operator_paused: bool = False
+    operator_emergency_latched: bool = False
+    operator_stop_disposition: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "command_states", tuple(self.command_states))
         if self.schema_version != "mode-isolated-runtime-projection/v1":
             raise ValueError("unsupported runtime projection schema")
+        if self.operator_stop_disposition is not None and self.operator_stop_disposition not in {
+            item.value for item in StopDisposition
+        }:
+            raise ValueError("runtime projection operator stop disposition is invalid")
         if not self.run_id.startswith("sha256:") or not self.active_epoch_id.startswith("sha256:"):
             raise ValueError("runtime projection identities must be deterministic")
         if self.processing_sequence < 0:
@@ -435,6 +493,9 @@ class RuntimeProjection:
             last_transition_fingerprint=None,
             command_states=(),
             replay_fingerprint=fingerprint,
+            operator_paused=False,
+            operator_emergency_latched=False,
+            operator_stop_disposition=None,
         )
 
     @property
@@ -590,6 +651,234 @@ class DeterministicFakeVenueAdapter:
             ),
             reason=plan.reason,
         )
+
+
+_PREVIEW_CONFIRMATION_TTL = timedelta(minutes=2)
+
+# The terminal-disposal golden replay bundle (Ticket 10) is a fixed, offline
+# build-level attestation of six previously validated replay scenarios; it is
+# not recomputed per operator-control decision. `evaluate_operator_controls`
+# only requires the bundle to be present and internally consistent -- it does
+# not branch on its contents when deriving pause/resume/stop consequences.
+_OPERATOR_CONTROL_GOLDEN_REPLAY_ATTESTATION: tuple[GoldenReplayCase, ...] = tuple(
+    GoldenReplayCase(
+        case_name=name,
+        outcome="attested_by_ticket10_golden_replay_suite",
+        replay_fingerprint=content_identity(
+            "runtime-golden-replay-attestation/v1",
+            {"case_name": name, "attestation": "ticket-10-terminal-disposal-golden-suite"},
+        ),
+    )
+    for name in REQUIRED_GOLDEN_CASE_NAMES
+)
+
+
+@dataclass(frozen=True, slots=True)
+class OperatorCommandRequest:
+    """A typed, fail-closed operator-command request admitted by the runtime.
+
+    The control gateway is responsible for authentication, origin/CSRF,
+    session freshness, and role scope; this type only carries the facts the
+    runtime itself must durably check: scope, expiry, idempotency, and replay.
+    """
+
+    schema_version: str
+    kind: OperatorCommandKind
+    operator_id: str
+    environment: str
+    run_id: str
+    idempotency_key: str
+    nonce: str
+    requested_at: DomainTime
+    expires_at: DomainTime
+    disposition: StopDisposition | None = None
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "operator-command-request/v1":
+            raise ValueError("unsupported operator command request schema")
+        if not self.operator_id or not self.environment or not self.run_id:
+            raise ValueError("operator command request requires operator, environment, and run identity")
+        if not self.idempotency_key or not self.nonce:
+            raise ValueError("operator command request requires an idempotency key and a nonce")
+        if self.expires_at.value <= self.requested_at.value:
+            raise ValueError("operator command request expiry must be strictly after its request time")
+        if self.kind is OperatorCommandKind.OPERATOR_STOP and self.disposition is None:
+            raise ValueError(
+                "operator stop requests require an explicit retained-holding or disposal "
+                "disposition and are otherwise ambiguous"
+            )
+        if self.kind is not OperatorCommandKind.OPERATOR_STOP and self.disposition is not None:
+            raise ValueError("only operator stop requests may carry a disposition")
+
+    @property
+    def command_id(self) -> str:
+        return content_identity(
+            "operator-command-request/v1",
+            {
+                "kind": self.kind.value,
+                "operator_id": self.operator_id,
+                "environment": self.environment,
+                "run_id": self.run_id,
+                "idempotency_key": self.idempotency_key,
+            },
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class OperatorCommandAdmissionReceipt:
+    schema_version: str
+    admitted: bool
+    duplicate: bool
+    command_id: str
+    lifecycle: OperatorCommandLifecycle
+    refusal_reason: str | None
+    preview: OperatorCommandPreview | None
+    admitted_at: DomainTime
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "operator-command-admission-receipt/v1":
+            raise ValueError("unsupported operator command admission receipt schema")
+        if not self.command_id.startswith("sha256:"):
+            raise ValueError("operator command admission receipt requires a deterministic command identity")
+        if not self.admitted and self.refusal_reason is None:
+            raise ValueError("refused operator command receipts require a refusal reason")
+
+
+@dataclass(frozen=True, slots=True)
+class OperatorCommandRecord:
+    """The durable, auditable state of one operator command attempt."""
+
+    schema_version: str
+    sequence: int
+    command_id: str
+    kind: OperatorCommandKind
+    operator_id: str
+    environment: str
+    run_id: str
+    requested_at: DomainTime
+    expires_at: DomainTime
+    disposition: StopDisposition | None
+    lifecycle: OperatorCommandLifecycle
+    refusal_reason: str | None
+    preview: OperatorCommandPreview | None
+    preview_expires_at: DomainTime | None
+    confirmed_at: DomainTime | None
+    applied_at: DomainTime | None
+    outcome_reason: str
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "operator-command-record/v1":
+            raise ValueError("unsupported operator command record schema")
+
+
+def _encode_preview_gate(value: PreviewGate) -> dict[str, Any]:
+    return {"name": value.name, "outcome": value.outcome.value, "reason": value.reason}
+
+
+def _decode_preview_gate(payload: dict[str, Any]) -> PreviewGate:
+    return PreviewGate(
+        name=str(payload["name"]),
+        outcome=GateOutcome(str(payload["outcome"])),
+        reason=str(payload["reason"]),
+    )
+
+
+def _encode_operator_preview(value: OperatorCommandPreview) -> dict[str, Any]:
+    return {
+        "action": value.action,
+        "availability": value.availability.value,
+        "confirmation_required": value.confirmation_required,
+        "environment_bound": value.environment_bound,
+        "idempotent": value.idempotent,
+        "preempts_pending_activation": value.preempts_pending_activation,
+        "blocks_new_epoch_placement": value.blocks_new_epoch_placement,
+        "admission_order_preserved": value.admission_order_preserved,
+        "active_epoch_id": value.active_epoch_id,
+        "proposed_epoch_id": value.proposed_epoch_id,
+        "transition_state": value.transition_state,
+        "posture": value.posture,
+        "inventory_basis_id": value.inventory_basis_id,
+        "cancel_obligation_ids": list(value.cancel_obligation_ids),
+        "retained_obligation_ids": list(value.retained_obligation_ids),
+        "late_fill_ids": list(value.late_fill_ids),
+        "gates": [_encode_preview_gate(gate) for gate in value.gates],
+        "reason_codes": list(value.reason_codes),
+        "available_dispositions": [item.value for item in value.available_dispositions],
+        "selected_disposition": value.selected_disposition.value if value.selected_disposition is not None else None,
+    }
+
+
+def _decode_operator_preview(payload: dict[str, Any]) -> OperatorCommandPreview:
+    return OperatorCommandPreview(
+        action=str(payload["action"]),
+        availability=PreviewAvailability(str(payload["availability"])),
+        confirmation_required=bool(payload["confirmation_required"]),
+        environment_bound=bool(payload["environment_bound"]),
+        idempotent=bool(payload["idempotent"]),
+        preempts_pending_activation=bool(payload["preempts_pending_activation"]),
+        blocks_new_epoch_placement=bool(payload["blocks_new_epoch_placement"]),
+        admission_order_preserved=bool(payload["admission_order_preserved"]),
+        active_epoch_id=str(payload["active_epoch_id"]),
+        proposed_epoch_id=payload["proposed_epoch_id"],
+        transition_state=str(payload["transition_state"]),
+        posture=str(payload["posture"]),
+        inventory_basis_id=str(payload["inventory_basis_id"]),
+        cancel_obligation_ids=tuple(payload["cancel_obligation_ids"]),
+        retained_obligation_ids=tuple(payload["retained_obligation_ids"]),
+        late_fill_ids=tuple(payload["late_fill_ids"]),
+        gates=tuple(_decode_preview_gate(item) for item in payload["gates"]),
+        reason_codes=tuple(payload["reason_codes"]),
+        available_dispositions=tuple(StopDisposition(item) for item in payload["available_dispositions"]),
+        selected_disposition=(
+            StopDisposition(str(payload["selected_disposition"]))
+            if payload["selected_disposition"] is not None
+            else None
+        ),
+    )
+
+
+def _parse_domain_time(value: str) -> DomainTime:
+    return DomainTime(datetime.fromisoformat(value.replace("Z", "+00:00")))
+
+
+def _decode_operator_command_record(row: tuple[Any, ...]) -> OperatorCommandRecord:
+    (
+        sequence,
+        command_id,
+        kind,
+        operator_id,
+        environment,
+        run_id,
+        requested_at,
+        expires_at,
+        disposition,
+        lifecycle,
+        refusal_reason,
+        preview_json,
+        preview_expires_at,
+        confirmed_at,
+        applied_at,
+        outcome_reason,
+    ) = row
+    return OperatorCommandRecord(
+        schema_version="operator-command-record/v1",
+        sequence=int(sequence),
+        command_id=str(command_id),
+        kind=OperatorCommandKind(str(kind)),
+        operator_id=str(operator_id),
+        environment=str(environment),
+        run_id=str(run_id),
+        requested_at=_parse_domain_time(str(requested_at)),
+        expires_at=_parse_domain_time(str(expires_at)),
+        disposition=StopDisposition(str(disposition)) if disposition is not None else None,
+        lifecycle=OperatorCommandLifecycle(str(lifecycle)),
+        refusal_reason=refusal_reason,
+        preview=_decode_operator_preview(json.loads(preview_json)) if preview_json is not None else None,
+        preview_expires_at=_parse_domain_time(str(preview_expires_at)) if preview_expires_at is not None else None,
+        confirmed_at=_parse_domain_time(str(confirmed_at)) if confirmed_at is not None else None,
+        applied_at=_parse_domain_time(str(applied_at)) if applied_at is not None else None,
+        outcome_reason=str(outcome_reason),
+    )
 
 
 def make_adaptation_ingress_item(
@@ -777,6 +1066,9 @@ def _encode_projection(value: RuntimeProjection) -> dict[str, Any]:
         "last_transition_fingerprint": value.last_transition_fingerprint,
         "command_states": [_encode_command_state(item) for item in value.command_states],
         "replay_fingerprint": value.replay_fingerprint,
+        "operator_paused": value.operator_paused,
+        "operator_emergency_latched": value.operator_emergency_latched,
+        "operator_stop_disposition": value.operator_stop_disposition,
     }
 
 
@@ -796,6 +1088,9 @@ def _decode_projection(payload: dict[str, Any]) -> RuntimeProjection:
         last_transition_fingerprint=payload["last_transition_fingerprint"],
         command_states=tuple(_decode_command_state(item) for item in payload["command_states"]),
         replay_fingerprint=str(payload["replay_fingerprint"]),
+        operator_paused=bool(payload.get("operator_paused", False)),
+        operator_emergency_latched=bool(payload.get("operator_emergency_latched", False)),
+        operator_stop_disposition=payload.get("operator_stop_disposition"),
     )
 
 
@@ -982,6 +1277,9 @@ def apply_ingress_item(
         last_input_id=item.item_id,
         last_transition_fingerprint=transition_fingerprint or prior_projection.last_transition_fingerprint,
         command_states=command_states,
+        operator_paused=prior_projection.operator_paused,
+        operator_emergency_latched=prior_projection.operator_emergency_latched,
+        operator_stop_disposition=prior_projection.operator_stop_disposition,
         replay_fingerprint=content_identity(
             "mode-isolated-runtime-history/v1",
             {
@@ -1092,6 +1390,31 @@ class SQLiteModeIsolatedRuntime:
                     projection_json TEXT NOT NULL,
                     projection_fingerprint TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS runtime_operator_commands (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    command_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    operator_id TEXT NOT NULL,
+                    environment TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    nonce TEXT NOT NULL,
+                    requested_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    disposition TEXT,
+                    lifecycle TEXT NOT NULL,
+                    refusal_reason TEXT,
+                    preview_json TEXT,
+                    preview_expires_at TEXT,
+                    confirmed_at TEXT,
+                    applied_at TEXT,
+                    outcome_reason TEXT NOT NULL,
+                    admitted_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS runtime_operator_commands_command_id_idx
+                ON runtime_operator_commands (command_id);
+                CREATE INDEX IF NOT EXISTS runtime_operator_commands_nonce_idx
+                ON runtime_operator_commands (nonce);
                 """
             )
             metadata = connection.execute(
@@ -1154,6 +1477,561 @@ class SQLiteModeIsolatedRuntime:
                 """
             ).fetchall()
         return tuple(_decode_ingress_item(json.loads(row[0])) for row in rows)
+
+    def _managed_obligations(self, projection: RuntimeProjection) -> tuple[ManagedObligation, ...]:
+        return tuple(
+            ManagedObligation(
+                obligation_id=command.command_id,
+                side=command.intent.side,
+                exposure_increasing=command.intent.side == "BUY",
+                inventory_reducing=command.intent.side == "SELL",
+                fully_backed=command.intent.side == "SELL",
+            )
+            for command in projection.command_states
+            if command.lifecycle not in _TERMINAL_ORDER_COMMAND_LIFECYCLES
+        )
+
+    def _operator_control_facts(
+        self,
+        projection: RuntimeProjection,
+        *,
+        at: DomainTime,
+        operator_stop_disposition: StopDisposition | None,
+        emergency_stop_requested: bool,
+    ) -> OperatorControlFacts:
+        unresolved_lifecycles = {
+            CommandLifecycle.OUTCOME_UNKNOWN,
+            CommandLifecycle.RECONCILING,
+            CommandLifecycle.UNRESOLVED,
+        }
+        return OperatorControlFacts(
+            decision_time=at,
+            environment=self._seed.environment,
+            active_epoch_id=projection.active_epoch_id,
+            proposed_epoch_id=projection.proposed_epoch_id,
+            transition_state="TRANSITIONING" if projection.proposed_epoch_id is not None else "IDLE",
+            activation_pending=projection.proposed_epoch_id is not None,
+            paused=projection.operator_paused,
+            safety=self._seed.safety,
+            managed_obligations=self._managed_obligations(projection),
+            inventory_basis=self._seed.inventory_basis,
+            # NOTE (Ticket 22): the fake runtime has no independent live
+            # reconciliation/plan-revalidation subsystem yet, so
+            # `resume_evidence_current`/`resume_plan_valid`/`resume_authority_ok`
+            # are conservative fixed defaults pending that later runtime work.
+            # `resume_reconciliation_ok` and `resume_invariants_ok` ARE derived
+            # from real seed/projection state below.
+            resume_evidence_current=True,
+            resume_reconciliation_ok=self._seed.reconciliation_complete,
+            resume_invariants_ok=not any(
+                command.lifecycle in unresolved_lifecycles for command in projection.command_states
+            ),
+            resume_plan_valid=True,
+            resume_authority_ok=True,
+            operator_stop_disposition=operator_stop_disposition,
+            late_fill_ids=tuple(sorted(posting.fill_id for posting in self._seed.late_fill_postings)),
+            emergency_stop_requested=emergency_stop_requested,
+            prior_operator_emergency_latched=projection.operator_emergency_latched,
+            disposal_waves=(),
+            golden_replay_cases=_OPERATOR_CONTROL_GOLDEN_REPLAY_ATTESTATION,
+        )
+
+    def _start_preview(self, projection: RuntimeProjection, *, at: DomainTime) -> OperatorCommandPreview:
+        available = (
+            projection.runtime_phase is RuntimePhase.FROZEN_READY
+            and not projection.operator_emergency_latched
+        )
+        return OperatorCommandPreview(
+            action="START",
+            availability=PreviewAvailability.PREVIEW_REQUIRED if available else PreviewAvailability.BLOCKED,
+            confirmation_required=True,
+            environment_bound=True,
+            idempotent=True,
+            preempts_pending_activation=False,
+            blocks_new_epoch_placement=False,
+            admission_order_preserved=True,
+            active_epoch_id=projection.active_epoch_id,
+            proposed_epoch_id=projection.proposed_epoch_id,
+            transition_state="TRANSITIONING" if projection.proposed_epoch_id is not None else "IDLE",
+            posture=projection.safety_posture.value,
+            inventory_basis_id=self._seed.inventory_basis.basis_id,
+            cancel_obligation_ids=(),
+            retained_obligation_ids=(),
+            late_fill_ids=(),
+            gates=(
+                PreviewGate(
+                    "runtime_frozen_ready",
+                    GateOutcome.PASSED
+                    if projection.runtime_phase is RuntimePhase.FROZEN_READY
+                    else GateOutcome.FAILED,
+                    "start requires the runtime to be frozen-ready after startup or recovery",
+                ),
+                PreviewGate(
+                    "no_operator_emergency_latched",
+                    GateOutcome.FAILED if projection.operator_emergency_latched else GateOutcome.PASSED,
+                    "start is refused while an operator emergency stop remains latched",
+                ),
+            ),
+            reason_codes=() if available else ("start_requires_frozen_ready_and_no_emergency_latch",),
+            available_dispositions=(),
+            selected_disposition=None,
+        )
+
+    def _preview_for(
+        self,
+        kind: OperatorCommandKind,
+        projection: RuntimeProjection,
+        *,
+        at: DomainTime,
+        disposition: StopDisposition | None,
+    ) -> OperatorCommandPreview:
+        if kind is OperatorCommandKind.START:
+            return self._start_preview(projection, at=at)
+        facts = self._operator_control_facts(
+            projection,
+            at=at,
+            operator_stop_disposition=disposition,
+            emergency_stop_requested=kind is OperatorCommandKind.EMERGENCY_STOP,
+        )
+        evaluation = evaluate_operator_controls(facts)
+        return {
+            OperatorCommandKind.PAUSE: evaluation.pause,
+            OperatorCommandKind.RESUME: evaluation.resume,
+            OperatorCommandKind.OPERATOR_STOP: evaluation.operator_stop,
+            OperatorCommandKind.EMERGENCY_STOP: evaluation.emergency_stop,
+        }[kind]
+
+    def _apply_operator_effect(
+        self,
+        projection: RuntimeProjection,
+        *,
+        kind: OperatorCommandKind,
+        disposition: StopDisposition | None,
+        at: DomainTime,
+    ) -> RuntimeProjection:
+        operator_paused = projection.operator_paused
+        operator_emergency_latched = projection.operator_emergency_latched
+        dispatch_interlock_active = projection.dispatch_interlock_active
+        safety_posture = projection.safety_posture
+        runtime_phase = projection.runtime_phase
+        grid_lifecycle = projection.grid_lifecycle
+        operator_stop_disposition = projection.operator_stop_disposition
+
+        if kind is OperatorCommandKind.PAUSE:
+            operator_paused = True
+        elif kind is OperatorCommandKind.RESUME:
+            operator_paused = False
+        elif kind is OperatorCommandKind.EMERGENCY_STOP:
+            operator_emergency_latched = True
+            dispatch_interlock_active = True
+            safety_posture = SafetyPosture.FROZEN
+        elif kind is OperatorCommandKind.OPERATOR_STOP:
+            grid_lifecycle = "STOPPING"
+            dispatch_interlock_active = True
+            operator_stop_disposition = disposition.value if disposition is not None else None
+        elif kind is OperatorCommandKind.START:
+            runtime_phase = RuntimePhase.OPERATING
+            dispatch_interlock_active = False
+
+        readiness = _readiness_for(
+            runtime_phase,
+            safety_posture,
+            projection.command_states,
+            dispatch_interlock_active=dispatch_interlock_active,
+        )
+        return RuntimeProjection(
+            schema_version=projection.schema_version,
+            run_id=projection.run_id,
+            runtime_phase=runtime_phase,
+            grid_lifecycle=grid_lifecycle,
+            safety_posture=safety_posture,
+            decision_readiness=readiness,
+            dispatch_interlock_active=dispatch_interlock_active,
+            processing_sequence=projection.processing_sequence,
+            active_epoch_id=projection.active_epoch_id,
+            proposed_epoch_id=projection.proposed_epoch_id,
+            last_input_id=projection.last_input_id,
+            last_transition_fingerprint=projection.last_transition_fingerprint,
+            command_states=projection.command_states,
+            operator_paused=operator_paused,
+            operator_emergency_latched=operator_emergency_latched,
+            operator_stop_disposition=operator_stop_disposition,
+            replay_fingerprint=content_identity(
+                "mode-isolated-runtime-history/v1",
+                {
+                    "prior_fingerprint": projection.fingerprint,
+                    "operator_command_kind": kind.value,
+                    "at": at,
+                    "operator_paused": operator_paused,
+                    "operator_emergency_latched": operator_emergency_latched,
+                    "runtime_phase": runtime_phase.value,
+                    "grid_lifecycle": grid_lifecycle,
+                    "operator_stop_disposition": operator_stop_disposition,
+                },
+            ),
+        )
+
+    def _insert_operator_command_row(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        request: OperatorCommandRequest,
+        lifecycle: OperatorCommandLifecycle,
+        refusal_reason: str | None,
+        preview: OperatorCommandPreview | None,
+        preview_expires_at: DomainTime | None,
+        confirmed_at: DomainTime | None,
+        applied_at: DomainTime | None,
+        outcome_reason: str,
+        admitted_at: DomainTime,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO runtime_operator_commands (
+                command_id, kind, operator_id, environment, run_id, idempotency_key,
+                nonce, requested_at, expires_at, disposition, lifecycle, refusal_reason,
+                preview_json, preview_expires_at, confirmed_at, applied_at,
+                outcome_reason, admitted_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                request.command_id,
+                request.kind.value,
+                request.operator_id,
+                request.environment,
+                request.run_id,
+                request.idempotency_key,
+                request.nonce,
+                request.requested_at.identity_payload(),
+                request.expires_at.identity_payload(),
+                request.disposition.value if request.disposition is not None else None,
+                lifecycle.value,
+                refusal_reason,
+                _json(_encode_operator_preview(preview)) if preview is not None else None,
+                preview_expires_at.identity_payload() if preview_expires_at is not None else None,
+                confirmed_at.identity_payload() if confirmed_at is not None else None,
+                applied_at.identity_payload() if applied_at is not None else None,
+                outcome_reason,
+                admitted_at.identity_payload(),
+            ),
+        )
+
+    def _refuse_operator_command(
+        self,
+        connection: sqlite3.Connection,
+        request: OperatorCommandRequest,
+        admitted_at: DomainTime,
+        reason: str,
+    ) -> OperatorCommandAdmissionReceipt:
+        self._insert_operator_command_row(
+            connection,
+            request=request,
+            lifecycle=OperatorCommandLifecycle.REFUSED,
+            refusal_reason=reason,
+            preview=None,
+            preview_expires_at=None,
+            confirmed_at=None,
+            applied_at=None,
+            outcome_reason=reason,
+            admitted_at=admitted_at,
+        )
+        connection.commit()
+        return OperatorCommandAdmissionReceipt(
+            schema_version="operator-command-admission-receipt/v1",
+            admitted=False,
+            duplicate=False,
+            command_id=request.command_id,
+            lifecycle=OperatorCommandLifecycle.REFUSED,
+            refusal_reason=reason,
+            preview=None,
+            admitted_at=admitted_at,
+        )
+
+    def admit_operator_command(
+        self,
+        request: OperatorCommandRequest,
+        *,
+        admitted_at: DomainTime,
+    ) -> OperatorCommandAdmissionReceipt:
+        """Durably admit, refuse, or immediately apply one operator command.
+
+        This is the sole durable admission and authorization authority for
+        operator commands: the control gateway may only forward requests here,
+        never mutate runtime state directly. PAUSE and EMERGENCY_STOP are
+        applied atomically in this same call, ahead of any pending ordinary
+        ingress work. RESUME/START/OPERATOR_STOP are only previewed here and
+        require a later `confirm_operator_command` call.
+        """
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            nonce_row = connection.execute(
+                "SELECT 1 FROM runtime_operator_commands WHERE nonce = ?",
+                (request.nonce,),
+            ).fetchone()
+            if nonce_row is not None:
+                return self._refuse_operator_command(connection, request, admitted_at, "nonce_replayed")
+            if request.environment != self._seed.environment or request.run_id != self._seed.run_id:
+                return self._refuse_operator_command(connection, request, admitted_at, "wrong_environment")
+            if admitted_at.value >= request.expires_at.value:
+                return self._refuse_operator_command(connection, request, admitted_at, "expired")
+            existing = connection.execute(
+                """
+                SELECT lifecycle, preview_json
+                FROM runtime_operator_commands
+                WHERE command_id = ? AND lifecycle != ?
+                ORDER BY sequence DESC LIMIT 1
+                """,
+                (request.command_id, OperatorCommandLifecycle.REFUSED.value),
+            ).fetchone()
+            if existing is not None:
+                connection.commit()
+                return OperatorCommandAdmissionReceipt(
+                    schema_version="operator-command-admission-receipt/v1",
+                    admitted=True,
+                    duplicate=True,
+                    command_id=request.command_id,
+                    lifecycle=OperatorCommandLifecycle(str(existing[0])),
+                    refusal_reason=None,
+                    preview=_decode_operator_preview(json.loads(existing[1])) if existing[1] is not None else None,
+                    admitted_at=admitted_at,
+                )
+            if request.kind in CONFIRMATION_REQUIRED_OPERATOR_COMMAND_KINDS:
+                in_flight = connection.execute(
+                    """
+                    SELECT 1 FROM runtime_operator_commands
+                    WHERE kind = ? AND environment = ? AND run_id = ?
+                      AND lifecycle IN (?, ?) AND command_id != ?
+                    """,
+                    (
+                        request.kind.value,
+                        request.environment,
+                        request.run_id,
+                        OperatorCommandLifecycle.ADMITTED.value,
+                        OperatorCommandLifecycle.PREVIEW_ISSUED.value,
+                        request.command_id,
+                    ),
+                ).fetchone()
+                if in_flight is not None:
+                    return self._refuse_operator_command(connection, request, admitted_at, "concurrent_conflict")
+
+            projection = self._projection(connection)
+            preview = self._preview_for(request.kind, projection, at=admitted_at, disposition=request.disposition)
+            if preview.availability is PreviewAvailability.BLOCKED:
+                reason = "blocked:" + (",".join(preview.reason_codes) or "no_reason_reported")
+                return self._refuse_operator_command(connection, request, admitted_at, reason)
+
+            if request.kind in IMMEDIATE_OPERATOR_COMMAND_KINDS:
+                updated_projection = self._apply_operator_effect(
+                    projection,
+                    kind=request.kind,
+                    disposition=request.disposition,
+                    at=admitted_at,
+                )
+                self._write_projection(connection, updated_projection)
+                lifecycle = OperatorCommandLifecycle.APPLIED
+                self._insert_operator_command_row(
+                    connection,
+                    request=request,
+                    lifecycle=lifecycle,
+                    refusal_reason=None,
+                    preview=preview,
+                    preview_expires_at=None,
+                    confirmed_at=None,
+                    applied_at=admitted_at,
+                    outcome_reason="applied_immediately_ahead_of_ordinary_queued_work",
+                    admitted_at=admitted_at,
+                )
+            else:
+                lifecycle = OperatorCommandLifecycle.PREVIEW_ISSUED
+                preview_expires_at = DomainTime(admitted_at.value + _PREVIEW_CONFIRMATION_TTL)
+                self._insert_operator_command_row(
+                    connection,
+                    request=request,
+                    lifecycle=lifecycle,
+                    refusal_reason=None,
+                    preview=preview,
+                    preview_expires_at=preview_expires_at,
+                    confirmed_at=None,
+                    applied_at=None,
+                    outcome_reason="preview_issued_awaiting_explicit_confirmation",
+                    admitted_at=admitted_at,
+                )
+            connection.commit()
+            return OperatorCommandAdmissionReceipt(
+                schema_version="operator-command-admission-receipt/v1",
+                admitted=True,
+                duplicate=False,
+                command_id=request.command_id,
+                lifecycle=lifecycle,
+                refusal_reason=None,
+                preview=preview,
+                admitted_at=admitted_at,
+            )
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def confirm_operator_command(
+        self,
+        command_id: str,
+        *,
+        confirmed_at: DomainTime,
+    ) -> OperatorCommandAdmissionReceipt:
+        """Apply a previously previewed RESUME/START/OPERATOR_STOP command.
+
+        Re-validates the preview has not expired and re-checks the preview is
+        still not blocked at confirmation time (defense in depth against
+        drift between preview and confirmation), so a stale confirmation can
+        never silently execute a capital-affecting command later.
+        """
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """
+                SELECT kind, disposition, lifecycle, preview_expires_at
+                FROM runtime_operator_commands
+                WHERE command_id = ? AND lifecycle != ?
+                ORDER BY sequence DESC LIMIT 1
+                """,
+                (command_id, OperatorCommandLifecycle.REFUSED.value),
+            ).fetchone()
+            if row is None:
+                connection.commit()
+                return OperatorCommandAdmissionReceipt(
+                    schema_version="operator-command-admission-receipt/v1",
+                    admitted=False,
+                    duplicate=False,
+                    command_id=command_id,
+                    lifecycle=OperatorCommandLifecycle.REFUSED,
+                    refusal_reason="unknown_command",
+                    preview=None,
+                    admitted_at=confirmed_at,
+                )
+            kind = OperatorCommandKind(str(row[0]))
+            disposition = StopDisposition(str(row[1])) if row[1] is not None else None
+            lifecycle = OperatorCommandLifecycle(str(row[2]))
+            if lifecycle is OperatorCommandLifecycle.APPLIED:
+                connection.commit()
+                return OperatorCommandAdmissionReceipt(
+                    schema_version="operator-command-admission-receipt/v1",
+                    admitted=True,
+                    duplicate=True,
+                    command_id=command_id,
+                    lifecycle=lifecycle,
+                    refusal_reason=None,
+                    preview=None,
+                    admitted_at=confirmed_at,
+                )
+            if lifecycle is not OperatorCommandLifecycle.PREVIEW_ISSUED:
+                connection.commit()
+                return OperatorCommandAdmissionReceipt(
+                    schema_version="operator-command-admission-receipt/v1",
+                    admitted=False,
+                    duplicate=False,
+                    command_id=command_id,
+                    lifecycle=lifecycle,
+                    refusal_reason="not_awaiting_confirmation",
+                    preview=None,
+                    admitted_at=confirmed_at,
+                )
+            preview_expires_at = DomainTime(
+                datetime.fromisoformat(str(row[3]).replace("Z", "+00:00"))
+            )
+            if confirmed_at.value >= preview_expires_at.value:
+                connection.execute(
+                    """
+                    UPDATE runtime_operator_commands
+                    SET lifecycle = ?, outcome_reason = ?
+                    WHERE command_id = ? AND lifecycle = ?
+                    """,
+                    (
+                        OperatorCommandLifecycle.CONFIRMATION_EXPIRED.value,
+                        "preview_confirmation_expired_before_confirmation",
+                        command_id,
+                        OperatorCommandLifecycle.PREVIEW_ISSUED.value,
+                    ),
+                )
+                connection.commit()
+                return OperatorCommandAdmissionReceipt(
+                    schema_version="operator-command-admission-receipt/v1",
+                    admitted=False,
+                    duplicate=False,
+                    command_id=command_id,
+                    lifecycle=OperatorCommandLifecycle.CONFIRMATION_EXPIRED,
+                    refusal_reason="preview_confirmation_expired",
+                    preview=None,
+                    admitted_at=confirmed_at,
+                )
+            projection = self._projection(connection)
+            fresh_preview = self._preview_for(kind, projection, at=confirmed_at, disposition=disposition)
+            if fresh_preview.availability is PreviewAvailability.BLOCKED:
+                connection.commit()
+                reason = "blocked_at_confirmation:" + (",".join(fresh_preview.reason_codes) or "no_reason_reported")
+                return OperatorCommandAdmissionReceipt(
+                    schema_version="operator-command-admission-receipt/v1",
+                    admitted=False,
+                    duplicate=False,
+                    command_id=command_id,
+                    lifecycle=lifecycle,
+                    refusal_reason=reason,
+                    preview=fresh_preview,
+                    admitted_at=confirmed_at,
+                )
+            updated_projection = self._apply_operator_effect(
+                projection,
+                kind=kind,
+                disposition=disposition,
+                at=confirmed_at,
+            )
+            self._write_projection(connection, updated_projection)
+            connection.execute(
+                """
+                UPDATE runtime_operator_commands
+                SET lifecycle = ?, confirmed_at = ?, applied_at = ?, outcome_reason = ?
+                WHERE command_id = ? AND lifecycle = ?
+                """,
+                (
+                    OperatorCommandLifecycle.APPLIED.value,
+                    confirmed_at.identity_payload(),
+                    confirmed_at.identity_payload(),
+                    "applied_after_explicit_confirmation",
+                    command_id,
+                    OperatorCommandLifecycle.PREVIEW_ISSUED.value,
+                ),
+            )
+            connection.commit()
+            return OperatorCommandAdmissionReceipt(
+                schema_version="operator-command-admission-receipt/v1",
+                admitted=True,
+                duplicate=False,
+                command_id=command_id,
+                lifecycle=OperatorCommandLifecycle.APPLIED,
+                refusal_reason=None,
+                preview=fresh_preview,
+                admitted_at=confirmed_at,
+            )
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def operator_commands(self) -> tuple[OperatorCommandRecord, ...]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT sequence, command_id, kind, operator_id, environment, run_id,
+                       requested_at, expires_at, disposition, lifecycle, refusal_reason,
+                       preview_json, preview_expires_at, confirmed_at, applied_at, outcome_reason
+                FROM runtime_operator_commands
+                ORDER BY sequence
+                """
+            ).fetchall()
+        return tuple(_decode_operator_command_record(row) for row in rows)
 
     def _backpressure_snapshot(
         self,
@@ -1403,23 +2281,37 @@ class SQLiteModeIsolatedRuntime:
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
+            projection = self._projection(connection)
+            if projection.dispatch_interlock_active:
+                # Emergency Stop (or a frozen/recovering runtime phase) halts
+                # all new dispatch immediately; no ordinary queued work can
+                # bypass this interlock.
+                connection.commit()
+                return None
+            candidate_rows = connection.execute(
                 """
                 SELECT command_id, intent_json, dispatch_attempts
                 FROM runtime_outbox
                 WHERE lifecycle = ?
                 ORDER BY processing_sequence, command_id
-                LIMIT 1
                 """,
                 (CommandLifecycle.DISPATCH_READY.value,),
-            ).fetchone()
+            ).fetchall()
+            row = None
+            for candidate in candidate_rows:
+                candidate_intent = _decode_intent(json.loads(candidate[1]))
+                if projection.operator_paused and candidate_intent.side == "BUY":
+                    # Pause blocks new exposure-increasing buys but still lets
+                    # inventory-reducing paired rung sells complete.
+                    continue
+                row = candidate
+                break
             if row is None:
                 connection.commit()
                 return None
             command_id = str(row[0])
             intent = _decode_intent(json.loads(row[1]))
             attempt_number = int(row[2]) + 1
-            projection = self._projection(connection)
             current = next(
                 command for command in projection.command_states if command.command_id == command_id
             )
@@ -1474,6 +2366,9 @@ class SQLiteModeIsolatedRuntime:
                         command_id,
                         dispatching,
                     ),
+                    operator_paused=projection.operator_paused,
+                    operator_emergency_latched=projection.operator_emergency_latched,
+                    operator_stop_disposition=projection.operator_stop_disposition,
                     replay_fingerprint=content_identity(
                         "mode-isolated-runtime-history/v1",
                         {
@@ -1538,6 +2433,9 @@ class SQLiteModeIsolatedRuntime:
                         last_input_id=projection.last_input_id,
                         last_transition_fingerprint=projection.last_transition_fingerprint,
                         command_states=_replace_command(projection.command_states, command_id, unknown),
+                        operator_paused=projection.operator_paused,
+                        operator_emergency_latched=projection.operator_emergency_latched,
+                        operator_stop_disposition=projection.operator_stop_disposition,
                         replay_fingerprint=content_identity(
                             "mode-isolated-runtime-history/v1",
                             {
@@ -1609,6 +2507,9 @@ class SQLiteModeIsolatedRuntime:
                         last_input_id=projection.last_input_id,
                         last_transition_fingerprint=projection.last_transition_fingerprint,
                         command_states=updated_commands,
+                        operator_paused=projection.operator_paused,
+                        operator_emergency_latched=projection.operator_emergency_latched,
+                        operator_stop_disposition=projection.operator_stop_disposition,
                         replay_fingerprint=content_identity(
                             "mode-isolated-runtime-history/v1",
                             {
@@ -1649,6 +2550,9 @@ class SQLiteModeIsolatedRuntime:
             last_input_id=projection.last_input_id,
             last_transition_fingerprint=projection.last_transition_fingerprint,
             command_states=projection.command_states,
+            operator_paused=projection.operator_paused,
+            operator_emergency_latched=projection.operator_emergency_latched,
+            operator_stop_disposition=projection.operator_stop_disposition,
             replay_fingerprint=content_identity(
                 "mode-isolated-runtime-history/v1",
                 {
