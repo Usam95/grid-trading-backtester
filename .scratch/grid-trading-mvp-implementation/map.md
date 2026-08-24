@@ -2,6 +2,32 @@
 
 ## Decisions so far
 
+- Ticket 23 — resolved (2026-08-25). Added `gridlab/src/gridlab/runtime/health.py`,
+  an additive (not a parallel logging system) derivation layer over Tickets
+  21/22's own durable evidence: secret-safe `DiagnosticRecord`s with an
+  approved-field allowlist plus recursive redaction/canary scanning; nine
+  independent `HealthDimension` signals computed from real
+  `RuntimeProjection`/`BackpressureSnapshot`/`SafetyEvaluation` state
+  (evidence-freshness reuses the safety layer's own representative
+  request/response/venue-time clock-offset observation and 500ms freeze
+  boundary rather than inventing a looser or event-loop-delay-based metric);
+  a deterministic `IncidentRegistry` that dedupes repeated root-condition
+  occurrences into one incident with a full open/acknowledge/recover/review
+  lifecycle and reopen-on-recurrence; a `NotificationDispatcher` +
+  `ExternalDeadManMonitor` with retry/dedup/escalation that is structurally
+  unable to mutate canonical incident/health state from delivery outcome;
+  and a bounded `DiagnosticRing` enforcing both record-count rotation and
+  label-cardinality limits. Kept deliberately proportional: 8 new focused
+  tests in `gridlab/tests/test_ticket23_runtime_health.py` (one to two per
+  acceptance criterion) plus one backward-compatible optional-parameter
+  addition to the shared `_ticket22_fixtures.safety()` builder. Honestly
+  deferred: incident/diagnostic state is in-process (not a new durable SQLite
+  table), no real notification transport is wired (Protocol + tested fake
+  sink only), and no Studio timeline UI was built (out of this ticket's
+  backend-only scope). Focused command
+  `.\.venv\Scripts\python.exe -m pytest gridlab\tests\test_ticket21_online_runtime.py gridlab\tests\test_ticket22_operator_commands.py gridlab\tests\test_ticket22_control_gateway.py gridlab\tests\test_ticket23_runtime_health.py -q`
+  passed `47`.
+
 - Ticket 50 implementation — fixed the shared aggregation defect in
   `walk_forward._path_summary`: it multiplied `(1 + return)` across eight reset
   folds even though each fold reuses the same enforced 250 USDT allocation and the

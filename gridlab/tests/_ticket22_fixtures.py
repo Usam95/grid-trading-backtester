@@ -51,7 +51,7 @@ def active_fixture():
     )
 
 
-def safety() -> object:
+def safety(*, clock: ClockEvidence | None = None) -> object:
     decision_time = DomainTime(BOUNDARY)
     freshness = tuple(
         FreshnessEvidence(
@@ -96,7 +96,8 @@ def safety() -> object:
             global_stop_latched=False,
         ),
         freshness=freshness,
-        clock=ClockEvidence(
+        clock=clock
+        or ClockEvidence(
             schema_version="clock-evidence/v1",
             condition=EvidenceCondition.HEALTHY,
             request_sent_at=DomainTime(BOUNDARY - timedelta(milliseconds=100)),
