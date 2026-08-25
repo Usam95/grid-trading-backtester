@@ -85,6 +85,15 @@ from gridlab.runtime.isolated import (
     make_adaptation_ingress_item,
     managed_order_identity,
 )
+from gridlab.runtime.paper import (
+    PaperBalanceRecord,
+    PaperEvidenceKind,
+    PaperEvidenceReference,
+    PaperExecutionState,
+    PaperFillRecord,
+    PaperOrderRecord,
+    PaperSimulationState,
+)
 
 __all__ = [
     "AdapterDispatchResult",
@@ -148,6 +157,13 @@ __all__ = [
     "OperatorCommandLifecycle",
     "OperatorCommandRecord",
     "OperatorCommandRequest",
+    "PaperBalanceRecord",
+    "PaperEvidenceKind",
+    "PaperEvidenceReference",
+    "PaperExecutionState",
+    "PaperFillRecord",
+    "PaperOrderRecord",
+    "PaperSimulationState",
     "RootConditionIncident",
     "RuntimeCrashBoundary",
     "RuntimeHealthReport",
