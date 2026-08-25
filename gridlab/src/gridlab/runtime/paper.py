@@ -141,6 +141,8 @@ class PaperOrderRequest:
     submitted_at: DomainTime
     queue_ahead: Decimal
     can_submit_buy: bool = True
+    can_submit_sell: bool = True
+    regime_state: str = "NORMAL"
 
     def __post_init__(self) -> None:
         if self.schema_version != "paper-order-request/v1":
@@ -277,6 +279,7 @@ class PaperSimulationEngine:
         )
 
     def submit(self, request: PaperOrderRequest) -> PaperOrderRecord:
+        # Guard: confirmed-downtrend refuses new buys
         if not request.can_submit_buy and request.side == "BUY":
             order = PaperOrderRecord(
                 schema_version="paper-order-record/v1",
@@ -303,6 +306,64 @@ class PaperSimulationEngine:
                 frozen=self._state.frozen,
             )
             return order
+        
+        # Guard: confirmed-uptrend refuses new sells at lower rungs
+        if not request.can_submit_sell and request.side == "SELL":
+            order = PaperOrderRecord(
+                schema_version="paper-order-record/v1",
+                order_id=request.order_id,
+                execution_mode="PAPER_SIMULATED",
+                symbol=request.symbol,
+                side=request.side,
+                quantity=request.quantity,
+                limit_price=request.limit_price,
+                state=PaperExecutionState.REFUSED,
+                refusal_reason="confirmed_uptrend_no_new_sells",
+            )
+            self._state = self._state.__class__(
+                schema_version=self._state.schema_version,
+                queue_ahead=self._state.queue_ahead,
+                liquidity_budget=self._state.liquidity_budget,
+                participation_cap=self._state.participation_cap,
+                base_holdings=self._state.base_holdings,
+                quote_holdings=self._state.quote_holdings,
+                orders=(*self._state.orders, order),
+                fills=self._state.fills,
+                balances=self._state.balances,
+                journal=(*self._state.journal, order.refusal_reason or ""),
+                frozen=self._state.frozen,
+            )
+            return order
+        
+        # Guard: insufficient evidence refuses both sides
+        if request.regime_state == "INSUFFICIENT_EVIDENCE":
+            order = PaperOrderRecord(
+                schema_version="paper-order-record/v1",
+                order_id=request.order_id,
+                execution_mode="PAPER_SIMULATED",
+                symbol=request.symbol,
+                side=request.side,
+                quantity=request.quantity,
+                limit_price=request.limit_price,
+                state=PaperExecutionState.REFUSED,
+                refusal_reason="insufficient_evidence_fail_closed",
+            )
+            self._state = self._state.__class__(
+                schema_version=self._state.schema_version,
+                queue_ahead=self._state.queue_ahead,
+                liquidity_budget=self._state.liquidity_budget,
+                participation_cap=self._state.participation_cap,
+                base_holdings=self._state.base_holdings,
+                quote_holdings=self._state.quote_holdings,
+                orders=(*self._state.orders, order),
+                fills=self._state.fills,
+                balances=self._state.balances,
+                journal=(*self._state.journal, order.refusal_reason or ""),
+                frozen=self._state.frozen,
+            )
+            return order
+        
+        # Normal/ranging: accept order
         order = PaperOrderRecord(
             schema_version="paper-order-record/v1",
             order_id=request.order_id,

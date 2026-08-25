@@ -316,3 +316,133 @@ def test_reconciliation_case_for_paper_simulation() -> None:
         for item in section.items:
             assert item.state.value == "RECONCILED"
             assert item.source == "PAPER_SIMULATED"
+
+
+def test_confirmed_uptrend_refuses_new_sells() -> None:
+    """Confirmed-uptrend adaptation state refuses new SELL orders."""
+    engine = _engine()
+    order = engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o_uptrend",
+            symbol="BTCEUR",
+            side="SELL",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
+            queue_ahead=Decimal("0"),
+            can_submit_sell=False,
+        )
+    )
+    assert order.state is PaperExecutionState.REFUSED
+    assert order.refusal_reason == "confirmed_uptrend_no_new_sells"
+
+
+def test_ranging_neutral_accepts_both_sides() -> None:
+    """Ranging/neutral adaptation state accepts both BUY and SELL orders."""
+    engine = _engine()
+    buy_order = engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o_range_buy",
+            symbol="BTCEUR",
+            side="BUY",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
+            queue_ahead=Decimal("0"),
+            regime_state="RANGING",
+        )
+    )
+    sell_order = engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o_range_sell",
+            symbol="BTCEUR",
+            side="SELL",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
+            queue_ahead=Decimal("0"),
+            regime_state="RANGING",
+        )
+    )
+    assert buy_order.state is PaperExecutionState.ACKNOWLEDGED
+    assert sell_order.state is PaperExecutionState.ACKNOWLEDGED
+
+
+def test_insufficient_evidence_fail_closed_refuses_both_sides() -> None:
+    """Insufficient-evidence/uncertain adaptation state fails closed, refusing all new orders."""
+    engine = _engine()
+    buy_order = engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o_uncertain_buy",
+            symbol="BTCEUR",
+            side="BUY",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
+            queue_ahead=Decimal("0"),
+            regime_state="INSUFFICIENT_EVIDENCE",
+        )
+    )
+    sell_order = engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o_uncertain_sell",
+            symbol="BTCEUR",
+            side="SELL",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
+            queue_ahead=Decimal("0"),
+            regime_state="INSUFFICIENT_EVIDENCE",
+        )
+    )
+    assert buy_order.state is PaperExecutionState.REFUSED
+    assert buy_order.refusal_reason == "insufficient_evidence_fail_closed"
+    assert sell_order.state is PaperExecutionState.REFUSED
+    assert sell_order.refusal_reason == "insufficient_evidence_fail_closed"
+
+
+def test_recovery_transition_from_downtrend_to_normal() -> None:
+    """Recovery/re-arm transition: downtrend guard rejects, then normal state accepts."""
+    engine = _engine()
+    # Initially in confirmed-downtrend: refuse BUY
+    refused_buy = engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o_down_refused",
+            symbol="BTCEUR",
+            side="BUY",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
+            queue_ahead=Decimal("0"),
+            can_submit_buy=False,
+        )
+    )
+    assert refused_buy.state is PaperExecutionState.REFUSED
+    
+    # Transition back to normal: accept BUY
+    accepted_buy = engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o_normal_accepted",
+            symbol="BTCEUR",
+            side="BUY",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:01+00:00"),
+            queue_ahead=Decimal("0"),
+            can_submit_buy=True,
+            regime_state="NORMAL",
+        )
+    )
+    assert accepted_buy.state is PaperExecutionState.ACKNOWLEDGED
+    
+    # Verify both orders are recorded in state
+    assert len(engine.state.orders) == 2
+    assert engine.state.orders[0].state is PaperExecutionState.REFUSED
+    assert engine.state.orders[1].state is PaperExecutionState.ACKNOWLEDGED
