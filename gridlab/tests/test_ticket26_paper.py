@@ -144,3 +144,130 @@ def test_non_reusable_liquidity_is_not_double_counted() -> None:
         type("E", (), {"kind": "TRADE", "source_event_key": "t6", "source_sequence": 1, "price": "99", "quantity": "10", "trade_time": _dt("2026-08-25T10:00:01+00:00"), "event_time": _dt("2026-08-25T10:00:01+00:00")})()
     )
     assert sum(fill.quantity for fill in fills) <= Decimal("1")
+
+
+def test_buy_fill_applies_fee_and_updates_balances() -> None:
+    """BUY: debit quote (price*qty), credit base (qty - fee_in_base), fee charged in base."""
+    engine = PaperSimulationEngine(
+        participation_cap=Decimal("0.05"),
+        initial_base=Decimal("0"),
+        initial_quote=Decimal("1000"),
+    )
+    engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o8",
+            symbol="BTCEUR",
+            side="BUY",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
+            queue_ahead=Decimal("0"),
+        )
+    )
+    fills = engine.process_market_event(
+        type("E", (), {"kind": "TRADE", "source_event_key": "t7", "source_sequence": 1, "price": "99", "quantity": "10", "trade_time": _dt("2026-08-25T10:00:01+00:00"), "event_time": _dt("2026-08-25T10:00:01+00:00")})()
+    )
+    assert len(fills) == 1
+    fill = fills[0]
+    # Participation cap 0.05 * 10 = 0.5
+    assert fill.quantity == Decimal("0.5")
+    assert fill.price == Decimal("99")
+    # Fee is 0.5 * 0.001 = 0.0005
+    assert fill.fee == Decimal("0.0005")
+    # Quote debit: 0.5 * 99 = 49.5
+    # Base credit: 0.5 - 0.0005 = 0.4995
+    assert engine.state.base_holdings == Decimal("0.4995")
+    assert engine.state.quote_holdings == Decimal("950.5")
+
+
+def test_sell_fill_applies_fee_and_updates_balances() -> None:
+    """SELL: debit base (qty), credit quote (price*qty - fee_in_quote), fee charged in quote."""
+    engine = PaperSimulationEngine(
+        participation_cap=Decimal("0.05"),
+        initial_base=Decimal("10"),
+        initial_quote=Decimal("0"),
+    )
+    engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o9",
+            symbol="BTCEUR",
+            side="SELL",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
+            queue_ahead=Decimal("0"),
+        )
+    )
+    fills = engine.process_market_event(
+        type("E", (), {"kind": "TRADE", "source_event_key": "t8", "source_sequence": 1, "price": "101", "quantity": "10", "trade_time": _dt("2026-08-25T10:00:01+00:00"), "event_time": _dt("2026-08-25T10:00:01+00:00")})()
+    )
+    assert len(fills) == 1
+    fill = fills[0]
+    # Participation cap 0.05 * 10 = 0.5
+    assert fill.quantity == Decimal("0.5")
+    assert fill.price == Decimal("101")
+    # Notional: 0.5 * 101 = 50.5
+    # Fee: 50.5 * 0.001 = 0.0505
+    assert fill.fee == Decimal("0.0505")
+    # Base debit: 0.5
+    # Quote credit: 50.5 - 0.0505 = 50.4495
+    assert engine.state.base_holdings == Decimal("9.5")
+    assert engine.state.quote_holdings == Decimal("50.4495")
+
+
+def test_multi_fill_sequence_produces_correct_ending_balances() -> None:
+    """Multiple fills across BUY and SELL with fees produce exact correct ending balances."""
+    engine = PaperSimulationEngine(
+        participation_cap=Decimal("1.0"),
+        initial_base=Decimal("5"),
+        initial_quote=Decimal("500"),
+    )
+    # BUY 1 @ 100
+    engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o10",
+            symbol="BTCEUR",
+            side="BUY",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
+            queue_ahead=Decimal("0"),
+        )
+    )
+    engine.process_market_event(
+        type("E", (), {"kind": "TRADE", "source_event_key": "t9", "source_sequence": 1, "price": "99", "quantity": "1", "trade_time": _dt("2026-08-25T10:00:01+00:00"), "event_time": _dt("2026-08-25T10:00:01+00:00")})()
+    )
+    # After BUY: base = 5 + (1 - 0.001) = 5.999, quote = 500 - 99 = 401
+    assert engine.state.base_holdings == Decimal("5.999")
+    assert engine.state.quote_holdings == Decimal("401")
+    
+    # SELL 2 @ 105
+    engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o11",
+            symbol="BTCEUR",
+            side="SELL",
+            quantity=Decimal("2"),
+            limit_price=Decimal("105"),
+            submitted_at=_dt("2026-08-25T10:00:02+00:00"),
+            queue_ahead=Decimal("0"),
+        )
+    )
+    engine.process_market_event(
+        type("E", (), {"kind": "TRADE", "source_event_key": "t10", "source_sequence": 2, "price": "106", "quantity": "2", "trade_time": _dt("2026-08-25T10:00:03+00:00"), "event_time": _dt("2026-08-25T10:00:03+00:00")})()
+    )
+    # After SELL: notional = 2 * 106 = 212, fee = 212 * 0.001 = 0.212
+    # base = 5.999 - 2 = 3.999, quote = 401 + (212 - 0.212) = 612.788
+    assert engine.state.base_holdings == Decimal("3.999")
+    assert engine.state.quote_holdings == Decimal("612.788")
+    
+    # Balance records are updated
+    assert len(engine.state.balances) == 2
+    assert engine.state.balances[0].asset == "BASE"
+    assert engine.state.balances[0].available == Decimal("3.999")
+    assert engine.state.balances[1].asset == "QUOTE"
+    assert engine.state.balances[1].available == Decimal("612.788")

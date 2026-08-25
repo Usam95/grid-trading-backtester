@@ -110,6 +110,8 @@ class PaperSimulationState:
     queue_ahead: Decimal
     liquidity_budget: Decimal
     participation_cap: Decimal
+    base_holdings: Decimal
+    quote_holdings: Decimal
     orders: tuple[PaperOrderRecord, ...] = ()
     fills: tuple[PaperFillRecord, ...] = ()
     balances: tuple[PaperBalanceRecord, ...] = ()
@@ -151,7 +153,14 @@ class PaperSimulationSnapshot:
 
 
 class PaperSimulationEngine:
-    def __init__(self, *, participation_cap: Decimal, state: PaperSimulationState | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        participation_cap: Decimal,
+        initial_base: Decimal = Decimal("0"),
+        initial_quote: Decimal = Decimal("0"),
+        state: PaperSimulationState | None = None,
+    ) -> None:
         if participation_cap <= 0:
             raise ValueError("participation cap must be positive")
         self.participation_cap = participation_cap
@@ -160,6 +169,8 @@ class PaperSimulationEngine:
             queue_ahead=Decimal("0"),
             liquidity_budget=Decimal("0"),
             participation_cap=participation_cap,
+            base_holdings=initial_base,
+            quote_holdings=initial_quote,
         )
         self._last_source_sequence = 0
         self._gap_active = False
@@ -200,6 +211,8 @@ class PaperSimulationEngine:
                 queue_ahead=self._state.queue_ahead,
                 liquidity_budget=self._state.liquidity_budget,
                 participation_cap=self._state.participation_cap,
+                base_holdings=self._state.base_holdings,
+                quote_holdings=self._state.quote_holdings,
                 orders=(*self._state.orders, order),
                 fills=self._state.fills,
                 balances=self._state.balances,
@@ -222,6 +235,8 @@ class PaperSimulationEngine:
             queue_ahead=request.queue_ahead,
             liquidity_budget=self._state.liquidity_budget,
             participation_cap=self._state.participation_cap,
+            base_holdings=self._state.base_holdings,
+            quote_holdings=self._state.quote_holdings,
             orders=(*self._state.orders, order),
             fills=self._state.fills,
             balances=self._state.balances,
@@ -253,6 +268,8 @@ class PaperSimulationEngine:
                     queue_ahead=self._state.queue_ahead,
                     liquidity_budget=self._state.liquidity_budget,
                     participation_cap=self._state.participation_cap,
+                    base_holdings=self._state.base_holdings,
+                    quote_holdings=self._state.quote_holdings,
                     orders=tuple(cancelled if item.order_id == order_id else item for item in self._state.orders),
                     fills=self._state.fills,
                     balances=self._state.balances,
@@ -298,23 +315,64 @@ class PaperSimulationEngine:
             if claim <= 0:
                 continue
             remaining_available -= claim
+            fill_price = Decimal(str(getattr(event, "price", getattr(event, "bid_price", "0"))))
+            
+            # Apply fee convention: BUY fees charged in base (received), SELL fees in quote (received)
+            if order.side == "BUY":
+                fee_amount = claim * Decimal("0.001")
+                quote_debit = claim * fill_price
+                base_credit = claim - fee_amount
+                new_base = self._state.base_holdings + base_credit
+                new_quote = self._state.quote_holdings - quote_debit
+            else:  # SELL
+                notional = claim * fill_price
+                fee_amount = notional * Decimal("0.001")
+                base_debit = claim
+                quote_credit = notional - fee_amount
+                new_base = self._state.base_holdings - base_debit
+                new_quote = self._state.quote_holdings + quote_credit
+            
             fill = PaperFillRecord(
                 schema_version="paper-fill-record/v1",
                 fill_id=content_identity("paper-fill-record/v1", {"order_id": order.order_id, "event": evidence.evidence_id}),
                 order_id=order.order_id,
                 execution_mode="PAPER_SIMULATED",
                 quantity=claim,
-                price=Decimal(str(getattr(event, "price", getattr(event, "bid_price", "0")))),
-                fee=claim * Decimal("0.001"),
+                price=fill_price,
+                fee=fee_amount,
                 state=PaperExecutionState.FILLED if claim >= order.quantity else PaperExecutionState.PARTIALLY_FILLED,
                 evidence=(evidence,),
             )
             fills.append(fill)
+            
+            # Update balance records
+            balance_time = evidence.event_time
+            new_balances = (
+                PaperBalanceRecord(
+                    schema_version="paper-balance-record/v1",
+                    asset="BASE",
+                    execution_mode="PAPER_SIMULATED",
+                    available=new_base,
+                    locked=Decimal("0"),
+                    event_time=balance_time,
+                ),
+                PaperBalanceRecord(
+                    schema_version="paper-balance-record/v1",
+                    asset="QUOTE",
+                    execution_mode="PAPER_SIMULATED",
+                    available=new_quote,
+                    locked=Decimal("0"),
+                    event_time=balance_time,
+                ),
+            )
+            
             self._state = self._state.__class__(
                 schema_version=self._state.schema_version,
                 queue_ahead=max(Decimal("0"), self._state.queue_ahead - claim),
                 liquidity_budget=self._state.liquidity_budget,
                 participation_cap=self._state.participation_cap,
+                base_holdings=new_base,
+                quote_holdings=new_quote,
                 orders=tuple(
                     PaperOrderRecord(
                         schema_version=o.schema_version,
@@ -334,7 +392,7 @@ class PaperSimulationEngine:
                     for o in self._state.orders
                 ),
                 fills=(*self._state.fills, fill),
-                balances=self._state.balances,
+                balances=new_balances,
                 journal=(*self._state.journal, f"fill:{fill.fill_id}"),
                 frozen=self._state.frozen,
             )
