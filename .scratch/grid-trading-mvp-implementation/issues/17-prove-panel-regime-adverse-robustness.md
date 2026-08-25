@@ -314,3 +314,64 @@ or constant was weakened to claim otherwise. Passing Ticket 17 would require eit
 a materially different panel/grid configuration or accepting the current negative
 verdict as the honest research conclusion; that decision is out of this ticket's
 scope.
+
+## Potential resolutions for the four remaining failing gates
+
+These are options to weigh, not a decision made by this ticket — none has been
+attempted, and none should be attempted merely to force a pass. Any of them
+requires a fresh full-scale re-run and honest re-judgment against these same nine
+gates, not a retroactive reinterpretation of the current artifact.
+
+1. **Gate #1 — Breadth (0/5 symbols passing, need ≥4/5).** All five symbols fail
+   the accepted rolling/expanding breadth rule with the current single fixed grid
+   configuration (one `levels`/`spacing`/`stop_loss_frac`/`take_profit_frac` set
+   calibrated to BTCEUR, rescaled only in price bounds per Ticket 51). Two
+   realistic paths: (a) let each panel symbol use its own independently-tuned grid
+   parameters instead of one configuration rescaled from the proposed symbol —
+   this is a materially different, larger candidate-selection design (per-symbol
+   calibration) and is a new-ticket-sized change, not a bug fix; (b) accept that
+   this specific grid configuration genuinely does not generalize across the
+   panel and treat that as the real research finding rather than a defect.
+
+2. **Gate #5 — ≥5 positive regime cells (actual 3/9) and concentration (max
+   symbol share 0.671 vs 0.35 limit).** Both symptoms trace back to the same root
+   as gate #1: one symbol (very likely BTCEUR, the proposed symbol, given it's
+   also the only cross-fold-sane one) dominates the panel's aggregate result,
+   which both starves other cells of positive contribution and blows the
+   concentration limit. Fixing breadth via per-symbol calibration (1a above) would
+   likely improve both of these gates simultaneously, since a fairer per-symbol
+   contribution should reduce single-symbol dominance. No separate fix is known
+   or recommended beyond that.
+
+3. **Gate #4 — Uncertain-evidence freeze (11 new exposure intents while frozen).**
+   This is a policy-adherence gate, not a magnitude/aggregation gate, and was
+   never touched by Tickets 50/51. It requires inspecting exactly which adaptation
+   transitions in the real panel run open new exposure while the freeze should be
+   active — that is separate root-cause investigation, most naturally scoped as
+   its own ticket (auditing `adaptation.py`'s freeze-state transition logic against
+   the real per-symbol event stream) rather than guessed at here.
+
+4. **Gate #6 — Positive realized paired-cycle evidence (`-16.55`, computed from
+   the real trade ledger, unaffected by Tickets 50/51).** This is arguably the
+   most important finding: it says that after real fees and real paired-cycle
+   completion, the panel's actual realized (not flow-adjusted-only) trading result
+   is negative over the 60-month window with the current grid configuration. This
+   is not a computation defect — it is the same class of finding as gate #1 (grid
+   configuration doesn't generalize). The only credible resolution path is a
+   materially different, individually-tuned grid/strategy configuration per
+   symbol, re-run, and re-judged; there is no known aggregation or scaling bug
+   left to fix here.
+
+**Overall assessment.** Three of the four failing gates (#1, #5, #6) point to one
+underlying research conclusion, not three separate bugs: **the single grid
+configuration calibrated to the proposed symbol (BTCEUR) does not generalize across
+the five-symbol EUR panel.** The fourth (#4, freeze policy) is an independent,
+narrower investigation. Before any candidate promotion decision is made on this
+evidence, the honest options are: (a) open a per-symbol-calibration ticket and
+re-run the full panel with it, accepting that this may still fail some gates
+legitimately; (b) open a narrow freeze-policy investigation ticket for gate #4
+alone; or (c) accept the current negative verdict as the real research
+finding and stop trying to pass Ticket 17 with this configuration. No gate should
+be weakened, and no further "magnitude/aggregation defect" should be assumed to
+exist for these four gates — that hypothesis has now been exhausted by Tickets 50
+and 51.
