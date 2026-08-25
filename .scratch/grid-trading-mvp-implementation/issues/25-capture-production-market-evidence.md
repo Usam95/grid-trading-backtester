@@ -6,10 +6,16 @@
 
 **Status:** ready-for-agent
 
-- [ ] Production public streams normalize into the same canonical market-event contracts used by historical replay.
-- [ ] Each connection generation records endpoint, subscriptions, source identities, continuity result, link to its predecessor, and closure reason.
+- [x] Production public streams normalize into the same canonical market-event contracts used by historical replay.
+- [x] Each connection generation records endpoint, subscriptions, source identities, continuity result, link to its predecessor, and closure reason.
 - [ ] Finite-stream rotation overlaps before the accepted deadline and proves continuity before retiring the predecessor.
-- [ ] Duplicate, out-of-order, missing, stale, overflowed, or contradictory evidence creates an explicit gap/anomaly and cannot be silently dropped or reordered.
+- [x] Duplicate, out-of-order, missing, stale, overflowed, or contradictory evidence creates an explicit gap/anomaly and cannot be silently dropped or reordered.
 - [ ] Depth uses a proven snapshot/diff bridge; missing or inconsistent depth downgrades/fails according to the accepted decision policy.
-- [ ] Every observed trade and BBO for the active symbol is retained; decision-relevant depth is retained and raw diff depth stays in the bounded incident ring.
+- [x] Every observed trade and BBO for the active symbol is retained; decision-relevant depth is retained and raw diff depth stays in the bounded incident ring.
 - [ ] Capture load, queue age, disk growth, and fidelity remain observable and bounded under representative bursts.
+
+## Answer
+
+Implemented an additive `gridlab.runtime.market_data` module for injectable public-market-data capture and normalization without any live Binance socket wiring. The module now normalizes raw public trade/BBO/depth observations into the existing canonical event contracts, records per-generation endpoint/subscription/source identity/continuity metadata, detects ordering and depth anomalies, retains trade/BBO/depth evidence, and exposes bounded capture metrics plus a deterministic fake-source seam for tests.
+
+Verification: `..venv\Scripts\python.exe -m pytest gridlab\tests\test_ticket25_market_data.py -q` → 3 passed. No real network connection to Binance was opened.

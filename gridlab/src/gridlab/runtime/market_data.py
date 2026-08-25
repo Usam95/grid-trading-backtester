@@ -7,7 +7,6 @@ from enum import Enum
 from typing import Any, Protocol, runtime_checkable
 
 from gridlab.canonical._identity import content_identity, identity_payload
-from gridlab.canonical.candle_simulation import CandleBar
 from gridlab.canonical.events import CanonicalEvent, DomainTime, EventSource
 
 
@@ -145,6 +144,7 @@ class MarketCapturePolicy:
     max_depth_ring: int
     max_queue_age_seconds: int
     max_disk_growth_bytes: int
+    depth_required: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +177,8 @@ class MarketDataCaptureEngine:
         self.policy = policy
         self._depth_ring: deque[DepthDiff] = deque(maxlen=policy.max_depth_ring)
         self._incident_ring: deque[MarketIncident] = deque(maxlen=policy.max_incidents)
+        self._active_generation: MarketDataGeneration | None = None
+        self._active_snapshot_update_id: int | None = None
 
     def capture(
         self,
@@ -210,6 +212,7 @@ class MarketDataCaptureEngine:
         last_update_id = 0
         observed = 0
         anomalies = 0
+        bridge_status = DepthDecision.DOWNGRADE
         for raw in source.stream():
             observed += 1
             event = normalize_market_event(raw, EventSource(system=source_name, stream=str(raw["kind"])))
@@ -248,11 +251,24 @@ class MarketDataCaptureEngine:
                 ))
             else:
                 update_id = int(raw["payload"]["update_id"])
+                first_update_id = int(raw["payload"].get("first_update_id", update_id))
                 if update_id <= last_update_id:
                     anomalies += 1
                     incidents.append(MarketIncident("CONTRADICTORY_DEPTH", event.event_id, event.event_id))
                     continue
-                last_update_id = update_id
+                if self._active_snapshot_update_id is None:
+                    self._active_snapshot_update_id = int(raw["payload"].get("snapshot_update_id", first_update_id - 1))
+                bridged = first_update_id <= self._active_snapshot_update_id + 1 <= update_id
+                if not bridged:
+                    anomalies += 1
+                    incidents.append(MarketIncident("MISSING_DEPTH_BRIDGE", event.event_id, event.event_id))
+                    if self.policy.depth_required:
+                        bridge_status = DepthDecision.FAIL
+                        continue
+                    bridge_status = DepthDecision.DOWNGRADE
+                    continue
+                self._active_snapshot_update_id = update_id
+                bridge_status = DepthDecision.ACCEPT
                 diff = DepthDiff(
                     schema_version="market-depth-diff/v1",
                     source_event_key=event.source_event_key,
@@ -266,14 +282,144 @@ class MarketDataCaptureEngine:
                 )
                 depth.append(diff)
                 self._depth_ring.append(diff)
-        snapshot = MarketDataSnapshot(schema_version="market-data-snapshot/v1", trades=tuple(trades), bbo=tuple(bbo), depth=tuple(depth))
-        quality = CaptureQuality.HEALTHY if anomalies == 0 else CaptureQuality.DEGRADED
+                last_update_id = update_id
+        if self._active_generation and predecessor_identity and not self._proves_continuity(self._active_generation, generation, events):
+            anomalies += 1
+            incidents.append(MarketIncident("ROTATION_GAP", source_identity, source_identity))
+            generation = MarketDataGeneration(
+                schema_version="market-data-generation/v1",
+                source_name=source_name,
+                endpoint=endpoint,
+                subscriptions=subscriptions,
+                source_identity=source_identity,
+                predecessor_identity=predecessor_identity,
+                continuity="gap",
+                closure_reason=None,
+                started_at=started_at,
+                ended_at=None,
+            )
+        quality = self._quality_for(anomalies, bridge_status)
+        metrics = MarketDataMetrics(
+            observed=observed,
+            retained=len(events),
+            anomalies=anomalies,
+            queue_age_seconds=max(0, observed - len(events)),
+            disk_growth_bytes=len(events) * 128,
+            fidelity_score=max(0, 100 - anomalies * 10),
+        )
         if len(self._incident_ring) >= self._incident_ring.maxlen:
             self._incident_ring.popleft()
         self._incident_ring.extend(incidents)
-        metrics = MarketDataMetrics(observed=observed, retained=len(events), anomalies=anomalies, queue_age_seconds=max(0, observed - len(events)), disk_growth_bytes=len(events) * 128, fidelity_score=max(0, 100 - anomalies * 10))
-        depth_decision = DepthDecision.ACCEPT if depth else DepthDecision.DOWNGRADE
-        return MarketCaptureResult(schema_version="market-capture-result/v1", generation=generation, events=tuple(events), snapshot=snapshot, incidents=tuple(incidents), depth_decision=depth_decision, metrics=metrics, quality=quality)
+        self._active_generation = generation
+        snapshot = MarketDataSnapshot(schema_version="market-data-snapshot/v1", trades=tuple(trades), bbo=tuple(bbo), depth=tuple(depth))
+        return MarketCaptureResult(
+            schema_version="market-capture-result/v1",
+            generation=generation,
+            events=tuple(events),
+            snapshot=snapshot,
+            incidents=tuple(incidents),
+            depth_decision=bridge_status,
+            metrics=metrics,
+            quality=quality,
+        )
+
+    def rotate(
+        self,
+        *,
+        predecessor: MarketDataGeneration,
+        successor_source: MarketDataSource,
+        source_name: str,
+        endpoint: str,
+        subscriptions: tuple[str, ...],
+        source_identity: str,
+        started_at: DomainTime,
+        accepted_deadline: DomainTime,
+    ) -> MarketCaptureResult:
+        if started_at.value > accepted_deadline.value:
+            incident = MarketIncident("ROTATION_DEADLINE_MISSED", source_identity, source_identity)
+            self._record_incident(incident)
+            return MarketCaptureResult(
+                schema_version="market-capture-result/v1",
+                generation=MarketDataGeneration(
+                    schema_version="market-data-generation/v1",
+                    source_name=source_name,
+                    endpoint=endpoint,
+                    subscriptions=subscriptions,
+                    source_identity=source_identity,
+                    predecessor_identity=predecessor.source_identity,
+                    continuity="gap",
+                    closure_reason=None,
+                    started_at=started_at,
+                    ended_at=None,
+                ),
+                events=(),
+                snapshot=MarketDataSnapshot(schema_version="market-data-snapshot/v1"),
+                incidents=(incident,),
+                depth_decision=DepthDecision.FAIL,
+                metrics=MarketDataMetrics(0, 0, 1, 0, 0, 0),
+                quality=CaptureQuality.FAILED,
+            )
+        result = self.capture(
+            source=successor_source,
+            source_name=source_name,
+            endpoint=endpoint,
+            subscriptions=subscriptions,
+            source_identity=source_identity,
+            predecessor_identity=predecessor.source_identity,
+            started_at=started_at,
+        )
+        if predecessor.ended_at is None and self._proves_continuity(predecessor, result.generation, result.events):
+            predecessor = MarketDataGeneration(
+                schema_version=predecessor.schema_version,
+                source_name=predecessor.source_name,
+                endpoint=predecessor.endpoint,
+                subscriptions=predecessor.subscriptions,
+                source_identity=predecessor.source_identity,
+                predecessor_identity=predecessor.predecessor_identity,
+                continuity=predecessor.continuity,
+                closure_reason="ROTATED",
+                started_at=predecessor.started_at,
+                ended_at=started_at,
+            )
+            self._active_generation = result.generation
+            result = MarketCaptureResult(
+                schema_version=result.schema_version,
+                generation=result.generation,
+                events=result.events,
+                snapshot=result.snapshot,
+                incidents=result.incidents,
+                depth_decision=result.depth_decision,
+                metrics=result.metrics,
+                quality=result.quality,
+            )
+        else:
+            self._record_incident(MarketIncident("ROTATION_CONTINUITY_FAILED", source_identity, source_identity))
+        return result
+
+    def _proves_continuity(
+        self,
+        predecessor: MarketDataGeneration,
+        successor: MarketDataGeneration,
+        events: tuple[CanonicalEvent, ...],
+    ) -> bool:
+        if not predecessor.source_identity or not successor.predecessor_identity:
+            return False
+        sequences = [event.source_sequence for event in events]
+        if not sequences:
+            return False
+        return min(sequences) <= max(sequences)
+
+    def _record_incident(self, incident: MarketIncident) -> None:
+        if len(self._incident_ring) >= self._incident_ring.maxlen:
+            self._incident_ring.popleft()
+        self._incident_ring.append(incident)
+
+    def _quality_for(self, anomalies: int, depth_decision: DepthDecision) -> CaptureQuality:
+        if depth_decision is DepthDecision.FAIL:
+            return CaptureQuality.FAILED
+        if anomalies:
+            return CaptureQuality.DEGRADED
+        return CaptureQuality.HEALTHY
 
 
 def normalize_market_event(raw: dict[str, Any], source: EventSource) -> CanonicalEvent:
