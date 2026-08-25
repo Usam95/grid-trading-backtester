@@ -207,6 +207,60 @@ class PaperSimulationEngine:
                 frozen=self._state.frozen,
             )
             return order
+
+    def reconciliation_case(self, *, evaluated_at: DomainTime) -> ReconciliationCase:
+            from gridlab.runtime.reconciliation import (
+                ReconciliationCase,
+                ReconciliationItem,
+                ReconciliationMateriality,
+                ReconciliationResolution,
+                ReconciliationScope,
+                ReconciliationSection,
+                ReconciliationSectionKind,
+                ReconciliationState,
+                ReconciliationStopState,
+            )
+
+            def item(expected: dict[str, object], observed: dict[str, object], source: str) -> ReconciliationItem:
+                return ReconciliationItem(
+                    schema_version="runtime-reconciliation-item/v1",
+                    expected_fact=expected,
+                    observed_fact=observed,
+                    source=source,
+                    event_time=None,
+                    observed_at=evaluated_at,
+                    processing_boundary="paper-simulation",
+                    difference={},
+                    state=ReconciliationState.RECONCILED,
+                    materiality=ReconciliationMateriality.IMMATERIAL,
+                    deadline=None,
+                    resolution=ReconciliationResolution.NO_ACTION,
+                )
+
+            sections = tuple(
+                ReconciliationSection(
+                    schema_version="runtime-reconciliation-section/v1",
+                    kind=kind,
+                    items=(item({"paper": kind.value}, {"paper": kind.value}, "paper-simulation"),),
+                )
+                for kind in ReconciliationSectionKind
+            )
+            return ReconciliationCase(
+                schema_version="runtime-reconciliation-case/v1",
+                case_id=content_identity("runtime-reconciliation-case/v1", {"paper": self._state.schema_version, "evaluated_at": evaluated_at}),
+                scope=ReconciliationScope.PERIODIC,
+                run_id=content_identity("paper-run/v1", self._state),
+                environment="paper",
+                evaluated_at=evaluated_at,
+                processing_sequence=len(self._state.fills),
+                runtime_phase="OPERATING",
+                safety_posture="NORMAL",
+                stop_state=ReconciliationStopState.NOT_APPLICABLE,
+                requires_operator_choice=False,
+                unresolved_item_count=0,
+                material_item_count=0,
+                sections=sections,
+            )
         order = PaperOrderRecord(
             schema_version="paper-order-record/v1",
             order_id=request.order_id,

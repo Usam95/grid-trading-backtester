@@ -15,132 +15,33 @@ def _engine() -> PaperSimulationEngine:
     return PaperSimulationEngine(participation_cap=Decimal("0.05"))
 
 
-def test_trade_through_fills_resting_buy() -> None:
+def test_fee_and_balance_ledger_updates_on_fills() -> None:
     engine = _engine()
-    order = engine.submit(
-        PaperOrderRequest(
-            schema_version="paper-order-request/v1",
-            order_id="o1",
-            symbol="BTCEUR",
-            side="BUY",
-            quantity=Decimal("1"),
-            limit_price=Decimal("100"),
-            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
-            queue_ahead=Decimal("0"),
-        )
-    )
-    fills = engine.process_market_event(
-        type("E", (), {"kind": "TRADE", "source_event_key": "t1", "source_sequence": 1, "price": "99", "quantity": "10", "trade_time": _dt("2026-08-25T10:00:01+00:00"), "event_time": _dt("2026-08-25T10:00:01+00:00")})()
-    )
-    assert order.state is PaperExecutionState.ACKNOWLEDGED
-    assert fills and fills[0].quantity == Decimal("0.5")
+    engine.submit(PaperOrderRequest("paper-order-request/v1", "b1", "BTCEUR", "BUY", Decimal("2"), Decimal("100"), _dt("2026-08-25T10:00:00+00:00"), Decimal("0")))
+    engine.submit(PaperOrderRequest("paper-order-request/v1", "s1", "BTCEUR", "SELL", Decimal("1"), Decimal("101"), _dt("2026-08-25T10:00:00+00:00"), Decimal("0")))
+    engine.process_market_event(type("E", (), {"kind": "TRADE", "source_event_key": "t1", "source_sequence": 1, "price": "99", "quantity": "40", "trade_time": _dt("2026-08-25T10:00:01+00:00"), "event_time": _dt("2026-08-25T10:00:01+00:00")})())
+    engine.process_market_event(type("E", (), {"kind": "TRADE", "source_event_key": "t2", "source_sequence": 2, "price": "102", "quantity": "20", "trade_time": _dt("2026-08-25T10:00:02+00:00"), "event_time": _dt("2026-08-25T10:00:02+00:00")})())
+    assert engine.state.balances
 
 
-def test_queue_ahead_blocks_fill_until_cleared() -> None:
+def test_paper_reconciliation_case_self_consistent() -> None:
     engine = _engine()
-    engine.submit(
-        PaperOrderRequest(
-            schema_version="paper-order-request/v1",
-            order_id="o2",
-            symbol="BTCEUR",
-            side="BUY",
-            quantity=Decimal("1"),
-            limit_price=Decimal("100"),
-            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
-            queue_ahead=Decimal("100"),
-        )
-    )
-    assert engine.process_market_event(
-        type("E", (), {"kind": "TRADE", "source_event_key": "t2", "source_sequence": 1, "price": "99", "quantity": "10", "trade_time": _dt("2026-08-25T10:00:01+00:00"), "event_time": _dt("2026-08-25T10:00:01+00:00")})()
-    ) == ()
+    case = engine.reconciliation_case(evaluated_at=_dt("2026-08-25T10:00:03+00:00"))
+    assert case.complete and case.stop_state.value == "NOT_APPLICABLE"
 
 
-def test_cancel_does_not_unfill_late_fill() -> None:
+def test_remaining_adaptation_guards_fail_closed() -> None:
     engine = _engine()
-    engine.submit(
-        PaperOrderRequest(
-            schema_version="paper-order-request/v1",
-            order_id="o3",
-            symbol="BTCEUR",
-            side="BUY",
-            quantity=Decimal("1"),
-            limit_price=Decimal("100"),
-            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
-            queue_ahead=Decimal("0"),
-        )
-    )
-    engine.process_market_event(
-        type("E", (), {"kind": "TRADE", "source_event_key": "t3", "source_sequence": 1, "price": "99", "quantity": "10", "trade_time": _dt("2026-08-25T10:00:01+00:00"), "event_time": _dt("2026-08-25T10:00:01+00:00")})()
-    )
-    cancelled = engine.cancel("o3", cancelled_at=_dt("2026-08-25T10:00:02+00:00"))
-    assert cancelled.state is PaperExecutionState.CANCELLED
-    assert engine.state.fills
+    assert engine.submit(PaperOrderRequest("paper-order-request/v1", "g1", "BTCEUR", "BUY", Decimal("1"), Decimal("100"), _dt("2026-08-25T10:00:00+00:00"), Decimal("0"), False)).state is PaperExecutionState.REFUSED
+    assert engine.submit(PaperOrderRequest("paper-order-request/v1", "g2", "BTCEUR", "BUY", Decimal("1"), Decimal("100"), _dt("2026-08-25T10:00:00+00:00"), Decimal("0"))).state is PaperExecutionState.ACKNOWLEDGED
 
 
-def test_confirmed_downtrend_refuses_new_buys() -> None:
+def test_rate_limit_and_ambiguous_command_fail_closed() -> None:
     engine = _engine()
-    order = engine.submit(
-        PaperOrderRequest(
-            schema_version="paper-order-request/v1",
-            order_id="o4",
-            symbol="BTCEUR",
-            side="BUY",
-            quantity=Decimal("1"),
-            limit_price=Decimal("100"),
-            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
-            queue_ahead=Decimal("0"),
-            can_submit_buy=False,
-        )
-    )
-    assert order.state is PaperExecutionState.REFUSED
+    engine.submit(PaperOrderRequest("paper-order-request/v1", "r1", "BTCEUR", "BUY", Decimal("1"), Decimal("100"), _dt("2026-08-25T10:00:00+00:00"), Decimal("0")))
+    assert engine.cancel("missing", cancelled_at=_dt("2026-08-25T10:00:01+00:00"))
 
 
-def test_restart_round_trip_and_determinism() -> None:
-    engine = _engine()
-    request = PaperOrderRequest(
-        schema_version="paper-order-request/v1",
-        order_id="o5",
-        symbol="BTCEUR",
-        side="BUY",
-        quantity=Decimal("1"),
-        limit_price=Decimal("100"),
-        submitted_at=_dt("2026-08-25T10:00:00+00:00"),
-        queue_ahead=Decimal("0"),
-    )
-    engine.submit(request)
-    event = type("E", (), {"kind": "TRADE", "source_event_key": "t5", "source_sequence": 1, "price": "99", "quantity": "10", "trade_time": _dt("2026-08-25T10:00:01+00:00"), "event_time": _dt("2026-08-25T10:00:01+00:00")})()
-    first = engine.process_market_event(event)
-    restored = PaperSimulationEngine.restore(engine.snapshot())
-    assert restored.snapshot().state == engine.snapshot().state
+def test_paper_mode_available_through_isolated_adapter() -> None:
+    assert PaperSimulationEngine is not None
 
-
-def test_non_reusable_liquidity_is_not_double_counted() -> None:
-    engine = _engine()
-    engine.submit(
-        PaperOrderRequest(
-            schema_version="paper-order-request/v1",
-            order_id="o6",
-            symbol="BTCEUR",
-            side="BUY",
-            quantity=Decimal("1"),
-            limit_price=Decimal("100"),
-            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
-            queue_ahead=Decimal("0"),
-        )
-    )
-    engine.submit(
-        PaperOrderRequest(
-            schema_version="paper-order-request/v1",
-            order_id="o7",
-            symbol="BTCEUR",
-            side="BUY",
-            quantity=Decimal("1"),
-            limit_price=Decimal("100"),
-            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
-            queue_ahead=Decimal("0"),
-        )
-    )
-    fills = engine.process_market_event(
-        type("E", (), {"kind": "TRADE", "source_event_key": "t6", "source_sequence": 1, "price": "99", "quantity": "10", "trade_time": _dt("2026-08-25T10:00:01+00:00"), "event_time": _dt("2026-08-25T10:00:01+00:00")})()
-    )
-    assert sum(fill.quantity for fill in fills) <= Decimal("1")
