@@ -281,6 +281,7 @@ class PaperSimulationEngine:
             details=(("timer", timer.identity_payload() if timer is not None else None),),
         )
         fills: list[PaperFillRecord] = []
+        remaining_available = max(Decimal("0"), Decimal(str(getattr(event, "quantity", getattr(event, "ask_quantity", "0")))))
         orders = list(self._state.orders)
         for idx, order in enumerate(orders):
             if order.state in {PaperExecutionState.CANCELLED, PaperExecutionState.REFUSED, PaperExecutionState.FILLED}:
@@ -291,10 +292,12 @@ class PaperSimulationEngine:
                 continue
             if order.side == "SELL" and not _trade_through_sell(event, order.limit_price):
                 continue
-            available = max(Decimal("0"), Decimal(str(getattr(event, "quantity", getattr(event, "ask_quantity", "0")))))
-            claim = min(order.quantity, max(Decimal("0"), available - self._state.queue_ahead) * self.participation_cap)
+            claimable = max(Decimal("0"), remaining_available - self._state.queue_ahead)
+            claim = min(order.quantity, remaining_available * self.participation_cap)
+            claim = min(claim, claimable)
             if claim <= 0:
                 continue
+            remaining_available -= claim
             fill = PaperFillRecord(
                 schema_version="paper-fill-record/v1",
                 fill_id=content_identity("paper-fill-record/v1", {"order_id": order.order_id, "event": evidence.evidence_id}),
@@ -346,10 +349,6 @@ def _trade_through_buy(event: Any, limit_price: Decimal) -> bool:
 def _trade_through_sell(event: Any, limit_price: Decimal) -> bool:
     price = Decimal(str(getattr(event, "price", getattr(event, "bid_price", "0"))))
     return price > limit_price
-
-    def __post_init__(self) -> None:
-        if self.schema_version != "paper-simulation-state/v1":
-            raise ValueError("invalid paper simulation state")
 
 
 def _dt(value: object) -> datetime:
