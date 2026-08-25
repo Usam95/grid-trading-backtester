@@ -1237,6 +1237,55 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 .chart-table .positive { color: #5ee6b2; }
 .chart-table .negative { color: #ff8190; }
 
+.table-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.table-pager button {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+.table-pager button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.run-history { margin-bottom: 18px; }
+.run-history-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; }
+.run-history-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) minmax(120px, 1fr) minmax(120px, 1.4fr) minmax(150px, 1.4fr) auto;
+  gap: 12px;
+  align-items: center;
+  text-align: left;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+}
+.run-history-row:hover:not(:disabled) { border-color: #fcd535; }
+.run-history-row:disabled { opacity: 0.6; cursor: progress; }
+.run-history-row.active { border-color: #fcd535; background: rgba(252, 213, 53, 0.08); }
+.run-history-symbol { font-weight: 600; color: #fcd535; }
+.run-history-kind,
+.run-history-range,
+.run-history-date { color: var(--muted); }
+.run-history-status { justify-self: end; font-weight: 600; }
+@media (max-width: 720px) {
+  .run-history-row { grid-template-columns: 1fr auto; row-gap: 4px; }
+  .run-history-range { display: none; }
+}
+
 .rung-list { display: grid; gap: 6px; }
 .rung-row {
   display: grid;
@@ -1405,7 +1454,8 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 
 .grid-mode-toggle {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-column: 1 / -1;
   gap: 10px;
   margin: 6px 0 4px;
 }
@@ -1453,6 +1503,7 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 }
 
 .adaptive-grid-fields {
+  grid-column: 1 / -1;
   display: grid;
   gap: 10px;
   padding: 10px;
@@ -1462,6 +1513,7 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
 }
 
 .fixed-bound-entry {
+  grid-column: 1 / -1;
   display: grid;
   gap: 12px;
   padding: 12px;
@@ -1795,4 +1847,3 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
     grid-template-columns: 1fr;
   }
 }
-

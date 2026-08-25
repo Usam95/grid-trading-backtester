@@ -1602,7 +1602,7 @@ function ResearchViewPanel({
       {identity.authority
         ? <div className="page-title"><div><p className="eyebrow">Research · {identity.title}</p><h1>{identity.title}</h1><p>{identity.description}</p></div><div className="page-title-actions"><span className="scope">{identity.authority}</span><a className="scope" href="#/research/experiments">Back to experiments</a></div></div>
         : <div className="page-title"><div><p className="eyebrow">Research · {identity.title}</p><h1>{identity.title}</h1><p>{identity.description}</p></div><a className="scope" href="#/research/experiments">Back to experiments</a></div>}
-      {view === "runs" && (run ? <section className="result-workspace"><h2>Latest completed run</h2><Results run={run} /></section> : <section className="focus-card"><h2>No completed runs yet</h2><p>Run an experiment first, then return here for its result record.</p></section>)}
+      {view === "runs" && <RunsWorkspace research={research} latestRun={run} />}
       {view === "grid-lab" && <GridLabPanel research={research} />}
       {view === "compare" && <section className="focus-card"><h2>Compare completed experiments</h2><p>Comparison belongs after individual runs are complete. Select two or more sealed run records here when they are available.</p><div className="summary-grid"><article><span>Runs available</span><strong>{run ? 1 : 0}</strong></article><article><span>Comparison status</span><strong>{run ? "Needs another run" : "No runs yet"}</strong></article></div></section>}
       {view === "data" && <DatasetAnalysisPanel research={research} archiveJobs={archiveJobs} onStartArchive={onStartArchive} onSelectDatasetForExperiments={onSelectDatasetForExperiments} />}
@@ -1940,6 +1940,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
   }
 
   const [expanded, setExpanded] = useState(false);
+  const [tradePage, setTradePage] = useState(0);
   const dialogRef = useRef<HTMLElement>(null);
   const expandTriggerRef = useRef<HTMLButtonElement>(null);
   const minVisiblePoints = Math.min(prices.length, Math.max(2, Math.min(24, Math.ceil(prices.length * 0.5))));
@@ -1954,6 +1955,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
       startIndex: 0,
       endIndex: prices.length - 1,
     });
+    setTradePage(0);
   }, [run.id, prices.length]);
 
   useEffect(() => {
@@ -2049,6 +2051,26 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
   const tradePrices = visibleTrades.flatMap((trade) => [trade.entry_price, trade.exit_price]).filter(
     (value): value is number => typeof value === "number" && Number.isFinite(value),
   );
+
+  // Bound the number of on-chart markers so a run with thousands of trades
+  // cannot mount tens of thousands of SVG nodes (which froze the browser).
+  // Markers keep their 1-based position within the visible window; when the
+  // window holds more than the cap, an even sample is drawn and the table
+  // below still exposes every trade.
+  const MAX_MARKERS = 200;
+  const labeledVisibleTrades = visibleTrades.map((trade, index) => ({ trade, label: index + 1 }));
+  const markerTrades = labeledVisibleTrades.length <= MAX_MARKERS
+    ? labeledVisibleTrades
+    : Array.from({ length: MAX_MARKERS }, (_, k) =>
+        labeledVisibleTrades[Math.floor((k * labeledVisibleTrades.length) / MAX_MARKERS)]);
+  const markersSampled = markerTrades.length < labeledVisibleTrades.length;
+
+  // Page the executed-trade table instead of rendering every row at once.
+  const TRADES_PER_PAGE = 100;
+  const tradePageCount = Math.max(1, Math.ceil(trades.length / TRADES_PER_PAGE));
+  const currentTradePage = Math.min(tradePage, tradePageCount - 1);
+  const tradePageStart = currentTradePage * TRADES_PER_PAGE;
+  const pagedTrades = trades.slice(tradePageStart, tradePageStart + TRADES_PER_PAGE);
 
   const width = 920;
   const height = expanded ? 480 : 320;
@@ -2240,34 +2262,34 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
 
         <path d={pricePath} className="chart-price-path" />
 
-        {visibleTrades.map((trade, index) => {
+        {markerTrades.map(({ trade, label }) => {
           const entryX = typeof trade.entry_x === "number" ? xAt(trade.entry_x) : null;
           const entryY = typeof trade.entry_price === "number" ? yAt(trade.entry_price) : null;
           const exitX = typeof trade.exit_x === "number" ? xAt(trade.exit_x) : null;
           const exitY = typeof trade.exit_price === "number" ? yAt(trade.exit_price) : null;
           return entryX !== null && entryY !== null && exitX !== null && exitY !== null
-            ? <line key={`trade-link-${index}`} x1={entryX} y1={entryY} x2={exitX} y2={exitY} className="chart-trade-link" />
+            ? <line key={`trade-link-${label}`} x1={entryX} y1={entryY} x2={exitX} y2={exitY} className="chart-trade-link" />
             : null;
         })}
 
-        {visibleTrades.flatMap((trade, index) => {
+        {markerTrades.flatMap(({ trade, label }) => {
           const entryX = typeof trade.entry_x === "number" ? xAt(trade.entry_x) : null;
           const entryY = typeof trade.entry_price === "number" ? yAt(trade.entry_price) : null;
           const exitX = typeof trade.exit_x === "number" ? xAt(trade.exit_x) : null;
           const exitY = typeof trade.exit_price === "number" ? yAt(trade.exit_price) : null;
           return [
             entryX !== null && entryY !== null
-              ? <g key={`entry-${index}`}>
+              ? <g key={`entry-${label}`}>
                 <circle cx={entryX} cy={entryY} r="5" className="chart-trade-entry" />
-                <text x={entryX + 8} y={entryY - 8 - (index % 3) * 12} className="chart-marker-label buy">B{index + 1}</text>
-                <title>{`Buy B${index + 1} · ${trade.entry_price?.toFixed(5)} ${quoteAsset} · ${trade.opened_at ?? "unknown time"}`}</title>
+                <text x={entryX + 8} y={entryY - 8 - (label % 3) * 12} className="chart-marker-label buy">B{label}</text>
+                <title>{`Buy B${label} · ${trade.entry_price?.toFixed(5)} ${quoteAsset} · ${trade.opened_at ?? "unknown time"}`}</title>
               </g>
               : null,
             exitX !== null && exitY !== null
-              ? <g key={`exit-${index}`}>
+              ? <g key={`exit-${label}`}>
                 <rect x={exitX - 4.5} y={exitY - 4.5} width="9" height="9" rx="2" className="chart-trade-exit" />
-                <text x={exitX + 8} y={exitY + 14 + (index % 3) * 12} className="chart-marker-label sell">S{index + 1}</text>
-                <title>{`Sell S${index + 1} · ${trade.exit_price?.toFixed(5)} ${quoteAsset} · ${trade.closed_at ?? "unknown time"}`}</title>
+                <text x={exitX + 8} y={exitY + 14 + (label % 3) * 12} className="chart-marker-label sell">S{label}</text>
+                <title>{`Sell S${label} · ${trade.exit_price?.toFixed(5)} ${quoteAsset} · ${trade.closed_at ?? "unknown time"}`}</title>
               </g>
               : null,
           ];
@@ -2282,7 +2304,7 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
       <div className="summary-grid">
         <article><span>Grid range</span><strong>{grid?.adaptive ? "Changes by grid-plan epoch" : grid?.lower !== undefined && grid?.upper !== undefined ? `${formatChartPrice(grid.lower, quoteAsset)} → ${formatChartPrice(grid.upper, quoteAsset)}` : "Unavailable"}</strong></article>
         <article><span>Replay points drawn</span><strong>{prices.length.toLocaleString("en-US")}</strong></article>
-        <article><span>Trades marked</span><strong>{visibleTrades.length.toLocaleString("en-US")}</strong></article>
+        <article><span>Trades marked</span><strong>{markerTrades.length.toLocaleString("en-US")}{markersSampled ? ` of ${visibleTrades.length.toLocaleString("en-US")}` : ""}</strong></article>
         <article><span>Current replay verdict</span><strong>{run.primary_result.verdict}</strong></article>
       </div>
 
@@ -2291,9 +2313,11 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
           <p className="eyebrow">Executed trade timeline</p>
           <h4>When each buy became a sell</h4>
           {trades.length === 0 ? <p className="note">No completed trades are present in this run record.</p> : <div className="chart-table-wrap">
+            {markersSampled && <p className="note">The chart shows an even sample of {markerTrades.length.toLocaleString("en-US")} of {visibleTrades.length.toLocaleString("en-US")} visible trade markers. Every completed trade is listed in the table below.</p>}
             <table className="chart-table">
               <thead><tr><th>Trade</th><th>Buy price / time</th><th>Sell price / time</th><th>Quantity</th><th>P&amp;L</th></tr></thead>
-              <tbody>{trades.map((trade, index) => {
+              <tbody>{pagedTrades.map((trade, offset) => {
+                const index = tradePageStart + offset;
                 return <tr key={`trade-row-${index}`}>
                   <th scope="row">B{index + 1} → S{index + 1}</th>
                   <td><strong>{typeof trade.entry_price === "number" ? formatChartPrice(trade.entry_price, quoteAsset) : "Price unavailable"}</strong><span>{trade.opened_at ? formatUtcDateTime(trade.opened_at) : "Time unavailable"}</span></td>
@@ -2303,6 +2327,11 @@ function ReplayVisualization({ run }: { run: StudioBacktestRun }) {
                 </tr>;
               })}</tbody>
             </table>
+            {tradePageCount > 1 && <div className="table-pager">
+              <button type="button" onClick={() => setTradePage((page) => Math.max(0, page - 1))} disabled={currentTradePage === 0}>Previous</button>
+              <span>Trades {(tradePageStart + 1).toLocaleString("en-US")}–{(tradePageStart + pagedTrades.length).toLocaleString("en-US")} of {trades.length.toLocaleString("en-US")}</span>
+              <button type="button" onClick={() => setTradePage((page) => Math.min(tradePageCount - 1, page + 1))} disabled={currentTradePage >= tradePageCount - 1}>Next</button>
+            </div>}
           </div>}
         </div>
         <div className="chart-analysis-panel">
@@ -2771,6 +2800,111 @@ async function pollJobWithRetry<T>(options: {
       }
     }
   }
+}
+
+function experimentsJobBody(job: ExperimentsJob): { symbol?: string; start?: string; end?: string } {
+  const request = job.request;
+  const body = request.run_kind === "production_archive"
+    ? request.production_archive
+    : request.run_kind === "manifested"
+      ? request.manifested
+      : request.synthetic;
+  if (!body) return {};
+  const spec = (body as { spec?: { symbol?: string } }).spec;
+  const range = body as { start?: string | null; end?: string | null };
+  return {
+    symbol: spec?.symbol ?? undefined,
+    start: range.start ?? undefined,
+    end: range.end ?? undefined,
+  };
+}
+
+function runKindLabel(kind: ExperimentsJob["run_kind"]): string {
+  return kind === "production_archive"
+    ? "Production archive"
+    : kind === "manifested"
+      ? "Manifested"
+      : "Synthetic";
+}
+
+function RunsWorkspace({ research, latestRun }: { research: ResearchPort; latestRun?: StudioBacktestRun }) {
+  const [history, setHistory] = useState<ExperimentsJob[]>([]);
+  const [selected, setSelected] = useState<StudioBacktestRun>();
+  const [openedJobId, setOpenedJobId] = useState<string>();
+  const [loadingId, setLoadingId] = useState<string>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    let current = true;
+    research.getExperimentsJobs?.()
+      .then((jobs) => {
+        if (!current) return;
+        const completed = jobs
+          .filter((job) => job.status === "COMPLETED")
+          .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+        setHistory(completed);
+      })
+      .catch(() => { if (current) setError("Run history is unavailable right now."); });
+    return () => { current = false; };
+  }, [research]);
+
+  const openRun = useCallback((job: ExperimentsJob) => {
+    if (!research.getExperimentsJob) return;
+    setLoadingId(job.id);
+    setError(undefined);
+    research.getExperimentsJob(job.id)
+      .then((full) => {
+        if (full.result) {
+          setSelected(full.result);
+          setOpenedJobId(job.id);
+        } else {
+          setError("This run record no longer holds a completed result.");
+        }
+      })
+      .catch(() => setError("Could not load that run record."))
+      .finally(() => setLoadingId(undefined));
+  }, [research]);
+
+  const displayed = selected ?? latestRun;
+
+  if (history.length === 0 && !displayed) {
+    return <section className="focus-card"><h2>No completed runs yet</h2><p>Run an experiment first, then return here for its result record.</p></section>;
+  }
+
+  return (
+    <section className="result-workspace">
+      <section className="focus-card run-history">
+        <h2>Run history</h2>
+        <p>Select a completed run to load its result record. The heavy per-trade replay and timeline load only when you open a run.</p>
+        {error && <p className="note">{error}</p>}
+        {history.length === 0
+          ? <p className="note">No stored run records yet. The most recent run is shown below.</p>
+          : <ul className="run-history-list">
+              {history.map((job) => {
+                const info = experimentsJobBody(job);
+                const isActive = openedJobId === job.id;
+                const isLoading = loadingId === job.id;
+                return <li key={job.id}>
+                  <button
+                    type="button"
+                    className={isActive ? "run-history-row active" : "run-history-row"}
+                    aria-current={isActive ? "true" : undefined}
+                    disabled={isLoading}
+                    onClick={() => openRun(job)}
+                  >
+                    <span className="run-history-symbol">{info.symbol ?? "Run"}</span>
+                    <span className="run-history-kind">{runKindLabel(job.run_kind)}</span>
+                    <span className="run-history-range">{info.start && info.end ? rangeLabel({ start: info.start, end: info.end }) : "—"}</span>
+                    <span className="run-history-date">{new Date(job.updated_at).toLocaleString()}</span>
+                    <span className="run-history-status">{isLoading ? "Loading…" : isActive ? "Shown" : "Open"}</span>
+                  </button>
+                </li>;
+              })}
+            </ul>}
+      </section>
+      {displayed && <section className="result-workspace"><h2>{selected ? "Selected run" : "Latest completed run"}</h2><Results run={displayed} /></section>}
+    </section>
+  );
 }
 
 function ResearchWorkspace({ research, view }: { research: ResearchPort; view: ResearchView }) {

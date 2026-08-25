@@ -2484,4 +2484,58 @@ describe("typed Studio shell", () => {
     expect((await screen.findAllByRole("alert")).length).toBeGreaterThan(0);
     expect(research.createExperimentsJob).not.toHaveBeenCalled();
   });
+
+  it("lists completed runs in the Runs view and loads a selected run on demand", async () => {
+    const research = researchPort();
+    if (!research.getExperimentsJobs) throw new Error("experiments job list missing");
+    vi.mocked(research.getExperimentsJobs).mockResolvedValue([completedProductionJob]);
+    window.history.replaceState(null, "", "#/research/runs");
+
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Run history")).toBeTruthy();
+    const row = await screen.findByRole("button", { name: /ETHEUR/ });
+    fireEvent.click(row);
+
+    expect(await screen.findByRole("columnheader", { name: "Buy price / time" })).toBeTruthy();
+    expect(screen.getByText("ETHEUR result")).toBeTruthy();
+  });
+
+  it("pages the executed-trade timeline instead of rendering every trade at once", async () => {
+    const research = researchPort();
+    if (!research.getExperimentsJobs || !research.getExperimentsJob) throw new Error("experiments job endpoints missing");
+    const manyTrades = Array.from({ length: 150 }, (_, index) => ({
+      side: "LONG",
+      qty: 0.5,
+      entry_price: 100 + (index % 5),
+      exit_price: 101 + (index % 5),
+      pnl: 0.5,
+      opened_at: "2025-01-01T08:00:00Z",
+      closed_at: "2025-01-01T16:00:00Z",
+      entry_x: 2,
+      exit_x: 4,
+    }));
+    const manyRun: StudioBacktestRun = {
+      ...productionRun,
+      id: "run-many-trades-001",
+      result: { ...productionRun.result, trades: manyTrades },
+    };
+    const manyJob = completedJob("production_archive", "job-many-trades-001", manyRun, completedProductionJob.request);
+    vi.mocked(research.getExperimentsJobs).mockResolvedValue([manyJob]);
+    vi.mocked(research.getExperimentsJob).mockResolvedValue(manyJob);
+    window.history.replaceState(null, "", "#/research/runs");
+
+    render(<App research={research} />);
+
+    expect(await screen.findByText("Trades 1–100 of 150")).toBeTruthy();
+    expect(screen.getByText("B1 → S1")).toBeTruthy();
+    expect(screen.getByText("B100 → S100")).toBeTruthy();
+    expect(screen.queryByText("B101 → S101")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+    expect(await screen.findByText("Trades 101–150 of 150")).toBeTruthy();
+    expect(screen.getByText("B150 → S150")).toBeTruthy();
+    expect(screen.queryByText("B100 → S100")).toBeNull();
+  });
 });
