@@ -2,6 +2,25 @@
 
 ## Decisions so far
 
+- Ticket 27 — resolved (2026-08-02), new-adapter scope. Implemented the Binance
+  Spot **Testnet** adapter behind the canonical `ModeAdapter` seam, split into
+  four flat `runtime/` modules (`testnet_signing`, `testnet_rules`,
+  `testnet_transport`, `testnet`). Network lives behind transport `Protocol`s
+  verified in CI with `RecordedTestnetTransport`; `UrllibTestnetRestTransport`
+  is a thin real seam not exercised in CI (Ticket 23 precedent). Dispatch uses a
+  fail-closed decision table: definitive REJECTED for -2010/-1013/-1021/-2014/
+  -2015/-1022/-1100/-1102; AMBIGUOUS (`ingress_item=None`→`OUTCOME_UNKNOWN`) for
+  429/-1003/418/timeout/malformed-200/5xx and cancel -2011; local refusals
+  (auth/generation/expiry, production endpoint, contradictory rules, disallowed
+  aggressive) RAISE before any transport call. Idempotency via
+  `managed_client_order_id` derived only from the managed order id. Generation
+  ledger detects Testnet resets and refuses state splicing. `TestnetProfitEvidence`
+  never qualifies production gates. The downtrend-recovery boundary is asserted
+  as the runtime's real guarded result — a downtrend evaluates to
+  `phase=ACTIVE`/`posture=REDUCE_ONLY` and correctly withholds a second bootstrap
+  (no xfail). Verified: Ticket 27 suite 62 passed / 0 xfail; runtime 21–24
+  regression 51 passed; ruff clean.
+
 - Ticket 51 — resolved (2026-08-25), code-fix scope. Root cause of the
   implausible per-fold `XRPEUR`/`ADAEUR`/`SOLEUR` `flow_adjusted_return`
   magnitudes (~15,000x/~23,000x/~176x) is `panel_robustness.py::_spec_for`
