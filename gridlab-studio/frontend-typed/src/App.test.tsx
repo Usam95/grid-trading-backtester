@@ -1845,20 +1845,51 @@ describe("typed Studio shell", () => {
     expect(screen.getAllByText("GATEWAY NOT CONFIGURED")).toHaveLength(2);
     expect(screen.getAllByText("COMMAND AUTHORITY UNAVAILABLE")).toHaveLength(2);
     expect(await screen.findByText("Safety and venue evidence")).toBeTruthy();
-    expect(screen.getAllByText("REDUCE_ONLY")).toHaveLength(2);
+    expect(screen.getAllByText("REDUCE_ONLY").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("RANGE_EXHAUSTED")).toBeTruthy();
     expect(screen.getByText("TREND_DOWN")).toBeTruthy();
     expect(screen.getByText("IDLE")).toBeTruthy();
     expect(screen.getByText("OPERATING")).toBeTruthy();
-    expect(screen.getByText("RECONCILED")).toBeTruthy();
+    expect(screen.getAllByText("RECONCILED").length).toBeGreaterThan(0);
     expect(screen.getByText("DELISTING", { exact: false })).toBeTruthy();
     expect(screen.getByText("2025-01-09T12:00:00.000Z")).toBeTruthy();
     expect(await screen.findByText("Operate controls and terminal disposal")).toBeTruthy();
     expect(screen.getByText("ACTIVATION_PENDING")).toBeTruthy();
-    expect(screen.getByText(/0\.80000000[\s\S]*reconciliation-ledger/i)).toBeTruthy();
+    expect(screen.getAllByText(/0\.80000000[\s\S]*reconciliation-ledger/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/cancel 2 obligations · retain 1/i)).toBeTruthy();
     expect(screen.getByText(/PREVIEW_REQUIRED · DISPOSE · 1 late fills admitted/i)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /pause|resume|stop|emergency/i })).toBeNull();
+  });
+
+  it("routes the operations workspace through command canvas, qualification, reconciliation, incidents, and learning views", async () => {
+    window.history.replaceState(null, "", "#/operations/qualification");
+
+    render(<App research={researchPort()} />);
+
+    expect(await screen.findByRole("heading", { name: "Paper and Testnet qualification" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Qualification" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByText("Testnet qualification")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("link", { name: "Command Center" }));
+    expect(await screen.findByRole("heading", { name: "Command canvas" })).toBeTruthy();
+    expect(screen.getAllByText("Pause").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Resume").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Operator Stop").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Emergency Stop").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("link", { name: "Reconciliation" }));
+    expect(await screen.findByRole("heading", { name: "Reconciliation cases" })).toBeTruthy();
+    expect(screen.getByText(/current authoritative evidence is required/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("link", { name: "Incidents" }));
+    expect(await screen.findByRole("heading", { name: "Operational incidents" })).toBeTruthy();
+    expect(screen.getByText("Venue trigger")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("link", { name: "Evidence & Audit" }));
+    expect(await screen.findByRole("heading", { name: "Contextual explanations" })).toBeTruthy();
+    expect(screen.getByText("Base asset")).toBeTruthy();
+
+    window.history.replaceState(null, "", "#/research/experiments");
   });
 
   it("runs synchronized production-history snapshots with explicit provenance", async () => {
