@@ -6,11 +6,14 @@
 .ruff_cache/
 .tools/
 .venv/
+/.scratch/docs-venv/
+/.scratch/uv-docs-*/
 **/__pycache__/
 *.py[cod]
 *.coverage
 .coverage
 htmlcov/
+/site/
 gridlab-studio/.studio/
 **/node_modules/
 *.tsbuildinfo

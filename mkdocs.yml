@@ -1,0 +1,79 @@
+site_name: Gridlab Documentation
+site_description: Architecture, operation, and reference documentation for Gridlab
+docs_dir: docs
+site_dir: site
+strict: true
+
+theme:
+  name: material
+  features:
+    - navigation.indexes
+    - navigation.path
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Use dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Use light mode
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Architecture:
+      - Overview: architecture/index.md
+      - 1. Goals: architecture/01-goals.md
+      - 2. Constraints: architecture/02-constraints.md
+      - 3. Context and scope: architecture/03-context-and-scope.md
+      - 4. Solution strategy: architecture/04-solution-strategy.md
+      - 5. Building blocks: architecture/05-building-blocks.md
+      - 6. Runtime view: architecture/06-runtime-view.md
+      - 7. Deployment view: architecture/07-deployment-view.md
+      - 8. Cross-cutting concepts: architecture/08-cross-cutting-concepts.md
+      - 9. Decisions: architecture/09-decisions.md
+      - 10. Quality requirements: architecture/10-quality-requirements.md
+      - 11. Risks and technical debt: architecture/11-risks-and-technical-debt.md
+      - 12. Glossary: architecture/12-glossary.md
+  - Domain language:
+      - Trading engine: domain/trading-engine/CONTEXT.md
+      - Online runtime: domain/online-runtime/CONTEXT.md
+      - Operator Studio: domain/operator-studio/CONTEXT.md
+      - Infrastructure: domain/infrastructure/CONTEXT.md
+      - Adaptive-grid lab: domain/trading-engine/regime-aware-adaptive-grid-lab.md
+  - Engineering:
+      - Documentation guide: contributing/documentation.md
+      - Verification strategy: testing/verification-strategy.md
+      - Current normative values: current-normative-values.md
+      - Agent domain guidance: agents/domain.md
+      - Issue tracker: agents/issue-tracker.md
+      - Triage labels: agents/triage-labels.md
+  - Historical reports:
+      - Baseline report: baseline-report.md

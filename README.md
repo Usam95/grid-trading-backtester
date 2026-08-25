@@ -4,6 +4,14 @@ This is the canonical implementation repository for the grid-trading system.
 The venue-independent engine and research foundation live in `gridlab`; the
 product and FastAPI boundary live in `gridlab-studio`.
 
+## Documentation
+
+Start with the [Gridlab documentation portal](docs/index.md). Its tailored
+arc42 architecture separates system building blocks from local research,
+Production-Data Paper Run, Testnet Run, and live-trading profiles. See the
+[documentation guide](docs/contributing/documentation.md) to preview or verify
+the Material for MkDocs website locally.
+
 Run the complete reproducible Ticket 01 baseline from the repository root:
 
 ```shell
@@ -17,4 +25,3 @@ contracts, and runs the canonical engine and Studio suites.
 `backtester_old`, `grid-backtest-core`, and `grid-backtest-saas` are read-only
 characterization sources. They are not workspace members, runtime dependencies,
 or alternative authorities.
-
