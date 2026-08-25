@@ -91,7 +91,10 @@ from gridlab.runtime.paper import (
     PaperEvidenceReference,
     PaperExecutionState,
     PaperFillRecord,
+    PaperOrderRequest,
     PaperOrderRecord,
+    PaperSimulationEngine,
+    PaperSimulationSnapshot,
     PaperSimulationState,
 )
 
@@ -162,7 +165,10 @@ __all__ = [
     "PaperEvidenceReference",
     "PaperExecutionState",
     "PaperFillRecord",
+    "PaperOrderRequest",
     "PaperOrderRecord",
+    "PaperSimulationEngine",
+    "PaperSimulationSnapshot",
     "PaperSimulationState",
     "RootConditionIncident",
     "RuntimeCrashBoundary",

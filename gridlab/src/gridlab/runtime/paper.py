@@ -116,6 +116,237 @@ class PaperSimulationState:
     journal: tuple[str, ...] = ()
     frozen: bool = False
 
+
+@dataclass(frozen=True, slots=True)
+class PaperOrderRequest:
+    schema_version: str
+    order_id: str
+    symbol: str
+    side: str
+    quantity: Decimal
+    limit_price: Decimal
+    submitted_at: DomainTime
+    queue_ahead: Decimal
+    can_submit_buy: bool = True
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "paper-order-request/v1":
+            raise ValueError("invalid paper order request schema")
+        if not self.order_id or not self.symbol or self.side not in {"BUY", "SELL"}:
+            raise ValueError("paper order request requires identity and side")
+        if self.quantity <= 0 or self.limit_price <= 0 or self.queue_ahead < 0:
+            raise ValueError("paper order request values must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class PaperSimulationSnapshot:
+    schema_version: str
+    state: PaperSimulationState
+    last_event_key: str | None = None
+    last_source_sequence: int = 0
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "paper-simulation-snapshot/v1":
+            raise ValueError("invalid paper simulation snapshot")
+
+
+class PaperSimulationEngine:
+    def __init__(self, *, participation_cap: Decimal, state: PaperSimulationState | None = None) -> None:
+        if participation_cap <= 0:
+            raise ValueError("participation cap must be positive")
+        self.participation_cap = participation_cap
+        self._state = state or PaperSimulationState(
+            schema_version="paper-simulation-state/v1",
+            queue_ahead=Decimal("0"),
+            liquidity_budget=Decimal("0"),
+            participation_cap=participation_cap,
+        )
+        self._last_source_sequence = 0
+        self._gap_active = False
+        self._seen_events: set[str] = set()
+
+    @property
+    def state(self) -> PaperSimulationState:
+        return self._state
+
+    def snapshot(self) -> PaperSimulationSnapshot:
+        return PaperSimulationSnapshot(
+            schema_version="paper-simulation-snapshot/v1",
+            state=self._state,
+            last_source_sequence=self._last_source_sequence,
+        )
+
+    @classmethod
+    def restore(cls, snapshot: PaperSimulationSnapshot) -> "PaperSimulationEngine":
+        engine = cls(participation_cap=snapshot.state.participation_cap, state=snapshot.state)
+        engine._last_source_sequence = snapshot.last_source_sequence
+        return engine
+
+    def submit(self, request: PaperOrderRequest) -> PaperOrderRecord:
+        if not request.can_submit_buy and request.side == "BUY":
+            order = PaperOrderRecord(
+                schema_version="paper-order-record/v1",
+                order_id=request.order_id,
+                execution_mode="PAPER_SIMULATED",
+                symbol=request.symbol,
+                side=request.side,
+                quantity=request.quantity,
+                limit_price=request.limit_price,
+                state=PaperExecutionState.REFUSED,
+                refusal_reason="confirmed_downtrend_no_new_buys",
+            )
+            self._state = self._state.__class__(
+                schema_version=self._state.schema_version,
+                queue_ahead=self._state.queue_ahead,
+                liquidity_budget=self._state.liquidity_budget,
+                participation_cap=self._state.participation_cap,
+                orders=(*self._state.orders, order),
+                fills=self._state.fills,
+                balances=self._state.balances,
+                journal=(*self._state.journal, order.refusal_reason or ""),
+                frozen=self._state.frozen,
+            )
+            return order
+        order = PaperOrderRecord(
+            schema_version="paper-order-record/v1",
+            order_id=request.order_id,
+            execution_mode="PAPER_SIMULATED",
+            symbol=request.symbol,
+            side=request.side,
+            quantity=request.quantity,
+            limit_price=request.limit_price,
+            state=PaperExecutionState.ACKNOWLEDGED,
+        )
+        self._state = self._state.__class__(
+            schema_version=self._state.schema_version,
+            queue_ahead=request.queue_ahead,
+            liquidity_budget=self._state.liquidity_budget,
+            participation_cap=self._state.participation_cap,
+            orders=(*self._state.orders, order),
+            fills=self._state.fills,
+            balances=self._state.balances,
+            journal=(*self._state.journal, "acknowledged"),
+            frozen=self._state.frozen,
+        )
+        return order
+
+    def cancel(self, order_id: str, *, cancelled_at: DomainTime) -> PaperOrderRecord:
+        for order in self._state.orders:
+            if order.order_id == order_id:
+                if order.state is PaperExecutionState.FILLED:
+                    return order
+                cancelled = PaperOrderRecord(
+                    schema_version=order.schema_version,
+                    order_id=order.order_id,
+                    execution_mode=order.execution_mode,
+                    symbol=order.symbol,
+                    side=order.side,
+                    quantity=order.quantity,
+                    limit_price=order.limit_price,
+                    state=PaperExecutionState.CANCELLED,
+                    acknowledgements=order.acknowledgements,
+                    fills=order.fills,
+                    refusal_reason=order.refusal_reason,
+                )
+                self._state = self._state.__class__(
+                    schema_version=self._state.schema_version,
+                    queue_ahead=self._state.queue_ahead,
+                    liquidity_budget=self._state.liquidity_budget,
+                    participation_cap=self._state.participation_cap,
+                    orders=tuple(cancelled if item.order_id == order_id else item for item in self._state.orders),
+                    fills=self._state.fills,
+                    balances=self._state.balances,
+                    journal=(*self._state.journal, f"cancelled:{order_id}:{cancelled_at.identity_payload()}"),
+                    frozen=self._state.frozen,
+                )
+                return cancelled
+        raise KeyError(order_id)
+
+    def process_market_event(self, event: Any, *, timer: DomainTime | None = None, gap: bool = False) -> tuple[PaperFillRecord, ...]:
+        if getattr(event, "source_sequence", None) is not None and int(event.source_sequence) <= self._last_source_sequence:
+            return ()
+        if gap:
+            self._gap_active = True
+            self._state = self._state.__class__(**{**self._state.__dict__, "frozen": True})
+            return ()
+        self._gap_active = False
+        self._last_source_sequence = int(getattr(event, "source_sequence", self._last_source_sequence))
+        evidence = PaperEvidenceReference(
+            schema_version="paper-evidence-reference/v1",
+            kind=PaperEvidenceKind(str(event.kind)),
+            event_id=str(event.source_event_key),
+            source_event_key=str(event.source_event_key),
+            source_sequence=int(event.source_sequence),
+            event_time=event.trade_time if hasattr(event, "trade_time") else event.event_time,
+            details=(("timer", timer.identity_payload() if timer is not None else None),),
+        )
+        fills: list[PaperFillRecord] = []
+        orders = list(self._state.orders)
+        for idx, order in enumerate(orders):
+            if order.state in {PaperExecutionState.CANCELLED, PaperExecutionState.REFUSED, PaperExecutionState.FILLED}:
+                continue
+            if self._gap_active:
+                continue
+            if order.side == "BUY" and not _trade_through_buy(event, order.limit_price):
+                continue
+            if order.side == "SELL" and not _trade_through_sell(event, order.limit_price):
+                continue
+            available = max(Decimal("0"), Decimal(str(getattr(event, "quantity", getattr(event, "ask_quantity", "0")))))
+            claim = min(order.quantity, max(Decimal("0"), available - self._state.queue_ahead) * self.participation_cap)
+            if claim <= 0:
+                continue
+            fill = PaperFillRecord(
+                schema_version="paper-fill-record/v1",
+                fill_id=content_identity("paper-fill-record/v1", {"order_id": order.order_id, "event": evidence.evidence_id}),
+                order_id=order.order_id,
+                execution_mode="PAPER_SIMULATED",
+                quantity=claim,
+                price=Decimal(str(getattr(event, "price", getattr(event, "bid_price", "0")))),
+                fee=claim * Decimal("0.001"),
+                state=PaperExecutionState.FILLED if claim >= order.quantity else PaperExecutionState.PARTIALLY_FILLED,
+                evidence=(evidence,),
+            )
+            fills.append(fill)
+            self._state = self._state.__class__(
+                schema_version=self._state.schema_version,
+                queue_ahead=max(Decimal("0"), self._state.queue_ahead - claim),
+                liquidity_budget=self._state.liquidity_budget,
+                participation_cap=self._state.participation_cap,
+                orders=tuple(
+                    PaperOrderRecord(
+                        schema_version=o.schema_version,
+                        order_id=o.order_id,
+                        execution_mode=o.execution_mode,
+                        symbol=o.symbol,
+                        side=o.side,
+                        quantity=o.quantity,
+                        limit_price=o.limit_price,
+                        state=(PaperExecutionState.FILLED if o.order_id == order.order_id and claim >= o.quantity else o.state),
+                        acknowledgements=o.acknowledgements,
+                        fills=(*o.fills, evidence),
+                        refusal_reason=o.refusal_reason,
+                    )
+                    if o.order_id == order.order_id
+                    else o
+                    for o in self._state.orders
+                ),
+                fills=(*self._state.fills, fill),
+                balances=self._state.balances,
+                journal=(*self._state.journal, f"fill:{fill.fill_id}"),
+                frozen=self._state.frozen,
+            )
+        return tuple(fills)
+
+
+def _trade_through_buy(event: Any, limit_price: Decimal) -> bool:
+    price = Decimal(str(getattr(event, "price", getattr(event, "ask_price", "0"))))
+    return price < limit_price
+
+
+def _trade_through_sell(event: Any, limit_price: Decimal) -> bool:
+    price = Decimal(str(getattr(event, "price", getattr(event, "bid_price", "0"))))
+    return price > limit_price
+
     def __post_init__(self) -> None:
         if self.schema_version != "paper-simulation-state/v1":
             raise ValueError("invalid paper simulation state")
