@@ -446,3 +446,92 @@ def test_recovery_transition_from_downtrend_to_normal() -> None:
     assert len(engine.state.orders) == 2
     assert engine.state.orders[0].state is PaperExecutionState.REFUSED
     assert engine.state.orders[1].state is PaperExecutionState.ACKNOWLEDGED
+
+
+def test_rate_limit_refuses_orders_past_threshold() -> None:
+    """Rate-limit condition: engine refuses additional orders past max_open_orders threshold."""
+    engine = PaperSimulationEngine(
+        participation_cap=Decimal("0.05"),
+        max_open_orders=2,
+    )
+    # Submit 2 orders (at limit)
+    o1 = engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o_limit_1",
+            symbol="BTCEUR",
+            side="BUY",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
+            queue_ahead=Decimal("0"),
+        )
+    )
+    o2 = engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o_limit_2",
+            symbol="BTCEUR",
+            side="BUY",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:01+00:00"),
+            queue_ahead=Decimal("0"),
+        )
+    )
+    assert o1.state is PaperExecutionState.ACKNOWLEDGED
+    assert o2.state is PaperExecutionState.ACKNOWLEDGED
+    
+    # Third order exceeds limit and is refused
+    o3 = engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="o_limit_3",
+            symbol="BTCEUR",
+            side="BUY",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:02+00:00"),
+            queue_ahead=Decimal("0"),
+        )
+    )
+    assert o3.state is PaperExecutionState.REFUSED
+    assert o3.refusal_reason == "rate_limit_max_open_orders_exceeded"
+
+
+def test_ambiguous_cancel_pattern_rejects_multiple_matches() -> None:
+    """Ambiguous cancel command: engine rejects pattern matching multiple orders rather than guessing."""
+    engine = _engine()
+    # Submit multiple orders with similar IDs
+    engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="order_abc_1",
+            symbol="BTCEUR",
+            side="BUY",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:00+00:00"),
+            queue_ahead=Decimal("0"),
+        )
+    )
+    engine.submit(
+        PaperOrderRequest(
+            schema_version="paper-order-request/v1",
+            order_id="order_abc_2",
+            symbol="BTCEUR",
+            side="BUY",
+            quantity=Decimal("1"),
+            limit_price=Decimal("100"),
+            submitted_at=_dt("2026-08-25T10:00:01+00:00"),
+            queue_ahead=Decimal("0"),
+        )
+    )
+    
+    # Ambiguous cancel pattern "order_abc_*" matches both orders
+    try:
+        engine.cancel("order_abc_*", cancelled_at=_dt("2026-08-25T10:00:02+00:00"))
+        assert False, "Expected ValueError for ambiguous cancel pattern"
+    except ValueError as e:
+        assert "ambiguous_cancel_pattern_matches_multiple_orders" in str(e)
+        assert "2 matches" in str(e)

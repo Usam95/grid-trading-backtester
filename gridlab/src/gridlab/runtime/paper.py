@@ -173,10 +173,14 @@ class PaperSimulationEngine:
         initial_base: Decimal = Decimal("0"),
         initial_quote: Decimal = Decimal("0"),
         state: PaperSimulationState | None = None,
+        max_open_orders: int = 100,
     ) -> None:
         if participation_cap <= 0:
             raise ValueError("participation cap must be positive")
+        if max_open_orders <= 0:
+            raise ValueError("max open orders must be positive")
         self.participation_cap = participation_cap
+        self.max_open_orders = max_open_orders
         self._state = state or PaperSimulationState(
             schema_version="paper-simulation-state/v1",
             queue_ahead=Decimal("0"),
@@ -279,6 +283,38 @@ class PaperSimulationEngine:
         )
 
     def submit(self, request: PaperOrderRequest) -> PaperOrderRecord:
+        # Rate-limit guard: refuse if too many open orders
+        open_orders = sum(
+            1 for o in self._state.orders
+            if o.state in {PaperExecutionState.ACKNOWLEDGED, PaperExecutionState.PARTIALLY_FILLED}
+        )
+        if open_orders >= self.max_open_orders:
+            order = PaperOrderRecord(
+                schema_version="paper-order-record/v1",
+                order_id=request.order_id,
+                execution_mode="PAPER_SIMULATED",
+                symbol=request.symbol,
+                side=request.side,
+                quantity=request.quantity,
+                limit_price=request.limit_price,
+                state=PaperExecutionState.REFUSED,
+                refusal_reason="rate_limit_max_open_orders_exceeded",
+            )
+            self._state = self._state.__class__(
+                schema_version=self._state.schema_version,
+                queue_ahead=self._state.queue_ahead,
+                liquidity_budget=self._state.liquidity_budget,
+                participation_cap=self._state.participation_cap,
+                base_holdings=self._state.base_holdings,
+                quote_holdings=self._state.quote_holdings,
+                orders=(*self._state.orders, order),
+                fills=self._state.fills,
+                balances=self._state.balances,
+                journal=(*self._state.journal, order.refusal_reason or ""),
+                frozen=self._state.frozen,
+            )
+            return order
+        
         # Guard: confirmed-downtrend refuses new buys
         if not request.can_submit_buy and request.side == "BUY":
             order = PaperOrderRecord(
@@ -389,7 +425,13 @@ class PaperSimulationEngine:
         )
         return order
 
-    def cancel(self, order_id: str, *, cancelled_at: DomainTime) -> PaperOrderRecord:
+    def cancel(self, order_id: str, *, cancelled_at: DomainTime, allow_ambiguous: bool = False) -> PaperOrderRecord:
+        # Check for ambiguous order_id pattern (multiple matches)
+        if "*" in order_id or "?" in order_id:
+            matches = [o for o in self._state.orders if self._matches_pattern(o.order_id, order_id)]
+            if len(matches) > 1 and not allow_ambiguous:
+                raise ValueError(f"ambiguous_cancel_pattern_matches_multiple_orders: {len(matches)} matches")
+        
         for order in self._state.orders:
             if order.order_id == order_id:
                 if order.state is PaperExecutionState.FILLED:
@@ -422,6 +464,15 @@ class PaperSimulationEngine:
                 )
                 return cancelled
         raise KeyError(order_id)
+    
+    @staticmethod
+    def _matches_pattern(order_id: str, pattern: str) -> bool:
+        """Simple wildcard pattern matching for ambiguous command detection."""
+        if "*" not in pattern and "?" not in pattern:
+            return order_id == pattern
+        import re
+        regex_pattern = pattern.replace("*", ".*").replace("?", ".")
+        return bool(re.match(f"^{regex_pattern}$", order_id))
 
     def process_market_event(self, event: Any, *, timer: DomainTime | None = None, gap: bool = False) -> tuple[PaperFillRecord, ...]:
         if getattr(event, "source_sequence", None) is not None and int(event.source_sequence) <= self._last_source_sequence:
