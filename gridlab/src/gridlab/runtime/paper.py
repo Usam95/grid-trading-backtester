@@ -8,6 +8,17 @@ from typing import Any
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.events import DomainTime
+from gridlab.runtime.reconciliation import (
+    ReconciliationCase,
+    ReconciliationItem,
+    ReconciliationMateriality,
+    ReconciliationResolution,
+    ReconciliationScope,
+    ReconciliationSection,
+    ReconciliationSectionKind,
+    ReconciliationState,
+    ReconciliationStopState,
+)
 
 
 class PaperExecutionState(str, Enum):
@@ -192,6 +203,78 @@ class PaperSimulationEngine:
         engine = cls(participation_cap=snapshot.state.participation_cap, state=snapshot.state)
         engine._last_source_sequence = snapshot.last_source_sequence
         return engine
+
+    def reconcile(
+        self,
+        *,
+        scope: ReconciliationScope,
+        run_id: str,
+        evaluated_at: DomainTime,
+        processing_sequence: int = 0,
+    ) -> ReconciliationCase:
+        """Produce a ReconciliationCase for Paper simulation state.
+        
+        Paper venue is self-consistent by construction (all fills/balances are
+        simulated locally), so this always returns a fully reconciled case with
+        no unresolved items.
+        """
+        case_id = content_identity(
+            "runtime-reconciliation-case/v1",
+            {
+                "scope": scope.value,
+                "run_id": run_id,
+                "evaluated_at": evaluated_at.identity_payload(),
+                "sequence": processing_sequence,
+            },
+        )
+        
+        # Paper is self-consistent: expected == observed for all sections
+        reconciled_item = ReconciliationItem(
+            schema_version="runtime-reconciliation-item/v1",
+            expected_fact={"state": "self_consistent"},
+            observed_fact={"state": "self_consistent"},
+            source="PAPER_SIMULATED",
+            event_time=None,
+            observed_at=evaluated_at,
+            processing_boundary="paper_simulation_engine",
+            difference={},
+            state=ReconciliationState.RECONCILED,
+            materiality=ReconciliationMateriality.IMMATERIAL,
+            deadline=None,
+            resolution=ReconciliationResolution.NO_ACTION,
+            evidence_backed=True,
+            history_preserving=True,
+            non_exposure_increasing=True,
+            operator_approval_required=False,
+            managed_identity=None,
+        )
+        
+        # All sections use the same reconciled item (paper is self-consistent)
+        sections = tuple(
+            ReconciliationSection(
+                schema_version="runtime-reconciliation-section/v1",
+                kind=kind,
+                items=(reconciled_item,),
+            )
+            for kind in ReconciliationSectionKind
+        )
+        
+        return ReconciliationCase(
+            schema_version="runtime-reconciliation-case/v1",
+            case_id=case_id,
+            scope=scope,
+            run_id=run_id,
+            environment="PAPER_SIMULATED",
+            evaluated_at=evaluated_at,
+            processing_sequence=processing_sequence,
+            runtime_phase="OPERATING",
+            safety_posture="PAPER_SELF_CONSISTENT",
+            stop_state=ReconciliationStopState.COMPLETE if not self._state.frozen else ReconciliationStopState.INCOMPLETE,
+            requires_operator_choice=False,
+            unresolved_item_count=0,
+            material_item_count=0,
+            sections=sections,
+        )
 
     def submit(self, request: PaperOrderRequest) -> PaperOrderRecord:
         if not request.can_submit_buy and request.side == "BUY":

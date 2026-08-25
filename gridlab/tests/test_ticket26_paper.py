@@ -271,3 +271,48 @@ def test_multi_fill_sequence_produces_correct_ending_balances() -> None:
     assert engine.state.balances[0].available == Decimal("3.999")
     assert engine.state.balances[1].asset == "QUOTE"
     assert engine.state.balances[1].available == Decimal("612.788")
+
+
+def test_reconciliation_case_for_paper_simulation() -> None:
+    """Paper engine produces a typed ReconciliationCase using Ticket 24's pattern."""
+    from gridlab.runtime.reconciliation import ReconciliationScope, ReconciliationSectionKind
+    
+    engine = PaperSimulationEngine(
+        participation_cap=Decimal("0.05"),
+        initial_base=Decimal("10"),
+        initial_quote=Decimal("500"),
+    )
+    run_id = "sha256:test_run_12345"
+    evaluated_at = _dt("2026-08-25T10:00:00+00:00")
+    
+    case = engine.reconcile(
+        scope=ReconciliationScope.PERIODIC,
+        run_id=run_id,
+        evaluated_at=evaluated_at,
+        processing_sequence=1,
+    )
+    
+    # Verify ReconciliationCase structure
+    assert case.schema_version == "runtime-reconciliation-case/v1"
+    assert case.scope is ReconciliationScope.PERIODIC
+    assert case.run_id == run_id
+    assert case.environment == "PAPER_SIMULATED"
+    assert case.runtime_phase == "OPERATING"
+    assert case.safety_posture == "PAPER_SELF_CONSISTENT"
+    assert case.clean_stop is True
+    assert case.complete is True
+    assert case.unresolved_item_count == 0
+    assert case.material_item_count == 0
+    assert case.requires_operator_choice is False
+    
+    # All reconciliation sections present
+    assert len(case.sections) == len(ReconciliationSectionKind)
+    section_kinds = {section.kind for section in case.sections}
+    assert section_kinds == set(ReconciliationSectionKind)
+    
+    # Each section has reconciled items (paper is self-consistent)
+    for section in case.sections:
+        assert len(section.items) >= 1
+        for item in section.items:
+            assert item.state.value == "RECONCILED"
+            assert item.source == "PAPER_SIMULATED"
