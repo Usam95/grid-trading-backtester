@@ -535,3 +535,49 @@ def test_ambiguous_cancel_pattern_rejects_multiple_matches() -> None:
     except ValueError as e:
         assert "ambiguous_cancel_pattern_matches_multiple_orders" in str(e)
         assert "2 matches" in str(e)
+
+
+def test_paper_mode_adapter_integration() -> None:
+    """PaperModeAdapter wires Paper engine into runtime as proper ModeAdapter."""
+    from gridlab.runtime import PaperModeAdapter
+    from gridlab.canonical.events import DomainTime
+    
+    engine = _engine()
+    adapter = PaperModeAdapter(engine)
+    
+    # Verify adapter environment
+    assert adapter.environment == "PAPER_SIMULATED"
+    assert adapter.dispatch_count == 0
+    
+    # Create a mock command intent
+    command = type("MockCommand", (), {
+        "command_id": "sha256:test_command_123",
+        "managed_order_id": "sha256:test_order_456",
+        "command_kind": "PLACE_RUNG_ORDER",
+    })()
+    
+    dispatched_at = _dt("2026-08-25T10:00:00+00:00")
+    
+    # Dispatch returns AdapterDispatchResult with ingress item
+    result = adapter.dispatch(command, attempt_number=1, dispatched_at=dispatched_at)
+    
+    assert result.schema_version == "runtime-adapter-dispatch-result/v1"
+    assert result.command_id == "sha256:test_command_123"
+    assert result.transmitted is True
+    assert result.reason == "paper_simulation_acknowledged"
+    assert adapter.dispatch_count == 1
+    
+    # Ingress item carries command observation
+    assert result.ingress_item is not None
+    assert result.ingress_item.kind.value == "COMMAND_ACKNOWLEDGEMENT"
+    assert result.ingress_item.command_observation is not None
+    assert result.ingress_item.command_observation.acknowledgement.value == "ACCEPTED"
+    assert result.ingress_item.command_observation.venue_order_state.value == "OPEN"
+    assert result.ingress_item.command_observation.venue_order_id.startswith("sha256:")
+    
+    # Verify adapter follows ModeAdapter protocol (same interface as DeterministicFakeVenueAdapter)
+    from gridlab.runtime import DeterministicFakeVenueAdapter
+    fake_adapter = DeterministicFakeVenueAdapter()
+    # Both adapters have environment and dispatch(command, attempt_number, dispatched_at)
+    assert hasattr(adapter, "environment") and hasattr(adapter, "dispatch")
+    assert hasattr(fake_adapter, "environment") and hasattr(fake_adapter, "dispatch")

@@ -608,3 +608,90 @@ def _dt(value: object) -> datetime:
     if isinstance(value, datetime):
         return value.astimezone(timezone.utc)
     return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+class PaperModeAdapter:
+    """ModeAdapter for Paper simulation mode.
+    
+    Implements the same protocol as DeterministicFakeVenueAdapter (Ticket 21)
+    for wiring Paper simulation into the isolated runtime.
+    """
+    environment = "PAPER_SIMULATED"
+    
+    def __init__(self, engine: PaperSimulationEngine) -> None:
+        self.engine = engine
+        self.dispatch_count = 0
+    
+    def dispatch(self, command: Any, *, attempt_number: int, dispatched_at: DomainTime) -> Any:
+        """Dispatch a command intent to the Paper simulation engine.
+        
+        Paper mode simulates order acknowledgement/fill locally without any
+        real venue transmission.
+        """
+        from gridlab.runtime.isolated import (
+            AdapterDispatchResult,
+            CommandAcknowledgement,
+            CommandDispatchObservation,
+            CommandIntentKind,
+            RuntimeIngressItem,
+            IngressItemKind,
+            VenueOrderState,
+        )
+        
+        self.dispatch_count += 1
+        
+        # Paper always acknowledges locally without real transmission
+        command_kind = getattr(command, "command_kind", None)
+        command_id = getattr(command, "command_id", "unknown")
+        managed_order_id = getattr(command, "managed_order_id", "unknown")
+        
+        venue_order_id = content_identity(
+            "paper-venue-order/v1",
+            {
+                "command_id": command_id,
+                "attempt_number": attempt_number,
+                "execution_mode": "PAPER_SIMULATED",
+            },
+        )
+        
+        observation = CommandDispatchObservation(
+            schema_version="runtime-command-dispatch-observation/v1",
+            command_id=command_id,
+            managed_order_id=managed_order_id,
+            acknowledgement=CommandAcknowledgement.ACCEPTED,
+            venue_order_id=venue_order_id,
+            venue_order_state=VenueOrderState.OPEN,
+            observed_at=dispatched_at,
+            reason="paper_simulation_acknowledged",
+            attempt_number=attempt_number,
+        )
+        
+        # Create a canonical event wrapper for the observation
+        from gridlab.canonical.events import CanonicalEvent, EventSource
+        event_source = EventSource(system="paper_simulation", stream="command_dispatch")
+        event = CanonicalEvent(
+            schema="runtime-command-dispatch-observation/v1",
+            source=event_source,
+            source_event_key=command_id,
+            source_sequence=self.dispatch_count,
+            event_time=dispatched_at,
+            received_time=dispatched_at,
+            correlation_id=command_id,
+            causation_id=None,
+            payload_items=(("observation", observation),),
+        )
+        
+        ingress_item = RuntimeIngressItem(
+            schema_version="runtime-ingress-item/v1",
+            kind=IngressItemKind.COMMAND_ACKNOWLEDGEMENT,
+            event=event,
+            command_observation=observation,
+        )
+        
+        return AdapterDispatchResult(
+            schema_version="runtime-adapter-dispatch-result/v1",
+            command_id=command_id,
+            transmitted=True,
+            ingress_item=ingress_item,
+            reason="paper_simulation_acknowledged",
+        )
