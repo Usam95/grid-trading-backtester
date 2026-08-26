@@ -19,8 +19,14 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import (
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
+from starlette.types import Scope
 
 from backend import __version__
 from backend import service
@@ -116,6 +122,20 @@ from gridlab.research.panel_robustness import EvidenceCancelled
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 TYPED_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend-typed-dist"
+
+
+def _legacy_studio_enabled() -> bool:
+    """Return whether the retired vanilla Studio was deliberately unsealed."""
+    return os.environ.get("GRIDLAB_ENABLE_LEGACY_STUDIO") == "1"
+
+
+class _SealedLegacyStudioFiles(StaticFiles):
+    """Serve legacy files only behind the explicit local opt-in switch."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        if not _legacy_studio_enabled():
+            return PlainTextResponse("Not Found", status_code=404)
+        return await super().get_response(path, scope)
 
 
 # BE-02: this Studio is designed to run on one operator's own machine
@@ -2240,6 +2260,13 @@ def research_robustness(body: RobustnessBody) -> dict:
 # Static SPAs (mounted last so /api/* always wins)
 # ---------------------------------------------------------------------------
 
+
+@app.get("/", include_in_schema=False)
+def studio_root() -> RedirectResponse:
+    """Make the typed Operator Studio the only default browser surface."""
+    return RedirectResponse(url="/studio/", status_code=307)
+
+
 if TYPED_FRONTEND_DIR.exists():
     app.mount(
         "/studio",
@@ -2248,7 +2275,11 @@ if TYPED_FRONTEND_DIR.exists():
     )
 
 if FRONTEND_DIR.exists():
-    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
+    app.mount(
+        "/legacy",
+        _SealedLegacyStudioFiles(directory=str(FRONTEND_DIR), html=True),
+        name="legacy-frontend",
+    )
 
 
 def main() -> None:

@@ -1,32 +1,28 @@
-# gridlab studio
+# Gridlab Studio
 
-A beautiful, informative, no-build-step web studio for the **[gridlab](../gridlab)**
-grid-trading backtester. It wraps the gridlab engine in a small FastAPI service and
-serves a bespoke vanilla-JS single-page app — so the whole thing launches with one
-command and opens in your browser.
+The canonical typed Operator Studio for the **[gridlab](../gridlab)** research
+and grid-trading engine. FastAPI owns calculations, datasets, durable jobs, and
+evidence; the React/TypeScript frontend renders those backend-owned results.
 
-> Strategy Lab → configure a grid, preview the ladder, run a backtest, and read a
-> plain-English verdict. Research Lab → parameter sweeps, walk-forward, and Monte-Carlo
-> robustness. Learn → when grids work, when they fail, and how to make them robust.
-
-![dashboard](docs/dashboard.png)
+The default browser surface is `http://127.0.0.1:8000/studio/`. The retired
+vanilla-JavaScript Strategy Lab is sealed and returns HTTP 404 at `/legacy/`
+unless the operator deliberately enables it for a local session.
 
 ---
 
 ## Why this exists
 
-`gridlab` is a clean Python backtesting engine. `gridlab-studio` makes it *usable
-without writing code* and *interpretable without being a quant*:
+`gridlab` is the venue-independent engine and research foundation.
+`gridlab-studio` provides the typed operator interface without moving financial
+or evidence authority into the browser:
 
 - **One source of truth.** The studio never re-implements defaults or validation — it
   forwards a declarative spec straight into gridlab's `run_backtest(spec)` facade and
   research functions. If the engine changes a default, the studio follows automatically.
-- **No build step.** Pure FastAPI + a hand-written design system (CSS variables) +
-  Chart.js from a CDN. No npm, no bundler, no transpile. `python run.py` is the whole
-  toolchain.
-- **Informative by default.** Every run produces an opinionated verdict, plain-English
-  insights, benchmark comparisons (Buy & Hold / DCA), a grid-overlay price chart with
-  trade markers, drawdown, a trade-PnL distribution, and full metrics with tooltips.
+- **Typed browser boundary.** React/TypeScript consumes generated backend
+  contracts and does not independently calculate financial evidence or readiness.
+- **Durable workflows.** Research and Experiments jobs remain resumable and
+  identity-bound through the backend-owned Studio store.
 
 ---
 
@@ -36,7 +32,7 @@ From this directory (inside the dev environment / a venv with Python 3.12):
 
 ```bash
 pip install -e .          # installs gridlab-studio + gridlab (editable, from ../gridlab)
-python run.py             # starts the server and opens http://127.0.0.1:8000
+python run.py             # opens the typed Studio at http://127.0.0.1:8000/studio/
 ```
 
 Useful flags:
@@ -56,6 +52,19 @@ uvicorn backend.app:app --port 8000
 gridlab-studio
 ```
 
+### Deliberate legacy access
+
+The old vanilla Strategy Lab remains as a characterization reference, but it is
+not started or reachable by default. For a single deliberate local session:
+
+```powershell
+$env:GRIDLAB_ENABLE_LEGACY_STUDIO='1'
+python run.py --no-open
+```
+
+Then open `http://127.0.0.1:8000/legacy/`. Remove the environment variable or
+restart without it to seal the legacy surface again.
+
 ---
 
 ## Architecture
@@ -63,13 +72,15 @@ gridlab-studio
 ```
                 ┌────────────────────────────────────────────┐
   Browser  ◄───►│  FastAPI (backend/app.py)                  │
-  (SPA)         │   /api/*  → backend/service.py → gridlab     │
-                │   /       → StaticFiles(frontend/)           │
+  (typed SPA)   │   /api/*   → backend services → gridlab     │
+                │   /studio/ → typed React build              │
+                │   /legacy/ → sealed legacy reference       │
                 └────────────────────────────────────────────┘
 ```
 
-- **`backend/app.py`** — FastAPI routes (`/api/*`) plus a static mount that serves the
-  SPA. The mount is added *last* so API routes always win. A `_guard` wrapper turns
+- **`backend/app.py`** — FastAPI routes (`/api/*`) plus static mounts for the typed
+  Studio and explicitly gated legacy reference. The mounts are added *last* so
+  API routes always win. A `_guard` wrapper turns
   engine `ValueError`/`KeyError` into clean HTTP 400s; Pydantic field violations return
   422 automatically.
 - **`backend/schemas.py`** — Pydantic request models. Every nested config block mirrors a
@@ -84,9 +95,10 @@ gridlab-studio
 - **`backend/presets.py`** — 5 curated presets, per-metric metadata (label / format /
   good-direction / help text), the headline-metric list, and the grid-trading guide that
   powers the Learn tab. This is the "informative" backbone.
-- **`frontend/`** — the SPA. A custom CSS design system (`css/styles.css`, light + dark)
-  and ES-module JavaScript (`js/*.js`) with no framework. Chart.js is the only runtime
-  dependency, loaded from a CDN.
+- **`frontend-typed/`** — the canonical React/TypeScript/Vite source.
+- **`frontend-typed-dist/`** — the built typed Studio served under `/studio/`.
+- **`frontend/`** — the sealed vanilla-JavaScript characterization reference,
+  available under `/legacy/` only with explicit local opt-in.
 
 ### Frontend modules
 
@@ -202,12 +214,12 @@ down-sampled range, leaderboard sort order, heatmap dimensions, and validation �
 
 ### Browser smoke test (optional)
 
-The SPA was validated headlessly with Playwright (load → preset → backtest → all charts →
-theme toggle → all three research tabs → Learn) with zero console/page errors. To repeat:
+The typed Studio browser workflows are tested with Playwright. To repeat against
+a locally running backend:
 
 ```bash
 pip install playwright && python -m playwright install chromium
-# start the server, then drive http://127.0.0.1:<port>/ with a Playwright script
+# start the server, then drive http://127.0.0.1:<port>/studio/
 ```
 
 ---
@@ -217,16 +229,15 @@ pip install playwright && python -m playwright install chromium
 ```
 gridlab-studio/
 ├── backend/
-│   ├── app.py          # FastAPI routes + static SPA mount
+│   ├── app.py          # FastAPI routes + typed and gated-legacy mounts
 │   ├── schemas.py      # Pydantic request models (all-optional → exclude_none)
 │   ├── service.py      # the only module that talks to gridlab
 │   └── presets.py      # presets, metric metadata, grid-trading guide
-├── frontend/
-│   ├── index.html
-│   ├── css/styles.css  # bespoke design system (light + dark)
-│   └── js/             # api, format, ui, charts, schema, app (ES modules)
+├── frontend-typed/     # canonical React/TypeScript source
+├── frontend-typed-dist/# built typed Studio served at /studio/
+├── frontend/           # sealed vanilla-JS legacy reference
 ├── tests/test_api.py
-├── run.py              # launcher (opens the browser)
+├── run.py              # launcher (opens /studio/)
 └── pyproject.toml
 ```
 

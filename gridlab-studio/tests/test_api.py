@@ -4,6 +4,7 @@ Uses FastAPI's TestClient (no live server needed). Data sizes are kept small so
 the whole suite runs in a couple of seconds while still exercising every route
 and the engine/service serialization path end-to-end.
 """
+
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
@@ -31,6 +32,7 @@ def _body(**over):
 
 # --------------------------------------------------------------------------- meta
 
+
 def test_health():
     r = client.get("/api/health")
     assert r.status_code == 200
@@ -52,6 +54,7 @@ def test_meta_payload():
 
 # --------------------------------------------------------------------- grid preview
 
+
 def test_grid_preview_returns_rungs():
     r = client.post("/api/grid-preview", json=_body())
     assert r.status_code == 200
@@ -61,6 +64,7 @@ def test_grid_preview_returns_rungs():
 
 
 # ------------------------------------------------------------------------- backtest
+
 
 def test_backtest_core_payload():
     r = client.post("/api/backtest", json={"spec": SMALL_SPEC, "options": {"include_trades": True}})
@@ -113,6 +117,7 @@ def test_backtest_validation_error_is_422():
 
 # ------------------------------------------------------------------------- research
 
+
 def test_grid_search_leaderboard_and_heatmap():
     body = {
         "base": SMALL_SPEC,
@@ -159,7 +164,8 @@ def test_monte_carlo_distribution():
 
 # --------------------------------------------------------------------------- spa
 
-def test_spa_index_served():
+
+def test_typed_spa_is_default():
     r = client.get("/")
     assert r.status_code == 200
-    assert "gridlab" in r.text.lower()
+    assert "Gridlab Operator Studio" in r.text

@@ -1,4 +1,5 @@
 """Convenience launcher: `python run.py` starts the studio on :8000."""
+
 from __future__ import annotations
 
 import argparse
@@ -22,7 +23,7 @@ def main() -> None:
     parser.add_argument("--no-open", action="store_true", help="don't open a browser")
     args = parser.parse_args()
 
-    url = f"http://{args.host}:{args.port}/"
+    url = f"http://{args.host}:{args.port}/studio/"
     if not args.no_open:
         Timer(1.2, lambda: webbrowser.open(url)).start()
 
