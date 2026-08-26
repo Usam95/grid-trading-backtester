@@ -1,11 +1,11 @@
-# 08 — Integrate comparison, robustness, and audit evidence
+# 59 — Integrate comparison, robustness, and audit evidence
 
 **What to build:** Complete the selected candidate's Results analysis with
 compatible comparisons, walk-forward and cross-symbol evidence, regime and
 adaptation attribution, adverse execution/stress evidence, and an auditable gate
 matrix composed from backend-owned artifacts.
 
-**Blocked by:** 04 — Store and reuse identified benchmark results; 06 —
+**Blocked by:** 55 — Store and reuse identified benchmark results; 57 —
 Consolidate completed work in Results.
 
 **Status:** ready-for-agent
@@ -68,4 +68,3 @@ cells with trading adaptation states.
 Run the narrow evidence tests first; avoid repeating full-scale panel work unless
 the changed seam requires it. Report exactly which paths were real, reduced-scale,
 fixture-backed, cached, or unavailable and retain fail-closed findings.
-

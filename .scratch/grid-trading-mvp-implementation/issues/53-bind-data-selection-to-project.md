@@ -1,10 +1,10 @@
-# 02 — Bind Data selections to Research projects
+# 53 — Bind Data selections to Research projects
 
 **What to build:** Let the operator acquire or inspect backend-owned market data,
 select one symbol and admissible range, and bind those exact identities to the
 open Research project so downstream research cannot silently use different data.
 
-**Blocked by:** 01 — Establish the Research project spine.
+**Blocked by:** 52 — Establish the Research project spine.
 
 **Status:** ready-for-agent
 
@@ -61,4 +61,3 @@ must remain distinct.
 Use focused dataset API/service tests, project-binding contract tests, affected
 frontend tests, and a browser flow from Data selection to the Research project
 summary. State whether test evidence used fixtures or admitted production data.
-

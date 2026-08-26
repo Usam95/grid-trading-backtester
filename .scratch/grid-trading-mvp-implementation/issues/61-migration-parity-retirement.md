@@ -1,15 +1,15 @@
-# 10 — Prove parity and retire replaced Research routes
+# 61 — Prove parity and retire replaced Research routes
 
 **What to build:** Complete the migration by proving that every accepted current
 Research capability has a tested destination in Data, Research, Results, or
 Candidates, then remove only the superseded UI paths while retaining backend
 compatibility where still required.
 
-**Blocked by:** 02 — Bind Data selections to Research projects; 03 — Deliver
-guided regime-aware configuration; 04 — Store and reuse identified benchmark
-results; 05 — Configure and execute durable parameter search; 06 — Consolidate
-completed work in Results; 07 — Add the interactive grid and trade evidence
-explorer; 08 — Integrate comparison, robustness, and audit evidence; 09 — Record
+**Blocked by:** 53 — Bind Data selections to Research projects; 54 — Deliver
+guided regime-aware configuration; 55 — Store and reuse identified benchmark
+results; 56 — Configure and execute durable parameter search; 57 — Consolidate
+completed work in Results; 58 — Add the interactive grid and trade evidence
+explorer; 59 — Integrate comparison, robustness, and audit evidence; 60 — Record
 candidate decisions and prepare handoff.
 
 **Status:** ready-for-agent
@@ -72,4 +72,3 @@ Run the directly affected backend/frontend suites and the complete migrated
 Research browser workflow. Use the situation-aware verifier at a proportionate
 profile. Run the historical complete baseline gate only if this ticket's final
 acceptance or the user explicitly requires merge/release verification.
-

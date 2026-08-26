@@ -1,11 +1,11 @@
-# 09 — Record candidate decisions and prepare handoff
+# 60 — Record candidate decisions and prepare handoff
 
 **What to build:** Let the operator review the backend-ranked eligible survivors,
 record why one exact symbol-specific candidate is selected, and prepare an
 immutable qualification handoff while preserving all rejected alternatives,
 gates, evidence, and authority boundaries.
 
-**Blocked by:** 08 — Integrate comparison, robustness, and audit evidence.
+**Blocked by:** 59 — Integrate comparison, robustness, and audit evidence.
 
 **Status:** ready-for-agent
 
@@ -66,4 +66,3 @@ Test hard-gate-before-ranking properties, identity mismatch, immutable rationale
 and authority separation. The Answer must state whether the produced record is
 development-only, holdout-evaluated, or qualification-admissible; never imply a
 higher status than the evidence proves.
-

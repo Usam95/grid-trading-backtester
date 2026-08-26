@@ -1,10 +1,10 @@
-# 04 — Store and reuse identified benchmark results
+# 55 — Store and reuse identified benchmark results
 
 **What to build:** Let a Research project declare comparable benchmarks and have
 the backend reuse an existing immutable benchmark result when every identity
 matches, or compute it through the durable execution path when it does not.
 
-**Blocked by:** 02 — Bind Data selections to Research projects; 03 — Deliver
+**Blocked by:** 53 — Bind Data selections to Research projects; 54 — Deliver
 guided regime-aware configuration.
 
 **Status:** ready-for-agent
@@ -66,4 +66,3 @@ Run focused benchmark identity/cache tests, durable job tests, route tests, and
 the affected benchmark-selection UI tests. Record the exact evidence available
 for the audited drift artifact and distinguish computed, imported, and
 unverified fields in the Answer.
-

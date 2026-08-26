@@ -1,4 +1,4 @@
-# 01 — Establish the Research project spine
+# 52 — Establish the Research project spine
 
 **What to build:** Give the operator one durable Research project that can be
 created, listed, opened, and resumed through a consolidated Research shell. The
@@ -68,4 +68,3 @@ before those views can be consolidated safely.
 Run focused backend contract/service tests, affected frontend unit tests, and one
 browser workflow proving create -> refresh -> reopen. Record the chosen persistence
 boundary and concurrency rule in the ticket Answer.
-

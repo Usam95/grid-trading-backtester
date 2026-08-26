@@ -160,3 +160,40 @@
 
 - Ticket 26 -- resolved (all 9 criteria now met, coordinator-verified after reverting one broken intermediate agent attempt): completed the remaining scope on top of the prior partial state -- a real base/quote balance ledger debited/credited per fill under the project's existing Binance-shaped fee-asset convention (BUY fee in base, SELL fee in quote), a typed ReconciliationCase wired to Ticket 24's exact pattern (paper is self-consistent by construction), all five grid adaptation states fixtured (confirmed-downtrend, confirmed-uptrend, ranging/neutral, insufficient-evidence fail-closed, recovery/re-arm), rate-limit refusal past a configured open-order threshold, ambiguous wildcard-cancel-pattern rejection, and a PaperModeAdapter implementing the same ModeAdapter Protocol as Ticket 21's fake-venue adapter so Paper is now selectable through the identical runtime entry point. 17/17 Ticket 26 tests pass; full Ticket 20-29 sweep has no regressions.
 
+## Research Studio consolidation continuation — Tickets 52–61
+
+These tickets do **not** introduce a second product specification or replace the
+resolved implementation history above. They implement the already accepted
+Operator Studio and regime-aware research requirements as a follow-up migration
+over the existing backend and resolved Tickets 15–20 and 38–48. The FastAPI and
+`gridlab` boundaries remain authoritative; the browser remains a typed evidence
+renderer and orchestrator.
+
+The target workflow is:
+
+`Data -> Research -> Results -> Candidates -> later Qualification`
+
+Fixed and legacy price-drift grids remain explicitly labelled benchmarks. They
+are not alternative primary strategy families. Existing Research routes remain
+available until Ticket 61 proves parity and retires only their superseded UI
+paths.
+
+### Ticket sequence
+
+- [Ticket 52 — Establish the Research project spine](issues/52-establish-research-project-spine.md) — no blockers; current frontier.
+- [Ticket 53 — Bind Data selections to Research projects](issues/53-bind-data-selection-to-project.md) — blocked by 52.
+- [Ticket 54 — Deliver guided regime-aware configuration](issues/54-guided-regime-aware-configuration.md) — blocked by 52.
+- [Ticket 55 — Store and reuse identified benchmark results](issues/55-stored-benchmark-registry.md) — blocked by 53 and 54.
+- [Ticket 56 — Configure and execute durable parameter search](issues/56-durable-parameter-search.md) — blocked by 53, 54, and 55.
+- [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — blocked by 56.
+- [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — blocked by 57.
+- [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — blocked by 55 and 57.
+- [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — blocked by 59.
+- [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — blocked by 53–60.
+
+Ticket 52 must land first. After it resolves, Tickets 53 and 54 may proceed in
+parallel on separate branches/worktrees. Each agent must read `AGENTS.md`, this
+map, the complete ticket, `CONTEXT-MAP.md`, and the relevant domain documents,
+claim only an unblocked ticket, preserve unrelated work, run focused verification,
+and append an evidence-backed `Answer` before resolving it.
+

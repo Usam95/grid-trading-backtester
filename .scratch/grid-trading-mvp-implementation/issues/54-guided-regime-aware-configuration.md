@@ -1,11 +1,11 @@
-# 03 — Deliver guided regime-aware configuration
+# 54 — Deliver guided regime-aware configuration
 
 **What to build:** Make regime-aware adaptive grid configuration the primary
 Research experience, with safe backend-owned starting values for a less
 experienced operator and a complete advanced catalogue for every supported
 strategy parameter.
 
-**Blocked by:** 01 — Establish the Research project spine.
+**Blocked by:** 52 — Establish the Research project spine.
 
 **Status:** ready-for-agent
 
@@ -72,4 +72,3 @@ Run focused canonical configuration tests, backend route tests, catalogue parity
 tests, affected frontend tests, and one browser flow through Guided review. In the
 Answer, list any canonical parameters intentionally not exposed and justify why;
 the expected list is empty unless the backend marks them internal-only.
-

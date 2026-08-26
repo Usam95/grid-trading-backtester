@@ -1,11 +1,11 @@
-# 07 — Add the interactive grid and trade evidence explorer
+# 58 — Add the interactive grid and trade evidence explorer
 
 **What to build:** Connect the approved visual-analysis design to real backend
 evidence so the operator can zoom, pan, inspect, and understand where the grid,
 orders, fills, paired cycles, adaptation transitions, inventory, and performance
 changed for one selected result.
 
-**Blocked by:** 06 — Consolidate completed work in Results.
+**Blocked by:** 57 — Consolidate completed work in Results.
 
 **Status:** ready-for-agent
 
@@ -71,4 +71,3 @@ Verify event-to-ledger identity, downsampling invariants, edge-case fills, and
 large-result performance. Capture browser evidence at desktop and narrow widths
 and state whether the tested result is synthetic, fixture-backed, or produced by
 the canonical engine.
-

@@ -1,12 +1,12 @@
-# 05 — Configure and execute durable parameter search
+# 56 — Configure and execute durable parameter search
 
 **What to build:** Allow the operator to declare which regime-aware parameters
 are fixed or searched, review each legal domain and the total bounded research
 budget, then run one reproducible durable search whose complete trial family is
 preserved for later evidence and candidate selection.
 
-**Blocked by:** 02 — Bind Data selections to Research projects; 03 — Deliver
-guided regime-aware configuration; 04 — Store and reuse identified benchmark
+**Blocked by:** 53 — Bind Data selections to Research projects; 54 — Deliver
+guided regime-aware configuration; 55 — Store and reuse identified benchmark
 results.
 
 **Status:** ready-for-agent
@@ -72,4 +72,3 @@ Run focused domain/search-producer tests, durable job lifecycle tests, API
 contracts, affected frontend tests, and one real backend browser submission using
 a bounded development dataset. Report trial count, execution type, elapsed time,
 and whether evidence was fixture, reduced-scale, or full-scale.
-
