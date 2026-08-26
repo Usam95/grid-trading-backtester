@@ -160,7 +160,7 @@
 
 - Ticket 26 -- resolved (all 9 criteria now met, coordinator-verified after reverting one broken intermediate agent attempt): completed the remaining scope on top of the prior partial state -- a real base/quote balance ledger debited/credited per fill under the project's existing Binance-shaped fee-asset convention (BUY fee in base, SELL fee in quote), a typed ReconciliationCase wired to Ticket 24's exact pattern (paper is self-consistent by construction), all five grid adaptation states fixtured (confirmed-downtrend, confirmed-uptrend, ranging/neutral, insufficient-evidence fail-closed, recovery/re-arm), rate-limit refusal past a configured open-order threshold, ambiguous wildcard-cancel-pattern rejection, and a PaperModeAdapter implementing the same ModeAdapter Protocol as Ticket 21's fake-venue adapter so Paper is now selectable through the identical runtime entry point. 17/17 Ticket 26 tests pass; full Ticket 20-29 sweep has no regressions.
 
-## Research Studio consolidation continuation — Tickets 52–61
+## Research Studio consolidation continuation — Tickets 52–62
 
 These tickets do **not** introduce a second product specification or replace the
 resolved implementation history above. They implement the already accepted
@@ -183,8 +183,9 @@ Canonical frontend vocabulary for this continuation:
 
 Ticket 52 established the shared Research project backend and an interim Classic
 Studio frontend proof. That proof is not the target Research Studio V2 visual
-shell. Tickets 53–61 must use these terms explicitly and must not begin until
-their remaining scopes are revised to target Research Studio V2.
+shell. Ticket 62 owns the independent V2 frontend foundation and is the current
+frontier. Tickets 53–61 must use these terms explicitly and must not begin until
+Ticket 62 is resolved and their remaining scopes are revised to target V2.
 
 The target workflow is:
 
@@ -197,9 +198,10 @@ paths.
 
 ### Ticket sequence
 
-- [Ticket 52 — Establish the Research project spine](issues/52-establish-research-project-spine.md) — no blockers; current frontier.
-- [Ticket 53 — Bind Data selections to Research projects](issues/53-bind-data-selection-to-project.md) — blocked by 52.
-- [Ticket 54 — Deliver guided regime-aware configuration](issues/54-guided-regime-aware-configuration.md) — blocked by 52.
+- [Ticket 52 — Establish the Research project spine](issues/52-establish-research-project-spine.md) — resolved; shared backend plus interim Classic proof.
+- [Ticket 62 — Establish the Research Studio V2 frontend](issues/62-establish-research-studio-v2-frontend.md) — blocked only by resolved Ticket 52; current frontier.
+- [Ticket 53 — Bind Data selections to Research projects](issues/53-bind-data-selection-to-project.md) — paused for V2 rewrite after 62.
+- [Ticket 54 — Deliver guided regime-aware configuration](issues/54-guided-regime-aware-configuration.md) — paused for V2 dependency/scope rewrite.
 - [Ticket 55 — Store and reuse identified benchmark results](issues/55-stored-benchmark-registry.md) — blocked by 53 and 54.
 - [Ticket 56 — Configure and execute durable parameter search](issues/56-durable-parameter-search.md) — blocked by 53, 54, and 55.
 - [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — blocked by 56.
@@ -208,13 +210,13 @@ paths.
 - [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — blocked by 59.
 - [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — blocked by 53–60.
 
-Ticket 52 must land first. After it resolves, Tickets 53 and 54 may proceed in
-parallel on separate branches/worktrees. Each agent must read `AGENTS.md`, this
-map, the complete ticket, `CONTEXT-MAP.md`, and the relevant domain documents,
-claim only an unblocked ticket, preserve unrelated work, run focused verification,
-and append an evidence-backed `Answer` before resolving it.
+Ticket 62 must land next. Do not start Tickets 53–61 until their V2 scopes and
+blocking edges are revised after the V2 foundation is proven. Each agent must
+read `AGENTS.md`, this map, the complete ticket, `CONTEXT-MAP.md`, and the relevant
+domain documents, claim only an unblocked ticket, preserve unrelated work, run
+focused verification, and append an evidence-backed `Answer` before resolving it.
 
-### Branch and merge policy for Tickets 52–61
+### Branch and merge policy for Tickets 52–62
 
 `codex/regime-aware-research-studio-migration` is the integration branch. No
 ticket is implemented directly on it. Each ticket declares one exact
