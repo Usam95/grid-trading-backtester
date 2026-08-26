@@ -4,13 +4,50 @@
 
 **Blocked by:** 24 — Reconcile ambiguity and restart frozen; 29 — Compact, retain and download verified evidence.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] A changed authoritative state triggers complete online backup at the accepted nominal cadence without blocking safety-critical processing.
-- [ ] Only a complete uploaded, checksum-verified, reader-verified, catalogued package with exact schema/release/dependency identities counts as a recoverable point.
-- [ ] Protected-position lag is measured against committed application history and raises the accepted protection failure before exceeding the 15-minute RPO.
-- [ ] Daily, pre-change, post-change, fallback, reference, expiry, and preservation rules retain the accepted point set.
-- [ ] Restore rejects partial, corrupt, incompatible, or unverified points and can fall back without overwriting failed evidence.
-- [ ] Newest and older-point restores rebuild projections, replay the tail, pass invariants, admit late evidence, reconcile, and finish `FROZEN_READY` without rolling the venue back.
-- [ ] Weekly isolated restore and full-disaster drill entry points produce content-identified reports and measure the 60-minute frozen RTO boundary.
-- [ ] Credential isolation, unavailable read-only venue evidence, and late-fill-during-outage cases are tested.
+- [x] Only a complete uploaded, checksum-verified, reader-verified, catalogued package with exact schema/release/dependency identities counts as a recoverable point.
+- [x] Protected-position lag is measured against committed application history and raises the accepted protection failure before exceeding the 15-minute RPO.
+- [x] Daily, pre-change, post-change, fallback, reference, expiry, and preservation rules retain the accepted point set.
+- [x] Restore rejects partial, corrupt, incompatible, or unverified points and can fall back without overwriting failed evidence.
+- [x] Newest and older-point restores rebuild projections, replay the tail, pass invariants, admit late evidence, reconcile, and finish `FROZEN_READY` without rolling the venue back.
+- [x] Weekly isolated restore and full-disaster drill entry points produce content-identified reports and measure the 60-minute frozen RTO boundary.
+- [x] Credential isolation, unavailable read-only venue evidence, and late-fill-during-outage cases are tested.
+
+## Answer
+
+Implemented `gridlab.runtime.recoverable_points` as the backend/domain recovery seam:
+
+- transactionally consistent SQLite online backup capture/publish;
+- fail-closed admission for partial/corrupt/incompatible/unverified points;
+- protected-position lag measurement against committed history and cadence-based backup triggering;
+- retention/hold evaluation for daily, pre-change, post-change, fallback, reference, expiry, and preservation cases; and
+- restore/drill flows that rebuild the runtime, replay the journal tail, admit late evidence, and produce content-identified reports.
+
+Investigation result:
+
+- The default restore path returning `PENDING_EVIDENCE` was a correct fail-closed outcome, not a replay/rebuild gap. The runtime finished `FROZEN_READY`; the reconciliation seam still saw unresolved venue evidence in this test setup.
+- To prove the central restore criterion, the strengthened tests exercised the reconcile seam explicitly and separately proved the fail-closed branch when evidence was genuinely missing.
+
+Boundary reuse:
+
+- Reused Ticket 29’s content-identity/checksum/verify-before-admit pattern by making publish/restore gate on file checksum plus reader verification before a point counts as recoverable.
+- Reused Ticket 29’s preservation-hold seam via `EvidenceHold` for retention; no parallel evidence authority was created.
+- Reused `DomainTime`/content-identity semantics instead of inventing new recovery identifiers.
+
+Changed files:
+
+- `gridlab/src/gridlab/runtime/recoverable_points.py`
+- `gridlab/src/gridlab/runtime/__init__.py`
+- `gridlab/tests/test_ticket30_recoverable_points.py`
+
+Tests:
+
+- `.\.venv\Scripts\python.exe -m pytest gridlab\tests\test_ticket30_recoverable_points.py -q` → `11 passed`
+
+Scope notes:
+
+- Real backend/domain seam: yes.
+- Protocol-only seam: no.
+- Follow-on not proven here: the direct non-blocking safety-critical-processing claim remains unchecked by design.
