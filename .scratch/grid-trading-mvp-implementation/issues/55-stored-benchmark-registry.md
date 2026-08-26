@@ -66,3 +66,28 @@ Run focused benchmark identity/cache tests, durable job tests, route tests, and
 the affected benchmark-selection UI tests. Record the exact evidence available
 for the audited drift artifact and distinguish computed, imported, and
 unverified fields in the Answer.
+
+## Required branch, commit, merge, and next ticket
+
+- Integration base: `codex/regime-aware-research-studio-migration`, with Tickets 53 and 54 merged
+- Feature branch: `codex/ticket-55-benchmark-registry`
+- Required commit message: `feat(research): store identified benchmark results`
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git status --short
+git switch -c codex/ticket-55-benchmark-registry
+```
+
+After implementation and focused verification, resolve this ticket with its
+evidence-backed `Answer`, stage only ticket-owned files, create the required
+commit, and confirm a clean feature branch. The integrator then runs:
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git merge --no-ff codex/ticket-55-benchmark-registry
+git status --short
+```
+
+Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
+warnings, and risks. If complete and merged, Ticket 56 is the next ticket.

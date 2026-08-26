@@ -61,3 +61,31 @@ must remain distinct.
 Use focused dataset API/service tests, project-binding contract tests, affected
 frontend tests, and a browser flow from Data selection to the Research project
 summary. State whether test evidence used fixtures or admitted production data.
+
+## Required branch, commit, merge, and next ticket
+
+- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 52 merged
+- Feature branch: `codex/ticket-53-data-project-binding`
+- Required commit message: `feat(studio): bind data selections to research projects`
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git status --short
+git switch -c codex/ticket-53-data-project-binding
+```
+
+After implementation and focused verification, resolve this ticket with its
+evidence-backed `Answer`, stage only ticket-owned files, create the required
+commit, and confirm a clean feature branch. If Ticket 54 landed concurrently,
+first merge the updated integration branch into this feature branch and rerun
+affected tests. The integrator then runs:
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git merge --no-ff codex/ticket-53-data-project-binding
+git status --short
+```
+
+Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
+warnings, and risks. Ticket 55 becomes eligible only when both Tickets 53 and 54
+are complete and merged; otherwise report Ticket 54 as the remaining blocker.

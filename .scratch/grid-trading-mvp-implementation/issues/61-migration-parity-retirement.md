@@ -72,3 +72,32 @@ Run the directly affected backend/frontend suites and the complete migrated
 Research browser workflow. Use the situation-aware verifier at a proportionate
 profile. Run the historical complete baseline gate only if this ticket's final
 acceptance or the user explicitly requires merge/release verification.
+
+## Required branch, commit, merge, and completion report
+
+- Integration base: `codex/regime-aware-research-studio-migration`, with every Ticket 53–60 merged
+- Feature branch: `codex/ticket-61-migration-parity`
+- Required commit message: `refactor(studio): retire superseded research routes`
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git status --short
+git switch -c codex/ticket-61-migration-parity
+```
+
+After implementation and proportional final verification, resolve this ticket
+with its evidence-backed `Answer`, stage only ticket-owned files, create the
+required commit, and confirm a clean feature branch. The integrator then runs:
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git merge --no-ff codex/ticket-61-migration-parity
+git status --short
+```
+
+The final report must state `MIGRATION COMPLETE` or `BLOCKED`, branch, commit SHA,
+integration status, parity-matrix result, exact verification, retained
+compatibility wrappers, warnings, unresolved risks, and whether the integration
+branch is ready for human review or broader merge/release verification. There is
+no automatic next implementation ticket; later Qualification work begins only
+under its own unblocked canonical ticket and authority.

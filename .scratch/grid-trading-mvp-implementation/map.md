@@ -197,3 +197,19 @@ map, the complete ticket, `CONTEXT-MAP.md`, and the relevant domain documents,
 claim only an unblocked ticket, preserve unrelated work, run focused verification,
 and append an evidence-backed `Answer` before resolving it.
 
+### Branch and merge policy for Tickets 52–61
+
+`codex/regime-aware-research-studio-migration` is the integration branch. No
+ticket is implemented directly on it. Each ticket declares one exact
+`codex/ticket-NN-*` feature branch and commit message in its own file.
+
+The agent creates its feature branch from the integration branch only after all
+blockers are merged. It commits only ticket-owned changes and reports the branch,
+commit SHA, verification, warnings, and next frontier. The integration branch is
+updated with `git merge --no-ff` only after the ticket is complete and reviewed.
+When agents run concurrently, use separate worktrees and perform merges from the
+dedicated integration worktree; a feature worktree must not try to check out an
+integration branch that is already checked out elsewhere. If a parallel sibling
+lands first, merge the updated integration branch into the remaining feature
+branch and rerun affected tests before integration.
+

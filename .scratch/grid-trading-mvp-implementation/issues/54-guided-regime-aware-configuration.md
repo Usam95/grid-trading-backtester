@@ -72,3 +72,31 @@ Run focused canonical configuration tests, backend route tests, catalogue parity
 tests, affected frontend tests, and one browser flow through Guided review. In the
 Answer, list any canonical parameters intentionally not exposed and justify why;
 the expected list is empty unless the backend marks them internal-only.
+
+## Required branch, commit, merge, and next ticket
+
+- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 52 merged
+- Feature branch: `codex/ticket-54-regime-aware-configuration`
+- Required commit message: `feat(studio): add guided regime-aware configuration`
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git status --short
+git switch -c codex/ticket-54-regime-aware-configuration
+```
+
+After implementation and focused verification, resolve this ticket with its
+evidence-backed `Answer`, stage only ticket-owned files, create the required
+commit, and confirm a clean feature branch. If Ticket 53 landed concurrently,
+first merge the updated integration branch into this feature branch and rerun
+affected tests. The integrator then runs:
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git merge --no-ff codex/ticket-54-regime-aware-configuration
+git status --short
+```
+
+Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
+warnings, and risks. Ticket 55 becomes eligible only when both Tickets 53 and 54
+are complete and merged; otherwise report Ticket 53 as the remaining blocker.

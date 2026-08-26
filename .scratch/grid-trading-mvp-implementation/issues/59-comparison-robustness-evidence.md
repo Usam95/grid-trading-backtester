@@ -68,3 +68,30 @@ cells with trading adaptation states.
 Run the narrow evidence tests first; avoid repeating full-scale panel work unless
 the changed seam requires it. Report exactly which paths were real, reduced-scale,
 fixture-backed, cached, or unavailable and retain fail-closed findings.
+
+## Required branch, commit, merge, and next ticket
+
+- Integration base: `codex/regime-aware-research-studio-migration`, with Tickets 55 and 57 merged
+- Feature branch: `codex/ticket-59-robustness-evidence`
+- Required commit message: `feat(studio): integrate robustness and audit evidence`
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git status --short
+git switch -c codex/ticket-59-robustness-evidence
+```
+
+After implementation and focused verification, resolve this ticket with its
+evidence-backed `Answer`, stage only ticket-owned files, create the required
+commit, and confirm a clean feature branch. If Ticket 58 landed concurrently,
+merge the updated integration branch into this feature branch and rerun affected
+tests before integration. The integrator then runs:
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git merge --no-ff codex/ticket-59-robustness-evidence
+git status --short
+```
+
+Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
+warnings, and risks. If complete and merged, Ticket 60 is the next ticket.

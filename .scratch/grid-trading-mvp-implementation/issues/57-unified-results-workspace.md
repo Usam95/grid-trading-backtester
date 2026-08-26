@@ -62,3 +62,29 @@ surface while preserving the true identity and job family of every record.
 Test the backend result catalogue against multiple job families and terminal
 states, then verify frontend filtering, deep links, refresh, and failure states.
 Record any current job family that cannot yet be associated with a project.
+
+## Required branch, commit, merge, and next ticket
+
+- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 56 merged
+- Feature branch: `codex/ticket-57-results-workspace`
+- Required commit message: `feat(studio): consolidate research results workspace`
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git status --short
+git switch -c codex/ticket-57-results-workspace
+```
+
+After implementation and focused verification, resolve this ticket with its
+evidence-backed `Answer`, stage only ticket-owned files, create the required
+commit, and confirm a clean feature branch. The integrator then runs:
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git merge --no-ff codex/ticket-57-results-workspace
+git status --short
+```
+
+Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
+warnings, and risks. If complete and merged, Tickets 58 and 59 are the next
+frontier and may start in parallel on separate worktrees.

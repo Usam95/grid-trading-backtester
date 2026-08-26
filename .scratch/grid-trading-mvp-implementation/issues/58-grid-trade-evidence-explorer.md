@@ -71,3 +71,32 @@ Verify event-to-ledger identity, downsampling invariants, edge-case fills, and
 large-result performance. Capture browser evidence at desktop and narrow widths
 and state whether the tested result is synthetic, fixture-backed, or produced by
 the canonical engine.
+
+## Required branch, commit, merge, and next ticket
+
+- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 57 merged
+- Feature branch: `codex/ticket-58-grid-trade-explorer`
+- Required commit message: `feat(studio): add grid trade evidence explorer`
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git status --short
+git switch -c codex/ticket-58-grid-trade-explorer
+```
+
+After implementation and focused verification, resolve this ticket with its
+evidence-backed `Answer`, stage only ticket-owned files, create the required
+commit, and confirm a clean feature branch. If Ticket 59 landed concurrently,
+merge the updated integration branch into this feature branch and rerun affected
+tests before integration. The integrator then runs:
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git merge --no-ff codex/ticket-58-grid-trade-explorer
+git status --short
+```
+
+Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
+warnings, and risks. This ticket does not independently unblock Ticket 61: report
+the current frontier as Ticket 59 or 60, and keep Ticket 61 blocked until every
+Ticket 53–60 is merged.

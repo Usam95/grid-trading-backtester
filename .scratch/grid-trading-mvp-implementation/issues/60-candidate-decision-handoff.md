@@ -66,3 +66,30 @@ Test hard-gate-before-ranking properties, identity mismatch, immutable rationale
 and authority separation. The Answer must state whether the produced record is
 development-only, holdout-evaluated, or qualification-admissible; never imply a
 higher status than the evidence proves.
+
+## Required branch, commit, merge, and next ticket
+
+- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 59 merged
+- Feature branch: `codex/ticket-60-candidate-handoff`
+- Required commit message: `feat(studio): record candidate decision handoff`
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git status --short
+git switch -c codex/ticket-60-candidate-handoff
+```
+
+After implementation and focused verification, resolve this ticket with its
+evidence-backed `Answer`, stage only ticket-owned files, create the required
+commit, and confirm a clean feature branch. The integrator then runs:
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git merge --no-ff codex/ticket-60-candidate-handoff
+git status --short
+```
+
+Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
+warnings, and risks. Ticket 61 becomes the next ticket only after Ticket 58 and
+every other Ticket 53–60 are complete and merged; otherwise report the remaining
+blocker explicitly.

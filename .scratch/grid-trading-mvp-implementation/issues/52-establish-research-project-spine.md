@@ -68,3 +68,33 @@ before those views can be consolidated safely.
 Run focused backend contract/service tests, affected frontend unit tests, and one
 browser workflow proving create -> refresh -> reopen. Record the chosen persistence
 boundary and concurrency rule in the ticket Answer.
+
+## Required branch, commit, merge, and next ticket
+
+- Integration base: `codex/regime-aware-research-studio-migration`
+- Feature branch: `codex/ticket-52-research-project-spine`
+- Required commit message: `feat(studio): establish research project spine`
+
+Start only from a clean integration branch:
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git status --short
+git switch -c codex/ticket-52-research-project-spine
+```
+
+After implementation and focused verification, update this ticket to resolved,
+append its evidence-backed `Answer`, stage only ticket-owned files, create the
+required commit, and confirm the feature branch is clean. The integrator then
+runs:
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git merge --no-ff codex/ticket-52-research-project-spine
+git status --short
+```
+
+The final implementation report must state `COMPLETE` or `BLOCKED`, the feature
+branch and commit SHA, whether integration succeeded, exact verification results,
+known warnings, and remaining risks. If complete and merged, Tickets 53 and 54
+are the next frontier and may start in parallel on separate worktrees.

@@ -72,3 +72,28 @@ Run focused domain/search-producer tests, durable job lifecycle tests, API
 contracts, affected frontend tests, and one real backend browser submission using
 a bounded development dataset. Report trial count, execution type, elapsed time,
 and whether evidence was fixture, reduced-scale, or full-scale.
+
+## Required branch, commit, merge, and next ticket
+
+- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 55 merged
+- Feature branch: `codex/ticket-56-parameter-search`
+- Required commit message: `feat(research): execute durable parameter search`
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git status --short
+git switch -c codex/ticket-56-parameter-search
+```
+
+After implementation and focused verification, resolve this ticket with its
+evidence-backed `Answer`, stage only ticket-owned files, create the required
+commit, and confirm a clean feature branch. The integrator then runs:
+
+```powershell
+git switch codex/regime-aware-research-studio-migration
+git merge --no-ff codex/ticket-56-parameter-search
+git status --short
+```
+
+Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
+warnings, and risks. If complete and merged, Ticket 57 is the next ticket.
