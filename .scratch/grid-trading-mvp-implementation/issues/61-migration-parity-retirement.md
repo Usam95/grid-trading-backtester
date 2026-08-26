@@ -12,7 +12,7 @@ completed work in Results; 58 — Add the interactive grid and trade evidence
 explorer; 59 — Integrate comparison, robustness, and audit evidence; 60 — Record
 candidate decisions and prepare handoff.
 
-**Status:** ready-for-agent
+**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
 
 ## Current problem
 

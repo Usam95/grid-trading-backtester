@@ -7,7 +7,7 @@ strategy parameter.
 
 **Blocked by:** 52 — Establish the Research project spine.
 
-**Status:** ready-for-agent
+**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
 
 ## Current problem
 

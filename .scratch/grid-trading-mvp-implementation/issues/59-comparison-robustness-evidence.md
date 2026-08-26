@@ -8,7 +8,7 @@ matrix composed from backend-owned artifacts.
 **Blocked by:** 55 — Store and reuse identified benchmark results; 57 —
 Consolidate completed work in Results.
 
-**Status:** ready-for-agent
+**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
 
 ## Current problem
 

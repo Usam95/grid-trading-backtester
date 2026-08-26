@@ -7,7 +7,7 @@ matches, or compute it through the durable execution path when it does not.
 **Blocked by:** 53 — Bind Data selections to Research projects; 54 — Deliver
 guided regime-aware configuration.
 
-**Status:** ready-for-agent
+**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
 
 ## Current problem
 

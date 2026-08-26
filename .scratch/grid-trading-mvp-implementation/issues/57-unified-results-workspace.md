@@ -6,7 +6,7 @@ an understandable dashboard without losing provenance or recalculating evidence.
 
 **Blocked by:** 56 — Configure and execute durable parameter search.
 
-**Status:** ready-for-agent
+**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
 
 ## Current problem
 

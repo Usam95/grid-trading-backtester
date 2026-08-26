@@ -24,6 +24,23 @@ _Avoid_: Key backup, runtime recovery, credential rotation
 The workstation area for local historical research, evidence analysis, candidate selection, and preparation of an immutable handoff, with no online trading authority.
 _Avoid_: Backtest mode, paper workspace
 
+## Frontend generations
+
+## Classic Studio frontend
+
+The current Operator Studio frontend containing the established sidebar, Research destinations, and Operations workspace. It remains available during migration until Research frontend cutover is proven.
+_Avoid_: Existing UI, old frontend, legacy Studio
+
+## Research Studio V2 frontend
+
+The independently structured, sketch-aligned frontend for the Research workspace, organized around Data, Research, Results, and Candidates while consuming the shared authoritative Studio backend.
+_Avoid_: New UI, replacement backend, full Studio rewrite
+
+## Research frontend cutover
+
+The parity-gated change that makes the Research Studio V2 frontend the primary Research workspace while preserving required access to historical records and compatibility paths.
+_Avoid_: Backend migration, deployment, promotion, live activation
+
 ## Operations workspace
 
 The workstation area for authenticated inspection and control of Azure paper, Testnet, and live runtimes through the control gateway, with no authority to edit admitted candidate evidence.

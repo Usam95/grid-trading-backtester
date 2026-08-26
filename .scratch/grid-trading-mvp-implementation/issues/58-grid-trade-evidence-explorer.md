@@ -7,7 +7,7 @@ changed for one selected result.
 
 **Blocked by:** 57 — Consolidate completed work in Results.
 
-**Status:** ready-for-agent
+**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
 
 ## Current problem
 

@@ -9,7 +9,7 @@ preserved for later evidence and candidate selection.
 guided regime-aware configuration; 55 — Store and reuse identified benchmark
 results.
 
-**Status:** ready-for-agent
+**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
 
 ## Current problem
 

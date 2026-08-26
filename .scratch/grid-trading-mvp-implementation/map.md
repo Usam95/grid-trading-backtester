@@ -169,6 +169,23 @@ over the existing backend and resolved Tickets 15–20 and 38–48. The FastAPI 
 `gridlab` boundaries remain authoritative; the browser remains a typed evidence
 renderer and orchestrator.
 
+Canonical frontend vocabulary for this continuation:
+
+- **Classic Studio frontend** — the current dark/sidebar Operator Studio frontend
+  containing the established Research destinations and Operations workspace.
+- **Research Studio V2 frontend** — the independently structured, sketch-aligned
+  Research frontend organized around Data, Research, Results, and Candidates.
+- **Shared Studio backend** — the existing FastAPI, durable-store, `gridlab`, and
+  evidence authority consumed by both frontends during migration. “From scratch”
+  refers to the Research Studio V2 frontend structure, not this backend.
+- **Research frontend cutover** — the parity-gated switch that makes Research
+  Studio V2 the primary Research workspace.
+
+Ticket 52 established the shared Research project backend and an interim Classic
+Studio frontend proof. That proof is not the target Research Studio V2 visual
+shell. Tickets 53–61 must use these terms explicitly and must not begin until
+their remaining scopes are revised to target Research Studio V2.
+
 The target workflow is:
 
 `Data -> Research -> Results -> Candidates -> later Qualification`
