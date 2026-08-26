@@ -16,6 +16,7 @@ from backend.schemas import (
     ExperimentsJob,
     PanelRobustnessJob,
     ResearchJob,
+    ResearchProject,
     StudioBacktestRun,
 )
 
@@ -54,6 +55,15 @@ class SqliteStudioRunStore:
             """
             CREATE TABLE IF NOT EXISTS studio_research_jobs (
                 job_id TEXT PRIMARY KEY,
+                updated_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_projects (
+                project_id TEXT PRIMARY KEY,
                 updated_at TEXT NOT NULL,
                 payload_json TEXT NOT NULL
             )
@@ -162,6 +172,29 @@ class SqliteStudioRunStore:
             "SELECT payload_json FROM studio_research_jobs ORDER BY updated_at DESC"
         ).fetchall()
         return [ResearchJob.model_validate(json.loads(row[0])) for row in rows]
+
+    def save_project(self, project: ResearchProject) -> None:
+        self._connection.execute(
+            "INSERT OR REPLACE INTO studio_research_projects VALUES (?, ?, ?)",
+            (project.id, project.updated_at.isoformat(), project.model_dump_json()),
+        )
+        self._connection.commit()
+
+    def get_project(self, project_id: str) -> ResearchProject | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_projects WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        return (
+            None if row is None else ResearchProject.model_validate(json.loads(row[0]))
+        )
+
+    def list_projects(self) -> list[ResearchProject]:
+        rows = self._connection.execute(
+            "SELECT payload_json FROM studio_research_projects "
+            "ORDER BY updated_at DESC"
+        ).fetchall()
+        return [ResearchProject.model_validate(json.loads(row[0])) for row in rows]
 
     def save_experiments_job(self, job: ExperimentsJob) -> None:
         self._connection.execute(

@@ -5,6 +5,13 @@ export type StudioBacktestRun = components["schemas"]["StudioBacktestRun"];
 export type StudioBacktestResult = components["schemas"]["StudioBacktestResult"];
 export type ResearchJob = components["schemas"]["ResearchJob"];
 export type ResearchJobRequest = components["schemas"]["ResearchJobRequest"];
+export type ResearchProject = components["schemas"]["ResearchProject"];
+export type ResearchProjectCreateRequest =
+  components["schemas"]["ResearchProjectCreateRequest"];
+export type ResearchProjectUpdateRequest =
+  components["schemas"]["ResearchProjectUpdateRequest"];
+export type ResearchProjectReferences =
+  components["schemas"]["ResearchProjectReferences"];
 export type ExperimentsJob = components["schemas"]["ExperimentsJob"];
 export type ExperimentsJobRequest = components["schemas"]["ExperimentsJobRequest"];
 export type PanelRobustnessJobRequest = {
@@ -133,6 +140,10 @@ export interface ResearchPort {
   getResearchJobs?(): Promise<ResearchJob[]>;
   getResearchJob?(jobId: string): Promise<ResearchJob>;
   cancelResearchJob?(jobId: string): Promise<ResearchJob>;
+  createResearchProject?(request: ResearchProjectCreateRequest): Promise<ResearchProject>;
+  listResearchProjects?(): Promise<ResearchProject[]>;
+  getResearchProject?(projectId: string): Promise<ResearchProject>;
+  updateResearchProject?(projectId: string, request: ResearchProjectUpdateRequest): Promise<ResearchProject>;
   runWalkForwardEvidence(request: WalkForwardEvidenceBody): Promise<EvidenceArtifact>;
   runPanelRobustnessEvidence(request: PanelRobustnessEvidenceBody): Promise<EvidenceArtifact>;
   runCandidateSelection?(request: CandidateSelectionBody): Promise<CandidateSelectionArtifact>;

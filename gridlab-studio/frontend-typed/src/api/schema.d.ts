@@ -819,6 +819,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Research Projects */
+        get: operations["list_research_projects_api_studio_research_projects_get"];
+        put?: never;
+        /**
+         * Create Research Project
+         * @description Create one durable research project; the backend owns its identity.
+         */
+        post: operations["create_research_project_api_studio_research_projects_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Project */
+        get: operations["get_research_project_api_studio_research_projects__project_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Research Project
+         * @description Rename, transition, resume-mark, or re-reference a project.
+         *
+         *     Concurrency is optimistic: a mismatched ``expected_revision`` is rejected
+         *     with 409 rather than overwriting newer state, and an invalid lifecycle
+         *     transition is rejected with 400. Neither rejection mutates the record.
+         */
+        patch: operations["update_research_project_api_studio_research_projects__project_id__patch"];
+        trace?: never;
+    };
     "/api/studio/safety-posture": {
         parameters: {
             query?: never;
@@ -3855,6 +3901,89 @@ export interface components {
             /** Selected Event Id */
             selected_event_id?: string | null;
         };
+        /**
+         * ResearchProject
+         * @description The durable container connecting one operator's research workflow.
+         */
+        ResearchProject: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /**
+             * Lifecycle State
+             * @enum {string}
+             */
+            lifecycle_state: "draft" | "ready" | "running" | "completed" | "candidate_selected" | "handed_off";
+            /** Name */
+            name: string;
+            references?: components["schemas"]["ResearchProjectReferences"];
+            /**
+             * Resume Step
+             * @enum {string}
+             */
+            resume_step: "data" | "research" | "results" | "candidates";
+            /** Revision */
+            revision: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * ResearchProjectCreateRequest
+         * @description Explicit typed create command; only a human-facing name is required.
+         */
+        ResearchProjectCreateRequest: {
+            /** Name */
+            name: string;
+        };
+        /**
+         * ResearchProjectReferences
+         * @description Typed optional links to the immutable identities a project orchestrates.
+         *
+         *     A project is an orchestration record. Each field, when present, is the
+         *     stable identity of a record owned elsewhere (a dataset selection, a
+         *     configuration, a benchmark result, a search job, a results set, a candidate
+         *     decision). The project never embeds or replaces those records.
+         */
+        ResearchProjectReferences: {
+            /** Benchmark */
+            benchmark?: string | null;
+            /** Candidate */
+            candidate?: string | null;
+            /** Configuration */
+            configuration?: string | null;
+            /** Data */
+            data?: string | null;
+            /** Results */
+            results?: string | null;
+            /** Search */
+            search?: string | null;
+        };
+        /**
+         * ResearchProjectUpdateRequest
+         * @description Explicit typed mutation guarded by an optimistic concurrency token.
+         *
+         *     ``expected_revision`` must match the project's current revision or the
+         *     mutation is rejected as stale, so two out-of-date browser views cannot
+         *     silently overwrite newer project state (last-write-wins is refused).
+         */
+        ResearchProjectUpdateRequest: {
+            /** Expected Revision */
+            expected_revision: number;
+            /** Lifecycle State */
+            lifecycle_state?: ("draft" | "ready" | "running" | "completed" | "candidate_selected" | "handed_off") | null;
+            /** Name */
+            name?: string | null;
+            references?: components["schemas"]["ResearchProjectReferences"] | null;
+            /** Resume Step */
+            resume_step?: ("data" | "research" | "results" | "candidates") | null;
+        };
         /** RobustnessBody */
         RobustnessBody: {
             base?: components["schemas"]["BacktestRequest"];
@@ -6017,6 +6146,142 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_research_projects_api_studio_research_projects_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchProject"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_research_project_api_studio_research_projects_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchProjectCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchProject"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_project_api_studio_research_projects__project_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchProject"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_research_project_api_studio_research_projects__project_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchProjectUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchProject"];
                 };
             };
             /** @description Validation Error */

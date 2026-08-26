@@ -69,6 +69,9 @@ from backend.schemas import (
     ProductionDatasetProvenance,
     ResearchJob,
     ResearchJobRequest,
+    ResearchProject,
+    ResearchProjectCreateRequest,
+    ResearchProjectUpdateRequest,
     OperatorControlsPresentation,
     RobustnessBody,
     RunBacktestBody,
@@ -109,6 +112,11 @@ from backend.studio_panels import (
 from backend.studio_analysis import DatasetAnalysisService
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
 from backend.research_jobs import build_result, identity_for
+from backend.research_projects import (
+    StaleProjectRevisionError,
+    apply_update as apply_project_update,
+    new_project,
+)
 from backend.gridlab_runs import (
     build_gridlab_run_configuration_preview,
     build_gridlab_run_job_identity,
@@ -203,6 +211,11 @@ _JOB_RESUME_ELIGIBLE_STATUSES: dict[str, frozenset[str]] = {
 # two near-simultaneous requests for the same identity cannot both observe
 # "no existing job" and each create a duplicate job.
 _JOB_CREATION_LOCK = threading.Lock()
+
+# Serializes the read-modify-write of a research project's optimistic-revision
+# mutation within this process, so a stale update cannot slip between another
+# request's revision check and its write.
+_PROJECT_MUTATION_LOCK = threading.Lock()
 
 
 @app.on_event("startup")
@@ -1650,6 +1663,73 @@ def _execute_research_job(
                         }
                     )
                 )
+
+
+@app.post(
+    "/api/studio/research/projects",
+    response_model=ResearchProject,
+    status_code=201,
+)
+def create_research_project(
+    body: ResearchProjectCreateRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchProject:
+    """Create one durable research project; the backend owns its identity."""
+    now = datetime.now(timezone.utc)
+    project = new_project(body, project_id=str(uuid4()), now=now)
+    store.save_project(project)
+    return project
+
+
+@app.get("/api/studio/research/projects", response_model=list[ResearchProject])
+def list_research_projects(
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> list[ResearchProject]:
+    return store.list_projects()
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}",
+    response_model=ResearchProject,
+)
+def get_research_project(
+    project_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> ResearchProject:
+    project = store.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Research project not found")
+    return project
+
+
+@app.patch(
+    "/api/studio/research/projects/{project_id}",
+    response_model=ResearchProject,
+)
+def update_research_project(
+    project_id: str,
+    body: ResearchProjectUpdateRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchProject:
+    """Rename, transition, resume-mark, or re-reference a project.
+
+    Concurrency is optimistic: a mismatched ``expected_revision`` is rejected
+    with 409 rather than overwriting newer state, and an invalid lifecycle
+    transition is rejected with 400. Neither rejection mutates the record.
+    """
+    with _PROJECT_MUTATION_LOCK:
+        project = store.get_project(project_id)
+        if project is None:
+            raise HTTPException(status_code=404, detail="Research project not found")
+        try:
+            updated = apply_project_update(
+                project, body, now=datetime.now(timezone.utc)
+            )
+        except StaleProjectRevisionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        store.save_project(updated)
+    return updated
 
 
 @app.post("/api/studio/research/jobs", response_model=ResearchJob, status_code=202)

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 import { GridLabPanel } from "./gridlab/GridLabPanel";
 import { IdentityValue } from "./components/IdentityValue";
+import { ResearchProjectShell, PROJECT_STEPS, type ProjectStep } from "./research/ProjectShell";
 import type {
   BinanceEurResearchCatalog,
   BinanceDatasetPreview,
@@ -37,29 +38,49 @@ type OperationsView = "command-center" | "qualification" | "reconciliation" | "i
 const COMMON_ALLOCATION_USDT = 250;
 type ResearchMode = "production" | "synthetic";
 type ResearchStage = "setup" | "results";
-type ResearchView = "experiments" | "grid-lab" | "runs" | "compare" | "data" | "research-jobs" | "evidence-audit" | "candidate-selection";
+type ResearchView = "experiments" | "grid-lab" | "runs" | "compare" | "data" | "research-jobs" | "evidence-audit" | "candidate-selection" | "projects";
 
 function parseWorkspace(value: string | undefined): Workspace {
   return value === "operations" ? "operations" : "research";
 }
 
 function parseResearchView(value: string | undefined): ResearchView {
-  return value === "grid-lab" || value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" || value === "candidate-selection" ? value : "experiments";
+  return value === "grid-lab" || value === "runs" || value === "compare" || value === "data" || value === "research-jobs" || value === "evidence-audit" || value === "candidate-selection" || value === "projects" ? value : "experiments";
 }
 
 function parseOperationsView(value: string | undefined): OperationsView {
   return value === "qualification" || value === "reconciliation" || value === "incidents" || value === "evidence-audit" ? value : "command-center";
 }
 
-function routeFromHash(hash: string): { workspace: Workspace; researchView: ResearchView; operationsView: OperationsView } {
-  const match = hash.match(/^#\/(research|operations)(?:\/([^/]+))?/);
-  if (!match) {
-    return { workspace: "research", researchView: "experiments", operationsView: "command-center" };
+function parseProjectStep(value: string | undefined): ProjectStep | undefined {
+  return (PROJECT_STEPS as readonly string[]).includes(value ?? "") ? (value as ProjectStep) : undefined;
+}
+
+type StudioRoute = {
+  workspace: Workspace;
+  researchView: ResearchView;
+  operationsView: OperationsView;
+  projectId?: string;
+  projectStep?: ProjectStep;
+};
+
+function routeFromHash(hash: string): StudioRoute {
+  const segments = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  const workspace = parseWorkspace(segments[0]);
+  if (workspace === "operations") {
+    return { workspace, researchView: "experiments", operationsView: parseOperationsView(segments[1]) };
   }
-  const workspace = parseWorkspace(match[1]);
-  return workspace === "research"
-    ? { workspace, researchView: parseResearchView(match[2]), operationsView: "command-center" }
-    : { workspace, researchView: "experiments", operationsView: parseOperationsView(match[2]) };
+  const researchView = parseResearchView(segments[1]);
+  if (researchView === "projects") {
+    return {
+      workspace,
+      researchView,
+      operationsView: "command-center",
+      projectId: segments[2] || undefined,
+      projectStep: parseProjectStep(segments[3]),
+    };
+  }
+  return { workspace, researchView, operationsView: "command-center" };
 }
 
 type Draft = {
@@ -1234,7 +1255,7 @@ function ProductionSetupGuidance({
 }
 
 function Navigation({ workspace, researchView, operationsView }: { workspace: Workspace; researchView: ResearchView; operationsView: OperationsView }) {
-  const links: Array<[string, ResearchView]> = [["Experiments", "experiments"], ["Grid Lab", "grid-lab"], ["Runs", "runs"], ["Compare", "compare"], ["Data", "data"], ["Research jobs", "research-jobs"], ["Evidence & audit", "evidence-audit"], ["Candidate selection", "candidate-selection"]];
+  const links: Array<[string, ResearchView]> = [["Projects", "projects"], ["Experiments", "experiments"], ["Grid Lab", "grid-lab"], ["Runs", "runs"], ["Compare", "compare"], ["Data", "data"], ["Research jobs", "research-jobs"], ["Evidence & audit", "evidence-audit"], ["Candidate selection", "candidate-selection"]];
   const operationsLinks: Array<[string, OperationsView]> = [["Command Center", "command-center"], ["Qualification", "qualification"], ["Reconciliation", "reconciliation"], ["Incidents", "incidents"], ["Evidence & Audit", "evidence-audit"]];
   return (
     <nav aria-label="Studio" className="nav-groups">
@@ -1575,7 +1596,7 @@ function ResearchViewPanel({
   onCancelPanelRobustness,
   datasetIdentities,
 }: {
-  view: Exclude<ResearchView, "experiments">;
+  view: Exclude<ResearchView, "experiments" | "projects">;
   run?: StudioBacktestRun;
   research: ResearchPort;
   configuration?: StudioConfiguration;
@@ -1600,7 +1621,7 @@ function ResearchViewPanel({
   datasetIdentities: string[];
 }) {
   const researchRecordDescription = "Move through the research record without mixing setup controls, result interpretation, and long-running jobs.";
-  const viewIdentity: Record<Exclude<ResearchView, "experiments">, { title: string; description: string; authority?: string }> = {
+  const viewIdentity: Record<Exclude<ResearchView, "experiments" | "projects">, { title: string; description: string; authority?: string }> = {
     "grid-lab": {
       title: "Grid Lab",
       description: "Dataset selection and regime-aware configuration shell. The browser previews the payload; Run backtest submits a real backend-executed historical replay job and returns backend-owned evidence.",
@@ -2932,7 +2953,7 @@ function RunsWorkspace({ research, latestRun }: { research: ResearchPort; latest
   );
 }
 
-function ResearchWorkspace({ research, view }: { research: ResearchPort; view: ResearchView }) {
+function ResearchWorkspace({ research, view }: { research: ResearchPort; view: Exclude<ResearchView, "projects"> }) {
   const [configuration, setConfiguration] = useState<StudioConfiguration>();
   const [draft, setDraft] = useState<Draft>();
   const [run, setRun] = useState<StudioBacktestRun>();
@@ -4077,17 +4098,24 @@ export function App({ research }: { research: ResearchPort }) {
   const [workspace, setWorkspace] = useState<Workspace>(initialRoute.workspace);
   const [researchView, setResearchView] = useState<ResearchView>(initialRoute.researchView);
   const [operationsView, setOperationsView] = useState<OperationsView>(initialRoute.operationsView);
+  const [projectId, setProjectId] = useState<string | undefined>(initialRoute.projectId);
+  const [projectStep, setProjectStep] = useState<ProjectStep | undefined>(initialRoute.projectStep);
   useEffect(() => {
     const onHashChange = () => {
       const route = routeFromHash(window.location.hash);
       setWorkspace(route.workspace);
       setResearchView(route.researchView);
       setOperationsView(route.operationsView);
+      setProjectId(route.projectId);
+      setProjectStep(route.projectStep);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
-  return <div className="shell"><a className="skip-link" href="#main-content">Skip to content</a><aside><div className="brand"><span>GRIDLAB</span><strong>Operator Studio</strong></div><div className="workspace-switch"><button aria-label="Research workspace" aria-pressed={workspace === "research"} className={workspace === "research" ? "selected" : ""} onClick={() => setWorkspace("research")}>Research</button><button aria-label="Operations workspace" aria-pressed={workspace === "operations"} className={workspace === "operations" ? "selected" : ""} onClick={() => setWorkspace("operations")}>Operations</button></div><Navigation workspace={workspace} researchView={researchView} operationsView={operationsView} /></aside><div className="main" id="main-content" tabIndex={-1}><AuthorityHeader workspace={workspace} />{workspace === "research" ? <ResearchWorkspace research={research} view={researchView} /> : <OperationsWorkspace research={research} view={operationsView} />}</div></div>;
+  const researchContent = researchView === "projects"
+    ? <ResearchProjectShell research={research} projectId={projectId} projectStep={projectStep} />
+    : <ResearchWorkspace research={research} view={researchView} />;
+  return <div className="shell"><a className="skip-link" href="#main-content">Skip to content</a><aside><div className="brand"><span>GRIDLAB</span><strong>Operator Studio</strong></div><div className="workspace-switch"><button aria-label="Research workspace" aria-pressed={workspace === "research"} className={workspace === "research" ? "selected" : ""} onClick={() => setWorkspace("research")}>Research</button><button aria-label="Operations workspace" aria-pressed={workspace === "operations"} className={workspace === "operations" ? "selected" : ""} onClick={() => setWorkspace("operations")}>Operations</button></div><Navigation workspace={workspace} researchView={researchView} operationsView={operationsView} /></aside><div className="main" id="main-content" tabIndex={-1}><AuthorityHeader workspace={workspace} />{workspace === "research" ? researchContent : <OperationsWorkspace research={research} view={operationsView} />}</div></div>;
 }
 
 function ArchiveSyncJobCard({ job }: { job: ArchiveSyncJob }) {

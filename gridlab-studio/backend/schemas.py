@@ -527,6 +527,84 @@ class ResearchJob(_Block):
     result: Optional[ResearchJobResult] = None
 
 
+# --- Research project spine (Ticket 52) -------------------------------------
+
+# The backend owns the canonical lifecycle. These are the only states the
+# Studio may render and the only steps it may resume at. The browser may cache
+# the last opened project id, but never invents identity, revision, or state.
+ResearchProjectLifecycleState = Literal[
+    "draft", "ready", "running", "completed", "candidate_selected", "handed_off"
+]
+ResearchProjectStep = Literal["data", "research", "results", "candidates"]
+
+
+class ResearchProjectReferences(_Block):
+    """Typed optional links to the immutable identities a project orchestrates.
+
+    A project is an orchestration record. Each field, when present, is the
+    stable identity of a record owned elsewhere (a dataset selection, a
+    configuration, a benchmark result, a search job, a results set, a candidate
+    decision). The project never embeds or replaces those records.
+    """
+
+    data: Optional[str] = None
+    configuration: Optional[str] = None
+    benchmark: Optional[str] = None
+    search: Optional[str] = None
+    results: Optional[str] = None
+    candidate: Optional[str] = None
+
+
+class ResearchProject(_Block):
+    """The durable container connecting one operator's research workflow."""
+
+    id: str
+    name: str = Field(min_length=1, max_length=200)
+    revision: int = Field(ge=1)
+    lifecycle_state: ResearchProjectLifecycleState
+    resume_step: ResearchProjectStep
+    created_at: datetime
+    updated_at: datetime
+    references: ResearchProjectReferences = Field(
+        default_factory=ResearchProjectReferences
+    )
+
+
+class ResearchProjectCreateRequest(_Block):
+    """Explicit typed create command; only a human-facing name is required."""
+
+    name: str = Field(min_length=1, max_length=200)
+
+
+class ResearchProjectUpdateRequest(_Block):
+    """Explicit typed mutation guarded by an optimistic concurrency token.
+
+    ``expected_revision`` must match the project's current revision or the
+    mutation is rejected as stale, so two out-of-date browser views cannot
+    silently overwrite newer project state (last-write-wins is refused).
+    """
+
+    expected_revision: int = Field(ge=1)
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    lifecycle_state: Optional[ResearchProjectLifecycleState] = None
+    resume_step: Optional[ResearchProjectStep] = None
+    references: Optional[ResearchProjectReferences] = None
+
+    @model_validator(mode="after")
+    def at_least_one_change(self) -> "ResearchProjectUpdateRequest":
+        if (
+            self.name is None
+            and self.lifecycle_state is None
+            and self.resume_step is None
+            and self.references is None
+        ):
+            raise ValueError(
+                "update request must change at least one of name, "
+                "lifecycle_state, resume_step, or references"
+            )
+        return self
+
+
 class ExperimentsJobRequest(_Block):
     """A durable local Experiments run command owned by the backend."""
 
