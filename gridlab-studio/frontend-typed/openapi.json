@@ -8578,6 +8578,235 @@
         "title": "ResearchJobVisualization",
         "type": "object"
       },
+      "ResearchProject": {
+        "description": "The durable container connecting one operator's research workflow.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "lifecycle_state": {
+            "enum": [
+              "draft",
+              "ready",
+              "running",
+              "completed",
+              "candidate_selected",
+              "handed_off"
+            ],
+            "title": "Lifecycle State",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "references": {
+            "$ref": "#/components/schemas/ResearchProjectReferences"
+          },
+          "resume_step": {
+            "enum": [
+              "data",
+              "research",
+              "results",
+              "candidates"
+            ],
+            "title": "Resume Step",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "revision",
+          "lifecycle_state",
+          "resume_step",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ResearchProject",
+        "type": "object"
+      },
+      "ResearchProjectCreateRequest": {
+        "description": "Explicit typed create command; only a human-facing name is required.",
+        "properties": {
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ResearchProjectCreateRequest",
+        "type": "object"
+      },
+      "ResearchProjectReferences": {
+        "description": "Typed optional links to the immutable identities a project orchestrates.\n\nA project is an orchestration record. Each field, when present, is the\nstable identity of a record owned elsewhere (a dataset selection, a\nconfiguration, a benchmark result, a search job, a results set, a candidate\ndecision). The project never embeds or replaces those records.",
+        "properties": {
+          "benchmark": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmark"
+          },
+          "candidate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate"
+          },
+          "configuration": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configuration"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data"
+          },
+          "results": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Results"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search"
+          }
+        },
+        "title": "ResearchProjectReferences",
+        "type": "object"
+      },
+      "ResearchProjectUpdateRequest": {
+        "description": "Explicit typed mutation guarded by an optimistic concurrency token.\n\n``expected_revision`` must match the project's current revision or the\nmutation is rejected as stale, so two out-of-date browser views cannot\nsilently overwrite newer project state (last-write-wins is refused).",
+        "properties": {
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "lifecycle_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "draft",
+                  "ready",
+                  "running",
+                  "completed",
+                  "candidate_selected",
+                  "handed_off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lifecycle State"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "references": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchProjectReferences"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resume_step": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "research",
+                  "results",
+                  "candidates"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resume Step"
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "title": "ResearchProjectUpdateRequest",
+        "type": "object"
+      },
       "RobustnessBody": {
         "properties": {
           "base": {
@@ -12623,6 +12852,230 @@
           }
         },
         "summary": "Cancel Research Job"
+      }
+    },
+    "/api/studio/research/projects": {
+      "get": {
+        "operationId": "list_research_projects_api_studio_research_projects_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ResearchProject"
+                  },
+                  "title": "Response List Research Projects Api Studio Research Projects Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Research Projects"
+      },
+      "post": {
+        "description": "Create one durable research project; the backend owns its identity.",
+        "operationId": "create_research_project_api_studio_research_projects_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchProjectCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchProject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Research Project"
+      }
+    },
+    "/api/studio/research/projects/{project_id}": {
+      "get": {
+        "operationId": "get_research_project_api_studio_research_projects__project_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchProject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Project"
+      },
+      "patch": {
+        "description": "Rename, transition, resume-mark, or re-reference a project.\n\nConcurrency is optimistic: a mismatched ``expected_revision`` is rejected\nwith 409 rather than overwriting newer state, and an invalid lifecycle\ntransition is rejected with 400. Neither rejection mutates the record.",
+        "operationId": "update_research_project_api_studio_research_projects__project_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchProjectUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchProject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Research Project"
       }
     },
     "/api/studio/safety-posture": {

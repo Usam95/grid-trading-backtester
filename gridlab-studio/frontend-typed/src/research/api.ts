@@ -29,6 +29,9 @@ import type {
   StudioConfiguration,
   ResearchJob,
   ResearchJobRequest,
+  ResearchProject,
+  ResearchProjectCreateRequest,
+  ResearchProjectUpdateRequest,
   WalkForwardEvidenceBody,
   PanelRobustnessEvidenceBody,
   EvidenceArtifact,
@@ -112,6 +115,7 @@ function assertResponseShape(
 }
 
 const JOB_RECORD_KEYS = ["id", "status"] as const;
+const PROJECT_RECORD_KEYS = ["id", "revision", "lifecycle_state"] as const;
 const EVIDENCE_ARTIFACT_KEYS = ["provenance"] as const;
 const CANDIDATE_SELECTION_KEYS = ["status", "schema"] as const;
 
@@ -287,6 +291,26 @@ export class FastApiResearchClient implements ResearchPort {
 
   async cancelResearchJob(jobId: string): Promise<ResearchJob> {
     return jsonResponse(fetch(`/api/studio/research/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }), JOB_RECORD_KEYS, "cancelResearchJob");
+  }
+
+  async createResearchProject(request: ResearchProjectCreateRequest): Promise<ResearchProject> {
+    return jsonResponse(fetch("/api/studio/research/projects", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+    }), PROJECT_RECORD_KEYS, "createResearchProject");
+  }
+
+  async listResearchProjects(): Promise<ResearchProject[]> {
+    return jsonResponse(fetch("/api/studio/research/projects"));
+  }
+
+  async getResearchProject(projectId: string): Promise<ResearchProject> {
+    return jsonResponse(fetch(`/api/studio/research/projects/${encodeURIComponent(projectId)}`), PROJECT_RECORD_KEYS, "getResearchProject");
+  }
+
+  async updateResearchProject(projectId: string, request: ResearchProjectUpdateRequest): Promise<ResearchProject> {
+    return jsonResponse(fetch(`/api/studio/research/projects/${encodeURIComponent(projectId)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+    }), PROJECT_RECORD_KEYS, "updateResearchProject");
   }
 
   async startArchiveSync(symbol?: string): Promise<ArchiveSyncJob> {

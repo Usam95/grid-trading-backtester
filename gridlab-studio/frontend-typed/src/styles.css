@@ -1847,3 +1847,48 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
     grid-template-columns: 1fr;
   }
 }
+
+/* Ticket 52 — Research project spine */
+.project-destinations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 20px 0;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+}
+.project-destinations a {
+  padding: 9px 16px;
+  border-radius: 100px;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 14px;
+  border: 1px solid var(--border);
+}
+.project-destinations a.active {
+  color: var(--text);
+  background: rgba(240, 185, 11, 0.12);
+  border-color: rgba(240, 185, 11, 0.4);
+}
+.project-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.project-list a {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text);
+  text-decoration: none;
+}
+.project-list a:hover { border-color: rgba(240, 185, 11, 0.4); }
+.project-list small { color: var(--muted); }
+.project-identity dt { color: var(--soft); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; }
+.project-identity dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.project-state { text-transform: capitalize; }
+
