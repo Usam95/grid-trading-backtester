@@ -17,6 +17,23 @@ SOURCE_ROOTS = (
     (ROOT / "gridlab" / "src", ""),
     (ROOT / "gridlab-studio", ""),
 )
+SOURCE_TEXT_ROOTS = (
+    ROOT / "gridlab" / "src",
+    ROOT / "gridlab-studio" / "backend",
+    ROOT / "gridlab-studio" / "frontend-typed",
+)
+SOURCE_TEXT_SUFFIXES = {
+    ".cjs",
+    ".html",
+    ".js",
+    ".json",
+    ".jsx",
+    ".mjs",
+    ".py",
+    ".pyi",
+    ".ts",
+    ".tsx",
+}
 DOMAIN_PREFIXES = (
     "gridlab.accounting",
     "gridlab.api",
@@ -41,6 +58,14 @@ FORBIDDEN_DOMAIN_IMPORTS = {
     "sqlite3",
     "uvicorn",
 }
+FORBIDDEN_LEGACY_REFERENCES = (
+    "backtester-old",
+    "backtester_old",
+    "grid-backtest-core",
+    "grid-backtest-saas",
+    "grid_backtest_core",
+    "grid_backtest_saas",
+)
 TRADING_STATE_WORDS = {
     "balance",
     "balances",
@@ -65,9 +90,13 @@ def _module_name(path: Path, source_root: Path) -> str:
     return ".".join(parts)
 
 
-def _sources() -> dict[str, Path]:
+def _sources(root: Path = ROOT) -> dict[str, Path]:
     modules: dict[str, Path] = {}
-    for source_root, _ in SOURCE_ROOTS:
+    source_roots = (
+        (root / "gridlab" / "src", ""),
+        (root / "gridlab-studio", ""),
+    )
+    for source_root, _ in source_roots:
         for path in source_root.rglob("*.py"):
             if "tests" in path.parts or "__pycache__" in path.parts:
                 continue
@@ -75,6 +104,21 @@ def _sources() -> dict[str, Path]:
             if module:
                 modules[module] = path
     return modules
+
+
+def _text_sources(root: Path) -> Iterable[Path]:
+    source_roots = (
+        root / "gridlab" / "src",
+        root / "gridlab-studio" / "backend",
+        root / "gridlab-studio" / "frontend-typed",
+    )
+    for source_root in source_roots:
+        for path in source_root.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in SOURCE_TEXT_SUFFIXES:
+                continue
+            if "tests" in path.parts or "__pycache__" in path.parts or "node_modules" in path.parts:
+                continue
+            yield path
 
 
 def _imports(tree: ast.AST, module: str, *, is_package: bool) -> Iterable[str]:
@@ -189,10 +233,15 @@ def _mutable_state_assignments(tree: ast.Module, module: str) -> list[str]:
 
 
 def findings() -> dict[str, list[str]]:
-    modules = _sources()
+    return findings_for_root(ROOT)
+
+
+def findings_for_root(root: Path) -> dict[str, list[str]]:
+    modules = _sources(root)
     module_names = set(modules)
     graph: dict[str, set[str]] = defaultdict(set)
     forbidden: list[str] = []
+    legacy_refs: list[str] = []
     mutable_state: list[str] = []
     for module, path in sorted(modules.items()):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -210,9 +259,16 @@ def findings() -> dict[str, list[str]]:
                 forbidden.append(f"{module}: imports {imported}")
         graph.setdefault(module, set())
         mutable_state.extend(_mutable_state_assignments(tree, module))
+    for path in _text_sources(root):
+        relative = path.relative_to(root).as_posix()
+        content = path.read_text(encoding="utf-8")
+        for token in FORBIDDEN_LEGACY_REFERENCES:
+            if token in content:
+                legacy_refs.append(f"{relative}: references {token}")
     return {
         "dependency_cycles": _cycles(graph),
         "forbidden_imports": sorted(set(forbidden)),
+        "forbidden_legacy_references": sorted(set(legacy_refs)),
         "process_global_mutable_trading_state": sorted(set(mutable_state)),
     }
 

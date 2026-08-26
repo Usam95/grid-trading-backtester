@@ -12,4 +12,10 @@
 - [ ] The typed Studio supplies every retained Research and Operations workflow before the migrated vanilla-JavaScript path is removed.
 - [ ] Historical legacy outputs remain labelled with their original precision/provenance limitations and are never silently upgraded.
 - [ ] `grid-backtest-core`, `grid-backtest-saas`, and `backtester_old` are not imported by the canonical release and remain available as read-only references until separate archival approval.
-- [ ] Architecture fitness checks fail if a removed dependency direction or duplicate rule is reintroduced.
+- [x] Architecture fitness checks fail if a removed dependency direction or duplicate rule is reintroduced.
+
+## Answer
+
+Checked the architecture guard only. The canonical release tree currently has 0 imports/references to `grid-backtest-core`, `grid-backtest-saas`, or `backtester_old`, and `tools/check_architecture.py` now fails if those legacy identifiers reappear in canonical Python/TypeScript/JavaScript/HTML/JSON source. Verified with `.\.venv\Scripts\python.exe tools\check_architecture.py` and `.\.venv\Scripts\python.exe -m pytest gridlab-studio\tests\test_ticket31_architecture_contract.py -q`.
+
+Legacy `/legacy` JS Studio removal remains BLOCKED, as do duplicate-rule removals, because typed-Studio parity is still unproven for the Dashboard and Learn workflows. Those workflows should be handled in a separate parity+removal follow-up.
