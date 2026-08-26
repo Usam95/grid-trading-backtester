@@ -134,20 +134,142 @@ Source: ticket 11 and `gridlab/src/gridlab/config/regime.py`.
 | `minimum_center_shift_atr` | `0.5` | Minimum center movement, measured in ATR multiples, for a material rebasing. | Prevents tiny center drifts from triggering a transition. |
 | `minimum_range_width_change_fraction` | `0.1` | Minimum fractional change in range width for a material rebasing. | Prevents trivial width tweaks from triggering a transition. |
 
-`persistence_bars` counts consecutive raw bars of the candidate regime before
-the classifier may confirm it. `minimum_epoch_age_bars` measures how long the
-current epoch has existed. `cooldown_bars` is separate: it counts bars since
-the last ACTIVATED transition, not since a request, hold, or blocked attempt.
-The two age clocks only coincide before the first activated transition or when
-no successor epoch has been activated yet.
+The definitions and interactions of these gates are described in the
+stabilization section below.
 
-The material-change policy is intentionally simple for the MVP: the gate passes
-when either `minimum_center_shift_atr` or `minimum_range_width_change_fraction`
-is met on its own. A meaningful center rebase or a meaningful width rebase is
-each sufficient justification for a new grid plan epoch; both do not need to
-move materially at the same time. This is not state-specific yet — a future
-ticket could add per-regime overrides if operator feedback shows a need for
-different thresholds by confirmed state.
+### Stabilization concepts and their code parameters
+
+These controls keep noisy or small classifier changes from repeatedly replacing
+the active grid plan epoch. The owning definitions of grid adaptation state,
+grid plan epoch, and grid epoch transition are in the
+[trading-engine glossary](CONTEXT.md). Two related configuration models exist
+in the code:
+
+- **Implemented:** the connected Grid Lab model under `gridlab.config.regime`
+  uses bars as its decision clock.
+- **Accepted design:** the canonical `AdaptationPolicy` under
+  `gridlab.canonical` uses domain-time durations and also represents
+  state-dependent width and upward-shift limits. Its domain model exists in
+  code, but its integration into the Grid Lab execution path is not proven.
+
+The names and units are not interchangeable. The canonical model remains
+disconnected from the Grid Lab execution path in the REGIMEGRID-10–18 epic, so
+a canonical field must not be presented as an active Grid Lab control until
+that seam is wired.
+
+| Concept | Connected Grid Lab parameter(s) | Canonical `AdaptationPolicy` parameter(s) |
+| --- | --- | --- |
+| Confirmation | `persistence_bars` | `confirmation_count` |
+| Hysteresis | `adx_trend_enter_threshold` / `adx_trend_exit_threshold`; `high_volatility_enter_percentile` / `high_volatility_exit_percentile` | `hysteresis` |
+| Minimum residence time | `minimum_epoch_age_bars` | `minimum_epoch_residence` |
+| Cooldown | `cooldown_bars` | `transition_cooldown` |
+| State-dependent grid width | Not exposed; range geometry is selected globally by `range_policy`, `range_lookback_bars`, and `range_atr_multiplier` | `normal_width`, `high_volatility_width`, `maximum_width` |
+| Bounded upward shift | Not exposed; `trend_up_allowed_actions` is an action-permission list, not a shift limit | `maximum_upward_shift` |
+
+#### Confirmation
+
+Confirmation requires repeated, mutually consistent classification evidence
+before the engine trusts a new grid adaptation state. In Grid Lab,
+`persistence_bars=N` means the same raw candidate state must appear on `N`
+consecutive completed bars before it becomes the confirmed state. An isolated
+bar or an alternating sequence therefore cannot trigger a grid epoch
+transition.
+
+The canonical model expresses the same general principle with
+`confirmation_count`: the last required confirmation records must all identify
+the state being selected. This regime confirmation is distinct from indicator
+confirmation such as RSI, ADX, or the optional ATR% check. Indicator
+confirmation determines whether one observation qualifies for a candidate
+state; canonical regime confirmation determines whether enough consistent,
+time-ordered confirmation records exist to trust that candidate. It does not
+by itself require a minimum elapsed duration or spacing between records.
+
+#### Hysteresis
+
+Hysteresis makes entry and exit conditions different so a value moving near one
+threshold does not repeatedly flip the state. Grid Lab implements this with
+separate enter and lower exit thresholds for ADX trend strength and the
+high-volatility percentile. For example, ADX can require `25` to enter a trend
+but need to fall below the `20` remain threshold before the trend loses its
+stickiness. The exact state-specific exceptions remain those documented in the
+classifier state machine above: an EMA direction reversal breaks trend
+stickiness immediately, and `RANGE_NORMAL` has no separate hysteresis band.
+
+The canonical `hysteresis` ratio instead lowers the applicable trend threshold
+while the prior decision is already `TREND_UP` or `TREND_DOWN`. Hysteresis and
+confirmation complement one another but are not synonyms: hysteresis changes
+the boundary for leaving a state, while confirmation requires consistent
+observations before accepting a state.
+
+#### Minimum residence time
+
+Minimum residence time is the minimum period for which the current grid plan
+epoch must remain active before another epoch may replace it. Grid Lab calls
+this `minimum_epoch_age_bars`; with the default `120` on one-minute candles, the
+epoch must be at least 120 completed bars old. The canonical model calls it
+`minimum_epoch_residence` and measures it as an injected domain-time duration.
+
+Residence time does not make a classifier state more or less valid. The engine
+may continue to observe and confirm a new state while the epoch is too young,
+but the residence gate records a no-action until the current epoch reaches the
+configured minimum age.
+
+#### Cooldown
+
+Cooldown is the minimum separation after a successful transition before a
+second transition may activate. Grid Lab's `cooldown_bars` counts from the last
+activated transition; a request, hold, or blocked attempt does not restart the
+clock. The canonical `transition_cooldown` similarly measures domain time from
+the last completed transition.
+
+Residence and cooldown answer different questions. Residence measures the age
+of the currently active epoch. Cooldown measures elapsed time since the last
+successful epoch change. They often start together, but can differ when no
+successor epoch was activated or when attempts were blocked.
+
+#### State-dependent grid width
+
+State-dependent grid width means that the confirmed adaptation state selects
+the target range width rather than every state sharing one width rule. In the
+canonical model, `RANGE_HIGH_VOLATILITY` selects `high_volatility_width`; all
+other states use `normal_width`; and the result is capped by `maximum_width`.
+The configuration invariant requires:
+
+```text
+normal_width <= high_volatility_width <= maximum_width
+```
+
+Widths are ratios around the derived reference center. Widening changes the
+grid geometry; it does not authorize an increase in fixed quote principal.
+
+The connected Grid Lab path does not currently implement state-selected target
+widths. Its rolling or ATR range policy derives one candidate range for every
+state. `minimum_range_width_change_fraction` is only a material-change gate on
+the difference between the current and proposed widths; it is not a
+state-dependent width setting. The current material-change policy uses OR
+semantics: either this width-change threshold or `minimum_center_shift_atr` may
+justify a new grid plan epoch; both need not pass. These thresholds are global,
+not per-state overrides.
+
+#### Bounded upward shifts
+
+A bounded upward shift permits a confirmed `TREND_UP` decision to move the
+candidate grid center upward without allowing an unlimited chase of price. The
+canonical model represents the limit as the ratio `maximum_upward_shift` and
+currently derives the center as:
+
+```text
+shifted_center = reference_price * (1 + maximum_upward_shift)
+```
+
+It then derives the lower and upper range around that center and clips them to
+the immutable `lower_bound_limit` and `upper_bound_limit`. Only `TREND_UP` may
+request this shift. `TREND_DOWN` cannot request a downward shift and instead
+uses the reduce-only recovery posture.
+
+The connected Grid Lab path does not expose an upward-shift magnitude.
+`trend_up_allowed_actions` controls which order actions are permitted in an
+uptrend; it does not by itself move the grid or bound a center change.
 
 ### `RegimeActionPolicyConfig`
 
