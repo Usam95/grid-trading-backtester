@@ -1,6 +1,6 @@
 # 2. Constraints
 
-**Status:** accepted MVP constraints
+**Status:** Implemented
 
 ## Product and venue
 
@@ -9,8 +9,15 @@
 - One operator controls the system.
 - Trading uses owned inventory only: no borrowing, shorting, leverage, margin,
   futures, or options.
-- The MVP uses one static grid with arithmetic or geometric spacing, fixed quote
-  sizing, and non-compounded profit.
+- The strategy and research MVP uses one
+  [regime-aware adaptive grid](../domain/trading-engine/regime-aware-adaptive-grid-lab.md)
+  governed by one immutable strategy configuration. Its past-only adaptation
+  policy may derive a succession of immutable grid plan epochs; bounds and rungs
+  change only through a guarded grid epoch transition after cancellation,
+  late-fill reconciliation, replacement-plan validation, and activation gates
+  complete.
+- Grid plan epochs use fixed quote principal. Accumulated net cycle profit remains
+  uncommitted quote rather than automatically compounding future rung sizing.
 
 ## Safety, accounting, and evidence
 
@@ -35,12 +42,18 @@
 
 ## Deliberately deferred
 
-Adaptive grids, multiple active live grids, multiple live symbols, compounded
-sizing, additional executable venues, multi-user SaaS, and high availability
-require separately accepted scope and validation.
+Multiple active live grids, multiple live symbols, compounded sizing, additional
+executable venues, multi-user SaaS, and high availability require separately
+accepted scope and validation. The implemented regime-aware research and replay
+path does not itself grant Production-Data Paper Run, Testnet Run, or live-trading
+authority; each online mode requires its own admission and evidence.
 
 ## Primary repository sources
 
-- `analysis/mvp-scope.md`
+- `docs/domain/trading-engine/regime-aware-adaptive-grid-lab.md`
 - `analysis/architecture-quality-requirements.md`
 - `analysis/risk-and-safety-spec.md`
+
+`analysis/mvp-scope.md` is the historical static-grid baseline. It remains useful
+as provenance, but its strategy-family boundary has been superseded by the
+implemented regime-aware adaptive-grid increment.

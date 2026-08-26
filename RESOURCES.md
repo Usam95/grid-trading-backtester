@@ -20,6 +20,18 @@
   Current primary source for fill-derived inventory, cash, equity, and closed-trade accounting.
 - [Azure Storage redundancy](https://learn.microsoft.com/en-us/azure/storage/common/storage-redundancy)
   First-party explanation of LRS, ZRS, geographic redundancy, durability, and availability-zone failure behavior.
+- [MkDocs: Writing your docs](https://www.mkdocs.org/user-guide/writing-your-docs/)
+  Official source for Markdown layout, navigation, relative links, and MkDocs page generation.
+- [Material for MkDocs: Diagrams](https://squidfunk.github.io/mkdocs-material/reference/diagrams/)
+  Primary theme guidance for enabling and rendering Mermaid code fences.
+- [Mermaid: Flowchart syntax](https://mermaid.js.org/syntax/flowchart.html)
+  Official syntax reference for text-authored flowcharts.
+- [Sphinx: reStructuredText](https://www.sphinx-doc.org/en/master/usage/restructuredtext/index.html)
+  Official guide to reStructuredText syntax, roles, and directives used by Sphinx.
+- [Sphinx: Deploying online](https://www.sphinx-doc.org/en/master/tutorial/deploying.html)
+  Official explanation of building Sphinx HTML before hosting it on GitHub Pages or another static host.
+- [GitHub Pages: Custom workflows](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
+  First-party build, artifact upload, and static Pages deployment model.
 
 ## Wisdom (Communities)
 

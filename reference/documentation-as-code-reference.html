@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Quick reference for Markdown, Mermaid, MkDocs, reStructuredText, Sphinx, and GitHub Pages documentation pipelines.">
+  <title>Documentation toolchains quick reference</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <link rel="stylesheet" href="../assets/documentation-lesson.css">
+</head>
+<body><a class="skip-link" href="#main-content">Skip to reference content</a><main class="shell" id="main-content">
+  <section class="hero"><p class="eyebrow">Quick reference</p><h1>Documentation toolchains</h1><p class="lede">Use this after <a href="../lessons/0008-documentation-as-code.html">the interactive lesson</a>. Gridlab’s selected path is Markdown + Mermaid + MkDocs/Material.</p></section>
+  <section class="chapter"><h2>The invariant</h2><div class="diagram-preview"><div class="diagram-node">Author source</div><div class="diagram-node">Run builder</div><div class="diagram-node">Verify HTML</div><div class="diagram-node">Publish output</div></div><p class="notice">GitHub Pages serves static files. It does not replace MkDocs or Sphinx.</p></section>
+  <section class="chapter"><h2>Side-by-side</h2><table class="decision-table"><thead><tr><th>Layer</th><th>MkDocs path</th><th>Sphinx path</th></tr></thead><tbody>
+    <tr><td>Source</td><td><code>docs/*.md</code></td><td><code>source/*.rst</code></td></tr>
+    <tr><td>Configuration</td><td><code>mkdocs.yml</code></td><td><code>conf.py</code>, <code>index.rst</code></td></tr>
+    <tr><td>Builder</td><td><code>mkdocs build --strict</code></td><td><code>sphinx-build -b html source build/html</code></td></tr>
+    <tr><td>Output</td><td><code>site/</code></td><td><code>build/html/</code></td></tr>
+    <tr><td>Host</td><td colspan="2">Local static server, GitHub Pages, or another static host</td></tr>
+  </tbody></table></section>
+  <section class="chapter"><div class="grid-2">
+    <article class="card"><h2>Markdown + Mermaid</h2><pre><code># Runtime view
+
+```mermaid
+flowchart LR
+  Source --&gt; Build
+  Build --&gt; HTML
+```</code></pre></article>
+    <article class="card"><h2>reStructuredText</h2><pre><code>Runtime view
+============
+
+.. note::
+
+   Build with Sphinx first.
+
+See :doc:`architecture`.</code></pre></article>
+  </div></section>
+  <section class="chapter"><h2>Gridlab publishing checklist</h2><ul class="checklist">
+    <li>Edit only durable source and configuration.</li><li>Use canonical domain vocabulary and relative links.</li><li>Render every Mermaid diagram before review.</li><li>Run the strict documentation build.</li><li>Inspect navigation, links, and generated HTML.</li><li>Publish the generated directory, not raw source alone.</li>
+  </ul></section>
+  <section class="chapter"><h2>Primary sources</h2><ul>
+    <li><a href="https://www.mkdocs.org/user-guide/writing-your-docs/">MkDocs: Writing your docs</a></li><li><a href="https://squidfunk.github.io/mkdocs-material/reference/diagrams/">Material for MkDocs: Diagrams</a></li><li><a href="https://mermaid.js.org/syntax/flowchart.html">Mermaid: Flowchart syntax</a></li><li><a href="https://www.sphinx-doc.org/en/master/usage/restructuredtext/index.html">Sphinx: reStructuredText</a></li><li><a href="https://www.sphinx-doc.org/en/master/man/sphinx-build.html">Sphinx: sphinx-build</a></li><li><a href="https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages">GitHub Pages: Custom workflows</a></li>
+  </ul></section>
+</main></body></html>

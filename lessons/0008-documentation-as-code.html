@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Learn how Markdown, Mermaid, MkDocs, reStructuredText, Sphinx, and GitHub Pages form documentation-as-code pipelines.">
+  <title>Documentation as code</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <link rel="stylesheet" href="../assets/documentation-lesson.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to lesson content</a>
+  <header class="hero shell">
+    <p class="eyebrow">Lesson 0008 · Documentation · 12 minutes</p>
+    <h1>Write source. Build HTML. Publish the result.</h1>
+    <p class="lede">Learn Gridlab’s Markdown + Mermaid + MkDocs path, compare it with reStructuredText + Sphinx, and see exactly where GitHub Pages belongs.</p>
+    <p class="breadcrumb"><a href="grid-semantics-module.html">Gridlab learning</a> · <a href="../reference/documentation-as-code-reference.html">Quick reference</a></p>
+  </header>
+
+  <nav class="progress-wrap" aria-label="Lesson sections"><div class="shell progress">
+    <a href="#mental-model">Mental model</a><a href="#mkdocs">MkDocs path</a><a href="#mermaid">Mermaid</a><a href="#sphinx">Sphinx path</a><a href="#compare">Compare</a><a href="#practice">Practice</a><a href="#retrieval">Retrieval</a>
+  </div></nav>
+
+  <main class="shell" id="main-content">
+    <section class="chapter" id="mental-model">
+      <div class="chapter-head"><div><p class="eyebrow">01 · Mental model</p><h2>The browser receives HTML, not your authoring format.</h2></div><p>Documentation as code keeps human-readable source beside code, reviews it in Git, and generates a replaceable static website.</p></div>
+      <div class="card pipeline" aria-label="Documentation pipeline">
+        <button class="pipeline-step active" data-pipeline="source"><strong>Source</strong><br><small>.md or .rst</small></button><span class="pipeline-arrow">→</span>
+        <button class="pipeline-step" data-pipeline="config"><strong>Configuration</strong><br><small>YAML or Python</small></button><span class="pipeline-arrow">→</span>
+        <button class="pipeline-step" data-pipeline="build"><strong>Builder</strong><br><small>MkDocs or Sphinx</small></button><span class="pipeline-arrow">→</span>
+        <button class="pipeline-step" data-pipeline="output"><strong>Output</strong><br><small>static HTML</small></button><span class="pipeline-arrow">→</span>
+        <button class="pipeline-step" data-pipeline="host"><strong>Host</strong><br><small>local or Pages</small></button>
+      </div>
+      <p class="card pipeline-detail" id="pipeline-detail" role="status">Durable, reviewable source: Markdown or reStructuredText plus diagrams and links.</p>
+      <p class="notice"><strong>Trust rule:</strong> edit the authoritative source, then rebuild. Never repair a documentation claim only inside generated HTML.</p>
+    </section>
+
+    <section class="chapter" id="mkdocs">
+      <div class="chapter-head"><div><p class="eyebrow">02 · Gridlab’s path</p><h2>Markdown + MkDocs + Material</h2></div><p>This repository already uses this path. The durable sources live under <code>docs/</code>; <code>mkdocs.yml</code> defines navigation and rendering; <code>site/</code> is generated output.</p></div>
+      <div class="grid-2">
+        <article class="card"><h3>Project layout</h3><pre><code>mkdocs.yml
+docs/
+  index.md
+  architecture/
+  domain/
+  contributing/
+site/          # generated</code></pre></article>
+        <article class="card"><h3>Minimal Markdown page</h3><pre><code># Grid plan
+
+A **grid plan** defines rung behavior.
+
+See the [glossary](../architecture/12-glossary.md).
+
+| Fact | Owner |
+|---|---|
+| Evidence | Backend |</code></pre></article>
+      </div>
+      <div class="timeline stack-gap">
+        <div class="timeline-step"><span class="step-no">1</span><div><strong>Edit a <code>.md</code> file.</strong><br>Use headings, relative links, tables, code fences, and canonical project vocabulary.</div></div>
+        <div class="timeline-step"><span class="step-no">2</span><div><strong>Add it to <code>nav</code> in <code>mkdocs.yml</code>.</strong><br>The navigation path is relative to the configured <code>docs_dir</code>.</div></div>
+        <div class="timeline-step"><span class="step-no">3</span><div><strong>Preview and verify.</strong><br>Use <code>mkdocs serve</code> while writing and <code>mkdocs build --strict</code> as the documentation gate.</div></div>
+        <div class="timeline-step"><span class="step-no">4</span><div><strong>Publish generated HTML.</strong><br>Any static host can serve <code>site/</code>; MkDocs also supports GitHub Pages deployment.</div></div>
+      </div>
+      <p class="source-note">Primary source: <a href="https://www.mkdocs.org/user-guide/writing-your-docs/">MkDocs — Writing your docs</a> and <a href="https://www.mkdocs.org/user-guide/deploying-your-docs/">MkDocs — Deploying your docs</a>.</p>
+    </section>
+
+    <section class="chapter" id="mermaid">
+      <div class="chapter-head"><div><p class="eyebrow">03 · Diagrams as text</p><h2>Mermaid stays inside the Markdown.</h2></div><p>Material for MkDocs recognizes a fenced <code>mermaid</code> block because this repository enables the Mermaid custom fence in <code>mkdocs.yml</code>.</p></div>
+      <div class="grid-2">
+        <article class="card"><h3>Mermaid source in a .md file</h3><pre><code>```mermaid
+flowchart LR
+    A[Markdown source] --&gt; B[MkDocs build]
+    B --&gt; C[Static HTML]
+    C --&gt; D[Browser]
+```</code></pre></article>
+        <article class="card"><h3>What readers see</h3><div class="diagram-preview" aria-label="Rendered documentation flow"><div class="diagram-node">Markdown source</div><div class="diagram-node">MkDocs build</div><div class="diagram-node">Static HTML</div><div class="diagram-node">Browser</div></div></article>
+      </div>
+      <p class="notice">Use a Mermaid diagram when relationships or sequence are easier to understand visually. Keep prose for simple facts.</p>
+      <p class="source-note">Primary sources: <a href="https://squidfunk.github.io/mkdocs-material/reference/diagrams/">Material for MkDocs — Diagrams</a> and <a href="https://mermaid.js.org/syntax/flowchart.html">Mermaid — Flowchart syntax</a>.</p>
+    </section>
+
+    <section class="chapter" id="sphinx">
+      <div class="chapter-head"><div><p class="eyebrow">04 · Alternative path</p><h2>reStructuredText + Sphinx + GitHub Pages</h2></div><p><code>.rst</code> is an authoring format, not a deployable website. Sphinx must build it into HTML before GitHub Pages can serve it.</p></div>
+      <div class="source-tabs" role="tablist" aria-label="Compare source formats">
+        <button class="btn active" id="rst-tab" role="tab" data-source-tab="rst" aria-controls="rst-panel" aria-selected="true" tabindex="0">reStructuredText</button>
+        <button class="btn" id="workflow-tab" role="tab" data-source-tab="workflow" aria-controls="workflow-panel" aria-selected="false" tabindex="-1">Build workflow</button>
+      </div>
+      <div class="card source-panel" id="rst-panel" role="tabpanel" aria-labelledby="rst-tab" data-source-panel="rst"><pre><code>Grid plan
+=========
+
+A **grid plan** defines rung behavior.
+
+.. note::
+
+   Verify the grid plan epoch first.
+
+See :doc:`../architecture/12-glossary`.</code></pre></div>
+      <div class="card source-panel" id="workflow-panel" role="tabpanel" aria-labelledby="workflow-tab" data-source-panel="workflow" hidden><pre><code>source/*.rst + conf.py + index.rst
+             ↓
+sphinx-build -b html source build/html
+             ↓
+      build/html/*.html
+             ↓
+ GitHub Actions uploads the Pages artifact
+             ↓
+      GitHub Pages serves HTML</code></pre></div>
+      <div class="grid-3 stack-gap">
+        <article class="card term"><span class="tag">Source</span><h3>reStructuredText</h3><p>Underlined headings, roles such as <code>:doc:</code>, and directives such as <code>.. note::</code>.</p></article>
+        <article class="card term"><span class="tag warn">Builder</span><h3>Sphinx</h3><p><code>sphinx-build -b html source build/html</code> converts the source and configuration.</p></article>
+        <article class="card term"><span class="tag buy">Host</span><h3>GitHub Pages</h3><p>A GitHub Actions workflow uploads and deploys the generated <code>build/html</code> directory.</p></article>
+      </div>
+      <p class="source-note">Primary sources: <a href="https://www.sphinx-doc.org/en/master/usage/restructuredtext/index.html">Sphinx — reStructuredText</a>, <a href="https://www.sphinx-doc.org/en/master/man/sphinx-build.html">Sphinx — sphinx-build</a>, <a href="https://www.sphinx-doc.org/en/master/tutorial/deploying.html">Sphinx — Deploying online</a>, and <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages">GitHub Pages — Custom workflows</a>.</p>
+    </section>
+
+    <section class="chapter" id="compare">
+      <div class="chapter-head"><div><p class="eyebrow">05 · Choose deliberately</p><h2>Both paths end in static HTML.</h2></div><p>Choose the authoring ecosystem that fits the repository. Gridlab already has a working MkDocs contract, so adding Sphinx here would create avoidable duplication.</p></div>
+      <div class="card"><table class="decision-table"><thead><tr><th>Concern</th><th>Gridlab path</th><th>Sphinx alternative</th></tr></thead><tbody>
+        <tr><td>Source</td><td>Markdown (<code>.md</code>)</td><td>reStructuredText (<code>.rst</code>)</td></tr>
+        <tr><td>Builder</td><td>MkDocs + Material</td><td>Sphinx + an HTML theme</td></tr>
+        <tr><td>Configuration</td><td><code>mkdocs.yml</code></td><td><code>conf.py</code> + <code>index.rst</code></td></tr>
+        <tr><td>Navigation</td><td><code>nav</code> in YAML</td><td>Sphinx <code>toctree</code></td></tr>
+        <tr><td>Diagram path</td><td>Mermaid fenced blocks</td><td>Extension or generated image</td></tr>
+        <tr><td>Generated output</td><td><code>site/</code></td><td><code>build/html/</code></td></tr>
+        <tr><td>GitHub Pages</td><td>Deploy <code>site/</code></td><td>Build, then deploy <code>build/html/</code></td></tr>
+      </tbody></table></div>
+      <p class="notice"><strong>Recommendation for this repository:</strong> continue with Markdown, Mermaid, MkDocs, and Material unless an architecture decision establishes a real need for Sphinx.</p>
+    </section>
+
+    <section class="chapter" id="practice">
+      <div class="chapter-head"><div><p class="eyebrow">06 · Feedback loop</p><h2>Classify the artifacts.</h2></div><p>Click each card to cycle through source, builder, and output. Then check your model.</p></div>
+      <div class="sort-grid">
+        <button class="btn sort-card" data-sort="source"><strong><code>docs/index.md</code></strong><span>Your choice: source</span></button>
+        <button class="btn sort-card" data-sort="builder"><strong>MkDocs</strong><span>Your choice: source</span></button>
+        <button class="btn sort-card" data-sort="output"><strong><code>site/index.html</code></strong><span>Your choice: source</span></button>
+        <button class="btn sort-card" data-sort="source"><strong><code>source/index.rst</code></strong><span>Your choice: source</span></button>
+        <button class="btn sort-card" data-sort="builder"><strong>Sphinx</strong><span>Your choice: source</span></button>
+        <button class="btn sort-card" data-sort="output"><strong><code>build/html/index.html</code></strong><span>Your choice: source</span></button>
+      </div>
+      <button class="btn primary stack-gap" id="check-sort">Check classification</button>
+      <p class="feedback" id="sort-feedback" aria-live="polite"></p>
+      <div class="card stack-gap"><h3>Your real Gridlab exercise</h3><ol>
+        <li>Create one page under <code>docs/contributing/</code>.</li>
+        <li>Add a heading, relative link, small table, and Mermaid flowchart.</li>
+        <li>Add it to <code>nav</code> in <code>mkdocs.yml</code>.</li>
+        <li>Preview the rendered page and run <code>mkdocs build --strict</code>.</li>
+        <li>Name the source file, generated directory, and authoritative link supporting one claim.</li>
+      </ol></div>
+    </section>
+
+    <section class="chapter" id="retrieval">
+      <div class="chapter-head"><div><p class="eyebrow">07 · Retrieval</p><h2>Can you keep the layers separate?</h2></div><p>Choose from memory. Each set of answers uses matching word counts.</p></div>
+      <div class="card quiz">
+        <div class="question" data-hint="The repository’s durable authoring files use Markdown."><h3>Where does Gridlab’s MkDocs source live?</h3><div class="answers"><button class="btn answer" data-correct="true" data-explain="Correct. Gridlab authors Markdown under docs/. ">Markdown files inside docs</button><button class="btn answer" data-correct="false">reStructuredText files inside docs</button><button class="btn answer" data-correct="false">Generated HTML inside docs</button></div><p class="feedback" aria-live="polite"></p></div>
+        <div class="question" data-hint="Pages serves the result; Sphinx performs the transformation."><h3>What must happen before .rst can appear on Pages?</h3><div class="answers"><button class="btn answer" data-correct="true" data-explain="Correct. Sphinx generates the static HTML first.">Run Sphinx before Pages deployment</button><button class="btn answer" data-correct="false">Run Mermaid before Pages deployment</button><button class="btn answer" data-correct="false">Run MkDocs before Pages deployment</button></div><p class="feedback" aria-live="polite"></p></div>
+        <div class="question" data-hint="Pipeline A is named for its Markdown builder."><h3>Which tool builds Pipeline A?</h3><div class="answers"><button class="btn answer" data-correct="true" data-explain="Correct. MkDocs converts the Markdown documentation.">MkDocs converts Markdown into HTML</button><button class="btn answer" data-correct="false">Sphinx converts Markdown into HTML</button><button class="btn answer" data-correct="false">Pages converts Markdown into HTML</button></div><p class="feedback" aria-live="polite"></p></div>
+        <div class="question" data-hint="GitHub Pages is a static website host."><h3>What does GitHub Pages publish?</h3><div class="answers"><button class="btn answer" data-correct="true" data-explain="Correct. Pages hosts generated static website files.">Generated static HTML site files</button><button class="btn answer" data-correct="false">Unbuilt reStructuredText source document files</button><button class="btn answer" data-correct="false">Only Mermaid diagram source files</button></div><p class="feedback" aria-live="polite"></p></div>
+      </div>
+    </section>
+
+    <section class="chapter"><h2>Continue learning</h2><p>Keep the <a href="../reference/documentation-as-code-reference.html">documentation toolchains quick reference</a> beside you while editing. Ask your agent whenever source, generated output, validation, or deployment authority is unclear.</p></section>
+  </main>
+  <footer class="footer shell">Built from official MkDocs, Material, Mermaid, Sphinx, and GitHub Pages guidance. Generated HTML is a view; reviewed source remains the authority.</footer>
+  <script src="../assets/documentation-lesson.js"></script>
+</body>
+</html>

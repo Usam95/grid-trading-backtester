@@ -62,6 +62,28 @@ nav:
       - 10. Quality requirements: architecture/10-quality-requirements.md
       - 11. Risks and technical debt: architecture/11-risks-and-technical-debt.md
       - 12. Glossary: architecture/12-glossary.md
+  - Operator Studio guide:
+      - Overview: operator-studio/index.md
+      - Getting started: operator-studio/getting-started.md
+      - Workflows:
+          - First experiment: operator-studio/workflows/first-experiment.md
+          - Regime-aware research: operator-studio/workflows/regime-aware-research.md
+          - Candidate selection: operator-studio/workflows/candidate-selection.md
+      - Research views:
+          - Experiments: operator-studio/research/experiments.md
+          - Grid Lab:
+              - Overview: operator-studio/research/grid-lab.md
+              - Regime-aware configuration: operator-studio/research/grid-lab-regime-aware.md
+          - Runs: operator-studio/research/runs.md
+          - Compare: operator-studio/research/compare.md
+          - Data: operator-studio/research/data.md
+          - Research jobs: operator-studio/research/research-jobs.md
+          - Evidence & audit: operator-studio/research/evidence-audit.md
+          - Candidate selection: operator-studio/research/candidate-selection.md
+      - Reference:
+          - Configuration: operator-studio/reference/configuration.md
+          - Inputs and outputs: operator-studio/reference/inputs-outputs.md
+          - Statuses and identities: operator-studio/reference/statuses-and-identities.md
   - Domain language:
       - Trading engine: domain/trading-engine/CONTEXT.md
       - Online runtime: domain/online-runtime/CONTEXT.md

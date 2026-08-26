@@ -8,6 +8,11 @@
 .venv/
 /.scratch/docs-venv/
 /.scratch/uv-docs-*/
+/.scratch/*.log
+/.scratch/*.sqlite3
+/.scratch/*-debug/
+/.scratch/mkdocs-preview-temp/
+/.scratch/pytest-legacy-seal-*/
 **/__pycache__/
 *.py[cod]
 *.coverage
