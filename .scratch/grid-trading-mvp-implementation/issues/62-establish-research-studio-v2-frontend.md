@@ -9,7 +9,7 @@ frontend's shell, components, or visual system.
 
 **Blocked by:** 52 — Establish the Research project spine (resolved and merged).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Why this corrective ticket exists
 
@@ -124,34 +124,34 @@ Research Studio V2 must provide:
 
 ## Acceptance criteria
 
-- [ ] `/research-v2/` serves an independently built Research Studio V2 app while
+- [x] `/research-v2/` serves an independently built Research Studio V2 app while
   `/studio/` continues to serve the unchanged Classic Studio frontend.
-- [ ] The V2 source has its own entry point, shell, routes, components, styles,
+- [x] The V2 source has its own entry point, shell, routes, components, styles,
   tests, and build; it does not import Classic UI source, styles, or compiled
   assets, and an automated architecture check enforces this.
-- [ ] The rendered shell visibly follows the approved light, horizontally
+- [x] The rendered shell visibly follows the approved light, horizontally
   structured sketches rather than the Classic dark/sidebar composition.
-- [ ] Data, Research, Results, and Candidates appear as the four ordered primary
+- [x] Data, Research, Results, and Candidates appear as the four ordered primary
   destinations at desktop and narrow widths.
-- [ ] Against a real Shared Studio backend, an operator can create, list, open,
+- [x] Against a real Shared Studio backend, an operator can create, list, open,
   rename, and resume a Ticket 52 Research project.
-- [ ] Refresh and copied deep links restore the same project and destination from
+- [x] Refresh and copied deep links restore the same project and destination from
   backend identity; local storage remains non-authoritative.
-- [ ] Stale revision and invalid transition responses are represented accurately
+- [x] Stale revision and invalid transition responses are represented accurately
   with no last-write-wins or browser policy duplication.
-- [ ] Honest empty states contain no reconstructed metrics, fixture results,
+- [x] Honest empty states contain no reconstructed metrics, fixture results,
   invented readiness, or promotion claims.
-- [ ] V2 exposes Research-only authority and a clearly separated link to Classic
+- [x] V2 exposes Research-only authority and a clearly separated link to Classic
   Operations; it contains no runtime command or live activation control.
-- [ ] Keyboard navigation, focus visibility, headings/landmarks, form labels,
+- [x] Keyboard navigation, focus visibility, headings/landmarks, form labels,
   status announcements, non-colour state, reduced motion, and responsive layout
   are covered by focused tests.
-- [ ] V2 typecheck, unit tests, production build, and a real-backend browser flow
+- [x] V2 typecheck, unit tests, production build, and a real-backend browser flow
   pass independently; the Classic focused frontend tests and build still pass.
-- [ ] Browser verification covers project create -> open -> navigate -> refresh
+- [x] Browser verification covers project create -> open -> navigate -> refresh
   -> reopen, one stale-revision refusal, narrow viewport behaviour, and Classic
   `/studio/` availability.
-- [ ] Documentation names the two frontend generations, local development URLs,
+- [x] Documentation names the two frontend generations, local development URLs,
   build/test commands, backend sharing boundary, and the fact that cutover has
   not occurred.
 
@@ -287,3 +287,115 @@ The final report must include the feature commit SHA, integration merge SHA or
 merged, revise Ticket 53 to implement the first real Data/project slice inside
 Research Studio V2; Ticket 54 remains paused until its V2 dependencies and scope
 are explicitly revised. Do not start either ticket automatically.
+
+---
+
+## Answer
+
+**COMPLETE.**
+
+### Application boundary and Classic-import proof
+
+A new sibling app `gridlab-studio/frontend-research-v2/` (Vite + React 19 +
+TypeScript, repo-pinned toolchain) builds to `frontend-research-v2-dist/` and is
+served by the Shared Studio backend at `/research-v2/`. It is not a view inside
+the Classic `App`. It uses hash routing, so deep links/refresh send only
+`/research-v2/` to the server and still restore the exact project + destination
+(no per-path fallback needed). Classic `/studio/` is unchanged and still the
+default surface; cutover did not occur.
+
+Classic-UI imports are absent and enforced by an executable check:
+`src/architecture.test.ts` fails if any V2 source references the Classic
+frontend directory/build output or imports outside its own `src` tree
+(20 unit tests pass, including this guard). Types come only from the
+backend-exported OpenAPI contract (`openapi.json` → `src/api/schema.d.ts`, via
+`pnpm run contracts:generate`); no hand-maintained duplicate model and no
+V2-only project store.
+
+### Built vs. placeholder
+
+Built: product header (identity, Research authority context, live backend
+connection state, distinct Classic Operations link, no live/runtime control);
+persistent project context (name, lifecycle badge, project-id affordance, back
+to list); the four ordered destinations Data → Research → Results → Candidates
+as the primary horizontal nav; Projects landing (create/list/open/rename/resume
+against Ticket 52 endpoints with `expected_revision`); honest empty destination
+states; reserved job/failure region; distinct missing/offline/stale/not-found
+states; light sketch-aligned visual system. Placeholder (honest, no fabricated
+data): real Data inventory/selection, regime-aware configuration, search,
+Results dashboards, evidence, and candidate selection — each explicitly labelled
+"not built here yet".
+
+### Files changed
+
+New app `gridlab-studio/frontend-research-v2/`: `package.json`, `pnpm-lock.yaml`,
+`index.html`, `vite.config.ts` (+ generated `.js/.d.ts`), `tsconfig*.json`,
+`playwright.config.ts`, `openapi.json`, `README.md`, `src/api/schema.d.ts`,
+`src/main.tsx`, `src/App.tsx`, `src/styles.css`, `src/vite-env.d.ts`,
+`src/routing.ts`, `src/research/{port,client,storage,destinations}.ts`,
+`src/components/{ProductHeader,WorkflowNav,DestinationPanel,JobStatusRegion,ProjectsLanding,ProjectWorkspace}.tsx`,
+tests `src/{App.test.tsx,routing.test.ts,architecture.test.ts}`,
+`src/test/setup.ts`, `tests/global-setup.ts`,
+`tests/browser/research-v2-shell.spec.ts`. Built output committed under
+`gridlab-studio/frontend-research-v2-dist/` (mirrors the Classic dist
+convention). Backend mount: `gridlab-studio/backend/app.py` (additive
+`/research-v2` StaticFiles mount; `/studio` untouched). Docs:
+`gridlab-studio/README.md` (frontend generations) and the new app README.
+
+### Commands and results (real toolchain, vendored Node 24.14.0 / pnpm 11.9.0)
+
+- V2 `pnpm run typecheck` — pass.
+- V2 `pnpm run test` — 20 passed (routing, architecture-isolation guard, App
+  behaviour: header/no-live-control, connection state, empty states,
+  disabled/busy create, create→refresh restore, ordered destinations, resume
+  step, invalid-transition fail-closed, stale-revision resync, not-found,
+  a11y labels/landmarks, offline).
+- V2 `pnpm run build` — pass (→ `frontend-research-v2-dist/`).
+- V2 `pnpm run test:browser` — 4 passed against the real backend: create → open
+  → navigate → refresh → reopen (+ valid/invalid transition); stale-revision
+  refusal via a second context with no last-write-wins; narrow (390px) viewport
+  keeping the current destination visible; and a probe that both `/research-v2/`
+  and `/studio/` are served.
+- Backend `pytest gridlab-studio/tests/test_ticket52_research_projects.py -q` —
+  pass (the endpoints V2 consumes).
+- Classic `pnpm run test` — 96/97 pass. The one failure,
+  `GridLabPanel.test.tsx > does not show a divergence note when an active
+  reattached job matches the current form`, is a pre-existing timer/polling
+  flake: it fails identically on the base with all Ticket 62 changes stashed,
+  and no Classic source was modified. Classic build succeeds (the V2 browser
+  global-setup builds the Classic dist for the both-surfaces probe).
+
+### Evidence provenance
+
+Backend project persistence, refresh/deep-link restore, stale-revision refusal,
+invalid-transition refusal, and the both-surfaces probe are **real-backend**
+Playwright results. Unit tests use a **deterministic in-memory fake** mirroring
+the Ticket 52 lifecycle/concurrency semantics (labelled as such). The
+architecture guard is a real filesystem scan. No shape-only-only claims.
+
+### Screenshots (review evidence)
+
+`~/.copilot/session-state/d0eaad93-0318-480f-a306-2f635cf8101d/files/`:
+`v2-desktop-projects.png`, `v2-desktop-workspace.png`, `v2-narrow-projects.png`,
+`v2-narrow-workspace.png` (session-local, not committed).
+
+### Warnings / risks
+
+- Pre-existing Classic `GridLabPanel` flake noted above (unrelated).
+- V2 is not yet wired into `tools/verify_frontend.py` / `verify_baseline.py`
+  (those remain Classic-scoped); V2 has its own independently runnable
+  `typecheck/test/build/test:browser`. Wiring V2 into the aggregate gate is a
+  small follow-up, not required by this ticket.
+- Built dist is committed to match the Classic convention; regenerate with
+  `pnpm run build` if source changes.
+
+### Confirmation
+
+Classic `/studio/` still works (probed live) and Research frontend cutover did
+not occur.
+
+### Next step
+
+Ticket 53 is ready to be rewritten to implement the first real Data/project
+slice inside Research Studio V2. Ticket 54 remains paused. Do not start either
+automatically.

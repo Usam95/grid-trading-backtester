@@ -1,0 +1,246 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { App } from "./App";
+import {
+  ProjectError,
+  type ResearchProject,
+  type ResearchProjectCreateRequest,
+  type ResearchProjectPort,
+  type ResearchProjectUpdateRequest,
+} from "./research/port";
+
+const ALLOWED_TRANSITIONS: Record<string, ReadonlySet<string>> = {
+  draft: new Set(["draft", "ready"]),
+  ready: new Set(["ready", "draft", "running"]),
+  running: new Set(["running", "ready", "completed"]),
+  completed: new Set(["completed", "running", "candidate_selected"]),
+  candidate_selected: new Set(["candidate_selected", "completed", "handed_off"]),
+  handed_off: new Set(["handed_off"]),
+};
+
+/** In-memory fake mirroring the backend project spine (Ticket 52 semantics). */
+function fakeBackend() {
+  const store = new Map<string, ResearchProject>();
+  let counter = 0;
+  const port: ResearchProjectPort = {
+    async checkConnection() {
+      return true;
+    },
+    async listProjects() {
+      return [...store.values()].map((project) => ({ ...project }));
+    },
+    async createProject(request: ResearchProjectCreateRequest) {
+      counter += 1;
+      const now = new Date(Date.now() + counter * 1000).toISOString();
+      const project: ResearchProject = {
+        id: `project-${counter}`,
+        name: request.name.trim(),
+        revision: 1,
+        lifecycle_state: "draft",
+        resume_step: "data",
+        created_at: now,
+        updated_at: now,
+        references: {},
+      };
+      store.set(project.id, project);
+      return { ...project };
+    },
+    async getProject(id: string) {
+      const project = store.get(id);
+      if (!project) throw new ProjectError("not_found", "Research project not found");
+      return { ...project };
+    },
+    async updateProject(id: string, request: ResearchProjectUpdateRequest) {
+      const project = store.get(id);
+      if (!project) throw new ProjectError("not_found", "Research project not found");
+      if (request.expected_revision !== project.revision) {
+        throw new ProjectError(
+          "stale",
+          `stale project revision: update expected ${request.expected_revision} but current is ${project.revision}.`,
+        );
+      }
+      const nextState = request.lifecycle_state ?? project.lifecycle_state;
+      if (!ALLOWED_TRANSITIONS[project.lifecycle_state].has(nextState)) {
+        throw new ProjectError(
+          "conflict",
+          `invalid lifecycle transition from '${project.lifecycle_state}' to '${nextState}'.`,
+        );
+      }
+      const updated: ResearchProject = {
+        ...project,
+        name: request.name?.trim() ?? project.name,
+        lifecycle_state: nextState,
+        resume_step: request.resume_step ?? project.resume_step,
+        revision: project.revision + 1,
+        updated_at: new Date().toISOString(),
+      };
+      store.set(id, updated);
+      return { ...updated };
+    },
+  };
+  return { store, port };
+}
+
+beforeEach(() => {
+  window.location.hash = "#/projects";
+  window.localStorage.clear();
+});
+
+describe("Research Studio V2 shell", () => {
+  it("renders a Research-only header with a Classic Operations link and no live control", async () => {
+    const { port } = fakeBackend();
+    render(<App port={port} />);
+
+    const header = screen.getByRole("banner");
+    expect(within(header).getByText("GridLab Research Studio")).toBeTruthy();
+    const operations = within(header).getByRole("link", { name: /Classic Studio Operations/i });
+    expect(operations.getAttribute("href")).toContain("/studio/");
+    // No runtime/live activation control is present anywhere in the shell.
+    expect(screen.queryByRole("button", { name: /go live|activate|start trading|paper|testnet/i })).toBeNull();
+    await screen.findByRole("heading", { name: "Research projects" });
+  });
+
+  it("shows the backend connection state honestly", async () => {
+    const { port } = fakeBackend();
+    render(<App port={port} />);
+    await waitFor(() => expect(screen.getByText("Backend connected")).toBeTruthy());
+  });
+
+  it("renders honest empty states with no fabricated data", async () => {
+    const { port } = fakeBackend();
+    render(<App port={port} />);
+    expect(await screen.findByText(/No projects yet/i)).toBeTruthy();
+  });
+
+  it("disables the primary action until a name is entered", async () => {
+    const { port } = fakeBackend();
+    render(<App port={port} />);
+    const button = await screen.findByRole("button", { name: "Create project" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "BTCEUR" } });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("creates a project then restores the same backend project after a refresh", async () => {
+    const { store, port } = fakeBackend();
+    const { unmount } = render(<App port={port} />);
+
+    fireEvent.change(await screen.findByLabelText("Project name"), { target: { value: "BTCEUR sweep" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    await screen.findByRole("heading", { name: "BTCEUR sweep" });
+    const id = [...store.keys()][0];
+    expect(window.location.hash).toBe(`#/projects/${id}`);
+
+    // Simulate a browser refresh: new App instance, same deep-link URL.
+    unmount();
+    window.location.hash = `#/projects/${id}`;
+    render(<App port={port} />);
+
+    expect(await screen.findByRole("heading", { name: "BTCEUR sweep" })).toBeTruthy();
+    expect(screen.getByText(id)).toBeTruthy();
+    expect(screen.getByText(/revision 1/)).toBeTruthy();
+  });
+
+  it("shows the four ordered destinations", async () => {
+    const { store, port } = fakeBackend();
+    const created = await port.createProject({ name: "Ordered" });
+    void store;
+    window.location.hash = `#/projects/${created.id}`;
+    render(<App port={port} />);
+
+    const nav = await screen.findByRole("navigation", { name: "Research workflow" });
+    const links = within(nav).getAllByRole("link");
+    expect(links.map((link) => link.textContent?.replace(/^\d/, ""))).toEqual([
+      "Data",
+      "Research",
+      "Results",
+      "Candidates",
+    ]);
+  });
+
+  it("resumes at the backend-recorded step", async () => {
+    const { store, port } = fakeBackend();
+    const created = await port.createProject({ name: "Resume me" });
+    store.set(created.id, { ...created, resume_step: "results", revision: 2 });
+
+    window.location.hash = `#/projects/${created.id}`;
+    render(<App port={port} />);
+
+    const nav = await screen.findByRole("navigation", { name: "Research workflow" });
+    await waitFor(() =>
+      expect(within(nav).getByRole("link", { name: /Results/ }).getAttribute("aria-current")).toBe("page"),
+    );
+  });
+
+  it("fails closed and surfaces the backend reason on an invalid transition", async () => {
+    const { store, port } = fakeBackend();
+    const created = await port.createProject({ name: "Bad move" });
+
+    window.location.hash = `#/projects/${created.id}`;
+    render(<App port={port} />);
+
+    await screen.findByRole("heading", { name: "Bad move" });
+    fireEvent.change(screen.getByLabelText("Lifecycle state"), { target: { value: "handed_off" } });
+    fireEvent.click(screen.getByRole("button", { name: "Update state" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("invalid lifecycle transition");
+    expect(store.get(created.id)?.lifecycle_state).toBe("draft");
+  });
+
+  it("surfaces a stale-revision refusal and resyncs without overwriting", async () => {
+    const { store, port } = fakeBackend();
+    const created = await port.createProject({ name: "Stale test" });
+
+    window.location.hash = `#/projects/${created.id}`;
+    render(<App port={port} />);
+    await screen.findByRole("heading", { name: "Stale test" });
+
+    // Another writer advances the backend revision behind this view's back.
+    store.set(created.id, { ...created, name: "Renamed elsewhere", revision: 2 });
+
+    fireEvent.change(screen.getByLabelText("Rename project"), { target: { value: "My rename" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/stale project revision/i);
+    // Resynced to backend truth; the local rename was not silently applied.
+    await waitFor(() => expect(store.get(created.id)?.name).toBe("Renamed elsewhere"));
+    expect(await screen.findByRole("heading", { name: "Renamed elsewhere" })).toBeTruthy();
+  });
+
+  it("explains a missing project distinctly from other failures", async () => {
+    const { port } = fakeBackend();
+    window.location.hash = "#/projects/does-not-exist";
+    render(<App port={port} />);
+    expect(await screen.findByRole("heading", { name: "Project not found" })).toBeTruthy();
+  });
+
+  it("labels form controls and exposes landmark navigation", async () => {
+    const { port } = fakeBackend();
+    const created = await port.createProject({ name: "A11y" });
+    window.location.hash = `#/projects/${created.id}`;
+    render(<App port={port} />);
+
+    await screen.findByRole("heading", { name: "A11y" });
+    // Labelled controls.
+    expect(screen.getByLabelText("Rename project")).toBeTruthy();
+    expect(screen.getByLabelText("Lifecycle state")).toBeTruthy();
+    // Landmarks.
+    expect(screen.getByRole("banner")).toBeTruthy();
+    expect(screen.getByRole("main")).toBeTruthy();
+    expect(screen.getByRole("navigation", { name: "Research workflow" })).toBeTruthy();
+  });
+
+  it("reports an offline backend without inventing project success", async () => {
+    const { port } = fakeBackend();
+    const offline = vi.spyOn(port, "listProjects").mockRejectedValue(
+      new ProjectError("offline", "Cannot reach the Research backend."),
+    );
+    render(<App port={port} />);
+    expect(await screen.findByText(/backend is unavailable/i)).toBeTruthy();
+    offline.mockRestore();
+  });
+});

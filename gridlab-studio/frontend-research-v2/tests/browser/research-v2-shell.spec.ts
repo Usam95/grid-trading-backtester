@@ -1,0 +1,116 @@
+import { expect, test } from "@playwright/test";
+
+/**
+ * Ticket 62 — Research Studio V2 real-backend workflow.
+ *
+ * Runs against the real Shared Studio backend (Ticket 52 project endpoints).
+ * Covers: create → open → navigate → refresh → reopen, a stale-revision
+ * refusal, narrow-viewport behaviour, and a probe that both `/research-v2/` and
+ * the unchanged Classic `/studio/` are served.
+ */
+test("creates, navigates, refreshes, and reopens a durable backend project", async ({ page }) => {
+  const name = `Ticket62 project ${Date.now()}`;
+
+  await page.goto("/research-v2/#/projects");
+  await expect(page.getByRole("heading", { name: "Research projects" })).toBeVisible();
+
+  // Research-only shell: header identity and a distinct Classic Operations link.
+  const header = page.getByRole("banner");
+  await expect(header.getByText("GridLab Research Studio")).toBeVisible();
+  const operations = header.getByRole("link", { name: /Classic Studio Operations/i });
+  await expect(operations).toHaveAttribute("href", /\/studio\//);
+
+  await page.getByLabel("Project name").fill(name);
+  await page.getByRole("button", { name: "Create project" }).click();
+
+  // Opened project is backend-owned: the URL carries the backend id.
+  await expect(page.getByRole("heading", { name })).toBeVisible();
+  await expect(page).toHaveURL(/#\/projects\/[0-9a-f-]{36}$/);
+  const projectId = page.url().split("/").pop() ?? "";
+  expect(projectId).not.toEqual("");
+
+  // The four ordered destinations are the primary navigation.
+  const workflow = page.getByRole("navigation", { name: "Research workflow" });
+  await expect(workflow.getByRole("link")).toHaveText([/Data/, /Research/, /Results/, /Candidates/]);
+
+  // Navigate to Results; the resume step is persisted to the backend.
+  await workflow.getByRole("link", { name: /Results/ }).click();
+  await expect(page).toHaveURL(new RegExp(`#/projects/${projectId}/results$`));
+
+  // Refresh: the same backend project and destination are restored.
+  await page.reload();
+  await expect(page.getByRole("heading", { name })).toBeVisible();
+  await expect(page.getByText(projectId)).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "Research workflow" }).getByRole("link", { name: /Results/ }),
+  ).toHaveAttribute("aria-current", "page");
+
+  // Reopen from a fresh entry point (a copied list URL).
+  await page.goto("/research-v2/#/projects");
+  const history = page.getByRole("list", { name: "Existing projects" });
+  await history.getByRole("link", { name: new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).click();
+  await expect(page).toHaveURL(new RegExp(`#/projects/${projectId}$`));
+
+  // A valid transition is accepted; an invalid one fails closed with a reason.
+  await page.getByLabel("Lifecycle state").selectOption("ready");
+  await page.getByRole("button", { name: "Update state" }).click();
+  await expect(page.getByRole("navigation", { name: "Research workflow" })).toBeVisible();
+
+  await page.getByLabel("Lifecycle state").selectOption("handed_off");
+  await page.getByRole("button", { name: "Update state" }).click();
+  await expect(page.getByRole("alert")).toContainText("invalid lifecycle transition");
+});
+
+test("preserves the current destination and reading order at a narrow viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  const name = `Ticket62 narrow ${Date.now()}`;
+
+  await page.goto("/research-v2/#/projects");
+  await page.getByLabel("Project name").fill(name);
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page.getByRole("heading", { name })).toBeVisible();
+
+  const workflow = page.getByRole("navigation", { name: "Research workflow" });
+  await expect(workflow).toBeVisible();
+  // The active destination stays visible (nav scrolls, it does not hide it).
+  await workflow.getByRole("link", { name: /Candidates/ }).click();
+  await expect(workflow.getByRole("link", { name: /Candidates/ })).toHaveAttribute("aria-current", "page");
+});
+
+test("refuses a stale-revision update with an explanation and no overwrite", async ({ page, browser }) => {
+  const name = `Ticket62 stale ${Date.now()}`;
+
+  await page.goto("/research-v2/#/projects");
+  await page.getByLabel("Project name").fill(name);
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page.getByRole("heading", { name })).toBeVisible();
+  const projectId = page.url().split("/").pop() ?? "";
+  expect(projectId).not.toEqual("");
+
+  // A second operator view advances the backend revision behind this page.
+  const other = await browser.newContext();
+  const otherPage = await other.newPage();
+  await otherPage.goto(`/research-v2/#/projects/${projectId}`);
+  await expect(otherPage.getByRole("heading", { name })).toBeVisible();
+  await otherPage.getByLabel("Rename project").fill(`${name} elsewhere`);
+  await otherPage.getByRole("button", { name: "Rename" }).click();
+  await expect(otherPage.getByRole("heading", { name: `${name} elsewhere` })).toBeVisible();
+  await other.close();
+
+  // This page still holds the old revision; its update fails closed.
+  await page.getByLabel("Rename project").fill(`${name} mine`);
+  await page.getByRole("button", { name: "Rename" }).click();
+  await expect(page.getByRole("alert")).toContainText("stale project revision");
+  // The rejected write did not win: the backend name is the other view's value.
+  await expect(page.getByRole("heading", { name: `${name} elsewhere` })).toBeVisible();
+});
+
+test("serves both the Research V2 and the unchanged Classic Studio surfaces", async ({ request }) => {
+  const v2 = await request.get("/research-v2/");
+  expect(v2.ok()).toBeTruthy();
+  expect(await v2.text()).toContain("GridLab Research Studio");
+
+  const classic = await request.get("/studio/");
+  expect(classic.ok()).toBeTruthy();
+  expect(await classic.text()).toContain("Gridlab Operator Studio");
+});
