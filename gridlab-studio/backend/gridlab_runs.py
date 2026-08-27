@@ -275,6 +275,8 @@ def resolve_gridlab_dataset_selection(
             ).hexdigest(),
             range_identity=_range_identity(symbol, start, end),
             readiness="unavailable",
+            analysis_readiness="unavailable",
+            strict_replay_readiness="unavailable",
             strict_replay=strict_replay,
             actual_admitted_bytes=0,
             estimated_pending_download_bytes=0,
@@ -310,6 +312,22 @@ def resolve_gridlab_dataset_selection(
         readiness = "pending"
     if dataset["validation"]["status"] == "blocked":
         readiness = "blocked"
+    # Analysis and strict replay readiness are distinct backend facts. Strict
+    # replay demands a continuous verified range; descriptive analysis only
+    # needs downloaded, checksum-valid coverage of the requested range even
+    # when the dataset as a whole is partial.
+    strict_replay_readiness = readiness
+    if (
+        dataset["readiness"] == "blocked"
+        or dataset["validation"]["status"] == "blocked"
+    ):
+        analysis_readiness = "blocked"
+    elif analysis_range is not None:
+        analysis_readiness = "ready"
+    elif dataset.get("analysis_ranges"):
+        analysis_readiness = "partial"
+    else:
+        analysis_readiness = "unavailable"
     selected_range = (
         {
             "start": start,
@@ -409,6 +427,13 @@ def resolve_gridlab_dataset_selection(
         range_identity=requested_range_identity,
         readiness=cast(
             Literal["ready", "pending", "blocked", "unavailable"], readiness
+        ),
+        analysis_readiness=cast(
+            Literal["ready", "partial", "blocked", "unavailable"], analysis_readiness
+        ),
+        strict_replay_readiness=cast(
+            Literal["ready", "pending", "blocked", "unavailable"],
+            strict_replay_readiness,
         ),
         strict_replay=strict_replay,
         actual_admitted_bytes=dataset["stored_bytes"],

@@ -50,20 +50,24 @@ def test_archive_read_reuses_persisted_inventory_without_parquet_scan(
         "sources": [],
         "preview": {"pending_partitions": 0},
         "blocking_reasons": [],
-        "datasets": [{
-            "symbol": "BTCEUR",
-            "dataset_id": "dataset",
-            "quote_asset": "EUR",
-            "partitions": [],
-            "verified_ranges": [{
-                "start": "2025-01-01T00:00:00+00:00",
-                "end": "2025-02-01T00:00:00+00:00",
-                "start_open_price": "100",
-                "end_close_price": "110",
-            }],
-            "total_rows": 44_640,
-            "stored_bytes": 123_456,
-        }],
+        "datasets": [
+            {
+                "symbol": "BTCEUR",
+                "dataset_id": "dataset",
+                "quote_asset": "EUR",
+                "partitions": [],
+                "verified_ranges": [
+                    {
+                        "start": "2025-01-01T00:00:00+00:00",
+                        "end": "2025-02-01T00:00:00+00:00",
+                        "start_open_price": "100",
+                        "end_close_price": "110",
+                    }
+                ],
+                "total_rows": 44_640,
+                "stored_bytes": 123_456,
+            }
+        ],
     }
     (tmp_path / "index.json").write_text(json.dumps(index), encoding="utf-8")
     monkeypatch.setattr(
@@ -434,7 +438,9 @@ def test_sync_redownloads_a_tampered_partition_instead_of_reusing_it(tmp_path: P
     )
     index = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
     eth = next(item for item in index["datasets"] if item["symbol"] == "ETHEUR")
-    january = next(item for item in eth["partitions"] if item["month"] == "2025-01" and item["active"])
+    january = next(
+        item for item in eth["partitions"] if item["month"] == "2025-01" and item["active"]
+    )
     parquet_path = tmp_path / january["path"]
     parquet_path.write_bytes(parquet_path.read_bytes() + b"tamper")
 
@@ -448,7 +454,10 @@ def test_sync_redownloads_a_tampered_partition_instead_of_reusing_it(tmp_path: P
     )
 
     assert archive["status"] == "ready"
-    assert any("/monthly/klines/ETHEUR/1m/ETHEUR-1m-2025-01.zip" in url for url in resumed_client.downloaded_urls)
+    assert any(
+        "/monthly/klines/ETHEUR/1m/ETHEUR-1m-2025-01.zip" in url
+        for url in resumed_client.downloaded_urls
+    )
 
 
 def test_sync_accepts_a_partial_first_listing_day_in_the_initial_month(tmp_path: Path) -> None:
@@ -530,7 +539,9 @@ def test_analysis_snapshot_admits_checksum_verified_gaps_that_strict_replay_reje
     assert snapshot["schema_version"] == "gridlab.production-archive-analysis-snapshot.v1"
     assert snapshot["admission"] == "daily-analysis-interval-coverage/v1"
     assert snapshot["coverage"]["missing_minute_count"] > 0
-    assert snapshot["candle_count"] == expected_minutes - snapshot["coverage"]["missing_minute_count"]
+    assert (
+        snapshot["candle_count"] == expected_minutes - snapshot["coverage"]["missing_minute_count"]
+    )
 
     candles = load_production_analysis_snapshot_candles(Path(snapshot["manifest_path"]))
     assert len(candles) == snapshot["candle_count"]
@@ -612,5 +623,56 @@ def test_snapshot_replay_fails_closed_when_a_partition_manifest_is_tampered(tmp_
     payload["row_count"] = 1
     manifest_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="partition manifest checksum mismatch|partition row_count drifted from the index"):
+    with pytest.raises(
+        ValueError,
+        match="partition manifest checksum mismatch|partition row_count drifted from the index",
+    ):
         load_production_snapshot_candles(Path(snapshot["manifest_path"]))
+
+
+def test_sync_cancels_at_a_safe_partition_boundary_and_keeps_completed_work(tmp_path: Path) -> None:
+    """A cooperative cancel stops downloading but never corrupts admitted work."""
+    completed_partitions: list[int] = []
+
+    def progress(completed: int, total: int, failed: int) -> None:
+        completed_partitions.append(completed)
+
+    # Cancel as soon as the first partition has been admitted and written.
+    def should_cancel() -> bool:
+        return any(count >= 1 for count in completed_partitions)
+
+    archive = synchronize_synchronized_production_archive(
+        FixtureCatalogClient(last_date=date(2025, 2, 3)),
+        FixtureArchiveClient(),
+        tmp_path,
+        retrieved_at=NOW,
+        max_workers=2,
+        progress_callback=progress,
+        should_cancel=should_cancel,
+    )
+
+    assert archive["cancelled"] is True
+    # At least one partition was durably admitted; the rest remain pending, so
+    # the run stopped at a boundary rather than finishing everything.
+    assert archive["preview"]["verified_partitions"] >= 1
+    assert archive["preview"]["verified_partitions"] <= 2
+    assert archive["preview"]["pending_partitions"] > 0
+
+    # The durable index is consistent and re-readable after a cancel.
+    reread = read_synchronized_production_archive(tmp_path)
+    assert reread["preview"]["verified_partitions"] == archive["preview"]["verified_partitions"]
+    assert "cancelled" not in reread
+
+
+def test_sync_cancel_requested_before_any_download_admits_nothing(tmp_path: Path) -> None:
+    archive = synchronize_synchronized_production_archive(
+        FixtureCatalogClient(last_date=date(2025, 2, 3)),
+        FixtureArchiveClient(),
+        tmp_path,
+        retrieved_at=NOW,
+        max_workers=1,
+        should_cancel=lambda: True,
+    )
+    assert archive["cancelled"] is True
+    assert archive["preview"]["verified_partitions"] == 0
+    assert archive["preview"]["pending_partitions"] > 0

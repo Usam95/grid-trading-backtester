@@ -8,7 +8,6 @@ config) is surfaced as a clean HTTP 400 so the UI can show a friendly message.
 from __future__ import annotations
 
 import io
-import hashlib
 import os
 import threading
 from dataclasses import asdict
@@ -50,10 +49,10 @@ from backend.schemas import (
     DatasetAnalysisRequest,
     DatasetAnalysisResponse,
     DatasetBrowserResponse,
+    StudioDatasetBrowserEntry,
     EpochTransitionPresentation,
     ExperimentsJob,
     ExperimentsJobRequest,
-    GridLabArchiveSyncGuidance,
     GridLabDatasetSelectionRequest,
     GridLabDatasetSelectionResponse,
     GridLabRunConfigurationEvidence,
@@ -72,6 +71,11 @@ from backend.schemas import (
     ResearchProject,
     ResearchProjectCreateRequest,
     ResearchProjectUpdateRequest,
+    ResearchDataSelection,
+    ResearchDataSelectionBindRequest,
+    ResearchDataSelectionBindResponse,
+    ResearchDataWorkspace,
+    ResearchDataWorkspaceSymbol,
     OperatorControlsPresentation,
     RobustnessBody,
     RunBacktestBody,
@@ -79,8 +83,6 @@ from backend.schemas import (
     StudioBacktestRun,
     StudioConfiguration,
     StudioPrimaryResult,
-    StudioVerifiedRange,
-    SynchronizedProductionDatasetEvidence,
     WalkForwardBody,
     WalkForwardEvidenceBody,
     PanelRobustnessEvidenceBody,
@@ -110,12 +112,21 @@ from backend.studio_panels import (
     studio_production_panel_repository,
 )
 from backend.studio_analysis import DatasetAnalysisService
-from backend.studio_runs import SqliteStudioRunStore, studio_run_store
+from backend.studio_runs import (
+    ArchiveJobOverlapError,
+    ProjectRevisionConflictError,
+    SqliteStudioRunStore,
+    studio_run_store,
+)
 from backend.research_jobs import build_result, identity_for
 from backend.research_projects import (
     StaleProjectRevisionError,
     apply_update as apply_project_update,
     new_project,
+)
+from backend.research_data_selection import (
+    bind_data_selection,
+    build_data_selection,
 )
 from backend.gridlab_runs import (
     build_gridlab_run_configuration_preview,
@@ -207,16 +218,18 @@ app.add_middleware(
 _JOB_RESUME_ELIGIBLE_STATUSES: dict[str, frozenset[str]] = {
     "research": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
     "experiments": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
-    "archive_sync": frozenset({"QUEUED", "RUNNING"}),
+    "archive_sync": frozenset({"QUEUED", "RUNNING", "CANCELLING"}),
     "panel_robustness": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
     "gridlab_runs": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
 }
 
-# BE-01: serializes the cache-key-lookup-through-insert critical section of
-# create_panel_robustness_job/create_experiments_job within this process, so
-# two near-simultaneous requests for the same identity cannot both observe
-# "no existing job" and each create a duplicate job.
+# Serializes each durable job's lookup-through-insert critical section within
+# this process, so near-simultaneous equivalent or overlapping requests cannot
+# both observe "no existing job" and create duplicate work.
 _JOB_CREATION_LOCK = threading.Lock()
+
+# Serializes archive-job state transitions so cancellation cannot be lost to a
+# simultaneous worker start/progress/completion write.
 
 # Serializes the read-modify-write of a research project's optimistic-revision
 # mutation within this process, so a stale update cannot slip between another
@@ -467,13 +480,10 @@ def synchronize_production_archive(
 
 def _save_archive_job(database: Path, job_id: str, **updates: object) -> None:
     with SqliteStudioRunStore(database) as store:
-        current = store.get_archive_job(job_id)
-        if current is not None:
-            store.save_archive_job(
-                current.model_copy(
-                    update={"updated_at": datetime.now(timezone.utc), **updates}
-                )
-            )
+        store.update_archive_job_atomic(
+            job_id,
+            updates={"updated_at": datetime.now(timezone.utc), **updates},
+        )
 
 
 def _execute_archive_sync_job(job_id: str, database: Path) -> None:
@@ -481,6 +491,10 @@ def _execute_archive_sync_job(job_id: str, database: Path) -> None:
         with SqliteStudioRunStore(database) as store:
             job = store.get_archive_job(job_id)
         if job is None:
+            return
+        # A cancel requested while still queued stops before any download.
+        if job.status == "CANCELLING":
+            _save_archive_job(database, job_id, status="CANCELLED", phase="CANCELLED")
             return
         _save_archive_job(database, job_id, status="RUNNING", phase="DOWNLOADING")
         repository = studio_production_panel_repository()
@@ -496,13 +510,21 @@ def _execute_archive_sync_job(job_id: str, database: Path) -> None:
                 phase="VALIDATING" if failed else "DOWNLOADING",
             )
 
+        def should_cancel() -> bool:
+            with SqliteStudioRunStore(database) as cancel_store:
+                current = cancel_store.get_archive_job(job_id)
+            return current is not None and current.status == "CANCELLING"
+
         result = repository.synchronize(
             symbols=[job.symbol] if job.scope == "symbol" and job.symbol else None,
             progress_callback=progress,
+            should_cancel=should_cancel,
         )
         with SqliteStudioRunStore(database) as store:
             completed_job = store.get_archive_job(job_id)
-        if completed_job is not None and completed_job.failed_partitions:
+        if result.get("cancelled"):
+            _save_archive_job(database, job_id, status="CANCELLED", phase="CANCELLED")
+        elif completed_job is not None and completed_job.failed_partitions:
             blocking_reasons = cast(list[str], result.get("blocking_reasons", []))
             relevant_reasons = [
                 reason
@@ -563,12 +585,13 @@ def create_archive_sync_job(
         raise HTTPException(
             status_code=404, detail=f"EUR symbol not found: {normalized}"
         )
+    scope = "symbol" if normalized else "all"
     total = sum(int(cast(int, item["pending_partitions"])) for item in selected)
     now = datetime.now(timezone.utc)
     job = ArchiveSyncJob(
         id=str(uuid4()),
         status="QUEUED",
-        scope="symbol" if normalized else "all",
+        scope=scope,
         symbol=normalized,
         created_at=now,
         updated_at=now,
@@ -578,11 +601,45 @@ def create_archive_sync_job(
         progress=0,
         phase="QUEUED",
     )
-    store.save_archive_job(job)
+    try:
+        job, created = store.create_or_reuse_archive_job_atomic(job)
+    except ArchiveJobOverlapError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not created:
+        return job
     threading.Thread(
         target=_execute_archive_sync_job, args=(job.id, store.database), daemon=True
     ).start()
     return job
+
+
+@app.post(
+    "/api/studio/archives/binance/eur/synchronize/jobs/{job_id}/cancel",
+    response_model=ArchiveSyncJob,
+)
+def cancel_archive_sync_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> ArchiveSyncJob:
+    """Cooperatively cancel an active acquisition at a safe partition boundary.
+
+    Already-completed, terminal jobs are returned unchanged (idempotent). An
+    active job transitions to ``CANCELLING``; the durable worker finalises it as
+    ``CANCELLED`` after the next partition boundary, preserving every partition
+    it already admitted.
+    """
+    cancelling = store.update_archive_job_atomic(
+        job_id,
+        updates={
+            "status": "CANCELLING",
+            "phase": "CANCELLING",
+            "updated_at": datetime.now(timezone.utc),
+        },
+    )
+    if cancelling is None:
+        raise HTTPException(
+            status_code=404, detail="Archive synchronization job not found"
+        )
+    return cancelling
 
 
 @app.get(
@@ -762,227 +819,6 @@ def _expected_candles(start: datetime, end: datetime) -> int:
     return max(
         int((_coerce_datetime(end) - _coerce_datetime(start)).total_seconds() // 60),
         0,
-    )
-
-
-def _gridlab_range_identity(dataset_id: str, start: datetime, end: datetime) -> str:
-    return hashlib.sha256(
-        f"{dataset_id}:{start.isoformat()}:{end.isoformat()}".encode()
-    ).hexdigest()
-
-
-def _gridlab_selection_identity(payload: dict[str, Any]) -> str:
-    return hashlib.sha256(
-        str(
-            (
-                payload["dataset_id"],
-                payload["symbol"],
-                payload["requested_range"],
-                payload["readiness"],
-                payload["actual_admitted_bytes"],
-                tuple(payload["partition_identities"]),
-                tuple(payload["verified_range_identities"]),
-                tuple(payload["pending_partition_months"]),
-                tuple(payload["blocking_reasons"]),
-            )
-        ).encode()
-    ).hexdigest()
-
-
-def _range_within_verified(
-    range_item: dict[str, Any], verified_ranges: list[dict[str, Any]]
-) -> dict[str, Any] | None:
-    start = _coerce_datetime(range_item["start"])
-    end = _coerce_datetime(range_item["end"])
-    return next(
-        (
-            verified
-            for verified in verified_ranges
-            if _coerce_datetime(verified["start"]) <= start
-            and end <= _coerce_datetime(verified["end"])
-        ),
-        None,
-    )
-
-
-def _gridlab_dataset_selection_response(
-    browser: dict[str, Any],
-    panel: dict[str, Any],
-    symbol: str,
-    start: datetime,
-    end: datetime,
-    *,
-    strict_replay: bool = False,
-    dataset_identity: str | None = None,
-    range_identity: str | None = None,
-) -> GridLabDatasetSelectionResponse:
-    dataset = next(
-        (item for item in browser["datasets"] if item["symbol"] == symbol), None
-    )
-    panel_dataset = next(
-        (item for item in panel.get("datasets", []) if item["symbol"] == symbol),
-        None,
-    )
-    guidance = GridLabArchiveSyncGuidance(
-        list_jobs_path="/api/studio/archives/binance/eur/synchronize/jobs",
-        create_job_path="/api/studio/archives/binance/eur/synchronize/jobs",
-        create_symbol_job_path=(
-            f"/api/studio/archives/binance/eur/synchronize/jobs?symbol={symbol}"
-        ),
-    )
-    if dataset is None:
-        response = GridLabDatasetSelectionResponse(
-            browser=DatasetBrowserResponse.model_validate(browser),
-            dataset=None,
-            selected_range=None,
-            dataset_identity=hashlib.sha256(
-                f"unavailable:{symbol}:{start.isoformat()}:{end.isoformat()}".encode()
-            ).hexdigest(),
-            range_identity=_gridlab_range_identity(symbol, start, end),
-            readiness="unavailable",
-            strict_replay=strict_replay,
-            actual_admitted_bytes=0,
-            estimated_pending_download_bytes=0,
-            estimated_pending_storage_bytes=0,
-            blocking_reasons=[f"{symbol} is not available in the synchronized archive"],
-            archive_sync=guidance,
-        )
-        if strict_replay:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"{symbol} is not available in the synchronized archive; "
-                    "use /api/studio/archives/binance/eur/synchronize/jobs"
-                ),
-            )
-        return response
-
-    requested_range = {"start": start, "end": end}
-    requested_range_identity = _gridlab_range_identity(
-        dataset["dataset_id"], start, end
-    )
-    verified_range = _range_within_verified(requested_range, dataset["verified_ranges"])
-    analysis_range = _range_within_verified(requested_range, dataset["analysis_ranges"])
-    readiness = "ready" if verified_range is not None else "pending"
-    blocking_reasons = list(dataset.get("blocking_reasons", []))
-    if dataset["readiness"] == "blocked":
-        readiness = "blocked"
-    elif dataset["pending_partition_months"] and verified_range is None:
-        readiness = "pending"
-    elif verified_range is None and not analysis_range:
-        readiness = "unavailable"
-        if not blocking_reasons:
-            blocking_reasons = [f"{symbol} does not cover the requested range"]
-    elif verified_range is None and dataset["validation"]["status"] == "partial":
-        readiness = "pending"
-    if dataset["validation"]["status"] == "blocked":
-        readiness = "blocked"
-    selected_range = (
-        {
-            "start": start,
-            "end": end,
-            "identity": requested_range_identity,
-            "start_open_price": verified_range.get("start_open_price")
-            if verified_range
-            else None,
-            "end_close_price": verified_range.get("end_close_price")
-            if verified_range
-            else None,
-        }
-        if verified_range is not None
-        else None
-    )
-    dataset_payload = {
-        "dataset_id": dataset["dataset_id"],
-        "symbol": dataset["symbol"],
-        "requested_range": {
-            "start": start.isoformat(),
-            "end": end.isoformat(),
-            "identity": requested_range_identity,
-        },
-        "readiness": readiness,
-        "actual_admitted_bytes": dataset["stored_bytes"],
-        "partition_identities": dataset.get("partition_identities", []),
-        "verified_range_identities": [
-            range_item.get("identity")
-            for range_item in dataset.get("verified_ranges", [])
-        ],
-        "pending_partition_months": dataset.get("pending_partition_months", []),
-        "blocking_reasons": blocking_reasons,
-    }
-    computed_identity = _gridlab_selection_identity(dataset_payload)
-    if dataset_identity is not None and dataset_identity != computed_identity:
-        raise HTTPException(
-            status_code=400,
-            detail="dataset identity mismatch; the selected range was not silently re-resolved",
-        )
-    if range_identity is not None and range_identity != requested_range_identity:
-        raise HTTPException(
-            status_code=400,
-            detail="range identity mismatch; the selected range was not silently re-resolved",
-        )
-    if strict_replay and readiness != "ready":
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"strict replay requires a verified range for {symbol}; "
-                f"missing or blocked data can be synchronized via "
-                f"/api/studio/archives/binance/eur/synchronize/jobs?symbol={symbol}"
-            ),
-        )
-    return GridLabDatasetSelectionResponse(
-        browser=DatasetBrowserResponse.model_validate(browser),
-        dataset=(
-            SynchronizedProductionDatasetEvidence.model_validate(
-                {
-                    "symbol": dataset["symbol"],
-                    "dataset_id": dataset["dataset_id"],
-                    "quote_asset": dataset["quote_asset"],
-                    "display_order": panel_dataset["display_order"]
-                    if panel_dataset
-                    else 1,
-                    "interval": dataset["interval"],
-                    "coverage": dataset["coverage"],
-                    "local_coverage": dataset["local_coverage"],
-                    "total_rows": dataset["total_rows"],
-                    "stored_bytes": dataset["stored_bytes"],
-                    "estimated_download_bytes": dataset["estimated_download_bytes"],
-                    "estimated_additional_storage_bytes": dataset[
-                        "estimated_additional_storage_bytes"
-                    ],
-                    "partition_count": dataset["partition_count"],
-                    "partition_identities": dataset["partition_identities"],
-                    "pending_partition_months": dataset["pending_partition_months"],
-                    "analysis_ranges": dataset["analysis_ranges"],
-                    "verified_ranges": dataset["verified_ranges"],
-                    "partitions": panel_dataset["partitions"] if panel_dataset else [],
-                    "quality_findings": dataset["quality_findings"],
-                    "validation": dataset["validation"],
-                    "readiness": dataset["readiness"],
-                    "blocking_reasons": dataset["blocking_reasons"],
-                    "archive_id": panel["archive_id"],
-                    "freshness": panel["retrieved_at"],
-                }
-            )
-            if dataset is not None
-            else None
-        ),
-        selected_range=(
-            StudioVerifiedRange.model_validate(selected_range)
-            if selected_range is not None
-            else None
-        ),
-        dataset_identity=computed_identity,
-        range_identity=requested_range_identity,
-        readiness=cast(
-            Literal["ready", "pending", "blocked", "unavailable"], readiness
-        ),
-        strict_replay=strict_replay,
-        actual_admitted_bytes=dataset["stored_bytes"],
-        estimated_pending_download_bytes=dataset["estimated_download_bytes"],
-        estimated_pending_storage_bytes=dataset["estimated_additional_storage_bytes"],
-        blocking_reasons=blocking_reasons,
-        archive_sync=guidance,
     )
 
 
@@ -1726,6 +1562,14 @@ def update_research_project(
         project = store.get_project(project_id)
         if project is None:
             raise HTTPException(status_code=404, detail="Research project not found")
+        if body.references is not None and "data" in body.references.model_fields_set:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Project data references can only be changed through the "
+                    "verified data-selection binding endpoint."
+                ),
+            )
         try:
             updated = apply_project_update(
                 project, body, now=datetime.now(timezone.utc)
@@ -1736,6 +1580,253 @@ def update_research_project(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         store.save_project(updated)
     return updated
+
+
+def _symbol_state(entry: dict[str, Any]) -> str:
+    """Derive the single backend-owned text state for a chooser symbol."""
+    if entry["readiness"] == "blocked" or entry["validation"]["status"] == "blocked":
+        return "blocked"
+    if (
+        entry["validation"]["status"] == "not_downloaded"
+        or not entry["analysis_ranges"]
+    ):
+        return "not_downloaded"
+    if entry["pending_partition_months"] or entry["validation"]["status"] == "partial":
+        return "partially_downloaded"
+    return "available_locally"
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/data-workspace",
+    response_model=ResearchDataWorkspace,
+)
+def get_project_data_workspace(
+    project_id: str,
+    symbol: str | None = None,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> ResearchDataWorkspace:
+    """Compose the project-scoped Data screen from existing backend authority."""
+    project = store.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Research project not found")
+    browser = _guard(DatasetAnalysisService(repository.root).datasets)
+    normalized_symbol = symbol.upper() if symbol else None
+    browser_datasets = [
+        StudioDatasetBrowserEntry.model_validate(item) for item in browser["datasets"]
+    ]
+    if normalized_symbol and not any(
+        item.symbol == normalized_symbol for item in browser_datasets
+    ):
+        raise HTTPException(
+            status_code=404, detail=f"EUR symbol not found: {normalized_symbol}"
+        )
+    visible_datasets = [
+        item
+        for item in browser_datasets
+        if normalized_symbol is None or item.symbol == normalized_symbol
+    ]
+    symbols = [
+        ResearchDataWorkspaceSymbol(
+            symbol=item.symbol,
+            quote_asset=item.quote_asset,
+            interval=item.interval,
+            analysis_readiness=(
+                "blocked"
+                if item.validation.status == "blocked"
+                else "ready"
+                if item.analysis_ranges
+                else "unavailable"
+            ),
+            strict_replay_readiness=(
+                "blocked"
+                if item.validation.status == "blocked"
+                else "ready"
+                if item.verified_ranges
+                else "pending"
+                if item.analysis_ranges or item.pending_partition_months
+                else "unavailable"
+            ),
+            state=cast(
+                Literal[
+                    "available_locally",
+                    "partially_downloaded",
+                    "not_downloaded",
+                    "blocked",
+                ],
+                _symbol_state(item.model_dump()),
+            ),
+            pending_partition_months=item.pending_partition_months,
+        )
+        for item in browser_datasets
+    ]
+    selection: ResearchDataSelection | None = None
+    if project.references.data:
+        selection = store.get_data_selection(project.references.data)
+        if selection is None or selection.project_id != project.id:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "The project's bound data selection is unavailable or does "
+                    "not belong to this project. Rebind a verified data range."
+                ),
+            )
+    acquisitions = [
+        job
+        for job in store.list_archive_jobs()
+        if normalized_symbol is None
+        or job.scope == "all"
+        or job.symbol == normalized_symbol
+    ]
+    selected_blockers = (
+        list(visible_datasets[0].blocking_reasons)
+        if normalized_symbol and visible_datasets
+        else list(browser["blocking_reasons"])
+    )
+    archive_status = browser["status"]
+    selected_symbol = next(
+        (item for item in symbols if item.symbol == normalized_symbol), None
+    )
+    if selected_symbol is not None:
+        archive_status = (
+            "blocked"
+            if selected_symbol.state == "blocked"
+            else "ready"
+            if selected_symbol.state == "available_locally"
+            else "pending"
+        )
+    return ResearchDataWorkspace(
+        project=project,
+        archive_id=browser["archive_id"],
+        archive_status=archive_status,
+        retrieved_at=browser["retrieved_at"],
+        symbols=symbols,
+        datasets=visible_datasets,
+        acquisitions=acquisitions,
+        selection=selection,
+        blocking_reasons=selected_blockers,
+    )
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/data-selection",
+    response_model=ResearchDataSelection,
+)
+def get_project_data_selection(
+    project_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchDataSelection:
+    """Return the durable data selection currently bound to the project."""
+    project = store.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Research project not found")
+    if not project.references.data:
+        raise HTTPException(
+            status_code=404, detail="No data selection is bound to this project"
+        )
+    selection = store.get_data_selection(project.references.data)
+    if selection is None or selection.project_id != project.id:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The project's bound data selection is unavailable or does not "
+                "belong to this project. Rebind a verified data range."
+            ),
+        )
+    return selection
+
+
+@app.post(
+    "/api/studio/research/projects/{project_id}/data-selection",
+    response_model=ResearchDataSelectionBindResponse,
+    status_code=201,
+)
+def bind_project_data_selection(
+    project_id: str,
+    body: ResearchDataSelectionBindRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> ResearchDataSelectionBindResponse:
+    """Atomically bind one backend-verified strict range to the project.
+
+    Fails closed: a stale ``expected_revision`` (409), a descriptive-only range
+    (400), an identity mismatch (400), or a range that is not strict-replay
+    admitted (400) neither creates a selection record nor mutates the project.
+    A rebind that changes the bound data identity creates a new revision and
+    explicitly stales dependent drafts while preserving completed results.
+    """
+    with _PROJECT_MUTATION_LOCK:
+        project = store.get_project(project_id)
+        if project is None:
+            raise HTTPException(status_code=404, detail="Research project not found")
+        if body.expected_revision != project.revision:
+            raise HTTPException(
+                status_code=409,
+                detail=str(
+                    StaleProjectRevisionError(body.expected_revision, project.revision)
+                ),
+            )
+        if body.role == "descriptive":
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "This range is descriptive-only and cannot be admitted for "
+                    "strict replay. Choose a verified range or repair the "
+                    "missing data."
+                ),
+            )
+        panel = _guard(repository.get)
+        browser = _guard(DatasetAnalysisService(repository.root).datasets)
+        symbol = body.symbol.upper()
+        entry = next(
+            (item for item in browser["datasets"] if item["symbol"] == symbol),
+            None,
+        )
+        resolved = _guard(
+            resolve_gridlab_dataset_selection,
+            browser,
+            panel,
+            symbol,
+            body.start,
+            body.end,
+            strict_replay=True,
+            dataset_identity=body.dataset_identity,
+            range_identity=body.range_identity,
+        )
+        if entry is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{symbol} is not available in the synchronized archive",
+            )
+        now = datetime.now(timezone.utc)
+        typed_entry = StudioDatasetBrowserEntry.model_validate(entry)
+        selection = build_data_selection(
+            project,
+            resolved,
+            typed_entry,
+            role=body.role,
+            project_revision=project.revision + 1,
+            now=now,
+        )
+        updated_project, staled = bind_data_selection(project, selection, now=now)
+        selection = selection.model_copy(update={"staled_dependencies": staled})
+        try:
+            store.bind_data_selection_atomic(
+                selection,
+                updated_project,
+                expected_revision=body.expected_revision,
+            )
+        except ProjectRevisionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ResearchDataSelectionBindResponse(
+        project=updated_project,
+        selection=selection,
+        staled_dependencies=list(staled),
+    )
 
 
 @app.post("/api/studio/research/jobs", response_model=ResearchJob, status_code=202)

@@ -1,0 +1,393 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import type {
+  ArchiveSyncJob,
+  DatasetAnalysisResponse,
+  ResearchDataPort,
+  ResearchDataWorkspace,
+  ResearchProject,
+} from "../research/port";
+
+type DataRole = "descriptive" | "strict_replay";
+type LoadState = "loading" | "ready" | "error";
+
+const ACTIVE_JOB_STATUSES = new Set(["QUEUED", "RUNNING", "CANCELLING"]);
+
+function inputDate(value: string): string {
+  return value.slice(0, 16);
+}
+
+function isoDate(value: string): string {
+  return new Date(`${value}:00Z`).toISOString();
+}
+
+function inputTimestamp(value: string): number {
+  return Date.parse(`${value}:00Z`);
+}
+
+function formatDate(value?: string | null): string {
+  if (!value) return "Not reported";
+  return new Date(value).toLocaleString();
+}
+
+function formatBytes(value: number): string {
+  if (value < 1_000_000) return `${Math.round(value / 1_000)} KB`;
+  if (value < 1_000_000_000) return `${(value / 1_000_000).toFixed(1)} MB`;
+  return `${(value / 1_000_000_000).toFixed(2)} GB`;
+}
+
+function stateLabel(state: string): string {
+  return {
+    available_locally: "Available locally",
+    partially_downloaded: "Partially downloaded",
+    not_downloaded: "Not downloaded",
+    blocked: "Blocked",
+  }[state] ?? state;
+}
+
+function jobLabel(job: ArchiveSyncJob): string {
+  if (job.status === "CANCELLING") return "Cancelling at the next partition boundary";
+  if (job.status === "CANCELLED") return "Download cancelled; completed partitions remain available";
+  if (job.status === "FAILED") return job.error ?? "Download failed";
+  if (job.status === "COMPLETED") return "Download complete";
+  return `${job.phase || job.status} · ${job.progress}% complete`;
+}
+
+export function DataWorkspace({
+  port,
+  project,
+  onProjectChange,
+}: {
+  port: ResearchDataPort;
+  project: ResearchProject;
+  onProjectChange: (project: ResearchProject) => void;
+}) {
+  const [workspace, setWorkspace] = useState<ResearchDataWorkspace>();
+  const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [loadError, setLoadError] = useState<string>();
+  const [symbol, setSymbol] = useState("");
+  const [filter, setFilter] = useState("");
+  const [role, setRole] = useState<DataRole>("descriptive");
+  const [rangeIdentity, setRangeIdentity] = useState("");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string>();
+  const [acquisitionPreview, setAcquisitionPreview] = useState(false);
+  const [analysis, setAnalysis] = useState<DatasetAnalysisResponse>();
+  const [analysisState, setAnalysisState] = useState<"idle" | "busy">("idle");
+
+  const load = useCallback(async (requestedSymbol?: string) => {
+    setLoadError(undefined);
+    try {
+      const result = await port.loadDataWorkspace(project.id, requestedSymbol);
+      setWorkspace(result);
+      setLoadState("ready");
+      if (result.project.revision !== project.revision) onProjectChange(result.project);
+      if (result.selection?.role === "strict_replay") setRole("strict_replay");
+      setSymbol((current) => {
+        if (requestedSymbol && result.symbols.some((item) => item.symbol === requestedSymbol)) return requestedSymbol;
+        if (current && result.symbols.some((item) => item.symbol === current)) return current;
+        return result.selection?.symbol ?? result.symbols[0]?.symbol ?? "";
+      });
+    } catch (reason) {
+      setLoadState("error");
+      setLoadError(reason instanceof Error ? reason.message : "Could not load the data workspace.");
+    }
+  }, [onProjectChange, port, project.id, project.revision]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const selectedDataset = workspace?.datasets.find((item) => item.symbol === symbol);
+  const selectedSymbol = workspace?.symbols.find((item) => item.symbol === symbol);
+  const ranges = useMemo(
+    () => (role === "strict_replay" ? selectedDataset?.verified_ranges : selectedDataset?.analysis_ranges) ?? [],
+    [role, selectedDataset],
+  );
+  const activeRange = ranges.find((item) => item.identity === rangeIdentity) ?? ranges[0];
+
+  useEffect(() => {
+    if (!activeRange) {
+      setRangeIdentity("");
+      setStart("");
+      setEnd("");
+      return;
+    }
+    setRangeIdentity(activeRange.identity);
+    setStart(inputDate(activeRange.start));
+    setEnd(inputDate(activeRange.end));
+  }, [activeRange?.identity, activeRange?.start, activeRange?.end]);
+
+  const filteredSymbols = (workspace?.symbols ?? []).filter((item) =>
+    `${item.symbol} ${item.quote_asset}`.toLowerCase().includes(filter.trim().toLowerCase()),
+  );
+  const localRange = selectedDataset?.local_coverage;
+  const strictBlockedReason =
+    selectedDataset?.blocking_reasons[0] ??
+    selectedDataset?.quality_findings[0] ??
+    (selectedSymbol?.state !== "available_locally"
+      ? `Strict replay is not admitted while ${stateLabel(selectedSymbol?.state ?? "unknown").toLowerCase()}.`
+      : "Choose a backend-verified continuous range for strict replay.");
+  const analysisBlockedReason =
+    selectedDataset?.blocking_reasons[0] ??
+    selectedDataset?.quality_findings[0] ??
+    (selectedSymbol?.state === "not_downloaded"
+      ? `No local history for ${symbol}. Download available history to inspect and use this symbol.`
+      : "The backend did not report an admissible analysis range for this symbol.");
+  const validDates = Boolean(
+    activeRange &&
+      start &&
+      end &&
+      inputTimestamp(start) >= Date.parse(activeRange.start) &&
+      inputTimestamp(end) <= Date.parse(activeRange.end) &&
+      inputTimestamp(start) < inputTimestamp(end),
+  );
+  const strictReady = Boolean(
+    role === "strict_replay" &&
+      selectedSymbol?.strict_replay_readiness === "ready" &&
+      activeRange &&
+      validDates,
+  );
+  const activeJob = workspace?.acquisitions.find(
+    (job) => (job.symbol === symbol || (job.scope === "all" && !job.symbol)) && ACTIVE_JOB_STATUSES.has(job.status),
+  );
+  const matchingJob = workspace?.acquisitions.find((job) => job.symbol === symbol || (job.scope === "all" && !job.symbol));
+  const partitionChecksums = selectedDataset?.partition_checksums ?? [];
+
+  useEffect(() => {
+    if (!activeJob) return;
+    const timer = window.setInterval(() => void load(symbol), 2_000);
+    return () => window.clearInterval(timer);
+  }, [activeJob?.id, activeJob?.status, load, symbol]);
+
+  const chooseSymbol = (next: string) => {
+    setSymbol(next);
+    setActionError(undefined);
+    setAnalysis(undefined);
+    setAcquisitionPreview(false);
+    void load(next);
+  };
+
+  const startAcquisition = async () => {
+    if (!symbol) return;
+    setBusy(true);
+    setActionError(undefined);
+    try {
+      await port.startOrReuseAcquisition(symbol);
+      setAcquisitionPreview(false);
+      await load();
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : "Could not start the download.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelAcquisition = async () => {
+    if (!activeJob) return;
+    setBusy(true);
+    setActionError(undefined);
+    try {
+      await port.cancelAcquisition(activeJob.id);
+      await load();
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : "Could not cancel the download.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const analyze = async () => {
+    if (!selectedDataset || !activeRange || !validDates) return;
+    setAnalysisState("busy");
+    setActionError(undefined);
+    try {
+      const result = await port.analyzeRange(selectedDataset.dataset_id, {
+        start: isoDate(start),
+        end: isoDate(end),
+        max_points: 2000,
+        profile: "descriptive.v1",
+        range_identity: activeRange.identity,
+      });
+      setAnalysis(result);
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : "Could not analyze this range.");
+    } finally {
+      setAnalysisState("idle");
+    }
+  };
+
+  const bind = async () => {
+    if (!selectedDataset || !activeRange || !strictReady) return;
+    setBusy(true);
+    setActionError(undefined);
+    try {
+      const resolved = await port.resolveDataSelection({
+        symbol,
+        strict_replay: true,
+        start: isoDate(start),
+        end: isoDate(end),
+      });
+      const result = await port.bindDataSelection(project.id, {
+        expected_revision: project.revision,
+        symbol,
+        role: "strict_replay",
+        dataset_identity: resolved.dataset_identity,
+        range_identity: resolved.range_identity,
+        start: isoDate(start),
+        end: isoDate(end),
+      });
+      onProjectChange(result.project);
+      setWorkspace((current) => (current ? { ...current, project: result.project, selection: result.selection } : current));
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : "The data selection was rejected.");
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loadState === "loading") {
+    return <section className="card data-screen" aria-busy="true"><p className="muted" role="status">Loading backend data inventory…</p></section>;
+  }
+  if (loadState === "error" || !workspace) {
+    return (
+      <section className="card data-screen" aria-labelledby="data-heading">
+        <h2 id="data-heading">Data</h2>
+        <p className="inline-error" role="alert">{loadError ?? "The data workspace is unavailable."}</p>
+        <button type="button" className="button button--primary" onClick={() => void load()}>Refresh data</button>
+      </section>
+    );
+  }
+
+  return (
+    <section className="data-screen" aria-labelledby="data-heading">
+      <div className="page-head data-screen__head">
+        <div>
+          <p className="eyebrow">Production archive · Binance Spot EUR · 1-minute candles</p>
+          <h2 id="data-heading">Choose symbol</h2>
+          <p className="page-head__lede">Select backend-listed market data for this project. Browsing does not change project state.</p>
+        </div>
+        <button type="button" className="button button--ghost" onClick={() => void load()}>Refresh data</button>
+      </div>
+
+      <div className="data-layout">
+        <div className="data-main">
+          <section className="card" aria-labelledby="symbol-heading">
+            <h3 id="symbol-heading">Choose symbol</h3>
+            <div className="field">
+              <label htmlFor="symbol-filter">Filter symbols</label>
+              <input id="symbol-filter" value={filter} onChange={(event) => setFilter(event.currentTarget.value)} placeholder="Search symbol or quote asset" />
+            </div>
+            <div className="symbol-list" aria-label="Backend-listed symbols">
+              {filteredSymbols.length === 0 && <p className="muted">No symbols match this filter.</p>}
+              {filteredSymbols.map((item) => (
+                <button
+                  type="button"
+                  id={`symbol-${item.symbol}`}
+                  aria-pressed={item.symbol === symbol}
+                  className={`symbol-option${item.symbol === symbol ? " is-selected" : ""}`}
+                  key={item.symbol}
+                  onClick={() => chooseSymbol(item.symbol)}
+                >
+                  <span><strong>{item.symbol}</strong><small>{item.quote_asset} · {item.interval}</small></span>
+                  <span className="symbol-option__state">{stateLabel(item.state)}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {selectedDataset && selectedSymbol ? (
+            <section className="card data-details" aria-labelledby="coverage-heading">
+              <div className="section-heading">
+                <div><h3 id="coverage-heading">{symbol} coverage</h3><p className="muted">{stateLabel(selectedSymbol.state)} · {selectedDataset.interval} · {selectedDataset.quote_asset}</p></div>
+                <span className={`badge data-state-${selectedSymbol.state}`}>{stateLabel(selectedSymbol.state)}</span>
+              </div>
+              <div className="coverage-grid">
+                <div><span className="data-label">Official availability</span><strong>{formatDate(selectedDataset.coverage.first_date)} – {formatDate(selectedDataset.coverage.last_date)}</strong></div>
+                <div><span className="data-label">Local analysis coverage</span><strong>{localRange ? `${formatDate(localRange.first_date)} – ${formatDate(localRange.last_date)}` : "None reported"}</strong></div>
+                <div><span className="data-label">Analysis ranges</span><strong>{selectedDataset.analysis_ranges.length || "None"}</strong></div>
+                <div><span className="data-label">Strict replay ranges</span><strong>{selectedDataset.verified_ranges.length || "None"}</strong></div>
+              </div>
+
+              {selectedSymbol.state !== "available_locally" && !activeJob && (
+                <div className="context-action">
+                  <div><strong>{selectedSymbol.state === "partially_downloaded" || selectedSymbol.state === "blocked" ? "Repair missing data" : "Download available history"}</strong><p>{selectedSymbol.state === "not_downloaded" ? `No local history for ${symbol}. Download available history to inspect and use this symbol.` : "Local coverage is incomplete or has findings. Repair the affected partitions before strict replay."}</p></div>
+                  <button type="button" className="button button--primary" onClick={() => setAcquisitionPreview(true)}>{selectedSymbol.state === "partially_downloaded" || selectedSymbol.state === "blocked" ? "Repair missing data" : "Download available history"}</button>
+                </div>
+              )}
+              {(activeJob || matchingJob?.status === "CANCELLED" || matchingJob?.status === "FAILED") && (
+                <div className="job-callout" role="status" aria-live="polite">
+                  <div><strong>Download status</strong><p>{activeJob ? jobLabel(activeJob) : matchingJob ? jobLabel(matchingJob) : ""}</p></div>
+                  {activeJob && <><progress max="100" value={activeJob.progress} aria-label={`Download progress ${activeJob.progress}%`} /><button type="button" className="button button--ghost" disabled={busy || activeJob.status === "CANCELLING"} onClick={() => void cancelAcquisition()}>Cancel download</button></>}
+                </div>
+              )}
+              {acquisitionPreview && (
+                <div className="estimate-panel" aria-labelledby="estimate-heading">
+                  <h4 id="estimate-heading">Review download estimate</h4>
+                  <p>This backend estimate covers the selected symbol only. Existing active work is reused.</p>
+                  <dl className="kv"><div><dt>Estimated download</dt><dd>{formatBytes(selectedDataset.estimated_download_bytes)}</dd></div><div><dt>Additional storage</dt><dd>{formatBytes(selectedDataset.estimated_additional_storage_bytes)}</dd></div><div><dt>Affected partitions</dt><dd>{selectedDataset.pending_partition_months.length ? selectedDataset.pending_partition_months.join(", ") : "None reported"}</dd></div></dl>
+                  <div className="estimate-panel__actions"><button type="button" className="button button--primary" disabled={busy} onClick={() => void startAcquisition()}>{busy ? "Starting…" : "Start download"}</button><button type="button" className="button button--ghost" onClick={() => setAcquisitionPreview(false)}>Keep current data</button></div>
+                </div>
+              )}
+              <details className="provenance-details">
+                <summary>Review data quality and provenance</summary>
+                <dl className="kv">
+                  <div><dt>Rows</dt><dd>{selectedDataset.validation.rows.toLocaleString()}</dd></div>
+                  <div><dt>Partitions</dt><dd>{selectedDataset.validation.verified_partitions} verified / {selectedDataset.validation.total_partitions} total</dd></div>
+                  <div><dt>Gaps</dt><dd>{selectedDataset.validation.gaps}</dd></div>
+                  <div><dt>Duplicates</dt><dd>{selectedDataset.validation.duplicates}</dd></div>
+                  <div><dt>Excluded invalid rows</dt><dd>{selectedDataset.validation.invalid_records}</dd></div>
+                  <div><dt>Stored bytes</dt><dd>{formatBytes(selectedDataset.stored_bytes)}</dd></div>
+                  <div><dt>Freshness</dt><dd>{formatDate(selectedDataset.freshness)}</dd></div>
+                  <div><dt>Archive identity</dt><dd className="tnum">{selectedDataset.archive_id}</dd></div>
+                  <div><dt>Dataset identity</dt><dd className="tnum">{selectedDataset.dataset_id}</dd></div>
+                  <div><dt>Partition identities</dt><dd>{selectedDataset.partition_identities.length}</dd></div>
+                  <div><dt>Partition checksums</dt><dd>{partitionChecksums.length ? <><span>{partitionChecksums.length} recorded</span><ul className="checksum-list">{partitionChecksums.map((checksum) => <li key={checksum}><code>{checksum}</code></li>)}</ul></> : "Not reported"}</dd></div>
+                </dl>
+                {(selectedDataset.quality_findings.length > 0 || selectedDataset.blocking_reasons.length > 0) && <ul className="finding-list">{[...selectedDataset.blocking_reasons, ...selectedDataset.quality_findings].map((finding) => <li key={finding}>{finding}</li>)}</ul>}
+              </details>
+            </section>
+          ) : (
+            <section className="card"><p className="muted">Choose a symbol to see backend availability and ranges.</p></section>
+          )}
+
+          {selectedDataset && (
+            <section className="card range-card" aria-labelledby="range-heading">
+              <h3 id="range-heading">Choose intended use and range</h3>
+              <fieldset className="role-choice"><legend>Intended use</legend><label><input type="radio" name="data-role" checked={role === "descriptive"} onChange={() => setRole("descriptive")} /> Analyze data</label><label><input type="radio" name="data-role" checked={role === "strict_replay"} onChange={() => setRole("strict_replay")} /> Use for strict replay</label></fieldset>
+              <div className="field"><label htmlFor="range-identity">Backend-reported range</label><select id="range-identity" value={activeRange?.identity ?? ""} onChange={(event) => setRangeIdentity(event.currentTarget.value)} disabled={!ranges.length}><option value="">No admissible range reported</option>{ranges.map((range) => <option value={range.identity} key={range.identity}>{formatDate(range.start)} – {formatDate(range.end)}</option>)}</select></div>
+              <div className="control-row"><div className="field"><label htmlFor="range-start">Start</label><input id="range-start" type="datetime-local" value={start} min={activeRange ? inputDate(activeRange.start) : undefined} max={activeRange ? inputDate(activeRange.end) : undefined} onChange={(event) => setStart(event.currentTarget.value)} /></div><div className="field"><label htmlFor="range-end">End</label><input id="range-end" type="datetime-local" value={end} min={activeRange ? inputDate(activeRange.start) : undefined} max={activeRange ? inputDate(activeRange.end) : undefined} onChange={(event) => setEnd(event.currentTarget.value)} /></div></div>
+              <p className="muted range-time-note">Range times are shown and submitted in UTC.</p>
+              {!validDates && activeRange && <p className="inline-error" role="alert">Start and end must stay inside the selected backend range.</p>}
+              {role === "strict_replay" && !strictReady && <p className="blocker" role="note"><strong>Strict replay blocked:</strong> {strictBlockedReason}</p>}
+              {role === "descriptive" && selectedSymbol?.analysis_readiness !== "ready" && <p className="blocker" role="note"><strong>Analysis blocked:</strong> {analysisBlockedReason}</p>}
+              {role === "descriptive" && selectedSymbol?.analysis_readiness === "ready" && selectedSymbol.strict_replay_readiness !== "ready" && <p className="blocker" role="note">This range contains gaps and can be analyzed, but it cannot be used for strict replay. Choose a verified range or repair the missing data.</p>}
+              <div className="range-actions">
+                {role === "descriptive" ? <button type="button" className="button button--primary" disabled={!validDates || analysisState === "busy"} onClick={() => void analyze()}>{analysisState === "busy" ? "Analyzing…" : "Analyze selected range"}</button> : <button type="button" className="button button--primary" disabled={!strictReady || busy} onClick={() => void bind()}>{busy ? "Attaching…" : "Use in Research"}</button>}
+              </div>
+              {analysis && <AnalysisResult result={analysis} />}
+            </section>
+          )}
+          {actionError && <p className="inline-error" role="alert">{actionError}</p>}
+        </div>
+
+        <SelectionSummary workspace={workspace} dataset={selectedDataset} selectedSymbol={selectedSymbol} symbol={symbol} role={role} range={activeRange} strictReady={strictReady} blocker={role === "descriptive" ? analysisBlockedReason : strictBlockedReason} />
+      </div>
+    </section>
+  );
+}
+
+function SelectionSummary({ workspace, dataset, selectedSymbol, symbol, role, range, strictReady, blocker }: { workspace: ResearchDataWorkspace; dataset?: ResearchDataWorkspace["datasets"][number]; selectedSymbol?: ResearchDataWorkspace["symbols"][number]; symbol: string; role: DataRole; range?: ResearchDataWorkspace["datasets"][number]["verified_ranges"][number]; strictReady: boolean; blocker: string }) {
+  const descriptiveBlocked = selectedSymbol?.analysis_readiness !== "ready";
+  const selectedRange = range ? `${formatDate(range.start)} – ${formatDate(range.end)}` : "None";
+  return <aside className="card selection-summary" aria-labelledby="selection-summary-heading"><p className="eyebrow">Project data</p><h3 id="selection-summary-heading">Selection summary</h3><dl className="kv"><div><dt>Symbol</dt><dd>{symbol || "None selected"}</dd></div><div><dt>Interval</dt><dd>{dataset?.interval ?? "Not selected"}</dd></div><div><dt>Selected range</dt><dd className="tnum">{selectedRange}</dd></div><div><dt>Intended use</dt><dd>{role === "strict_replay" ? "Strict replay" : "Analysis"}</dd></div><div><dt>Analysis readiness</dt><dd>{selectedSymbol?.analysis_readiness ?? "Not reported"}</dd></div><div><dt>Strict replay</dt><dd>{selectedSymbol?.strict_replay_readiness ?? "Not reported"}</dd></div></dl>{range && <details className="selection-summary__identity"><summary>Backend range identity</summary><code>{range.identity}</code></details>}{role === "strict_replay" && !strictReady && <p className="blocker"><strong>Blocker:</strong> {blocker}</p>}{role === "descriptive" && descriptiveBlocked && <p className="blocker"><strong>Analysis blocked:</strong> {blocker}</p>}<p className="selection-summary__note">Changing this browser selection does not bind it. Use the explicit action after reviewing the backend range.</p>{workspace.selection && <p className="bound-note" role="status">Bound selection: {workspace.selection.selection_id} · revision {workspace.selection.project_revision}</p>}</aside>;
+}
+
+function AnalysisResult({ result }: { result: DatasetAnalysisResponse }) {
+  if (result.status === "blocked") return <div className="analysis-result blocker" role="status"><strong>Analysis blocked</strong><p>{result.failure_reasons.join(" ") || "The backend did not admit this analysis."}</p></div>;
+  const downsamplingMethod = result.downsampling_method;
+  return <div className="analysis-result" role="status"><strong>Analysis {result.status}</strong><p>{result.returned_points} of {result.source_rows} source rows returned{result.downsampled ? ` after backend downsampling${downsamplingMethod ? ` (${downsamplingMethod})` : ""}` : ""}. Coverage: {result.coverage ? `${formatDate(result.coverage.start)} – ${formatDate(result.coverage.end)}` : "not reported"}.</p></div>;
+}

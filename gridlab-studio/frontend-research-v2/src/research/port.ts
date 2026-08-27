@@ -16,6 +16,18 @@ export type ResearchProjectUpdateRequest =
   components["schemas"]["ResearchProjectUpdateRequest"];
 export type ResearchProjectReferences =
   components["schemas"]["ResearchProjectReferences"];
+export type ResearchDataWorkspace = components["schemas"]["ResearchDataWorkspace"];
+export type ResearchDataWorkspaceSymbol = components["schemas"]["ResearchDataWorkspaceSymbol"];
+export type ResearchDataSelection = components["schemas"]["ResearchDataSelection"];
+export type ResearchDataSelectionBindRequest =
+  components["schemas"]["ResearchDataSelectionBindRequest"];
+export type ResearchDataSelectionBindResponse =
+  components["schemas"]["ResearchDataSelectionBindResponse"];
+export type ArchiveSyncJob = components["schemas"]["ArchiveSyncJob"];
+export type DatasetAnalysisRequest = components["schemas"]["DatasetAnalysisRequest"];
+export type DatasetAnalysisResponse = components["schemas"]["DatasetAnalysisResponse"];
+export type GridLabDatasetSelectionRequest = components["schemas"]["GridLabDatasetSelectionRequest"];
+export type GridLabDatasetSelectionResponse = components["schemas"]["GridLabDatasetSelectionResponse"];
 
 export type LifecycleState = ResearchProject["lifecycle_state"];
 export type ResumeStep = ResearchProject["resume_step"];
@@ -56,6 +68,35 @@ export interface ResearchProjectPort {
     projectId: string,
     request: ResearchProjectUpdateRequest,
   ): Promise<ResearchProject>;
+}
+
+/**
+ * Project-scoped Data destination seam. These methods are deliberately kept
+ * separate from the project spine so other V2 destinations cannot accidentally
+ * gain archive or dataset authority.
+ */
+export interface ResearchDataPort {
+  loadDataWorkspace(projectId: string, symbol?: string): Promise<ResearchDataWorkspace>;
+  startOrReuseAcquisition(symbol: string): Promise<ArchiveSyncJob>;
+  cancelAcquisition(jobId: string): Promise<ArchiveSyncJob>;
+  analyzeRange(datasetId: string, request: DatasetAnalysisRequest): Promise<DatasetAnalysisResponse>;
+  resolveDataSelection(request: GridLabDatasetSelectionRequest): Promise<GridLabDatasetSelectionResponse>;
+  bindDataSelection(
+    projectId: string,
+    request: ResearchDataSelectionBindRequest,
+  ): Promise<ResearchDataSelectionBindResponse>;
+}
+
+export function isResearchDataPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchDataPort {
+  const candidate = port as Partial<ResearchDataPort>;
+  return (
+    typeof candidate.loadDataWorkspace === "function" &&
+    typeof candidate.startOrReuseAcquisition === "function" &&
+    typeof candidate.cancelAcquisition === "function" &&
+    typeof candidate.analyzeRange === "function" &&
+    typeof candidate.resolveDataSelection === "function" &&
+    typeof candidate.bindDataSelection === "function"
+  );
 }
 
 /** Distinguishable failure kinds so the shell can explain, not just fail. */
