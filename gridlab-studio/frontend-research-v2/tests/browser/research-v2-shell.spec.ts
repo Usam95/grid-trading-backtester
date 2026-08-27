@@ -1,15 +1,16 @@
 import { expect, test } from "@playwright/test";
 
 /**
- * Ticket 62 — Research Studio V2 real-backend workflow.
+ * Ticket 63 — Research Studio V2 refined guided shell, real-backend workflow.
  *
  * Runs against the real Shared Studio backend (Ticket 52 project endpoints).
- * Covers: create → open → navigate → refresh → reopen, a stale-revision
- * refusal, narrow-viewport behaviour, and a probe that both `/research-v2/` and
- * the unchanged Classic `/studio/` are served.
+ * Covers: create → open → navigate → refresh → reopen, honest per-step state,
+ * the subordinate Manage project dialog (valid + invalid transition), a
+ * stale-revision refusal, narrow-viewport behaviour, and a probe that both
+ * `/research-v2/` and the unchanged Classic `/studio/` are served.
  */
 test("creates, navigates, refreshes, and reopens a durable backend project", async ({ page }) => {
-  const name = `Ticket62 project ${Date.now()}`;
+  const name = `Ticket63 project ${Date.now()}`;
 
   await page.goto("/research-v2/#/projects");
   await expect(page.getByRole("heading", { name: "Research projects" })).toBeVisible();
@@ -29,9 +30,15 @@ test("creates, navigates, refreshes, and reopens a durable backend project", asy
   const projectId = page.url().split("/").pop() ?? "";
   expect(projectId).not.toEqual("");
 
-  // The four ordered destinations are the primary navigation.
+  // The four ordered destinations are the primary navigation, each with an
+  // honest, colour-independent state derived from the backend record.
   const workflow = page.getByRole("navigation", { name: "Research workflow" });
   await expect(workflow.getByRole("link")).toHaveText([/Data/, /Research/, /Results/, /Candidates/]);
+  await expect(workflow.getByText("Action required")).toBeVisible();
+  await expect(workflow.getByText("Waiting for data")).toBeVisible();
+
+  // Project administration is subordinate: it is not visible until requested.
+  await expect(page.getByLabel("Rename project")).toHaveCount(0);
 
   // Navigate to Results; the resume step is persisted to the backend.
   await workflow.getByRole("link", { name: /Results/ }).click();
@@ -51,19 +58,25 @@ test("creates, navigates, refreshes, and reopens a durable backend project", asy
   await history.getByRole("link", { name: new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).click();
   await expect(page).toHaveURL(new RegExp(`#/projects/${projectId}$`));
 
-  // A valid transition is accepted; an invalid one fails closed with a reason.
-  await page.getByLabel("Lifecycle state").selectOption("ready");
-  await page.getByRole("button", { name: "Update state" }).click();
-  await expect(page.getByRole("navigation", { name: "Research workflow" })).toBeVisible();
+  // A valid transition through the Manage dialog is accepted and closes it.
+  await page.getByRole("button", { name: "Manage project" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("Lifecycle state").selectOption("ready");
+  await dialog.getByRole("button", { name: "Update state" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  await page.getByLabel("Lifecycle state").selectOption("handed_off");
-  await page.getByRole("button", { name: "Update state" }).click();
-  await expect(page.getByRole("alert")).toContainText("invalid lifecycle transition");
+  // An invalid transition fails closed with the backend reason and stays open.
+  await page.getByRole("button", { name: "Manage project" }).click();
+  const dialogAgain = page.getByRole("dialog");
+  await dialogAgain.getByLabel("Lifecycle state").selectOption("handed_off");
+  await dialogAgain.getByRole("button", { name: "Update state" }).click();
+  await expect(dialogAgain.getByRole("alert")).toContainText("invalid lifecycle transition");
 });
 
 test("preserves the current destination and reading order at a narrow viewport", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 780 });
-  const name = `Ticket62 narrow ${Date.now()}`;
+  const name = `Ticket63 narrow ${Date.now()}`;
 
   await page.goto("/research-v2/#/projects");
   await page.getByLabel("Project name").fill(name);
@@ -78,7 +91,7 @@ test("preserves the current destination and reading order at a narrow viewport",
 });
 
 test("refuses a stale-revision update with an explanation and no overwrite", async ({ page, browser }) => {
-  const name = `Ticket62 stale ${Date.now()}`;
+  const name = `Ticket63 stale ${Date.now()}`;
 
   await page.goto("/research-v2/#/projects");
   await page.getByLabel("Project name").fill(name);
@@ -92,12 +105,14 @@ test("refuses a stale-revision update with an explanation and no overwrite", asy
   const otherPage = await other.newPage();
   await otherPage.goto(`/research-v2/#/projects/${projectId}`);
   await expect(otherPage.getByRole("heading", { name })).toBeVisible();
+  await otherPage.getByRole("button", { name: "Manage project" }).click();
   await otherPage.getByLabel("Rename project").fill(`${name} elsewhere`);
   await otherPage.getByRole("button", { name: "Rename" }).click();
   await expect(otherPage.getByRole("heading", { name: `${name} elsewhere` })).toBeVisible();
   await other.close();
 
   // This page still holds the old revision; its update fails closed.
+  await page.getByRole("button", { name: "Manage project" }).click();
   await page.getByLabel("Rename project").fill(`${name} mine`);
   await page.getByRole("button", { name: "Rename" }).click();
   await expect(page.getByRole("alert")).toContainText("stale project revision");
