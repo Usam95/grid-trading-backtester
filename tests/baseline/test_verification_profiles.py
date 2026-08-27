@@ -66,6 +66,26 @@ def test_auto_recognises_generated_typed_frontend_output() -> None:
     )
 
 
+def test_auto_routes_research_studio_v2_frontend_to_frontend_profile() -> None:
+    assert (
+        route_profile(["gridlab-studio/frontend-research-v2/src/App.tsx"]).profile
+        is Profile.FRONTEND
+    )
+    assert (
+        route_profile(
+            ["gridlab-studio/frontend-research-v2-dist/index.html"]
+        ).profile
+        is Profile.FRONTEND
+    )
+    selection = route_profile(
+        [
+            "gridlab-studio/frontend-typed/src/App.tsx",
+            "gridlab-studio/frontend-research-v2/src/App.tsx",
+        ]
+    )
+    assert selection.profile is Profile.FRONTEND
+
+
 def test_working_tree_outputs_are_normalised_and_deduplicated() -> None:
     assert parse_changed_paths(
         "tools/verify.py\n docs/testing/verification-strategy.md\n",

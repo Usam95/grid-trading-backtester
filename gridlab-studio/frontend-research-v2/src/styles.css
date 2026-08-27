@@ -179,6 +179,23 @@ a {
   background: var(--surface-muted);
 }
 
+.header-jobs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.header-jobs__glyph {
+  font-size: 12px;
+}
+
 .workspace {
   width: 100%;
   max-width: var(--content-width);
@@ -201,8 +218,7 @@ a {
 }
 
 /* Page heads -------------------------------------------------------------- */
-.page-head,
-.project-context {
+.page-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -211,8 +227,7 @@ a {
   margin-bottom: 24px;
 }
 
-.page-head h1,
-.project-context h1 {
+.page-head h1 {
   margin: 0 0 6px;
   font-size: 24px;
 }
@@ -221,6 +236,42 @@ a {
   margin: 0;
   max-width: 60ch;
   color: var(--text-muted);
+}
+
+/* Compact current-project bar -------------------------------------------- */
+.project-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  margin-bottom: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.project-bar h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+}
+
+.project-bar__ids {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0;
+  font-size: 13px;
+}
+
+.project-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 /* Cards ------------------------------------------------------------------- */
@@ -431,15 +482,6 @@ select:focus {
 }
 
 /* Project workspace ------------------------------------------------------- */
-.project-context__ids {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin: 0;
-  font-size: 13px;
-}
-
 .badge-id {
   padding: 2px 8px;
   background: var(--surface-muted);
@@ -447,96 +489,103 @@ select:focus {
   border-radius: var(--radius-sm);
 }
 
-.project-context__state {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.project-context__state .badge {
-  justify-self: auto;
-}
-
+/* Ordered workflow steps -------------------------------------------------- */
 .workflow-nav {
-  border-bottom: 1px solid var(--border);
   margin-bottom: 20px;
   overflow-x: auto;
+  padding-bottom: 2px;
 }
 
 .workflow-nav ol {
   display: flex;
-  gap: 4px;
+  gap: 10px;
   list-style: none;
   margin: 0;
   padding: 0;
   min-width: max-content;
 }
 
-.workflow-nav__link {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: var(--control-height);
-  padding: 0 16px;
+.workflow-nav li {
+  flex: 1 1 0;
+  min-width: 160px;
+}
+
+.workflow-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  height: 100%;
+  padding: 12px 14px;
   text-decoration: none;
-  color: var(--text-muted);
-  font-weight: 600;
-  border-bottom: 2px solid transparent;
-  white-space: nowrap;
-}
-
-.workflow-nav__link:hover {
   color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  border-top: 3px solid var(--border-strong);
 }
 
-.workflow-nav__link.is-active {
-  color: var(--primary);
-  border-bottom-color: var(--primary);
+.workflow-step:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-muted);
 }
 
-.workflow-nav__index {
+.workflow-step.is-active {
+  border-color: #b2ccff;
+  border-top-color: var(--primary);
+  background: #f5f8ff;
+}
+
+.workflow-step__index {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  flex: none;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: var(--surface-muted);
   border: 1px solid var(--border-strong);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
-.workflow-nav__link.is-active .workflow-nav__index {
+.workflow-step.is-active .workflow-step__index {
   background: #eff5ff;
   border-color: #b2ccff;
   color: var(--primary);
 }
 
-.job-region {
-  margin-bottom: 20px;
-  padding: 10px 14px;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface-muted);
-  font-size: 13px;
+.workflow-step__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.workflow-step__label {
+  font-weight: 600;
+}
+
+.workflow-step__state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
   color: var(--text-muted);
 }
 
-.job-region__idle {
-  margin: 0;
+.workflow-step__glyph {
+  font-size: 11px;
 }
 
-.job-region__error {
-  margin: 0;
-  color: var(--danger);
-  display: flex;
-  gap: 8px;
-  align-items: center;
+.workflow-step.tone-action .workflow-step__glyph {
+  color: var(--primary);
 }
-
-.job-region__icon {
-  font-weight: 700;
+.workflow-step.tone-waiting .workflow-step__glyph {
+  color: var(--text-muted);
+}
+.workflow-step.tone-done .workflow-step__glyph {
+  color: var(--ok);
 }
 
 .project-body {
@@ -551,17 +600,134 @@ select:focus {
   max-width: 62ch;
 }
 
-.destination__empty {
-  padding: 16px;
-  border: 1px dashed var(--border-strong);
+/* Status callout ---------------------------------------------------------- */
+.status-callout {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface-muted);
   margin-bottom: 16px;
 }
 
-.destination__empty-title {
+.status-callout.tone-action {
+  border-left-color: var(--primary);
+  background: #f5f8ff;
+}
+
+.status-callout.tone-done {
+  border-left-color: var(--ok);
+  background: #f2fbf6;
+}
+
+.status-callout__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   margin: 0 0 4px;
-  font-weight: 600;
+  font-weight: 700;
+}
+
+.status-callout__glyph {
+  font-size: 12px;
+}
+
+.status-callout.tone-action .status-callout__glyph {
+  color: var(--primary);
+}
+.status-callout.tone-waiting .status-callout__glyph {
+  color: var(--text-muted);
+}
+.status-callout.tone-done .status-callout__glyph {
+  color: var(--ok);
+}
+
+.status-callout__detail {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.destination__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.destination__pending {
+  margin: 0;
+  font-size: 13px;
+}
+
+/* Manage project modal ---------------------------------------------------- */
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.modal__backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: rgba(16, 24, 40, 0.45);
+  cursor: pointer;
+}
+
+.modal__panel {
+  position: relative;
+  width: 100%;
+  max-width: 520px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  box-shadow: 0 12px 32px rgba(16, 24, 40, 0.24);
+}
+
+.modal__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.modal__head h2 {
+  margin: 0;
+}
+
+.modal__close {
+  min-width: 36px;
+  min-height: 36px;
+  font-size: 20px;
+  line-height: 1;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.modal__close:hover {
+  background: var(--surface-muted);
+}
+
+.modal__ids {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 8px 0 16px;
+  font-size: 13px;
+}
+
+.modal__note {
+  margin: 4px 0 0;
+  font-size: 13px;
 }
 
 .kv {
@@ -605,6 +771,16 @@ select:focus {
   }
   .app-header {
     padding: 10px 16px;
+  }
+  .project-bar,
+  .project-bar__actions {
+    width: 100%;
+  }
+  .project-bar__actions .button {
+    flex: 1 1 auto;
+  }
+  .workflow-nav li {
+    min-width: 148px;
   }
 }
 

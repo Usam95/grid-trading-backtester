@@ -15,6 +15,12 @@ from typing import Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "gridlab-studio" / "frontend-typed"
+FRONTEND_RESEARCH_V2 = ROOT / "gridlab-studio" / "frontend-research-v2"
+# Every independently built Studio frontend that shares the backend contract and
+# must be covered by affected-frontend verification routing. The canonical typed
+# Studio pins the toolchain expectation (read from FRONTEND, independent of the
+# iteration order below).
+FRONTENDS: tuple[Path, ...] = (FRONTEND_RESEARCH_V2, FRONTEND)
 _PROFILE_SCRIPTS: dict[str, tuple[str, ...]] = {
     "fast": ("typecheck", "test", "build"),
     "full": ("typecheck", "test", "build", "test:browser"),
@@ -43,17 +49,17 @@ def parse_args(args: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(args)
 
 
-def _run(command: Sequence[str]) -> None:
-    print("+", subprocess.list2cmdline(list(command)), flush=True)
-    result = subprocess.run(list(command), cwd=FRONTEND, check=False)
+def _run(command: Sequence[str], cwd: Path) -> None:
+    print("+", subprocess.list2cmdline(list(command)), f"(cwd={cwd.name})", flush=True)
+    result = subprocess.run(list(command), cwd=cwd, check=False)
     if result.returncode:
         raise RuntimeError(f"frontend command failed with {result.returncode}")
 
 
-def _output(command: Sequence[str]) -> str:
+def _output(command: Sequence[str], cwd: Path) -> str:
     result = subprocess.run(
         list(command),
-        cwd=FRONTEND,
+        cwd=cwd,
         check=False,
         text=True,
         stdout=subprocess.PIPE,
@@ -64,15 +70,18 @@ def _output(command: Sequence[str]) -> str:
     return result.stdout.strip()
 
 
-def _check_openapi() -> None:
+def _expected_openapi() -> str:
     sys.path[:0] = [str(ROOT / "gridlab" / "src"), str(ROOT / "gridlab-studio")]
     from backend.app import app
 
-    expected = json.dumps(app.openapi(), indent=2, sort_keys=True) + "\n"
-    committed = (FRONTEND / "openapi.json").read_text(encoding="utf-8")
+    return json.dumps(app.openapi(), indent=2, sort_keys=True) + "\n"
+
+
+def _check_openapi(frontend: Path, expected: str) -> None:
+    committed = (frontend / "openapi.json").read_text(encoding="utf-8")
     if committed != expected:
         raise RuntimeError(
-            "frontend openapi.json is stale; run python tools/export_studio_openapi.py"
+            f"{frontend.name} openapi.json is stale; run python tools/export_studio_openapi.py"
         )
 
 
@@ -117,8 +126,8 @@ def main(profile: str = "full") -> int:
         os.environ["PATH"] = (
             str(Path(node).parent) + os.pathsep + os.environ.get("PATH", "")
         )
-    actual_node = _output([node, "--version"]).removeprefix("v")
-    actual_pnpm = _output([pnpm, "--version"])
+    actual_node = _output([node, "--version"], ROOT).removeprefix("v")
+    actual_pnpm = _output([pnpm, "--version"], ROOT)
     if (actual_node, actual_pnpm) != (expected_node, expected_pnpm):
         raise RuntimeError(
             "frontend toolchain mismatch: "
@@ -126,26 +135,43 @@ def main(profile: str = "full") -> int:
             f"expected node {expected_node}/pnpm {expected_pnpm}"
         )
 
-    _run([pnpm, "install", "--frozen-lockfile"])
-    _check_openapi()
-    with tempfile.TemporaryDirectory(prefix="gridlab-contract-") as temporary:
-        generated = Path(temporary) / "schema.d.ts"
-        _run(
-            [
-                pnpm,
-                "exec",
-                "openapi-typescript",
-                "openapi.json",
-                "-o",
-                str(generated),
-            ]
-        )
-        committed = FRONTEND / "src" / "api" / "schema.d.ts"
-        if generated.read_bytes() != committed.read_bytes():
-            raise RuntimeError("generated TypeScript contract is stale")
-
-    for script in select_verification_scripts(profile):
-        _run([pnpm, "run", script])
+    expected_openapi = _expected_openapi()
+    scripts = select_verification_scripts(profile)
+    for frontend in FRONTENDS:
+        print(f"== verifying frontend: {frontend.name} ==", flush=True)
+        app_package = json.loads((frontend / "package.json").read_text(encoding="utf-8"))
+        app_engines = app_package.get("engines", {})
+        if (app_engines.get("node"), app_engines.get("pnpm")) != (
+            expected_node,
+            expected_pnpm,
+        ):
+            raise RuntimeError(
+                f"{frontend.name} pins node {app_engines.get('node')}/"
+                f"pnpm {app_engines.get('pnpm')}, expected node {expected_node}/"
+                f"pnpm {expected_pnpm}"
+            )
+        _run([pnpm, "install", "--frozen-lockfile"], frontend)
+        _check_openapi(frontend, expected_openapi)
+        with tempfile.TemporaryDirectory(prefix="gridlab-contract-") as temporary:
+            generated = Path(temporary) / "schema.d.ts"
+            _run(
+                [
+                    pnpm,
+                    "exec",
+                    "openapi-typescript",
+                    "openapi.json",
+                    "-o",
+                    str(generated),
+                ],
+                frontend,
+            )
+            committed = frontend / "src" / "api" / "schema.d.ts"
+            if generated.read_bytes() != committed.read_bytes():
+                raise RuntimeError(
+                    f"{frontend.name} generated TypeScript contract is stale"
+                )
+        for script in scripts:
+            _run([pnpm, "run", script], frontend)
     print("typed frontend verification accepted")
     return 0
 

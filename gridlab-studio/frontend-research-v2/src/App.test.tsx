@@ -152,12 +152,39 @@ describe("Research Studio V2 shell", () => {
 
     const nav = await screen.findByRole("navigation", { name: "Research workflow" });
     const links = within(nav).getAllByRole("link");
-    expect(links.map((link) => link.textContent?.replace(/^\d/, ""))).toEqual([
+    expect(links.map((link) => within(link).getByText(/^(Data|Research|Results|Candidates)$/).textContent)).toEqual([
       "Data",
       "Research",
       "Results",
       "Candidates",
     ]);
+  });
+
+  it("exposes an honest, colour-independent state for each step", async () => {
+    const { port } = fakeBackend();
+    const created = await port.createProject({ name: "Fresh" });
+    window.location.hash = `#/projects/${created.id}`;
+    render(<App port={port} />);
+
+    const nav = await screen.findByRole("navigation", { name: "Research workflow" });
+    // A brand-new project (no bound references) exposes its real prerequisites.
+    expect(within(nav).getByText("Action required")).toBeTruthy();
+    expect(within(nav).getByText("Waiting for data")).toBeTruthy();
+    expect(within(nav).getByText("No experiments")).toBeTruthy();
+    expect(within(nav).getByText("No candidates")).toBeTruthy();
+  });
+
+  it("offers a real navigation to the prerequisite from a blocked destination", async () => {
+    const { port } = fakeBackend();
+    const created = await port.createProject({ name: "Prereq" });
+    window.location.hash = `#/projects/${created.id}/research`;
+    render(<App port={port} />);
+
+    await screen.findByRole("heading", { name: "Research" });
+    // Research is blocked on data; its one primary action goes to Data.
+    fireEvent.click(screen.getByRole("button", { name: "Go to Data" }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/projects/${created.id}/data`));
+    expect(await screen.findByRole("heading", { name: "Data" })).toBeTruthy();
   });
 
   it("resumes at the backend-recorded step", async () => {
@@ -182,12 +209,15 @@ describe("Research Studio V2 shell", () => {
     render(<App port={port} />);
 
     await screen.findByRole("heading", { name: "Bad move" });
-    fireEvent.change(screen.getByLabelText("Lifecycle state"), { target: { value: "handed_off" } });
+    fireEvent.click(screen.getByRole("button", { name: "Manage project" }));
+    fireEvent.change(await screen.findByLabelText("Lifecycle state"), { target: { value: "handed_off" } });
     fireEvent.click(screen.getByRole("button", { name: "Update state" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("invalid lifecycle transition");
     expect(store.get(created.id)?.lifecycle_state).toBe("draft");
+    // The dialog stays open so the operator can correct the rejected change.
+    expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
   it("surfaces a stale-revision refusal and resyncs without overwriting", async () => {
@@ -197,11 +227,12 @@ describe("Research Studio V2 shell", () => {
     window.location.hash = `#/projects/${created.id}`;
     render(<App port={port} />);
     await screen.findByRole("heading", { name: "Stale test" });
+    fireEvent.click(screen.getByRole("button", { name: "Manage project" }));
 
     // Another writer advances the backend revision behind this view's back.
     store.set(created.id, { ...created, name: "Renamed elsewhere", revision: 2 });
 
-    fireEvent.change(screen.getByLabelText("Rename project"), { target: { value: "My rename" } });
+    fireEvent.change(await screen.findByLabelText("Rename project"), { target: { value: "My rename" } });
     fireEvent.click(screen.getByRole("button", { name: "Rename" }));
 
     const alert = await screen.findByRole("alert");
@@ -218,6 +249,42 @@ describe("Research Studio V2 shell", () => {
     expect(await screen.findByRole("heading", { name: "Project not found" })).toBeTruthy();
   });
 
+  it("keeps project administration subordinate in a Manage project dialog", async () => {
+    const { port } = fakeBackend();
+    const created = await port.createProject({ name: "Subordinate" });
+    window.location.hash = `#/projects/${created.id}`;
+    render(<App port={port} />);
+
+    await screen.findByRole("heading", { name: "Subordinate" });
+    // Administration controls are not part of the always-visible workflow.
+    expect(screen.queryByLabelText("Rename project")).toBeNull();
+    expect(screen.queryByLabelText("Lifecycle state")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Manage project" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Rename project")).toBeTruthy();
+    expect(within(dialog).getByLabelText("Lifecycle state")).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close manage project" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("renames a project from the dialog and closes on success", async () => {
+    const { store, port } = fakeBackend();
+    const created = await port.createProject({ name: "Old name" });
+    window.location.hash = `#/projects/${created.id}`;
+    render(<App port={port} />);
+
+    await screen.findByRole("heading", { name: "Old name" });
+    fireEvent.click(screen.getByRole("button", { name: "Manage project" }));
+    fireEvent.change(await screen.findByLabelText("Rename project"), { target: { value: "New name" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByRole("heading", { name: "New name" })).toBeTruthy();
+    expect(store.get(created.id)?.name).toBe("New name");
+  });
+
   it("labels form controls and exposes landmark navigation", async () => {
     const { port } = fakeBackend();
     const created = await port.createProject({ name: "A11y" });
@@ -225,8 +292,9 @@ describe("Research Studio V2 shell", () => {
     render(<App port={port} />);
 
     await screen.findByRole("heading", { name: "A11y" });
-    // Labelled controls.
-    expect(screen.getByLabelText("Rename project")).toBeTruthy();
+    // Labelled controls live in the subordinate Manage project dialog.
+    fireEvent.click(screen.getByRole("button", { name: "Manage project" }));
+    expect(await screen.findByLabelText("Rename project")).toBeTruthy();
     expect(screen.getByLabelText("Lifecycle state")).toBeTruthy();
     // Landmarks.
     expect(screen.getByRole("banner")).toBeTruthy();
