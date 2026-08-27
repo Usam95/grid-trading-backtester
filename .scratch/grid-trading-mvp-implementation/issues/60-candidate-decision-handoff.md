@@ -5,9 +5,18 @@ record why one exact symbol-specific candidate is selected, and prepare an
 immutable qualification handoff while preserving all rejected alternatives,
 gates, evidence, and authority boundaries.
 
-**Blocked by:** 59 — Integrate comparison, robustness, and audit evidence.
+**Blocked by:** 58 — Add the interactive grid and trade evidence explorer; 59 —
+Integrate comparison, robustness, and audit evidence.
 
-**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
+**Status:** ready-for-agent
+
+## Frontend target (Research Studio V2)
+
+Replace the Candidates placeholder in `frontend-research-v2` with the durable
+decision and handoff workflow described here and in
+`research-studio-v2-ui-contract.md`. Preserve the shared shell and exact project,
+search-family, candidate, and evidence identities. Do not extend Classic
+Candidate selection or imply qualification/operational authority.
 
 ## Current problem
 
@@ -67,9 +76,15 @@ and authority separation. The Answer must state whether the produced record is
 development-only, holdout-evaluated, or qualification-admissible; never imply a
 higher status than the evidence proves.
 
+The primary agent owns ranking/gate semantics, immutable decision identity,
+authority separation, integration, review, and final acceptance. It may use
+GPT-5.4 mini or another cheaper capable worker for bounded review UI or focused
+tests, but must review the complete diff and personally verify every acceptance
+criterion.
+
 ## Required branch, commit, merge, and next ticket
 
-- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 59 merged
+- Integration base: `codex/regime-aware-research-studio-migration`, with Tickets 58 and 59 merged
 - Feature branch: `codex/ticket-60-candidate-handoff`
 - Required commit message: `feat(studio): record candidate decision handoff`
 
@@ -90,6 +105,4 @@ git status --short
 ```
 
 Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
-warnings, and risks. Ticket 61 becomes the next ticket only after Ticket 58 and
-every other Ticket 53–60 are complete and merged; otherwise report the remaining
-blocker explicitly.
+warnings, and risks. If complete and merged, Ticket 61 is the next ticket.

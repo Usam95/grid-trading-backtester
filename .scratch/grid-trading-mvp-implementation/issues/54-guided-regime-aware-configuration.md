@@ -5,9 +5,18 @@ Research experience, with safe backend-owned starting values for a less
 experienced operator and a complete advanced catalogue for every supported
 strategy parameter.
 
-**Blocked by:** 52 — Establish the Research project spine.
+**Blocked by:** 53 — Bind Data selections to Research projects.
 
-**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
+**Status:** ready-for-agent
+
+## Frontend target (Research Studio V2)
+
+Implement the Research destination in `frontend-research-v2`, replacing its
+honest prerequisite state after Ticket 53 binds an admitted dataset and range.
+Follow `research-studio-v2-ui-contract.md`: preserve the shared shell and make
+Strategy the first guided stage within Research. Do not add this workflow to
+Classic Grid Lab or import Classic frontend components. Classic remains available
+until Ticket 61 cutover.
 
 ## Current problem
 
@@ -73,9 +82,15 @@ tests, affected frontend tests, and one browser flow through Guided review. In t
 Answer, list any canonical parameters intentionally not exposed and justify why;
 the expected list is empty unless the backend marks them internal-only.
 
+The primary agent owns canonical parameter semantics, backend validation,
+identity/revision rules, integration, review, and final acceptance. It may use
+GPT-5.4 mini or another cheaper capable worker for bounded catalogue rendering,
+copy, or focused tests, but must review the full diff and verify Guided/Advanced
+parity and every acceptance criterion.
+
 ## Required branch, commit, merge, and next ticket
 
-- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 52 merged
+- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 53 merged
 - Feature branch: `codex/ticket-54-regime-aware-configuration`
 - Required commit message: `feat(studio): add guided regime-aware configuration`
 
@@ -87,9 +102,7 @@ git switch -c codex/ticket-54-regime-aware-configuration
 
 After implementation and focused verification, resolve this ticket with its
 evidence-backed `Answer`, stage only ticket-owned files, create the required
-commit, and confirm a clean feature branch. If Ticket 53 landed concurrently,
-first merge the updated integration branch into this feature branch and rerun
-affected tests. The integrator then runs:
+commit, and confirm a clean feature branch. The integrator then runs:
 
 ```powershell
 git switch codex/regime-aware-research-studio-migration
@@ -98,5 +111,4 @@ git status --short
 ```
 
 Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
-warnings, and risks. Ticket 55 becomes eligible only when both Tickets 53 and 54
-are complete and merged; otherwise report Ticket 53 as the remaining blocker.
+warnings, and risks. If complete and merged, Ticket 55 is the next ticket.

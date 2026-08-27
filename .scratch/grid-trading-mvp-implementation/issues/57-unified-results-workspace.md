@@ -6,7 +6,15 @@ an understandable dashboard without losing provenance or recalculating evidence.
 
 **Blocked by:** 56 — Configure and execute durable parameter search.
 
-**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
+**Status:** ready-for-agent
+
+## Frontend target (Research Studio V2)
+
+Replace the Results placeholder in `frontend-research-v2` with the project-scoped
+catalogue and selected-result analysis workspace described here and in
+`research-studio-v2-ui-contract.md`. Preserve the shared shell and deep-link
+identity. Do not extend the Classic Runs, Compare, or Evidence pages; they remain
+available only during additive migration.
 
 ## Current problem
 
@@ -53,7 +61,8 @@ surface while preserving the true identity and job family of every record.
 ## Non-goals
 
 - Do not implement the detailed interactive chart, robustness composition, or
-  candidate handoff; their tabs may be honest placeholders until Tickets 07–09.
+  candidate handoff; their sections may be honest placeholders until Tickets
+  58–60.
 - Do not merge unrelated P&L across symbols or experiment identities.
 - Do not replace immutable result records with a mutable project summary.
 
@@ -62,6 +71,12 @@ surface while preserving the true identity and job family of every record.
 Test the backend result catalogue against multiple job families and terminal
 states, then verify frontend filtering, deep links, refresh, and failure states.
 Record any current job family that cannot yet be associated with a project.
+
+The primary agent owns result identity, metrics/gate authority, deep-link
+semantics, integration, review, and final acceptance. It may use GPT-5.4 mini or
+another cheaper capable worker for bounded catalogue/dashboard presentation or
+focused tests, but must inspect the full diff and personally verify the complete
+acceptance criteria.
 
 ## Required branch, commit, merge, and next ticket
 

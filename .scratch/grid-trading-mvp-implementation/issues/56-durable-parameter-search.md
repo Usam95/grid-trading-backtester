@@ -5,11 +5,18 @@ are fixed or searched, review each legal domain and the total bounded research
 budget, then run one reproducible durable search whose complete trial family is
 preserved for later evidence and candidate selection.
 
-**Blocked by:** 53 — Bind Data selections to Research projects; 54 — Deliver
-guided regime-aware configuration; 55 — Store and reuse identified benchmark
-results.
+**Blocked by:** 55 — Store and reuse identified benchmark results.
 
-**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
+**Status:** ready-for-agent
+
+## Frontend target (Research Studio V2)
+
+Implement Search and Review/Run as the remaining guided stages inside the
+Research destination in `frontend-research-v2`. Follow
+`research-studio-v2-ui-contract.md`; preserve the shared shell, project context,
+and persistent jobs affordance. The browser submits typed domains and renders
+backend preview/execution facts; it does not implement a second optimizer,
+budget policy, job store, or ranking engine.
 
 ## Current problem
 
@@ -72,6 +79,12 @@ Run focused domain/search-producer tests, durable job lifecycle tests, API
 contracts, affected frontend tests, and one real backend browser submission using
 a bounded development dataset. Report trial count, execution type, elapsed time,
 and whether evidence was fixture, reduced-scale, or full-scale.
+
+The primary agent owns search-family semantics, deterministic generation,
+budgets, durable lifecycle, integration, review, and final acceptance. It may use
+GPT-5.4 mini or another cheaper capable worker for bounded form rendering or
+focused tests, but must review the complete diff and personally verify every
+acceptance criterion.
 
 ## Required branch, commit, merge, and next ticket
 

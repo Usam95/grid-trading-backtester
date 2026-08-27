@@ -12,7 +12,14 @@ completed work in Results; 58 — Add the interactive grid and trade evidence
 explorer; 59 — Integrate comparison, robustness, and audit evidence; 60 — Record
 candidate decisions and prepare handoff.
 
-**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
+**Status:** ready-for-agent
+
+## Frontend target (Research Studio V2)
+
+Treat `frontend-research-v2` and `research-studio-v2-ui-contract.md` as the target
+Research experience. This ticket performs the parity-gated Research frontend
+cutover; it does not merge V2 into Classic, replace the Shared Studio backend, or
+redesign Operations.
 
 ## Current problem
 
@@ -72,6 +79,12 @@ Run the directly affected backend/frontend suites and the complete migrated
 Research browser workflow. Use the situation-aware verifier at a proportionate
 profile. Run the historical complete baseline gate only if this ticket's final
 acceptance or the user explicitly requires merge/release verification.
+
+The primary agent owns the parity decision, compatibility and retirement scope,
+integration, review, and final acceptance. It may use GPT-5.4 mini or another
+cheaper capable worker for bounded parity-matrix collection, documentation, or
+focused tests, but must inspect all changes, verify every row, and personally
+decide whether cutover criteria are met.
 
 ## Required branch, commit, merge, and completion report
 

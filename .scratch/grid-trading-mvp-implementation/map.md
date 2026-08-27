@@ -183,9 +183,11 @@ Canonical frontend vocabulary for this continuation:
 
 Ticket 52 established the shared Research project backend and an interim Classic
 Studio frontend proof. That proof is not the target Research Studio V2 visual
-shell. Ticket 62 owns the independent V2 frontend foundation and is the current
-frontier. Tickets 53–61 must use these terms explicitly and must not begin until
-Ticket 62 is resolved and their remaining scopes are revised to target V2.
+shell. Ticket 62 established the independent V2 frontend foundation. The
+approved light guided-shell direction is recorded in
+[`research-studio-v2-ui-contract.md`](research-studio-v2-ui-contract.md), and
+Ticket 63 is the current implementation frontier. Tickets 53–61 target V2 and
+follow that shared UI contract.
 
 The target workflow is:
 
@@ -200,23 +202,25 @@ paths.
 
 - [Ticket 52 — Establish the Research project spine](issues/52-establish-research-project-spine.md) — resolved; shared backend plus interim Classic proof.
 - [Ticket 62 — Establish the Research Studio V2 frontend](issues/62-establish-research-studio-v2-frontend.md) — resolved and merged; independent V2 frontend foundation at `/research-v2/`.
-- [Ticket 53 — Bind Data selections to Research projects](issues/53-bind-data-selection-to-project.md) — ready-for-agent; first real Data/project slice inside Research Studio V2.
-- [Ticket 54 — Deliver guided regime-aware configuration](issues/54-guided-regime-aware-configuration.md) — paused for V2 dependency/scope rewrite.
-- [Ticket 55 — Store and reuse identified benchmark results](issues/55-stored-benchmark-registry.md) — blocked by 53 and 54.
-- [Ticket 56 — Configure and execute durable parameter search](issues/56-durable-parameter-search.md) — blocked by 53, 54, and 55.
+- [Ticket 63 — Refine the Research Studio V2 guided shell](issues/63-refine-research-studio-v2-shell.md) — ready-for-agent; current frontier and approved visual/interaction foundation.
+- [Ticket 53 — Bind Data selections to Research projects](issues/53-bind-data-selection-to-project.md) — ready-for-agent after Ticket 63; first real Data/project slice inside Research Studio V2.
+- [Ticket 54 — Deliver guided regime-aware configuration](issues/54-guided-regime-aware-configuration.md) — ready-for-agent after Ticket 53.
+- [Ticket 55 — Store and reuse identified benchmark results](issues/55-stored-benchmark-registry.md) — ready-for-agent after Ticket 54.
+- [Ticket 56 — Configure and execute durable parameter search](issues/56-durable-parameter-search.md) — ready-for-agent after Ticket 55.
 - [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — blocked by 56.
 - [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — blocked by 57.
 - [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — blocked by 55 and 57.
-- [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — blocked by 59.
+- [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — blocked by 58 and 59.
 - [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — blocked by 53–60.
 
-Ticket 62 must land next. Do not start Tickets 53–61 until their V2 scopes and
-blocking edges are revised after the V2 foundation is proven. Each agent must
+Ticket 63 must land next. Do not start Ticket 53 until Ticket 63 is resolved and
+merged; then work the declared dependency frontier. Each agent must
 read `AGENTS.md`, this map, the complete ticket, `CONTEXT-MAP.md`, and the relevant
-domain documents, claim only an unblocked ticket, preserve unrelated work, run
-focused verification, and append an evidence-backed `Answer` before resolving it.
+domain documents plus `research-studio-v2-ui-contract.md`, claim only an
+unblocked ticket, preserve unrelated work, run focused verification, and append
+an evidence-backed `Answer` before resolving it.
 
-### Branch and merge policy for Tickets 52–62
+### Branch and merge policy for Tickets 52–63
 
 `codex/regime-aware-research-studio-migration` is the integration branch. No
 ticket is implemented directly on it. Each ticket declares one exact

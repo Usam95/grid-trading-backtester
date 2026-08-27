@@ -4,10 +4,17 @@
 the backend reuse an existing immutable benchmark result when every identity
 matches, or compute it through the durable execution path when it does not.
 
-**Blocked by:** 53 — Bind Data selections to Research projects; 54 — Deliver
-guided regime-aware configuration.
+**Blocked by:** 54 — Deliver guided regime-aware configuration.
 
-**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
+**Status:** ready-for-agent
+
+## Frontend target (Research Studio V2)
+
+Implement Benchmarks as the second guided stage inside the Research destination
+in `frontend-research-v2`. Follow `research-studio-v2-ui-contract.md`; preserve
+the shared shell and keep benchmarks visibly subordinate to the editable
+regime-aware strategy. Do not add this workflow to Classic or make fixed/legacy
+grids selectable primary strategies.
 
 ## Current problem
 
@@ -67,9 +74,15 @@ the affected benchmark-selection UI tests. Record the exact evidence available
 for the audited drift artifact and distinguish computed, imported, and
 unverified fields in the Answer.
 
+The primary agent owns benchmark comparability, allocation/accounting semantics,
+artifact identity, durable execution, integration, review, and final acceptance.
+It may use GPT-5.4 mini or another cheaper capable worker for bounded UI or test
+tasks, but must review all delegated changes and personally verify the complete
+acceptance criteria.
+
 ## Required branch, commit, merge, and next ticket
 
-- Integration base: `codex/regime-aware-research-studio-migration`, with Tickets 53 and 54 merged
+- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 54 merged
 - Feature branch: `codex/ticket-55-benchmark-registry`
 - Required commit message: `feat(research): store identified benchmark results`
 

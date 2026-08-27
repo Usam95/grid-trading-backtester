@@ -7,8 +7,7 @@ This is the first real workflow slice built **inside the Research Studio V2
 frontend** established by Ticket 62 — it replaces the honest Data placeholder,
 not the Classic Data workspace.
 
-**Blocked by:** 52 — Establish the Research project spine; 62 — Establish the
-Research Studio V2 frontend (both resolved and merged).
+**Blocked by:** 63 — Refine the Research Studio V2 guided shell.
 
 **Status:** ready-for-agent
 
@@ -22,6 +21,11 @@ renders typed backend results and forwards typed commands only. Do not import
 Classic UI (the executable architecture guard must keep passing) and do not
 recompute readiness or availability in the browser. The Classic Data workspace
 remains available and unchanged; cutover has not occurred.
+
+Follow `research-studio-v2-ui-contract.md`. Replace the approved Data empty state
+with this real vertical slice while preserving the shared product header,
+compact project context, workflow navigation, jobs affordance, light visual
+system, and responsive/accessibility behaviour established by Ticket 63.
 
 ## Current problem
 
@@ -78,9 +82,15 @@ Research Studio V2 frontend tests, and a real-backend V2 browser flow from the
 Data destination to the Research project summary. State whether test evidence
 used fixtures or admitted production data.
 
+The primary agent owns backend authority, identity/revision semantics,
+integration, review, and final acceptance. It may use GPT-5.4 mini or another
+cheaper capable worker for bounded presentation or focused test tasks, but must
+review the complete diff and personally verify every acceptance criterion.
+
 ## Required branch, commit, merge, and next ticket
 
-- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 52 merged
+- Integration base: `codex/regime-aware-research-studio-migration`, with Tickets
+  52, 62, and 63 merged
 - Feature branch: `codex/ticket-53-data-project-binding`
 - Required commit message: `feat(studio): bind data selections to research projects`
 
@@ -92,9 +102,7 @@ git switch -c codex/ticket-53-data-project-binding
 
 After implementation and focused verification, resolve this ticket with its
 evidence-backed `Answer`, stage only ticket-owned files, create the required
-commit, and confirm a clean feature branch. If Ticket 54 landed concurrently,
-first merge the updated integration branch into this feature branch and rerun
-affected tests. The integrator then runs:
+commit, and confirm a clean feature branch. The integrator then runs:
 
 ```powershell
 git switch codex/regime-aware-research-studio-migration
@@ -103,5 +111,4 @@ git status --short
 ```
 
 Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
-warnings, and risks. Ticket 55 becomes eligible only when both Tickets 53 and 54
-are complete and merged; otherwise report Ticket 54 as the remaining blocker.
+warnings, and risks. If complete and merged, Ticket 54 is the next ticket.

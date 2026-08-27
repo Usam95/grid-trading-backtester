@@ -8,7 +8,15 @@ matrix composed from backend-owned artifacts.
 **Blocked by:** 55 — Store and reuse identified benchmark results; 57 —
 Consolidate completed work in Results.
 
-**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
+**Status:** ready-for-agent
+
+## Frontend target (Research Studio V2)
+
+Implement the Performance, Regimes & adaptation, Robustness, Evidence & audit,
+and Compare sections of the selected-result workspace in
+`frontend-research-v2`. Follow `research-studio-v2-ui-contract.md`; preserve the
+exact project/result context and do not extend the separate Classic Research
+destinations. Backend artifacts and gates remain authoritative.
 
 ## Current problem
 
@@ -68,6 +76,12 @@ cells with trading adaptation states.
 Run the narrow evidence tests first; avoid repeating full-scale panel work unless
 the changed seam requires it. Report exactly which paths were real, reduced-scale,
 fixture-backed, cached, or unavailable and retain fail-closed findings.
+
+The primary agent owns research-integrity semantics, provenance, compatibility,
+gate composition, integration, review, and final acceptance. It may use GPT-5.4
+mini or another cheaper capable worker for bounded presentation or focused test
+tasks, but must review every delegated change and personally verify the complete
+acceptance criteria.
 
 ## Required branch, commit, merge, and next ticket
 

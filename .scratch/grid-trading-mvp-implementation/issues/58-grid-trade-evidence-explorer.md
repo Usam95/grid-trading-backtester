@@ -7,7 +7,15 @@ changed for one selected result.
 
 **Blocked by:** 57 — Consolidate completed work in Results.
 
-**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
+**Status:** ready-for-agent
+
+## Frontend target (Research Studio V2)
+
+Implement the `Grid & trades` section of the selected-result workspace in
+`frontend-research-v2`. Follow `research-studio-v2-ui-contract.md`; preserve the
+shared Results context and exact result deep link. The explorer is an analytical
+evidence view, not a trading chart or control surface, and must not be added to
+Classic as a second implementation.
 
 ## Current problem
 
@@ -71,6 +79,12 @@ Verify event-to-ledger identity, downsampling invariants, edge-case fills, and
 large-result performance. Capture browser evidence at desktop and narrow widths
 and state whether the tested result is synthetic, fixture-backed, or produced by
 the canonical engine.
+
+The primary agent owns evidence identity, execution/accounting semantics,
+downsampling invariants, interaction quality, integration, review, and final
+acceptance. It may use GPT-5.4 mini or another cheaper capable worker for bounded
+chart interaction, accessibility, or focused test tasks, but must review the
+complete diff and personally verify every acceptance criterion.
 
 ## Required branch, commit, merge, and next ticket
 
