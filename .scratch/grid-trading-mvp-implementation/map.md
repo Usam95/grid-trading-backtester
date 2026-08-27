@@ -199,8 +199,8 @@ paths.
 ### Ticket sequence
 
 - [Ticket 52 — Establish the Research project spine](issues/52-establish-research-project-spine.md) — resolved; shared backend plus interim Classic proof.
-- [Ticket 62 — Establish the Research Studio V2 frontend](issues/62-establish-research-studio-v2-frontend.md) — blocked only by resolved Ticket 52; current frontier.
-- [Ticket 53 — Bind Data selections to Research projects](issues/53-bind-data-selection-to-project.md) — paused for V2 rewrite after 62.
+- [Ticket 62 — Establish the Research Studio V2 frontend](issues/62-establish-research-studio-v2-frontend.md) — resolved and merged; independent V2 frontend foundation at `/research-v2/`.
+- [Ticket 53 — Bind Data selections to Research projects](issues/53-bind-data-selection-to-project.md) — ready-for-agent; first real Data/project slice inside Research Studio V2.
 - [Ticket 54 — Deliver guided regime-aware configuration](issues/54-guided-regime-aware-configuration.md) — paused for V2 dependency/scope rewrite.
 - [Ticket 55 — Store and reuse identified benchmark results](issues/55-stored-benchmark-registry.md) — blocked by 53 and 54.
 - [Ticket 56 — Configure and execute durable parameter search](issues/56-durable-parameter-search.md) — blocked by 53, 54, and 55.

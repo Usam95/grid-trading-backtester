@@ -3,10 +3,25 @@
 **What to build:** Let the operator acquire or inspect backend-owned market data,
 select one symbol and admissible range, and bind those exact identities to the
 open Research project so downstream research cannot silently use different data.
+This is the first real workflow slice built **inside the Research Studio V2
+frontend** established by Ticket 62 — it replaces the honest Data placeholder,
+not the Classic Data workspace.
 
-**Blocked by:** 52 — Establish the Research project spine.
+**Blocked by:** 52 — Establish the Research project spine; 62 — Establish the
+Research Studio V2 frontend (both resolved and merged).
 
-**Status:** needs-info — revise this ticket to target the Research Studio V2 frontend before implementation
+**Status:** ready-for-agent
+
+## Frontend target (Research Studio V2)
+
+Implement the Data destination in the Research Studio V2 app
+(`gridlab-studio/frontend-research-v2/`, served at `/research-v2/`), following
+the Ticket 62 boundaries: the Shared Studio backend stays authoritative for
+inventory, coverage, readiness, ranges, acquisition, quality, and binding; V2
+renders typed backend results and forwards typed commands only. Do not import
+Classic UI (the executable architecture guard must keep passing) and do not
+recompute readiness or availability in the browser. The Classic Data workspace
+remains available and unchanged; cutover has not occurred.
 
 ## Current problem
 
@@ -59,8 +74,9 @@ must remain distinct.
 ## Verification and handoff
 
 Use focused dataset API/service tests, project-binding contract tests, affected
-frontend tests, and a browser flow from Data selection to the Research project
-summary. State whether test evidence used fixtures or admitted production data.
+Research Studio V2 frontend tests, and a real-backend V2 browser flow from the
+Data destination to the Research project summary. State whether test evidence
+used fixtures or admitted production data.
 
 ## Required branch, commit, merge, and next ticket
 
