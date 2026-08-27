@@ -11,7 +11,7 @@ import tempfile
 import time
 import zipfile
 from calendar import monthrange
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -1403,6 +1403,7 @@ def synchronize_synchronized_production_archive(
     symbols: Sequence[str] | None = None,
     progress_callback: Callable[[int, int, int], None] | None = None,
     completion_time: Callable[[], datetime] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
 ) -> dict[str, object]:
     preview_status = _read_latest_preview(root)
     if _read_index(root) is not None or preview_status is None:
@@ -1463,47 +1464,70 @@ def synchronize_synchronized_production_archive(
     blocking_reasons = list(cast(list[str], preview_status["blocking_reasons"]))
     completed = 0
     failed = 0
+    cancelled = False
     if progress_callback is not None:
         progress_callback(completed, len(plans), failed)
+    # A cooperative cancel requested before any partition is downloaded stops at
+    # the safest possible boundary: nothing is acquired.
+    if plans and should_cancel is not None and should_cancel():
+        cancelled = True
+        plans = []
     if plans:
         workers = max(1, min(max_workers, len(plans)))
         with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = [
-                (executor.submit(_acquire_partition, root, plan, archive_client), plan)
-                for plan in plans
-            ]
-            future_lookup = {future: plan for future, plan in futures}
-            for future in as_completed(future_lookup):
-                plan = future_lookup[future]
-                try:
-                    manifest = future.result()
-                except Exception as exc:  # noqa: BLE001
-                    blocking_reasons.append(f"{plan.symbol} {plan.month} blocked: {exc}")
-                    failed += 1
-                    completed += 1
-                    if progress_callback is not None:
-                        progress_callback(completed, len(plans), failed)
-                    continue
-                dataset = dataset_lookup[plan.symbol]
-                partitions = cast(list[dict[str, object]], dataset["partitions"])
-                for item in partitions:
-                    if item.get("month") == plan.month and item.get("active") is True:
-                        item["active"] = False
-                partitions.append(manifest)
-                _write_index(
-                    root,
-                    _build_status(
-                        root=root,
-                        datasets=datasets,
-                        sources=cast(list[dict[str, object]], preview_status["sources"]),
-                        preview=preview,
-                        retrieved_at=retrieved_at,
-                        blocking_reasons=sorted(set(blocking_reasons)),
-                    ),
-                )
-                completed += 1
-                if progress_callback is not None:
-                    progress_callback(completed, len(plans), failed)
+            plan_iter = iter(plans)
+            in_flight: dict[Future[dict[str, object]], _PartitionPlan] = {}
+
+            def fill_worker_slots() -> None:
+                while len(in_flight) < workers:
+                    try:
+                        next_plan = next(plan_iter)
+                    except StopIteration:
+                        return
+                    future = executor.submit(_acquire_partition, root, next_plan, archive_client)
+                    in_flight[future] = next_plan
+
+            fill_worker_slots()
+            while in_flight:
+                done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                for future in done:
+                    plan = in_flight.pop(future)
+                    try:
+                        manifest = future.result()
+                    except Exception as exc:  # noqa: BLE001
+                        blocking_reasons.append(f"{plan.symbol} {plan.month} blocked: {exc}")
+                        failed += 1
+                        completed += 1
+                        if progress_callback is not None:
+                            progress_callback(completed, len(plans), failed)
+                    else:
+                        dataset = dataset_lookup[plan.symbol]
+                        partitions = cast(list[dict[str, object]], dataset["partitions"])
+                        for item in partitions:
+                            if item.get("month") == plan.month and item.get("active") is True:
+                                item["active"] = False
+                        partitions.append(manifest)
+                        _write_index(
+                            root,
+                            _build_status(
+                                root=root,
+                                datasets=datasets,
+                                sources=cast(list[dict[str, object]], preview_status["sources"]),
+                                preview=preview,
+                                retrieved_at=retrieved_at,
+                                blocking_reasons=sorted(set(blocking_reasons)),
+                            ),
+                        )
+                        completed += 1
+                        if progress_callback is not None:
+                            progress_callback(completed, len(plans), failed)
+                # Stop scheduling new work after cancellation. Work already in
+                # flight is allowed to reach the same durable partition
+                # boundary and is admitted before the job becomes CANCELLED.
+                if should_cancel is not None and should_cancel():
+                    cancelled = True
+                if not cancelled:
+                    fill_worker_slots()
     final_status = preview_synchronized_production_archive(
         catalog_client,
         archive_client,
@@ -1518,6 +1542,9 @@ def synchronize_synchronized_production_archive(
         "blocked" if final_status["blocking_reasons"] else final_status["status"]
     )
     _write_index(root, final_status)
+    # ``cancelled`` is a per-run signal for the caller, not durable archive
+    # state, so it is added only after the index is persisted.
+    final_status["cancelled"] = cancelled
     return final_status
 
 
@@ -1842,9 +1869,7 @@ def create_production_analysis_snapshot_manifest(
     records = table.to_pylist()
     records.sort(key=lambda row: (row["open_time"], row["source_sha256"], row["source_row"]))
     if not records:
-        raise ProductionArchiveError(
-            "requested range has no admitted official candles locally"
-        )
+        raise ProductionArchiveError("requested range has no admitted official candles locally")
     expected_minutes = int((end - start).total_seconds() // 60)
     candle_sequence_sha256 = _sequence_identity(records)
     normalized_sha256 = _sha256(

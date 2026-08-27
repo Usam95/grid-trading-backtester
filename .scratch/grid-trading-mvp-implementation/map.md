@@ -2,6 +2,14 @@
 
 ## Decisions so far
 
+- Ticket 53 — resolved (2026-08-27). Research Studio V2 now has a real
+  project-scoped Data workspace backed by the Shared Studio backend: qualified
+  inventory/readiness, analysis versus strict ranges, durable acquisition and
+  safe cancellation, explicit atomic data binding, persistent stale-draft
+  identities, progressive provenance, and responsive desktop/390 px UI. Final
+  evidence: 25 focused backend tests, 33 V2 unit tests, 3 archive lifecycle
+  tests, and 6 real-backend browser tests passed. Ticket 54 is next.
+
 - Ticket 27 — resolved (2026-08-02), new-adapter scope. Implemented the Binance
   Spot **Testnet** adapter behind the canonical `ModeAdapter` seam, split into
   four flat `runtime/` modules (`testnet_signing`, `testnet_rules`,

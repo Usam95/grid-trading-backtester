@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from backend.studio_analysis import DatasetAnalysisService
+import numpy as np
+
+from backend.studio_analysis import DatasetAnalysisService, _extrema_preserving_indices
 
 
 ARCHIVE = Path(__file__).resolve().parents[1] / ".studio" / "production-archive"
@@ -147,6 +149,7 @@ def test_ready_fixture_analysis_is_deterministic_and_bounded(
     assert first["source_interval"] == "1m"
     assert first["source_rows"] == 41280
     assert first["downsampled"] is True
+    assert first["downsampling_method"] == "time_extrema.v1"
     assert "normalized_performance" in first["analysis"]["series"][0]
     assert {
         "open",
@@ -159,3 +162,11 @@ def test_ready_fixture_analysis_is_deterministic_and_bounded(
         "rolling_volatility",
         "high_low_range",
     } <= set(first["analysis"]["series"][0])
+
+
+def test_downsampling_preserves_boundaries_and_price_volume_extrema() -> None:
+    high = np.asarray([2.0, 9.0, 4.0, 3.0, 5.0, 6.0])
+    low = np.asarray([1.0, 2.0, -4.0, 0.0, 1.0, 2.0])
+    volume = np.asarray([2.0, 3.0, 4.0, 99.0, 5.0, 6.0])
+    indices = _extrema_preserving_indices(high, low, volume, 5)
+    assert list(indices) == [0, 1, 2, 3, 5]

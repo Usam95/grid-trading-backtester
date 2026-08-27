@@ -605,6 +605,82 @@ class ResearchProjectUpdateRequest(_Block):
         return self
 
 
+# --- Research data selection binding (Ticket 53) ----------------------------
+
+# A project role for a bound range. Descriptive-only ranges may be analysed but
+# are never admitted to executable replay; only a backend-verified strict range
+# may be attached to the project as research data.
+ResearchDataSelectionRole = Literal["descriptive", "strict_replay"]
+
+
+class ResearchDataSelection(_Block):
+    """A durable, backend-owned record of one project's bound market data.
+
+    This is a retrievable record, not a transient hash: refreshing the project
+    resolves the same selection and identities. Every field is a backend fact
+    captured at bind time; the browser never invents identity, readiness, or
+    findings.
+    """
+
+    selection_id: str
+    project_id: str
+    project_revision: int = Field(ge=1)
+    archive_id: str
+    dataset_id: str
+    dataset_identity: str
+    symbol: str
+    quote_asset: str
+    interval: str
+    role: ResearchDataSelectionRole
+    requested_start: datetime
+    requested_end: datetime
+    range_identity: str
+    partition_identities: list[str]
+    analysis_readiness: Literal["ready", "partial", "blocked", "unavailable"]
+    strict_replay_readiness: Literal["ready", "pending", "blocked", "unavailable"]
+    blocking_reasons: list[str]
+    findings: list[str]
+    staled_dependencies: dict[str, str] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class ResearchDataSelectionBindRequest(_Block):
+    """Explicit typed command to attach one resolved range to a project.
+
+    ``expected_revision`` guards the bind atomically: a stale token is refused
+    without creating or binding any record. ``dataset_identity`` and
+    ``range_identity`` echo exactly what the operator saw so the backend never
+    silently re-resolves a different range under the same command.
+    """
+
+    expected_revision: int = Field(ge=1)
+    symbol: str = Field(min_length=5, max_length=20, pattern=r"^[A-Za-z0-9]+$")
+    start: AwareDatetime
+    end: AwareDatetime
+    role: ResearchDataSelectionRole
+    dataset_identity: str = Field(
+        min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"
+    )
+    range_identity: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def end_after_start(self) -> "ResearchDataSelectionBindRequest":
+        if self.end <= self.start:
+            raise ValueError(
+                f"end ({self.end.isoformat()}) must be strictly after "
+                f"start ({self.start.isoformat()})"
+            )
+        return self
+
+
+class ResearchDataSelectionBindResponse(_Block):
+    """The atomic result of a successful bind: the new project and its record."""
+
+    project: ResearchProject
+    selection: ResearchDataSelection
+    staled_dependencies: list[str]
+
+
 class ExperimentsJobRequest(_Block):
     """A durable local Experiments run command owned by the backend."""
 
@@ -725,7 +801,9 @@ class ArchiveSyncJob(_Block):
     """A durable archive acquisition job independent of the browser page."""
 
     id: str
-    status: Literal["QUEUED", "RUNNING", "COMPLETED", "FAILED"]
+    status: Literal[
+        "QUEUED", "RUNNING", "CANCELLING", "CANCELLED", "COMPLETED", "FAILED"
+    ]
     scope: Literal["all", "symbol"]
     symbol: Optional[str] = None
     created_at: datetime
@@ -1591,8 +1669,8 @@ class DatasetAnalysisRequest(_Block):
     start: AwareDatetime
     end: AwareDatetime
     range_identity: Optional[str] = Field(default=None, min_length=1)
-    profile: str = Field(default="descriptive.v1", min_length=1)
-    max_points: int = Field(default=2000, ge=1, le=2000)
+    profile: Literal["descriptive.v1"] = "descriptive.v1"
+    max_points: int = Field(default=2000, ge=2, le=2000)
 
 
 class DatasetValidationSummary(_Block):
@@ -1621,6 +1699,7 @@ class StudioDatasetBrowserEntry(_Block):
     estimated_additional_storage_bytes: int
     partition_count: int
     partition_identities: list[str]
+    partition_checksums: list[str] = Field(default_factory=list)
     pending_partition_months: list[str]
     analysis_ranges: list[StudioVerifiedRange]
     verified_ranges: list[StudioVerifiedRange]
@@ -1679,12 +1758,47 @@ class GridLabDatasetSelectionResponse(_Block):
     dataset_identity: str
     range_identity: str
     readiness: Literal["ready", "pending", "blocked", "unavailable"]
+    analysis_readiness: Literal["ready", "partial", "blocked", "unavailable"]
+    strict_replay_readiness: Literal["ready", "pending", "blocked", "unavailable"]
     strict_replay: bool
     actual_admitted_bytes: int
     estimated_pending_download_bytes: int
     estimated_pending_storage_bytes: int
     blocking_reasons: list[str]
     archive_sync: GridLabArchiveSyncGuidance
+
+
+class ResearchDataWorkspaceSymbol(_Block):
+    """One backend-listed symbol with its single, backend-owned text state."""
+
+    symbol: str
+    quote_asset: str
+    interval: str
+    analysis_readiness: Literal["ready", "partial", "blocked", "unavailable"]
+    strict_replay_readiness: Literal["ready", "pending", "blocked", "unavailable"]
+    state: Literal[
+        "available_locally", "partially_downloaded", "not_downloaded", "blocked"
+    ]
+    pending_partition_months: list[str]
+
+
+class ResearchDataWorkspace(_Block):
+    """Project-scoped composition backing the Research Studio V2 Data screen.
+
+    It composes existing backend authority — the production-archive inventory,
+    durable acquisition jobs, and the project's bound selection — without
+    creating any new browser-side data authority or a second job store.
+    """
+
+    project: ResearchProject
+    archive_id: str
+    archive_status: Literal["pending", "ready", "blocked"]
+    retrieved_at: datetime
+    symbols: list[ResearchDataWorkspaceSymbol]
+    datasets: list[StudioDatasetBrowserEntry]
+    acquisitions: list[ArchiveSyncJob]
+    selection: Optional[ResearchDataSelection] = None
+    blocking_reasons: list[str]
 
 
 class GridLabRunSubmissionSpec(_Block):
@@ -2084,17 +2198,18 @@ class DatasetAnalysisResponse(_Block):
     range: StudioVerifiedRange
     artifact_id: Optional[str]
     report_id: Optional[str]
-    profile: str
+    profile: Literal["descriptive.v1"]
     freshness: datetime
     source_interval: Literal["1m"]
     source_rows: int
     returned_points: int
     downsampled: bool
+    downsampling_method: Literal["none", "time_extrema.v1"]
     status: Literal["pending", "ready", "blocked"]
     quality: Optional[DatasetQuality]
     coverage: Optional["DatasetAnalysisCoverage"]
     failure_reasons: list[str]
-    analysis: "DatasetAnalysisDimensions"
+    analysis: Optional["DatasetAnalysisDimensions"] = None
 
 
 class DatasetAnalysisPoint(_Block):

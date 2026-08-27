@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { DestinationPanel } from "./DestinationPanel";
+import { DataWorkspace } from "./DataWorkspace";
 import { ManageProjectDialog } from "./ManageProjectDialog";
 import { WorkflowNav } from "./WorkflowNav";
 import { lifecycleLabel } from "../research/destinations";
@@ -11,6 +12,7 @@ import {
   type ResearchProjectPort,
   type ResearchProjectUpdateRequest,
   type WorkflowDestination,
+  isResearchDataPort,
 } from "../research/port";
 import { rememberLastProject } from "../research/storage";
 import { workflowState } from "../research/workflow";
@@ -205,12 +207,16 @@ export function ProjectWorkspace({
       />
 
       <div className="project-body">
-        <DestinationPanel
-          destination={activeDestination}
-          project={project}
-          state={states[activeDestination]}
-          onNavigate={goTo}
-        />
+        {activeDestination === "data" && isResearchDataPort(port) ? (
+          <DataWorkspace port={port} project={project} onProjectChange={applyLoaded} />
+        ) : (
+          <DestinationPanel
+            destination={activeDestination}
+            project={project}
+            state={states[activeDestination]}
+            onNavigate={goTo}
+          />
+        )}
       </div>
 
       {manageOpen && (

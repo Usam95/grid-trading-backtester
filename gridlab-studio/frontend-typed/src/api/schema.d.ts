@@ -295,6 +295,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/archives/binance/eur/synchronize/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Archive Sync Job
+         * @description Cooperatively cancel an active acquisition at a safe partition boundary.
+         *
+         *     Already-completed, terminal jobs are returned unchanged (idempotent). An
+         *     active job transitions to ``CANCELLING``; the durable worker finalises it as
+         *     ``CANCELLED`` after the next partition boundary, preserving every partition
+         *     it already admitted.
+         */
+        post: operations["cancel_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/backtests": {
         parameters: {
             query?: never;
@@ -865,6 +890,56 @@ export interface paths {
         patch: operations["update_research_project_api_studio_research_projects__project_id__patch"];
         trace?: never;
     };
+    "/api/studio/research/projects/{project_id}/data-selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Project Data Selection
+         * @description Return the durable data selection currently bound to the project.
+         */
+        get: operations["get_project_data_selection_api_studio_research_projects__project_id__data_selection_get"];
+        put?: never;
+        /**
+         * Bind Project Data Selection
+         * @description Atomically bind one backend-verified strict range to the project.
+         *
+         *     Fails closed: a stale ``expected_revision`` (409), a descriptive-only range
+         *     (400), an identity mismatch (400), or a range that is not strict-replay
+         *     admitted (400) neither creates a selection record nor mutates the project.
+         *     A rebind that changes the bound data identity creates a new revision and
+         *     explicitly stales dependent drafts while preserving completed results.
+         */
+        post: operations["bind_project_data_selection_api_studio_research_projects__project_id__data_selection_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/data-workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Project Data Workspace
+         * @description Compose the project-scoped Data screen from existing backend authority.
+         */
+        get: operations["get_project_data_workspace_api_studio_research_projects__project_id__data_workspace_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/safety-posture": {
         parameters: {
             query?: never;
@@ -961,7 +1036,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED";
+            status: "QUEUED" | "RUNNING" | "CANCELLING" | "CANCELLED" | "COMPLETED" | "FAILED";
             /** Symbol */
             symbol?: string | null;
             /** Total Partitions */
@@ -1889,8 +1964,9 @@ export interface components {
             /**
              * Profile
              * @default descriptive.v1
+             * @constant
              */
-            profile: string;
+            profile: "descriptive.v1";
             /** Range Identity */
             range_identity?: string | null;
             /**
@@ -1901,13 +1977,18 @@ export interface components {
         };
         /** DatasetAnalysisResponse */
         DatasetAnalysisResponse: {
-            analysis: components["schemas"]["DatasetAnalysisDimensions"];
+            analysis?: components["schemas"]["DatasetAnalysisDimensions"] | null;
             /** Artifact Id */
             artifact_id: string | null;
             coverage: components["schemas"]["DatasetAnalysisCoverage"] | null;
             dataset: components["schemas"]["StudioDatasetBrowserEntry"];
             /** Downsampled */
             downsampled: boolean;
+            /**
+             * Downsampling Method
+             * @enum {string}
+             */
+            downsampling_method: "none" | "time_extrema.v1";
             /** Failure Reasons */
             failure_reasons: string[];
             /**
@@ -1915,8 +1996,11 @@ export interface components {
              * Format: date-time
              */
             freshness: string;
-            /** Profile */
-            profile: string;
+            /**
+             * Profile
+             * @constant
+             */
+            profile: "descriptive.v1";
             quality: components["schemas"]["DatasetQuality"] | null;
             range: components["schemas"]["StudioVerifiedRange"];
             /** Report Id */
@@ -2594,6 +2678,11 @@ export interface components {
         GridLabDatasetSelectionResponse: {
             /** Actual Admitted Bytes */
             actual_admitted_bytes: number;
+            /**
+             * Analysis Readiness
+             * @enum {string}
+             */
+            analysis_readiness: "ready" | "partial" | "blocked" | "unavailable";
             archive_sync: components["schemas"]["GridLabArchiveSyncGuidance"];
             /** Blocking Reasons */
             blocking_reasons: string[];
@@ -2615,6 +2704,11 @@ export interface components {
             selected_range?: components["schemas"]["StudioVerifiedRange"] | null;
             /** Strict Replay */
             strict_replay: boolean;
+            /**
+             * Strict Replay Readiness
+             * @enum {string}
+             */
+            strict_replay_readiness: "ready" | "pending" | "blocked" | "unavailable";
         };
         /** GridLabEpochEvidence */
         GridLabEpochEvidence: {
@@ -3759,6 +3853,182 @@ export interface components {
             /** Spacing Atr Multiplier */
             spacing_atr_multiplier?: number | null;
         };
+        /**
+         * ResearchDataSelection
+         * @description A durable, backend-owned record of one project's bound market data.
+         *
+         *     This is a retrievable record, not a transient hash: refreshing the project
+         *     resolves the same selection and identities. Every field is a backend fact
+         *     captured at bind time; the browser never invents identity, readiness, or
+         *     findings.
+         */
+        ResearchDataSelection: {
+            /**
+             * Analysis Readiness
+             * @enum {string}
+             */
+            analysis_readiness: "ready" | "partial" | "blocked" | "unavailable";
+            /** Archive Id */
+            archive_id: string;
+            /** Blocking Reasons */
+            blocking_reasons: string[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Dataset Id */
+            dataset_id: string;
+            /** Dataset Identity */
+            dataset_identity: string;
+            /** Findings */
+            findings: string[];
+            /** Interval */
+            interval: string;
+            /** Partition Identities */
+            partition_identities: string[];
+            /** Project Id */
+            project_id: string;
+            /** Project Revision */
+            project_revision: number;
+            /** Quote Asset */
+            quote_asset: string;
+            /** Range Identity */
+            range_identity: string;
+            /**
+             * Requested End
+             * Format: date-time
+             */
+            requested_end: string;
+            /**
+             * Requested Start
+             * Format: date-time
+             */
+            requested_start: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "descriptive" | "strict_replay";
+            /** Selection Id */
+            selection_id: string;
+            /** Staled Dependencies */
+            staled_dependencies?: {
+                [key: string]: string;
+            };
+            /**
+             * Strict Replay Readiness
+             * @enum {string}
+             */
+            strict_replay_readiness: "ready" | "pending" | "blocked" | "unavailable";
+            /** Symbol */
+            symbol: string;
+        };
+        /**
+         * ResearchDataSelectionBindRequest
+         * @description Explicit typed command to attach one resolved range to a project.
+         *
+         *     ``expected_revision`` guards the bind atomically: a stale token is refused
+         *     without creating or binding any record. ``dataset_identity`` and
+         *     ``range_identity`` echo exactly what the operator saw so the backend never
+         *     silently re-resolves a different range under the same command.
+         */
+        ResearchDataSelectionBindRequest: {
+            /** Dataset Identity */
+            dataset_identity: string;
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /** Expected Revision */
+            expected_revision: number;
+            /** Range Identity */
+            range_identity: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "descriptive" | "strict_replay";
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /** Symbol */
+            symbol: string;
+        };
+        /**
+         * ResearchDataSelectionBindResponse
+         * @description The atomic result of a successful bind: the new project and its record.
+         */
+        ResearchDataSelectionBindResponse: {
+            project: components["schemas"]["ResearchProject"];
+            selection: components["schemas"]["ResearchDataSelection"];
+            /** Staled Dependencies */
+            staled_dependencies: string[];
+        };
+        /**
+         * ResearchDataWorkspace
+         * @description Project-scoped composition backing the Research Studio V2 Data screen.
+         *
+         *     It composes existing backend authority — the production-archive inventory,
+         *     durable acquisition jobs, and the project's bound selection — without
+         *     creating any new browser-side data authority or a second job store.
+         */
+        ResearchDataWorkspace: {
+            /** Acquisitions */
+            acquisitions: components["schemas"]["ArchiveSyncJob"][];
+            /** Archive Id */
+            archive_id: string;
+            /**
+             * Archive Status
+             * @enum {string}
+             */
+            archive_status: "pending" | "ready" | "blocked";
+            /** Blocking Reasons */
+            blocking_reasons: string[];
+            /** Datasets */
+            datasets: components["schemas"]["StudioDatasetBrowserEntry"][];
+            project: components["schemas"]["ResearchProject"];
+            /**
+             * Retrieved At
+             * Format: date-time
+             */
+            retrieved_at: string;
+            selection?: components["schemas"]["ResearchDataSelection"] | null;
+            /** Symbols */
+            symbols: components["schemas"]["ResearchDataWorkspaceSymbol"][];
+        };
+        /**
+         * ResearchDataWorkspaceSymbol
+         * @description One backend-listed symbol with its single, backend-owned text state.
+         */
+        ResearchDataWorkspaceSymbol: {
+            /**
+             * Analysis Readiness
+             * @enum {string}
+             */
+            analysis_readiness: "ready" | "partial" | "blocked" | "unavailable";
+            /** Interval */
+            interval: string;
+            /** Pending Partition Months */
+            pending_partition_months: string[];
+            /** Quote Asset */
+            quote_asset: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "available_locally" | "partially_downloaded" | "not_downloaded" | "blocked";
+            /**
+             * Strict Replay Readiness
+             * @enum {string}
+             */
+            strict_replay_readiness: "ready" | "pending" | "blocked" | "unavailable";
+            /** Symbol */
+            symbol: string;
+        };
         /** ResearchJob */
         ResearchJob: {
             /** Checkpoint */
@@ -4215,6 +4485,8 @@ export interface components {
             /** Interval */
             interval: string;
             local_coverage: components["schemas"]["ArchiveCoverageEvidence"] | null;
+            /** Partition Checksums */
+            partition_checksums?: string[];
             /** Partition Count */
             partition_count: number;
             /** Partition Identities */
@@ -5057,6 +5329,39 @@ export interface operations {
         };
     };
     get_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveSyncJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs__job_id__cancel_post: {
         parameters: {
             query?: never;
             header?: {
@@ -6282,6 +6587,111 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchProject"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_project_data_selection_api_studio_research_projects__project_id__data_selection_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchDataSelection"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bind_project_data_selection_api_studio_research_projects__project_id__data_selection_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchDataSelectionBindRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchDataSelectionBindResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_project_data_workspace_api_studio_research_projects__project_id__data_workspace_get: {
+        parameters: {
+            query?: {
+                symbol?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchDataWorkspace"];
                 };
             };
             /** @description Validation Error */

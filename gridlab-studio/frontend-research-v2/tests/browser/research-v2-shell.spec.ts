@@ -129,3 +129,51 @@ test("serves both the Research V2 and the unchanged Classic Studio surfaces", as
   expect(classic.ok()).toBeTruthy();
   expect(await classic.text()).toContain("Gridlab Operator Studio");
 });
+
+test("binds a backend-admitted data range explicitly and preserves it after refresh", async ({ page, request }) => {
+  const createdResponse = await request.post("/api/studio/research/projects", {
+    data: { name: `Ticket53 data ${Date.now()}` },
+  });
+  expect(createdResponse.ok()).toBeTruthy();
+  const project = (await createdResponse.json()) as { id: string; revision: number };
+
+  const workspaceResponse = await request.get(
+    `/api/studio/research/projects/${project.id}/data-workspace`,
+  );
+  expect(workspaceResponse.ok()).toBeTruthy();
+  const workspace = (await workspaceResponse.json()) as {
+    datasets: Array<{ symbol: string; verified_ranges: Array<{ identity: string }> }>;
+  };
+  const admitted = workspace.datasets.find((dataset) => dataset.verified_ranges.length > 0);
+  expect(admitted, "browser fixture must expose a backend-verified strict range").toBeTruthy();
+
+  await page.goto(`/research-v2/#/projects/${project.id}/data`);
+  await page.getByRole("button", { name: new RegExp(admitted!.symbol) }).click();
+  await expect(page.getByRole("heading", { name: `${admitted!.symbol} coverage` })).toBeVisible();
+  await page.getByLabel("Use for strict replay").check();
+
+  const bind = page.getByRole("button", { name: "Use in Research" });
+  await expect(bind).toBeEnabled();
+  await bind.click();
+  await expect(page.getByText(/Bound selection:/)).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByText(/Bound selection:/)).toBeVisible();
+  await expect(page.getByText(admitted!.symbol, { exact: true }).first()).toBeVisible();
+});
+
+test("keeps the Data chooser and summary usable without horizontal overflow at 390 px", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  const name = `Ticket53 narrow data ${Date.now()}`;
+
+  await page.goto("/research-v2/#/projects");
+  await page.getByLabel("Project name").fill(name);
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page.getByRole("heading", { name: "Choose symbol" }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Selection summary" })).toBeVisible();
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+});

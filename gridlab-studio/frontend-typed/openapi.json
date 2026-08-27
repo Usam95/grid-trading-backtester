@@ -157,6 +157,8 @@
             "enum": [
               "QUEUED",
               "RUNNING",
+              "CANCELLING",
+              "CANCELLED",
               "COMPLETED",
               "FAILED"
             ],
@@ -2517,13 +2519,13 @@
           "max_points": {
             "default": 2000,
             "maximum": 2000.0,
-            "minimum": 1.0,
+            "minimum": 2.0,
             "title": "Max Points",
             "type": "integer"
           },
           "profile": {
+            "const": "descriptive.v1",
             "default": "descriptive.v1",
-            "minLength": 1,
             "title": "Profile",
             "type": "string"
           },
@@ -2555,7 +2557,14 @@
       "DatasetAnalysisResponse": {
         "properties": {
           "analysis": {
-            "$ref": "#/components/schemas/DatasetAnalysisDimensions"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetAnalysisDimensions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "artifact_id": {
             "anyOf": [
@@ -2585,6 +2594,14 @@
             "title": "Downsampled",
             "type": "boolean"
           },
+          "downsampling_method": {
+            "enum": [
+              "none",
+              "time_extrema.v1"
+            ],
+            "title": "Downsampling Method",
+            "type": "string"
+          },
           "failure_reasons": {
             "items": {
               "type": "string"
@@ -2598,6 +2615,7 @@
             "type": "string"
           },
           "profile": {
+            "const": "descriptive.v1",
             "title": "Profile",
             "type": "string"
           },
@@ -2659,11 +2677,11 @@
           "source_rows",
           "returned_points",
           "downsampled",
+          "downsampling_method",
           "status",
           "quality",
           "coverage",
-          "failure_reasons",
-          "analysis"
+          "failure_reasons"
         ],
         "title": "DatasetAnalysisResponse",
         "type": "object"
@@ -4483,6 +4501,16 @@
             "title": "Actual Admitted Bytes",
             "type": "integer"
           },
+          "analysis_readiness": {
+            "enum": [
+              "ready",
+              "partial",
+              "blocked",
+              "unavailable"
+            ],
+            "title": "Analysis Readiness",
+            "type": "string"
+          },
           "archive_sync": {
             "$ref": "#/components/schemas/GridLabArchiveSyncGuidance"
           },
@@ -4545,6 +4573,16 @@
           "strict_replay": {
             "title": "Strict Replay",
             "type": "boolean"
+          },
+          "strict_replay_readiness": {
+            "enum": [
+              "ready",
+              "pending",
+              "blocked",
+              "unavailable"
+            ],
+            "title": "Strict Replay Readiness",
+            "type": "string"
           }
         },
         "required": [
@@ -4552,6 +4590,8 @@
           "dataset_identity",
           "range_identity",
           "readiness",
+          "analysis_readiness",
+          "strict_replay_readiness",
           "strict_replay",
           "actual_admitted_bytes",
           "estimated_pending_download_bytes",
@@ -8203,6 +8243,372 @@
         "title": "RegimeSpec",
         "type": "object"
       },
+      "ResearchDataSelection": {
+        "description": "A durable, backend-owned record of one project's bound market data.\n\nThis is a retrievable record, not a transient hash: refreshing the project\nresolves the same selection and identities. Every field is a backend fact\ncaptured at bind time; the browser never invents identity, readiness, or\nfindings.",
+        "properties": {
+          "analysis_readiness": {
+            "enum": [
+              "ready",
+              "partial",
+              "blocked",
+              "unavailable"
+            ],
+            "title": "Analysis Readiness",
+            "type": "string"
+          },
+          "archive_id": {
+            "title": "Archive Id",
+            "type": "string"
+          },
+          "blocking_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocking Reasons",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "dataset_identity": {
+            "title": "Dataset Identity",
+            "type": "string"
+          },
+          "findings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "interval": {
+            "title": "Interval",
+            "type": "string"
+          },
+          "partition_identities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Partition Identities",
+            "type": "array"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "project_revision": {
+            "minimum": 1.0,
+            "title": "Project Revision",
+            "type": "integer"
+          },
+          "quote_asset": {
+            "title": "Quote Asset",
+            "type": "string"
+          },
+          "range_identity": {
+            "title": "Range Identity",
+            "type": "string"
+          },
+          "requested_end": {
+            "format": "date-time",
+            "title": "Requested End",
+            "type": "string"
+          },
+          "requested_start": {
+            "format": "date-time",
+            "title": "Requested Start",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "descriptive",
+              "strict_replay"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "selection_id": {
+            "title": "Selection Id",
+            "type": "string"
+          },
+          "staled_dependencies": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Staled Dependencies",
+            "type": "object"
+          },
+          "strict_replay_readiness": {
+            "enum": [
+              "ready",
+              "pending",
+              "blocked",
+              "unavailable"
+            ],
+            "title": "Strict Replay Readiness",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "selection_id",
+          "project_id",
+          "project_revision",
+          "archive_id",
+          "dataset_id",
+          "dataset_identity",
+          "symbol",
+          "quote_asset",
+          "interval",
+          "role",
+          "requested_start",
+          "requested_end",
+          "range_identity",
+          "partition_identities",
+          "analysis_readiness",
+          "strict_replay_readiness",
+          "blocking_reasons",
+          "findings",
+          "created_at"
+        ],
+        "title": "ResearchDataSelection",
+        "type": "object"
+      },
+      "ResearchDataSelectionBindRequest": {
+        "description": "Explicit typed command to attach one resolved range to a project.\n\n``expected_revision`` guards the bind atomically: a stale token is refused\nwithout creating or binding any record. ``dataset_identity`` and\n``range_identity`` echo exactly what the operator saw so the backend never\nsilently re-resolves a different range under the same command.",
+        "properties": {
+          "dataset_identity": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Dataset Identity",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "range_identity": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Range Identity",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "descriptive",
+              "strict_replay"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "symbol": {
+            "maxLength": 20,
+            "minLength": 5,
+            "pattern": "^[A-Za-z0-9]+$",
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "symbol",
+          "start",
+          "end",
+          "role",
+          "dataset_identity",
+          "range_identity"
+        ],
+        "title": "ResearchDataSelectionBindRequest",
+        "type": "object"
+      },
+      "ResearchDataSelectionBindResponse": {
+        "description": "The atomic result of a successful bind: the new project and its record.",
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/ResearchProject"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/ResearchDataSelection"
+          },
+          "staled_dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Staled Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "project",
+          "selection",
+          "staled_dependencies"
+        ],
+        "title": "ResearchDataSelectionBindResponse",
+        "type": "object"
+      },
+      "ResearchDataWorkspace": {
+        "description": "Project-scoped composition backing the Research Studio V2 Data screen.\n\nIt composes existing backend authority \u2014 the production-archive inventory,\ndurable acquisition jobs, and the project's bound selection \u2014 without\ncreating any new browser-side data authority or a second job store.",
+        "properties": {
+          "acquisitions": {
+            "items": {
+              "$ref": "#/components/schemas/ArchiveSyncJob"
+            },
+            "title": "Acquisitions",
+            "type": "array"
+          },
+          "archive_id": {
+            "title": "Archive Id",
+            "type": "string"
+          },
+          "archive_status": {
+            "enum": [
+              "pending",
+              "ready",
+              "blocked"
+            ],
+            "title": "Archive Status",
+            "type": "string"
+          },
+          "blocking_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocking Reasons",
+            "type": "array"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/StudioDatasetBrowserEntry"
+            },
+            "title": "Datasets",
+            "type": "array"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ResearchProject"
+          },
+          "retrieved_at": {
+            "format": "date-time",
+            "title": "Retrieved At",
+            "type": "string"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchDataSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "symbols": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchDataWorkspaceSymbol"
+            },
+            "title": "Symbols",
+            "type": "array"
+          }
+        },
+        "required": [
+          "project",
+          "archive_id",
+          "archive_status",
+          "retrieved_at",
+          "symbols",
+          "datasets",
+          "acquisitions",
+          "blocking_reasons"
+        ],
+        "title": "ResearchDataWorkspace",
+        "type": "object"
+      },
+      "ResearchDataWorkspaceSymbol": {
+        "description": "One backend-listed symbol with its single, backend-owned text state.",
+        "properties": {
+          "analysis_readiness": {
+            "enum": [
+              "ready",
+              "partial",
+              "blocked",
+              "unavailable"
+            ],
+            "title": "Analysis Readiness",
+            "type": "string"
+          },
+          "interval": {
+            "title": "Interval",
+            "type": "string"
+          },
+          "pending_partition_months": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pending Partition Months",
+            "type": "array"
+          },
+          "quote_asset": {
+            "title": "Quote Asset",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "available_locally",
+              "partially_downloaded",
+              "not_downloaded",
+              "blocked"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "strict_replay_readiness": {
+            "enum": [
+              "ready",
+              "pending",
+              "blocked",
+              "unavailable"
+            ],
+            "title": "Strict Replay Readiness",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol",
+          "quote_asset",
+          "interval",
+          "analysis_readiness",
+          "strict_replay_readiness",
+          "state",
+          "pending_partition_months"
+        ],
+        "title": "ResearchDataWorkspaceSymbol",
+        "type": "object"
+      },
       "ResearchJob": {
         "properties": {
           "checkpoint": {
@@ -9473,6 +9879,13 @@
                 "type": "null"
               }
             ]
+          },
+          "partition_checksums": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Partition Checksums",
+            "type": "array"
           },
           "partition_count": {
             "title": "Partition Count",
@@ -11111,6 +11524,62 @@
           }
         },
         "summary": "Get Archive Sync Job"
+      }
+    },
+    "/api/studio/archives/binance/eur/synchronize/jobs/{job_id}/cancel": {
+      "post": {
+        "description": "Cooperatively cancel an active acquisition at a safe partition boundary.\n\nAlready-completed, terminal jobs are returned unchanged (idempotent). An\nactive job transitions to ``CANCELLING``; the durable worker finalises it as\n``CANCELLED`` after the next partition boundary, preserving every partition\nit already admitted.",
+        "operationId": "cancel_archive_sync_job_api_studio_archives_binance_eur_synchronize_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveSyncJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Archive Sync Job"
       }
     },
     "/api/studio/backtests": {
@@ -13076,6 +13545,198 @@
           }
         },
         "summary": "Update Research Project"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/data-selection": {
+      "get": {
+        "description": "Return the durable data selection currently bound to the project.",
+        "operationId": "get_project_data_selection_api_studio_research_projects__project_id__data_selection_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchDataSelection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Project Data Selection"
+      },
+      "post": {
+        "description": "Atomically bind one backend-verified strict range to the project.\n\nFails closed: a stale ``expected_revision`` (409), a descriptive-only range\n(400), an identity mismatch (400), or a range that is not strict-replay\nadmitted (400) neither creates a selection record nor mutates the project.\nA rebind that changes the bound data identity creates a new revision and\nexplicitly stales dependent drafts while preserving completed results.",
+        "operationId": "bind_project_data_selection_api_studio_research_projects__project_id__data_selection_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchDataSelectionBindRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchDataSelectionBindResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Bind Project Data Selection"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/data-workspace": {
+      "get": {
+        "description": "Compose the project-scoped Data screen from existing backend authority.",
+        "operationId": "get_project_data_workspace_api_studio_research_projects__project_id__data_workspace_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "symbol",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Symbol"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchDataWorkspace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Project Data Workspace"
       }
     },
     "/api/studio/safety-posture": {

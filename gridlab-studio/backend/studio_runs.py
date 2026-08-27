@@ -17,11 +17,28 @@ from backend.schemas import (
     PanelRobustnessJob,
     ResearchJob,
     ResearchProject,
+    ResearchDataSelection,
     StudioBacktestRun,
 )
 
 
 DEFAULT_DATABASE = Path(__file__).resolve().parent.parent / ".studio" / "studio.sqlite3"
+
+
+class ProjectRevisionConflictError(RuntimeError):
+    """The persisted project revision changed before an atomic mutation."""
+
+    def __init__(self, expected_revision: int, actual_revision: int) -> None:
+        self.expected_revision = expected_revision
+        self.actual_revision = actual_revision
+        super().__init__(
+            f"stale project revision: expected {expected_revision}, "
+            f"current revision is {actual_revision}"
+        )
+
+
+class ArchiveJobOverlapError(RuntimeError):
+    """A new archive writer conflicts with already-active acquisition work."""
 
 
 class SqliteStudioRunStore:
@@ -65,6 +82,16 @@ class SqliteStudioRunStore:
             CREATE TABLE IF NOT EXISTS studio_research_projects (
                 project_id TEXT PRIMARY KEY,
                 updated_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_data_selections (
+                selection_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
                 payload_json TEXT NOT NULL
             )
             """
@@ -126,7 +153,10 @@ class SqliteStudioRunStore:
         # evidence stored in the main tables' `payload_json` blobs. Keeping the
         # summary out of the heavy row avoids SQLite traversing a job's overflow
         # pages just to reach a trailing column.
-        for table in ("studio_experiments_job_summaries", "studio_gridlab_run_job_summaries"):
+        for table in (
+            "studio_experiments_job_summaries",
+            "studio_gridlab_run_job_summaries",
+        ):
             self._connection.execute(
                 f"""
                 CREATE TABLE IF NOT EXISTS {table} (
@@ -191,10 +221,63 @@ class SqliteStudioRunStore:
 
     def list_projects(self) -> list[ResearchProject]:
         rows = self._connection.execute(
-            "SELECT payload_json FROM studio_research_projects "
-            "ORDER BY updated_at DESC"
+            "SELECT payload_json FROM studio_research_projects ORDER BY updated_at DESC"
         ).fetchall()
         return [ResearchProject.model_validate(json.loads(row[0])) for row in rows]
+
+    def bind_data_selection_atomic(
+        self,
+        selection: ResearchDataSelection,
+        project: ResearchProject,
+        *,
+        expected_revision: int,
+    ) -> None:
+        """Persist an immutable selection and its project revision atomically."""
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_projects WHERE project_id = ?",
+                (project.id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(project.id)
+            current = ResearchProject.model_validate(json.loads(row[0]))
+            if current.revision != expected_revision:
+                raise ProjectRevisionConflictError(expected_revision, current.revision)
+            self._connection.execute(
+                "INSERT INTO studio_research_data_selections VALUES (?, ?, ?, ?)",
+                (
+                    selection.selection_id,
+                    selection.project_id,
+                    selection.created_at.isoformat(),
+                    selection.model_dump_json(),
+                ),
+            )
+            self._connection.execute(
+                "UPDATE studio_research_projects "
+                "SET updated_at = ?, payload_json = ? WHERE project_id = ?",
+                (
+                    project.updated_at.isoformat(),
+                    project.model_dump_json(),
+                    project.id,
+                ),
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def get_data_selection(self, selection_id: str) -> ResearchDataSelection | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_data_selections "
+            "WHERE selection_id = ?",
+            (selection_id,),
+        ).fetchone()
+        return (
+            None
+            if row is None
+            else ResearchDataSelection.model_validate(json.loads(row[0]))
+        )
 
     def save_experiments_job(self, job: ExperimentsJob) -> None:
         self._connection.execute(
@@ -433,6 +516,91 @@ class SqliteStudioRunStore:
         )
         self._connection.commit()
 
+    def create_or_reuse_archive_job_atomic(
+        self, job: ArchiveSyncJob
+    ) -> tuple[ArchiveSyncJob, bool]:
+        """Insert one acquisition or reuse its applicable active job atomically.
+
+        ``BEGIN IMMEDIATE`` makes the list-and-insert decision safe across
+        multiple Studio worker processes, not only threads in one process.
+        The boolean reports whether ``job`` was newly inserted.
+        """
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_archive_sync_jobs"
+            ).fetchall()
+            jobs = [ArchiveSyncJob.model_validate(json.loads(row[0])) for row in rows]
+            active = [
+                existing
+                for existing in jobs
+                if existing.status in {"QUEUED", "RUNNING", "CANCELLING"}
+            ]
+            reusable = next(
+                (
+                    existing
+                    for existing in active
+                    if existing.scope == "all"
+                    or (job.scope == "symbol" and existing.symbol == job.symbol)
+                ),
+                None,
+            )
+            if reusable is not None:
+                self._connection.commit()
+                return reusable, False
+            if active:
+                active_target = active[0].symbol or "all symbols"
+                raise ArchiveJobOverlapError(
+                    f"An archive acquisition for {active_target} is already active. "
+                    "Wait for or cancel that job before starting another download."
+                )
+            self._connection.execute(
+                "INSERT INTO studio_archive_sync_jobs VALUES (?, ?, ?)",
+                (job.id, job.updated_at.isoformat(), job.model_dump_json()),
+            )
+            self._connection.commit()
+            return job, True
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def update_archive_job_atomic(
+        self, job_id: str, *, updates: dict[str, object]
+    ) -> ArchiveSyncJob | None:
+        """Apply a lifecycle update without overwriting a concurrent cancel."""
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_archive_sync_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                self._connection.commit()
+                return None
+            current = ArchiveSyncJob.model_validate(json.loads(row[0]))
+            requested_status = updates.get("status")
+            if current.status in {"COMPLETED", "FAILED", "CANCELLED"}:
+                self._connection.commit()
+                return current
+            effective = dict(updates)
+            if current.status == "CANCELLING":
+                if requested_status == "RUNNING":
+                    self._connection.commit()
+                    return current
+                if requested_status in {"COMPLETED", "FAILED", "CANCELLED"}:
+                    effective.update(status="CANCELLED", phase="CANCELLED", error=None)
+            updated = current.model_copy(update=effective)
+            self._connection.execute(
+                "UPDATE studio_archive_sync_jobs SET updated_at = ?, payload_json = ? "
+                "WHERE job_id = ?",
+                (updated.updated_at.isoformat(), updated.model_dump_json(), job_id),
+            )
+            self._connection.commit()
+            return updated
+        except Exception:
+            self._connection.rollback()
+            raise
+
     def get_archive_job(self, job_id: str) -> ArchiveSyncJob | None:
         row = self._connection.execute(
             "SELECT payload_json FROM studio_archive_sync_jobs WHERE job_id = ?",
@@ -559,9 +727,7 @@ def _summary_json(job: Any) -> str:
     return job.model_copy(update={"result": None}).model_dump_json()
 
 
-def _load_job_summary(
-    model: Any, payload: str, *, migrate: Any | None = None
-) -> Any:
+def _load_job_summary(model: Any, payload: str, *, migrate: Any | None = None) -> Any:
     """Validate a job payload with its heavy ``result`` dropped.
 
     Skips both the ~200 MB per-bar evidence in the response and the expensive

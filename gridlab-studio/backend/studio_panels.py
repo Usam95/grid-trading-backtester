@@ -43,6 +43,7 @@ class StudioProductionPanelRepository:
         *,
         symbols: list[str] | None = None,
         progress_callback=None,
+        should_cancel=None,
     ) -> dict[str, object]:
         return service.synchronize_synchronized_production_archive(
             self.catalog_client,
@@ -52,6 +53,7 @@ class StudioProductionPanelRepository:
             symbols=symbols,
             progress_callback=progress_callback,
             completion_time=lambda: datetime.now(timezone.utc),
+            should_cancel=should_cancel,
         )
 
     def create_snapshot(

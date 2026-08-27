@@ -9,14 +9,17 @@ from backend.app import app
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "gridlab-studio" / "frontend-typed" / "openapi.json"
+OUTPUTS = (
+    ROOT / "gridlab-studio" / "frontend-typed" / "openapi.json",
+    ROOT / "gridlab-studio" / "frontend-research-v2" / "openapi.json",
+)
 
 
 def main() -> None:
-    OUTPUT.write_text(
-        json.dumps(app.openapi(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    print(f"Exported {OUTPUT.relative_to(ROOT)}")
+    document = json.dumps(app.openapi(), indent=2, sort_keys=True) + "\n"
+    for output in OUTPUTS:
+        output.write_text(document, encoding="utf-8")
+        print(f"Exported {output.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

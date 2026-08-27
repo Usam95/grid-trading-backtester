@@ -16,6 +16,37 @@ from backend import service
 MAX_POINTS = 2_000
 
 
+def _extrema_preserving_indices(
+    high: np.ndarray,
+    low: np.ndarray,
+    volume: np.ndarray,
+    count: int,
+) -> np.ndarray:
+    """Choose bounded chronological samples while retaining key extrema."""
+    length = len(high)
+    if length <= count:
+        return np.arange(length, dtype=int)
+    priority = [
+        0,
+        length - 1,
+        int(np.argmax(high)),
+        int(np.argmin(low)),
+        int(np.argmax(volume)),
+    ]
+    selected: list[int] = []
+    for index in priority:
+        if index not in selected and len(selected) < count:
+            selected.append(index)
+    if len(selected) < count:
+        for index in np.linspace(0, length - 1, count).astype(int):
+            value = int(index)
+            if value not in selected:
+                selected.append(value)
+                if len(selected) == count:
+                    break
+    return np.asarray(sorted(selected), dtype=int)
+
+
 def _analysis_ranges(item: dict[str, Any]) -> list[dict[str, Any]]:
     """Read descriptive-analysis coverage, including legacy indexes."""
     return item.get("analysis_ranges") or item.get("verified_ranges", [])
@@ -165,9 +196,8 @@ class DatasetAnalysisService:
             pd.Series(returns).rolling(60, min_periods=2).std().fillna(0).to_numpy()
         )
         count = min(max(1, max_points), self.max_points)
-        indices = np.unique(
-            np.linspace(0, len(close) - 1, min(count, len(close))).astype(int)
-        )
+        indices = _extrema_preserving_indices(high, low, volume, count)
+        downsampled = len(indices) < len(close)
         series = [
             {
                 "timestamp": frame.iloc[i].open_time.isoformat(),
@@ -217,7 +247,8 @@ class DatasetAnalysisService:
             "source_interval": "1m",
             "source_rows": len(close),
             "returned_points": len(series),
-            "downsampled": len(series) < len(close),
+            "downsampled": downsampled,
+            "downsampling_method": ("time_extrema.v1" if downsampled else "none"),
             "status": "ready",
             "quality": interval_quality,
             "coverage": {"start": start, "end": end},
@@ -393,6 +424,11 @@ class DatasetAnalysisService:
                 "partition_identities",
                 [partition["partition_id"] for partition in active_partitions],
             ),
+            "partition_checksums": [
+                partition["normalized_sha256"]
+                for partition in active_partitions
+                if partition.get("normalized_sha256")
+            ],
             "pending_partition_months": pending_months,
             "analysis_ranges": serialized_analysis_ranges,
             "verified_ranges": serialized_verified_ranges,
@@ -430,9 +466,10 @@ class DatasetAnalysisService:
             "source_rows": 0,
             "returned_points": 0,
             "downsampled": False,
+            "downsampling_method": "none",
             "status": "blocked",
             "quality": None,
             "coverage": None,
             "failure_reasons": list(dict.fromkeys(reasons)),
-            "analysis": {"regime_overlays": None},
+            "analysis": None,
         }

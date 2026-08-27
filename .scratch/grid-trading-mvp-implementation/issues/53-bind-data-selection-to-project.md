@@ -9,7 +9,7 @@ not the Classic Data workspace.
 
 **Blocked by:** 63 — Refine the Research Studio V2 guided shell.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Frontend target (Research Studio V2)
 
@@ -158,35 +158,35 @@ unifies its identity, inventory, and lifecycle with the production archive.
 
 ## Acceptance criteria
 
-- [ ] An operator can filter and choose a backend-listed symbol and immediately
+- [x] An operator can filter and choose a backend-listed symbol and immediately
   see official availability, local analysis ranges, strict replay ranges, and a
   qualified text state without opening an administration view.
-- [ ] A not-downloaded or partial symbol offers the correct contextual download
+- [x] A not-downloaded or partial symbol offers the correct contextual download
   or repair action, shows the estimate before submission, reuses an overlapping
   active job, supports cancellation, and reconnects after refresh/restart.
-- [ ] An operator can choose a backend-admitted strict range, explicitly attach
+- [x] An operator can choose a backend-admitted strict range, explicitly attach
   it to the current project, refresh, and see the same durable selection,
   dataset, partition, range, role, and revision identities in Research.
-- [ ] A descriptive-only range can be analysed but cannot be admitted to an
+- [x] A descriptive-only range can be analysed but cannot be admitted to an
   executable research project; the exact backend reason is visible without
   expanding provenance details.
-- [ ] Archive-wide problems do not incorrectly block a clean selected symbol.
-- [ ] Dataset/range replacement cannot mutate or relabel completed jobs and
+- [x] Archive-wide problems do not incorrectly block a clean selected symbol.
+- [x] Dataset/range replacement cannot mutate or relabel completed jobs and
   results; stale dependent drafts are handled explicitly.
-- [ ] Merely changing symbol, role, or range in the browser does not bind or
+- [x] Merely changing symbol, role, or range in the browser does not bind or
   automatically hand data to Research.
-- [ ] Analysis and strict replay readiness are separate backend facts and the UI
+- [x] Analysis and strict replay readiness are separate backend facts and the UI
   never presents partial descriptive coverage as unqualified `Ready`.
-- [ ] Blocked descriptive-analysis responses validate against the generated
+- [x] Blocked descriptive-analysis responses validate against the generated
   typed contract and show their refusal reason without fabricated dimensions.
-- [ ] Acquisition progress, estimates, cancellation/reconnection, quality
+- [x] Acquisition progress, estimates, cancellation/reconnection, quality
   findings, bytes, and readiness remain backend facts.
-- [ ] Data quality and provenance are progressively disclosed, while blockers
+- [x] Data quality and provenance are progressively disclosed, while blockers
   and the safe next action remain visible at the primary decision point.
-- [ ] The chooser, ranges, selection summary, disclosure, job feedback, and
+- [x] The chooser, ranges, selection summary, disclosure, job feedback, and
   primary action are keyboard-operable and usable at desktop and 390 px without
   clipped controls or horizontal page overflow.
-- [ ] Tests cover clean selection, no-local-data acquisition, overlapping job
+- [x] Tests cover clean selection, no-local-data acquisition, overlapping job
   reuse, cancellation/restart, partial descriptive data, a typed blocked
   analysis response, blocked strict replay, symbol-specific readiness, explicit
   (not automatic) binding, refresh, stale revision rollback, and stale-dependent
@@ -242,3 +242,35 @@ git status --short
 
 Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
 warnings, and risks. If complete and merged, Ticket 54 is the next ticket.
+
+## Answer
+
+Implemented the Research Studio V2 Data destination over the Shared Studio
+backend. The backend now owns a durable, revision-bound
+`ResearchDataSelection`; generic project updates cannot bypass verified binding,
+and the atomic SQLite transaction records the exact dataset/range/partition
+identities plus any dependent draft identities marked stale. Descriptive and
+strict-replay readiness remain separate, selected-symbol projection avoids
+archive-wide false blockers, and blocked analysis is valid against the generated
+typed contract.
+
+Archive acquisition now has transactional cross-process reuse/overlap
+protection, one authoritative writer, cooperative cancelling/cancelled states,
+and a terminal-state invariant that prevents a racing worker from erasing a
+cancel. The engine stops scheduling new partitions after cancellation while
+preserving safely completed partitions. Downsampling preserves endpoints and
+price/volume extrema and reports `time_extrema.v1`.
+
+The V2 UI provides filtering, qualified coverage/ranges, estimates, durable job
+feedback/cancellation, explicit analysis or `Use in Research`, a stable summary,
+progressive provenance with checksums, exact blockers, and responsive 390 px
+behaviour. Browsing never binds automatically.
+
+Evidence: focused backend/data-analysis tests `25 passed`; V2 Vitest `33 passed`;
+V2 typecheck and build passed; archive cancellation/failure tests `3 passed`;
+real-backend Playwright `6 passed`, including explicit bind/refresh persistence
+and 390 px overflow. Backend archive and analysis evidence uses the repository's
+admitted production-archive fixture; browser acquisition rendering/cancellation
+is component-tested while backend lifecycle execution is route/engine-tested.
+Known pre-existing warnings are the two Pydantic `schema` shadow warnings,
+FastAPI `on_event` deprecation, and Starlette TestClient deprecation.
