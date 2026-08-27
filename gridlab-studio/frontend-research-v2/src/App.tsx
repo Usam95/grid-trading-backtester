@@ -1,0 +1,71 @@
+import { useEffect, useState } from "react";
+
+import { ProductHeader, type ConnectionState } from "./components/ProductHeader";
+import { ProjectsLanding } from "./components/ProjectsLanding";
+import { ProjectWorkspace } from "./components/ProjectWorkspace";
+import type { ResearchProjectPort } from "./research/port";
+import { parseRoute, type Route } from "./routing";
+
+function useHashRoute(): Route {
+  const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));
+  useEffect(() => {
+    const onHashChange = () => setRoute(parseRoute(window.location.hash));
+    window.addEventListener("hashchange", onHashChange);
+    // Normalise a bare entry so refresh/deep-link always resolves a real route.
+    if (!window.location.hash) window.location.hash = "#/projects";
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+  return route;
+}
+
+function useConnection(port: ResearchProjectPort): ConnectionState {
+  const [state, setState] = useState<ConnectionState>("connecting");
+  useEffect(() => {
+    let cancelled = false;
+    const probe = () => {
+      port
+        .checkConnection()
+        .then((ok) => {
+          if (!cancelled) setState(ok ? "online" : "offline");
+        })
+        .catch(() => {
+          if (!cancelled) setState("offline");
+        });
+    };
+    probe();
+    const timer = window.setInterval(probe, 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [port]);
+  return state;
+}
+
+/**
+ * Research Studio V2 application shell. It owns presentation, routing, and typed
+ * orchestration of the Ticket 52 project spine. It grants no financial, dataset,
+ * job, evidence, or runtime authority — that all stays in the Shared Studio
+ * backend.
+ */
+export function App({ port }: { port: ResearchProjectPort }) {
+  const route = useHashRoute();
+  const connection = useConnection(port);
+
+  return (
+    <div className="app-frame">
+      <ProductHeader connection={connection} />
+      {route.kind === "project" ? (
+        <ProjectWorkspace port={port} projectId={route.projectId} destination={route.destination} />
+      ) : (
+        <ProjectsLanding port={port} />
+      )}
+      <footer className="app-footer">
+        <p>
+          Research Studio V2 · read-only research evidence. Live activation and runtime commands live
+          only in Classic Studio Operations. Research frontend cutover has not occurred.
+        </p>
+      </footer>
+    </div>
+  );
+}

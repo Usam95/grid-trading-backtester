@@ -8,6 +8,24 @@ The default browser surface is `http://127.0.0.1:8000/studio/`. The retired
 vanilla-JavaScript Strategy Lab is sealed and returns HTTP 404 at `/legacy/`
 unless the operator deliberately enables it for a local session.
 
+### Frontend generations
+
+Two React/TypeScript frontends share this one authoritative backend during the
+Research migration:
+
+- **Classic Studio** (`frontend-typed/`, served at `/studio/`) — the dark/gold
+  shell with the left sidebar, established Research destinations, and the
+  Operations workspace. It remains the default surface.
+- **Research Studio V2** (`frontend-research-v2/`, served at `/research-v2/`) —
+  the independently built, light, horizontally structured Research frontend
+  organized around Data → Research → Results → Candidates. See
+  [`frontend-research-v2/README.md`](frontend-research-v2/README.md) for its
+  local URLs, build/test commands, and backend-sharing boundary.
+
+Both are static builds mounted by `backend/app.py`. The **Shared Studio backend**
+stays authoritative for both. Research frontend **cutover has not occurred**:
+`/studio/` is unchanged and existing links are not redirected.
+
 ---
 
 ## Why this exists

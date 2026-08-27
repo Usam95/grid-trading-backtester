@@ -130,6 +130,12 @@ from gridlab.research.panel_robustness import EvidenceCancelled
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 TYPED_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend-typed-dist"
+# Ticket 62: the independently built Research Studio V2 frontend. It shares this
+# same backend authority but ships its own shell, routes, and build. Its hash
+# routing keeps deep links inside the mount root, so the static host needs no
+# per-path fallback. Classic /studio/ stays the default surface; cutover has not
+# occurred.
+RESEARCH_V2_DIR = Path(__file__).resolve().parent.parent / "frontend-research-v2-dist"
 
 
 def _legacy_studio_enabled() -> bool:
@@ -2352,6 +2358,13 @@ if TYPED_FRONTEND_DIR.exists():
         "/studio",
         StaticFiles(directory=str(TYPED_FRONTEND_DIR), html=True),
         name="typed-frontend",
+    )
+
+if RESEARCH_V2_DIR.exists():
+    app.mount(
+        "/research-v2",
+        StaticFiles(directory=str(RESEARCH_V2_DIR), html=True),
+        name="research-v2-frontend",
     )
 
 if FRONTEND_DIR.exists():
