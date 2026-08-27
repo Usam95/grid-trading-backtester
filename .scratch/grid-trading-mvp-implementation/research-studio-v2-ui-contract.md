@@ -51,11 +51,23 @@ must not become a second job store or fabricate progress.
 
 ### Data
 
-Lead with dataset selection and readiness. Show backend-owned market, symbol,
-available range, downloaded coverage, strict replay ranges, findings, and exact
-blocking reasons. Use a project-readiness summary to explain what becomes
-available next. The primary action is `Use in Research` only when the backend
-admits the selected strict range.
+Lead with a simple `Choose symbol` control. Selecting a backend-listed symbol
+immediately shows its official availability, downloaded analysis ranges,
+continuous strict replay ranges, and a qualified text state such as `Available
+locally`, `Partially downloaded`, `Not downloaded`, or `Blocked`. If data is
+missing or defective, place the contextual `Download available history` or
+`Repair missing data` action beside the coverage and show backend estimates,
+durable progress, cancellation, and reconnect behaviour.
+
+Let the operator explicitly choose `Analyze data` or `Use for strict replay`,
+then select a backend-reported range. Keep a stable selection/readiness summary
+with exact blocking reasons at the decision point. Put row counts, gaps,
+duplicates, exclusions, bytes, freshness, and archive/dataset/partition
+identities under `Review data quality and provenance`; never hide a blocker only
+inside that disclosure. The project-changing primary action is `Use in Research`
+only for a backend-admitted strict range. Browsing or changing a selection never
+auto-binds it. At narrow widths the summary follows the chooser in reading order
+and controls remain in normal flow without horizontal page overflow.
 
 ### Research
 
@@ -105,4 +117,3 @@ mechanical work or focused tests to a cheaper capable model, such as GPT-5.4 min
 where available, but must inspect every delegated change, run the ticket's
 focused verification, and take responsibility for the final diff. Model choice
 never lowers acceptance criteria or evidence requirements.
-
