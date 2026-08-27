@@ -183,6 +183,53 @@ Research Studio V2 must provide:
 - Do not treat visual similarity alone as completion; the project flow must use
   the real backend and survive refresh.
 
+## Required agent execution and quality-control policy
+
+Use a two-role implementation workflow when the agent environment supports model
+selection:
+
+### Bounded implementation agent
+
+- Prefer GPT-5.4 mini, if available, for clearly bounded work such as application
+  scaffolding, individual components, isolated styles, generated-contract wiring,
+  focused unit/browser tests, documentation mechanics, and build configuration.
+- Give the implementation agent one explicit subtask and file-ownership boundary
+  at a time. It must preserve unrelated work and return its diff, tests, warnings,
+  assumptions, and unresolved questions to the coordinator.
+- The implementation agent may mark its assigned subtask complete, but it must
+  not declare the ticket resolved, approve architecture, weaken an acceptance
+  criterion, merge the feature branch, or report `COMPLETE` for Ticket 62.
+- It must stop and escalate rather than guess when work touches application
+  boundaries, backend authority, persistence, concurrency, provenance, generated
+  contract ownership, routing/cutover semantics, security, financial meaning,
+  accessibility trade-offs, or a deviation from this ticket.
+
+### Main/coordinator agent
+
+- Use a stronger model for ticket-level coordination and retain ownership of the
+  V2/Classic isolation architecture, Shared Studio backend boundary, public
+  routes, project concurrency semantics, design interpretation, accessibility,
+  integration, and final acceptance.
+- Review every implementation-agent diff against `AGENTS.md`, this complete
+  ticket, the canonical map, domain language, and the approved visual direction.
+  Do not accept a result merely because its focused tests pass.
+- Personally verify the absence of prohibited Classic imports, inspect desktop
+  and narrow screenshots, validate real-backend behaviour, review generated
+  contract changes, and confirm that no policy or calculation moved into the
+  browser.
+- Run or independently confirm the required focused verification after all
+  delegated changes are integrated on the feature branch. Resolve conflicts and
+  regressions without delegating the acceptance decision back to the cheaper
+  implementation agent.
+- Only the main/coordinator agent may change this ticket to `resolved`, write the
+  final `Answer`, declare `COMPLETE`, approve the required commit, and authorize
+  the `--no-ff` merge into the integration branch.
+
+If GPT-5.4 mini is unavailable, use the cheapest capable implementation model
+offered by the environment under the same bounded ownership and escalation rules.
+Model cost never justifies skipping evidence, weakening scope, or accepting an
+architecturally incorrect implementation.
+
 ## Required implementation report
 
 The ticket `Answer` must lead with `COMPLETE` or `BLOCKED` and include:
@@ -199,9 +246,10 @@ The ticket `Answer` must lead with `COMPLETE` or `BLOCKED` and include:
 - confirmation that Classic `/studio/` still works and cutover did not occur;
 - whether Ticket 53 is ready to be rewritten and started in V2.
 
-Only mark this ticket resolved when every acceptance criterion is genuinely met.
-If blocked, leave it unresolved, preserve evidence, do not merge, and state the
-exact missing authority, decision, dependency, or failing verification.
+Only the main/coordinator agent may mark this ticket resolved, and only when every
+acceptance criterion is genuinely met. If blocked, leave it unresolved, preserve
+evidence, do not merge, and state the exact missing authority, decision,
+dependency, or failing verification.
 
 ## Required branch, commit, merge, and next ticket
 
@@ -222,10 +270,11 @@ Read `AGENTS.md`, the canonical implementation map, this complete ticket,
 the agent task exactly `Ticket 62 — Establish the Research Studio V2 frontend`
 and change this ticket from `ready-for-agent` to `claimed` before implementation.
 
-After implementation and focused verification, update this ticket to resolved,
-append its evidence-backed `Answer`, stage only ticket-owned files, verify author
-and committer identity, create the required commit, and confirm the feature branch
-is clean. The integrator then runs:
+After implementation and focused verification, the main/coordinator agent reviews
+the complete feature branch. Only after acceptance may that coordinator update
+this ticket to resolved, append its evidence-backed `Answer`, stage only
+ticket-owned files, verify author and committer identity, create the required
+commit, and confirm the feature branch is clean. The integrator then runs:
 
 ```powershell
 git switch codex/regime-aware-research-studio-migration
