@@ -63,6 +63,14 @@ function editableValues(effective: Record<string, unknown>, catalogue: ResearchC
   }, {});
 }
 
+function fieldIsActive(field: ResearchConfigurationField, values: Record<string, unknown>): boolean {
+  return (field.active_when ?? []).every((rule) => {
+    if (rule.operator !== "equals") return false;
+    const controllingValue = readPath(values, rule.path);
+    return rule.values.some((allowed) => Object.is(allowed, controllingValue));
+  });
+}
+
 export function ResearchConfiguration({
   port,
   project,
@@ -106,8 +114,17 @@ export function ResearchConfiguration({
 
   const visibleFields = useMemo(() => {
     if (!catalogue) return [];
-    return mode === "advanced" ? catalogue.fields : catalogue.fields.filter((field) => field.fixed || GUIDED_PATHS.has(field.path));
-  }, [catalogue, mode]);
+    if (mode === "advanced") return catalogue.fields;
+    return catalogue.fields.filter((field) => (field.fixed || GUIDED_PATHS.has(field.path)) && fieldIsActive(field, values));
+  }, [catalogue, mode, values]);
+
+  const inactiveFields = useMemo(() => {
+    if (!catalogue) return [];
+    const candidates = mode === "advanced"
+      ? catalogue.fields
+      : catalogue.fields.filter((field) => field.fixed || GUIDED_PATHS.has(field.path));
+    return candidates.filter((field) => !fieldIsActive(field, values));
+  }, [catalogue, mode, values]);
 
   const preview = async () => {
     setBusy(true); setError(undefined); setSaveMessage(undefined);
@@ -162,12 +179,19 @@ export function ResearchConfiguration({
       <div className="config-main">
         <div className="config-banner" role="note"><strong>Spot regime-aware strategy</strong><span>One active grid · one symbol · no leverage or shorting. Venue and data identity stay backend-owned.</span></div>
         {mode === "guided" && <p className="config-hint">Guided shows {visibleFields.filter((field) => !field.fixed).length} essential controls with safe starting values. Advanced reveals all {catalogue.fields.length} catalogue fields.</p>}
+        <p className="config-activity" role="status" aria-live="polite" aria-atomic="true">
+          {inactiveFields.length === 0
+            ? "All displayed controls are active for the current choices."
+            : mode === "guided"
+              ? `${inactiveFields.length} inactive control${inactiveFields.length === 1 ? "" : "s"} hidden based on the current choices. Advanced keeps them visible with explanations.`
+              : `${inactiveFields.length} inactive control${inactiveFields.length === 1 ? "" : "s"} shown disabled with explanations.`}
+        </p>
         {catalogue.groups.map((group) => {
           const fields = group.fields.filter((field) => visibleFields.some((visible) => visible.path === field.path));
           if (!fields.length) return null;
           return <section className="config-group card" key={group.name} aria-labelledby={`config-group-${group.name.replaceAll(" ", "-")}`}>
             <div className="config-group__head"><div><h3 id={`config-group-${group.name.replaceAll(" ", "-")}`}>{group.name}</h3><p>{groupPurpose(group.name)}</p></div><span className="badge">{fields.length} fields</span></div>
-            <div className="config-fields">{fields.map((field) => <ConfigField key={field.path} field={field} value={readPath(values, field.path)} error={review?.errors?.find((item) => item.field === field.path)} onChange={(next) => setValue(field.path, next)} />)}</div>
+            <div className="config-fields">{fields.map((field) => <ConfigField key={field.path} field={field} value={readPath(values, field.path)} active={fieldIsActive(field, values)} error={review?.errors?.find((item) => item.field === field.path)} onChange={(next) => setValue(field.path, next)} />)}</div>
           </section>;
         })}
         {error && <p className="inline-error" role="alert">{error}</p>}
@@ -193,24 +217,26 @@ function groupPurpose(name: string): string {
   } as Record<string, string>)[name] ?? "Backend-owned strategy controls.";
 }
 
-function ConfigField({ field, value, error, onChange }: { field: ResearchConfigurationField; value: unknown; error?: { message: string; action?: string }; onChange: (value: unknown) => void }) {
+function ConfigField({ field, value, active, error, onChange }: { field: ResearchConfigurationField; value: unknown; active: boolean; error?: { message: string; action?: string }; onChange: (value: unknown) => void }) {
   const id = `config-${field.path.replaceAll(".", "-")}`;
   const helpId = `${id}-help`;
   const errorId = `${id}-error`;
-  const describedBy = `${helpId}${error ? ` ${errorId}` : ""}`;
-  const editable = !field.fixed;
+  const inactiveId = `${id}-inactive`;
+  const describedBy = `${helpId}${!active ? ` ${inactiveId}` : ""}${error ? ` ${errorId}` : ""}`;
+  const editable = !field.fixed && active;
   const shownValue = value === undefined && field.fixed ? field.default_value : value;
   const allowedValues = field.allowed_values ?? [];
   const interactions = field.interactions ?? [];
   const isBoolean = field.unit === "boolean";
   const isEnum = allowedValues.length > 0 && !isBoolean && !Array.isArray(shownValue);
   const isActionSet = Array.isArray(shownValue) && allowedValues.length > 0;
-  return <div className={`config-field${field.fixed ? " is-fixed" : ""}`}>
+  return <div className={`config-field${field.fixed ? " is-fixed" : ""}${!active ? " is-inactive" : ""}`}>
     <div className="config-field__label"><label htmlFor={id}>{field.name}</label>{field.fixed && <span className="badge">Backend-owned</span>}</div>
     <p id={helpId} className="config-field__purpose">{field.purpose}</p>
     {isBoolean ? <input id={id} type="checkbox" checked={Boolean(shownValue)} disabled={!editable} aria-invalid={Boolean(error)} aria-describedby={describedBy} onChange={(event) => onChange(event.currentTarget.checked)} /> : isActionSet ? <fieldset id={id} className="config-action-set" aria-describedby={describedBy} aria-invalid={Boolean(error)} tabIndex={-1} disabled={!editable}><legend className="sr-only">Allowed actions for {field.name}</legend>{allowedValues.map((option) => { const action = String(option); const checked = (shownValue as unknown[]).map(String).includes(action); return <label key={action}><input type="checkbox" checked={checked} disabled={!editable} onChange={(event) => { const next = (shownValue as unknown[]).map(String).filter((item) => item !== action); if (event.currentTarget.checked) next.push(action); onChange(next); }} />{actionLabel(action)}</label>; })}</fieldset> : isEnum ? <select id={id} value={String(shownValue ?? "")} disabled={!editable} aria-invalid={Boolean(error)} aria-describedby={describedBy} onChange={(event) => onChange(event.currentTarget.value)}>{allowedValues.map((option) => <option key={String(option)} value={String(option)}>{String(option)}</option>)}</select> : <input id={id} type="number" inputMode="decimal" value={shownValue === undefined || shownValue === null ? "" : String(shownValue)} disabled={!editable} aria-invalid={Boolean(error)} aria-describedby={describedBy} onChange={(event) => { const raw = event.currentTarget.value; onChange(raw === "" ? "" : Number(raw)); }} />}
     {error && <p id={errorId} className="config-field__error">{error.message} {error.action}</p>}
-    <div className="config-field__meta"><span>{field.unit} · {field.legal_range}</span><span>{field.search_eligible ? "Search eligible" : "Fixed"}</span></div>
+    {!active && <p id={inactiveId} className="config-field__inactive">Inactive: {field.inactive_reason ?? "The current controlling choices do not use this field."}</p>}
+    <div className="config-field__meta"><span>{field.unit} · {field.legal_range}</span><span>{!active ? "Not search eligible while inactive" : field.search_eligible ? "Search eligible" : "Fixed"}</span></div>
     <details className="config-field__details"><summary>Why this value matters</summary><dl><div><dt>Default</dt><dd>{displayValue(field.default_value)} · {field.default_source} ({field.default_version})</dd></div><div><dt>Interactions</dt><dd>{interactions.length ? interactions.join(", ") : "None reported"}</dd></div>{field.increase_consequence && <div><dt>Increase</dt><dd>{field.increase_consequence}</dd></div>}{field.decrease_consequence && <div><dt>Decrease</dt><dd>{field.decrease_consequence}</dd></div>}</dl></details>
   </div>;
 }

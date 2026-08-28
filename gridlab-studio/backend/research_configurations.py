@@ -45,7 +45,7 @@ from gridlab.config.models import (
 from gridlab.execution.exchange_rules import preset as exchange_rules_preset
 
 
-CATALOGUE_SCHEMA_VERSION = "research-regime-aware-catalogue/v1"
+CATALOGUE_SCHEMA_VERSION = "research-regime-aware-catalogue/v2"
 _GROUPS = (
     "Core grid",
     "Range adaptation",
@@ -73,6 +73,8 @@ def _field(
     fixed: bool = False,
     search_eligible: bool = True,
     interactions: list[str] | None = None,
+    active_when: list[dict[str, Any]] | None = None,
+    inactive_reason: str | None = None,
     increase: str | None = None,
     decrease: str | None = None,
 ) -> dict[str, Any]:
@@ -91,6 +93,8 @@ def _field(
         "fixed": fixed,
         "search_eligible": search_eligible and not fixed,
         "interactions": interactions or [],
+        "active_when": active_when or [],
+        "inactive_reason": inactive_reason,
         "increase_consequence": increase,
         "decrease_consequence": decrease,
     }
@@ -168,6 +172,14 @@ _DEFINITIONS: tuple[dict[str, Any], ...] = (
         source="RegimeAdaptationConfig",
         version="regime-adaptation-config/v2",
         interactions=["grid.regime.range_policy"],
+        active_when=[
+            {
+                "path": "grid.regime.range_policy",
+                "operator": "equals",
+                "values": ["rolling"],
+            }
+        ],
+        inactive_reason="Only used when Range policy is Rolling.",
         increase="Longer history makes the rolling range slower to change.",
         decrease="Shorter history makes the rolling range respond faster and noisier.",
     ),
@@ -181,6 +193,14 @@ _DEFINITIONS: tuple[dict[str, Any], ...] = (
         source="RegimeAdaptationConfig",
         version="regime-adaptation-config/v2",
         interactions=["grid.regime.range_policy", "grid.regime.indicators.atr_period"],
+        active_when=[
+            {
+                "path": "grid.regime.range_policy",
+                "operator": "equals",
+                "values": ["atr"],
+            }
+        ],
+        inactive_reason="Only used when Range policy is ATR.",
         increase="Widens an ATR-derived range.",
         decrease="Narrows an ATR-derived range.",
     ),
@@ -193,6 +213,11 @@ _DEFINITIONS: tuple[dict[str, Any], ...] = (
         "greater than 0",
         source="RegimeAdaptationConfig",
         version="regime-adaptation-config/v2",
+        interactions=["grid.spacing"],
+        active_when=[
+            {"path": "grid.spacing", "operator": "equals", "values": ["atr"]}
+        ],
+        inactive_reason="Only used when Grid spacing is ATR.",
         increase="Widens ATR-based rung spacing.",
         decrease="Tightens ATR-based rung spacing and may increase thin-margin warnings.",
     ),
@@ -441,6 +466,14 @@ _DEFINITIONS += (
             "multiplier",
             "1 or greater",
             interactions=["sizing.mode", "sizing.max_martingale_steps"],
+            active_when=[
+                {
+                    "path": "sizing.mode",
+                    "operator": "equals",
+                    "values": ["martingale"],
+                }
+            ],
+            inactive_reason="Only used when Sizing mode is Martingale.",
             increase="Increases later exposure commitments.",
             decrease="Reduces later exposure growth.",
         ),
@@ -452,6 +485,14 @@ _DEFINITIONS += (
             "steps",
             "0 or greater",
             interactions=["sizing.martingale_factor"],
+            active_when=[
+                {
+                    "path": "sizing.mode",
+                    "operator": "equals",
+                    "values": ["martingale"],
+                }
+            ],
+            inactive_reason="Only used when Sizing mode is Martingale.",
             increase="Allows more sizing escalation steps.",
             decrease="Caps escalation earlier.",
         ),
@@ -951,6 +992,7 @@ def _schema_leaf_paths() -> set[str]:
 
 def _validate_catalogue_coverage() -> None:
     documented = {definition["path"] for definition in _DEFINITIONS}
+    order = {definition["path"]: index for index, definition in enumerate(_DEFINITIONS)}
     excluded = {path for path, _reason in _EXCLUSIONS}
     uncovered = sorted(
         path
@@ -964,6 +1006,26 @@ def _validate_catalogue_coverage() -> None:
             "Regime-aware catalogue is missing canonical backend fields: "
             + ", ".join(uncovered)
         )
+    for definition in _DEFINITIONS:
+        rules = definition.get("active_when", [])
+        if rules and not definition.get("inactive_reason"):
+            raise RuntimeError(
+                f"Conditional field {definition['path']} requires an inactive reason"
+            )
+        for rule in rules:
+            controller = rule["path"]
+            if controller not in documented:
+                raise RuntimeError(
+                    f"Conditional field {definition['path']} references unknown controller {controller}"
+                )
+            if order[controller] >= order[definition["path"]]:
+                raise RuntimeError(
+                    f"Conditional field {definition['path']} must follow controller {controller}"
+                )
+            if rule["operator"] != "equals" or not rule["values"]:
+                raise RuntimeError(
+                    f"Conditional field {definition['path']} has an invalid activation rule"
+                )
 
 
 def build_catalogue(selection: Any = None) -> ResearchConfigurationCatalogue:
@@ -1103,7 +1165,6 @@ def _warmup(effective: dict[str, Any]) -> int:
     regime = _path_get(effective, "grid.regime") or {}
     indicators = regime.get("indicators", {})
     windows = [
-        int(regime.get("range_lookback_bars", 1)),
         int(indicators.get("slow_ema_period", 1))
         + int(indicators.get("ema_slope_lookback", 0)),
         int(indicators.get("rsi_period", 1)),
@@ -1111,26 +1172,35 @@ def _warmup(effective: dict[str, Any]) -> int:
         int(indicators.get("atr_period", 1)),
         int(indicators.get("volatility_window", 1)),
     ]
+    if regime.get("range_policy") == "rolling":
+        windows.append(int(regime.get("range_lookback_bars", 1)))
     return max(windows)
 
 
+def _definition_is_active(
+    effective: dict[str, Any], definition: dict[str, Any]
+) -> bool:
+    for rule in definition.get("active_when", []):
+        if rule["operator"] != "equals":
+            raise RuntimeError(f"Unsupported activation operator: {rule['operator']}")
+        if _path_get(effective, rule["path"]) not in rule["values"]:
+            return False
+    return True
+
+
 def _normalize_inert(effective: dict[str, Any]) -> tuple[list[str], list[str]]:
-    regime = _path_get(effective, "grid.regime") or {}
-    policy = regime.get("range_policy")
-    ignored = (
-        "grid.regime.range_atr_multiplier"
-        if policy == "rolling"
-        else "grid.regime.range_lookback_bars"
-        if policy == "atr"
-        else None
-    )
-    active = [field["path"] for field in _DEFINITIONS if not field["fixed"]]
+    active: list[str] = []
     ignored_fields: list[str] = []
-    if ignored:
-        ignored_fields.append(ignored)
-        default = _path_get(_default_document(), ignored)
-        _path_set(effective, ignored, default)
-        active = [path for path in active if path != ignored]
+    defaults = _default_document()
+    for definition in _DEFINITIONS:
+        if definition["fixed"]:
+            continue
+        path = definition["path"]
+        if _definition_is_active(effective, definition):
+            active.append(path)
+            continue
+        ignored_fields.append(path)
+        _path_set(effective, path, _path_get(defaults, path))
     return active, ignored_fields
 
 

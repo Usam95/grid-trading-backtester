@@ -2,6 +2,12 @@
 
 ## Decisions so far
 
+- Ticket 54A — resolved (2026-08-28). Added backend-owned activation rules and
+  accessible conditional disclosure for range, spacing, and sizing controls.
+  Guided hides inactive fields with an announced count; Advanced shows them
+  disabled with reasons; backend identity/search activity normalizes the same
+  dormant values. Ticket 55 remains next.
+
 - Ticket 54 — resolved (2026-08-28). Research Studio V2 now configures the
   regime-aware strategy through one backend-validated 60-field catalogue,
   Guided/Advanced presentations, project/data-bound immutable identities,
@@ -220,7 +226,8 @@ paths.
 - [Ticket 63 — Refine the Research Studio V2 guided shell](issues/63-refine-research-studio-v2-shell.md) — resolved; approved visual/interaction foundation.
 - [Ticket 53 — Bind Data selections to Research projects](issues/53-bind-data-selection-to-project.md) — resolved; first real Data/project slice inside Research Studio V2.
 - [Ticket 54 — Deliver guided regime-aware configuration](issues/54-guided-regime-aware-configuration.md) — resolved; backend-owned catalogue, immutable project/data-bound configurations, and V2 Guided/Advanced workflow.
-- [Ticket 55 — Store and reuse identified benchmark results](issues/55-stored-benchmark-registry.md) — future; blocked by 54.
+- [Ticket 54A — Add conditional configuration disclosure](issues/54a-conditional-configuration-disclosure.md) — resolved; backend-owned activation rules and accessible Guided/Advanced progressive disclosure.
+- [Ticket 55 — Store and reuse identified benchmark results](issues/55-stored-benchmark-registry.md) — ready; blocked by resolved Ticket 54.
 - [Ticket 56 — Configure and execute durable parameter search](issues/56-durable-parameter-search.md) — future; blocked by 55.
 - [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — future; blocked by 56.
 - [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — future; blocked by 57.
@@ -228,7 +235,7 @@ paths.
 - [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by 58 and 59.
 - [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — future; blocked by 53–60.
 
-Ticket 55 is the next unblocked implementation ticket. Do not start Tickets
+Ticket 54A is resolved. Ticket 55 remains the next main migration ticket. Do not start Tickets
 56–61 until their declared blockers are resolved; then work the dependency
 frontier in order. Each agent must
 read `AGENTS.md`, this map, the complete ticket, `CONTEXT-MAP.md`, and the relevant

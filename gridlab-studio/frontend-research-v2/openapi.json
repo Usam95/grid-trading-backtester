@@ -8254,6 +8254,32 @@
         "title": "RegimeSpec",
         "type": "object"
       },
+      "ResearchConfigurationActivationRule": {
+        "description": "A backend-owned predicate controlling whether a catalogue field applies.",
+        "properties": {
+          "operator": {
+            "const": "equals",
+            "default": "equals",
+            "title": "Operator",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "values": {
+            "items": {},
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "values"
+        ],
+        "title": "ResearchConfigurationActivationRule",
+        "type": "object"
+      },
       "ResearchConfigurationCatalogue": {
         "properties": {
           "exclusions": {
@@ -8340,6 +8366,13 @@
       "ResearchConfigurationField": {
         "description": "One backend-owned entry in the complete strategy field catalogue.",
         "properties": {
+          "active_when": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchConfigurationActivationRule"
+            },
+            "title": "Active When",
+            "type": "array"
+          },
           "allowed_values": {
             "items": {},
             "title": "Allowed Values",
@@ -8394,6 +8427,17 @@
             ],
             "title": "Group",
             "type": "string"
+          },
+          "inactive_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inactive Reason"
           },
           "increase_consequence": {
             "anyOf": [
