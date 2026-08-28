@@ -73,6 +73,22 @@ function fakePort() {
 }
 
 describe("Research Data destination", () => {
+  it("renders backend range labels in UTC like the datetime controls", async () => {
+    const localToLocaleString = vi.spyOn(Date.prototype, "toLocaleString").mockImplementation(function (_locales, options) {
+      return options?.timeZone === "UTC" ? "UTC 2026-01-01 00:00" : "LOCAL 2026-01-01 01:00";
+    });
+    try {
+      const { port } = fakePort();
+      render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);
+
+      expect(await screen.findByDisplayValue("2026-01-01T00:00")).toBeTruthy();
+      expect(screen.getAllByText("UTC 2026-01-01 00:00").length).toBeGreaterThan(0);
+      expect(screen.queryByText("LOCAL 2026-01-01 01:00")).toBeNull();
+    } finally {
+      localToLocaleString.mockRestore();
+    }
+  });
+
   it("filters backend symbols and never binds while browsing", async () => {
     const { port } = fakePort();
     render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);

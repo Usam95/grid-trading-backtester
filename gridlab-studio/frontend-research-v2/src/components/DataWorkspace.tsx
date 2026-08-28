@@ -27,7 +27,7 @@ function inputTimestamp(value: string): number {
 
 function formatDate(value?: string | null): string {
   if (!value) return "Not reported";
-  return new Date(value).toLocaleString();
+  return new Date(value).toLocaleString(undefined, { timeZone: "UTC" });
 }
 
 function formatBytes(value: number): string {
