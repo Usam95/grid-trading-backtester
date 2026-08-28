@@ -47,7 +47,7 @@ export function ResearchBenchmarks({
     try {
       const [nextCatalogue, nextJobs, nextComparison] = await Promise.all([
         port.loadBenchmarkCatalogue(project.id),
-        port.listBenchmarkJobs(),
+        port.listBenchmarkJobs(project.id),
         port.compareBenchmarks(project.id),
       ]);
       setCatalogue(nextCatalogue);
@@ -72,7 +72,7 @@ export function ResearchBenchmarks({
   const refreshJobs = useCallback(async () => {
     setRefreshing(true);
     try {
-      setJobs(await port.listBenchmarkJobs());
+      setJobs(await port.listBenchmarkJobs(project.id));
       setError(undefined);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not refresh benchmark jobs.");
@@ -132,7 +132,7 @@ export function ResearchBenchmarks({
 
   const reattach = async (jobId: string) => {
     try {
-      const job = await port.getBenchmarkJob(jobId);
+      const job = await port.getBenchmarkJob(jobId, project.id);
       setJobs((current) => mergeJobs(current, [job]));
       setMessage(`Reattached to durable benchmark job ${job.id}.`);
     } catch (reason) {
@@ -142,7 +142,7 @@ export function ResearchBenchmarks({
 
   const cancel = async (jobId: string) => {
     try {
-      const job = await port.cancelBenchmarkJob(jobId);
+      const job = await port.cancelBenchmarkJob(jobId, project.id);
       setJobs((current) => mergeJobs(current, [job]));
       setMessage(`Cancellation requested for benchmark job ${job.id}.`);
     } catch (reason) {

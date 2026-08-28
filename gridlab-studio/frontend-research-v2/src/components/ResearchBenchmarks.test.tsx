@@ -29,12 +29,7 @@ const catalogue: ResearchBenchmarkCatalogue = {
     { kind: "legacy_price_drift", label: "Legacy price-drift grid", purpose: "Historical comparator", limitations: ["Not eligible for promotion."], available: true },
   ],
   artifacts: [],
-  historical_artifacts: [{
-    artifact_id: "historical:xrpeur", benchmark_kind: "legacy_price_drift", identity: identity("legacy_price_drift", "historical:xrpeur"),
-    status: "UNVERIFIED", metrics: { transition_count: 2297, net_return: -0.7 },
-    provenance: { source: "historical_import", unverified_fields: ["dataset_identity"] }, created_at: "2026-01-01T00:00:00Z",
-    historical: true, eligible_for_comparison: false, cache_hit: false,
-  }],
+  historical_artifacts: [],
   selection: null,
 };
 
@@ -60,7 +55,7 @@ function makePort(): ResearchBenchmarkPort {
 }
 
 describe("ResearchBenchmarks", () => {
-  it("renders backend definitions and keeps the historical XRPEUR artifact unverified", async () => {
+  it("renders backend definitions without unrelated historical evidence", async () => {
     const port = makePort();
     render(<ResearchBenchmarks port={port} project={project} onProjectChange={vi.fn()} onContinue={vi.fn()} />);
 
@@ -68,10 +63,7 @@ describe("ResearchBenchmarks", () => {
     expect(screen.getByLabelText("Buy and hold")).toBeTruthy();
     expect(screen.getByLabelText("Fixed grid")).toBeTruthy();
     expect(screen.getByLabelText("Legacy price-drift grid")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: /Audited XRPEUR legacy price-drift result/ })).toBeTruthy();
-    expect(screen.getAllByText(/not eligible/i).length).toBeGreaterThan(0);
-    expect(screen.getByText(/transition_count/)).toBeTruthy();
-    expect(screen.getByText(/historical_import/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /Audited XRPEUR legacy price-drift result/ })).toBeNull();
   });
 
   it("binds only the revision and selected browser choices", async () => {
@@ -95,8 +87,8 @@ describe("ResearchBenchmarks", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reattach" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel job" }));
     await waitFor(() => {
-      expect(port.getBenchmarkJob).toHaveBeenCalledWith("job-1");
-      expect(port.cancelBenchmarkJob).toHaveBeenCalledWith("job-1");
+      expect(port.getBenchmarkJob).toHaveBeenCalledWith("job-1", project.id);
+      expect(port.cancelBenchmarkJob).toHaveBeenCalledWith("job-1", project.id);
     });
   });
 });

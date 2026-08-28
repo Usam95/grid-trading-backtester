@@ -143,17 +143,86 @@ def run_benchmark(
         )
     calibration_records = records[:calibration_bars]
     evaluation_records = records[calibration_bars:]
+    quote = request.allocation.get("quote")
+    if isinstance(quote, bool) or not isinstance(quote, (int, float)) or quote <= 0:
+        raise ValueError("benchmark allocation must contain a positive quote amount")
+    declared_cash = base_spec.get("initial_cash")
+    if (
+        isinstance(declared_cash, bool)
+        or not isinstance(declared_cash, (int, float))
+        or abs(float(declared_cash) - float(quote)) > 1e-9
+    ):
+        raise ValueError(
+            "benchmark allocation does not match the execution initial quote allocation"
+        )
     if request.kind == "buy_and_hold":
         closes = [
             row.get("close")
             for row in evaluation_records
             if isinstance(row, dict)
         ]
-        quote = request.allocation.get("quote")
-        if closes and isinstance(quote, (int, float)) and quote > 0:
-            return buy_and_hold(closes, float(quote), float(request.costs.get("taker", 0.0005)))
+        if closes:
+            slippage = request.execution.get("slippage", {})
+            taker = float(request.costs.get("taker", 0.0005))
+            spread = float(slippage.get("spread_frac", 0.0))
+            impact = float(slippage.get("impact_frac", 0.0))
+            acquisition_price = float(closes[0]) * (1.0 + spread + impact)
+            if acquisition_price <= 0:
+                raise ValueError("buy-and-hold benchmark has no positive acquisition price")
+            result = buy_and_hold(
+                closes,
+                float(quote),
+                taker,
+                acquisition_price=acquisition_price,
+            )
+            result.update(
+                {
+                    "acquisition_price": acquisition_price,
+                    "acquisition_slippage_frac": spread + impact,
+                    "fees_paid": float(quote) * taker,
+                }
+            )
+            return result
         raise ValueError("buy-and-hold benchmark has no valid backend candle/allocation data")
-    spec = {**base_spec, "data": {"kind": "dataframe", "records": records}}
+    fees = {
+        key: value
+        for key, value in request.costs.items()
+        if key in {"maker", "taker"}
+    }
+    raw_slippage = request.execution.get("slippage", base_spec.get("slippage", {}))
+    slippage = {
+        key: value
+        for key, value in raw_slippage.items()
+        if key in {"spread_frac", "impact_frac"}
+    } if isinstance(raw_slippage, dict) else dict(base_spec.get("slippage", {}))
+    raw_fill = request.execution.get("fill", base_spec.get("fill", {}))
+    fill = {
+        key: value
+        for key, value in raw_fill.items()
+        if key in {"mode", "fill_on_touch", "fill_gaps_at_open", "participation"}
+    } if isinstance(raw_fill, dict) else dict(base_spec.get("fill", {}))
+    raw_venue = request.venue or base_spec.get("exchange_rules", {})
+    venue = {
+        key: value
+        for key, value in raw_venue.items()
+        if key in {"enabled", "tick_size", "step_size", "min_qty", "min_notional"}
+    } if isinstance(raw_venue, dict) else dict(base_spec.get("exchange_rules", {}))
+    spec = {
+        **base_spec,
+        "initial_cash": float(quote),
+        "fees": fees or dict(base_spec.get("fees", {})),
+        "slippage": slippage,
+        "fill": fill,
+        "exchange_rules": venue,
+        "data": {
+            "kind": "dataframe",
+            "records": evaluation_records,
+            # The legacy rolling/ATR policies need the declared past-only
+            # calibration history to warm their indicators, but execution and
+            # reported metrics begin at the evaluation boundary.
+            "calibration_records": calibration_records,
+        },
+    }
     grid = dict(spec.get("grid") or {})
     if request.kind == "fixed_grid":
         grid.pop("regime", None)
@@ -167,7 +236,6 @@ def run_benchmark(
         grid["upper"] = max(calibration)
         grid.setdefault("levels", 12)
         grid.setdefault("spacing", "arithmetic")
-        records = evaluation_records
     elif request.kind == "legacy_price_drift":
         grid.pop("regime", None)
         grid.update({
@@ -181,11 +249,9 @@ def run_benchmark(
             "levels": parameters["levels"],
             "spacing": parameters["spacing"],
         })
-        records = evaluation_records
     else:
         raise ValueError(f"unsupported benchmark kind: {request.kind}")
     spec["grid"] = grid
-    spec["data"] = {"kind": "dataframe", "records": records}
     result = run_backtest(spec, include_trades=True)
     return {
         "label": request.kind,
@@ -331,19 +397,53 @@ def audited_legacy_drift_artifact() -> ResearchBenchmarkArtifact:
 
 def compare_artifacts(
     artifacts: list[ResearchBenchmarkArtifact],
+    *,
+    required_artifact_ids: list[str] | None = None,
+    jobs: list[Any] | None = None,
 ) -> dict[str, Any]:
-    """Return exact incompatibility dimensions instead of ranking unlike data."""
+    """Return exact incompatibility dimensions instead of ranking unlike data.
+
+    A project selection is a promise that every listed identity is available.
+    Comparison therefore stays unavailable until all selected artifacts have
+    materialized as completed, eligible evidence; one completed artifact must
+    not make a partially queued selection appear comparable.
+    """
+    mismatches: dict[str, list[str]] = {}
     if not artifacts:
-        return {"comparable": False, "mismatches": ["no_artifacts"]}
+        mismatches["availability"] = ["no_artifacts"]
     dimensions = (
         "dataset", "range", "evaluation", "allocation", "starting_holdings", "costs",
         "execution", "venue", "engine", "build", "schema_identity",
     )
-    mismatches: dict[str, list[str]] = {}
+    required = set(required_artifact_ids or [])
+    present = {
+        identifier
+        for item in artifacts
+        for identifier in (item.artifact_id, item.identity.cache_key)
+    }
+    missing = sorted(required - present)
+    if missing:
+        mismatches.setdefault("availability", []).extend(missing)
+        mismatches["availability"] = sorted(set(mismatches["availability"]))
+    if jobs:
+        pending = sorted(
+            job.identity.cache_key
+            for job in jobs
+            if job.status != "COMPLETED"
+        )
+        if pending:
+            mismatches["lifecycle"] = pending
     for dimension in dimensions:
         values = {getattr(item.identity, dimension) for item in artifacts}
         if len(values) > 1:
             mismatches[dimension] = sorted(values)
+    incomplete = sorted(
+        f"{item.artifact_id}:{item.status}"
+        for item in artifacts
+        if item.status != "COMPLETED"
+    )
+    if incomplete:
+        mismatches["status"] = incomplete
     if any(not item.eligible_for_comparison for item in artifacts):
         mismatches["eligibility"] = [item.artifact_id for item in artifacts if not item.eligible_for_comparison]
     return {"comparable": not mismatches, "mismatches": mismatches}

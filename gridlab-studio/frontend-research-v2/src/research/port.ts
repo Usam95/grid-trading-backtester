@@ -126,9 +126,9 @@ export interface ResearchBenchmarkPort {
   loadBenchmarkCatalogue(projectId: string): Promise<ResearchBenchmarkCatalogue>;
   bindBenchmarks(projectId: string, request: ResearchBenchmarkBindRequest): Promise<ResearchBenchmarkBindResponse>;
   compareBenchmarks(projectId: string): Promise<Record<string, unknown>>;
-  listBenchmarkJobs(): Promise<ResearchBenchmarkJob[]>;
-  getBenchmarkJob(jobId: string): Promise<ResearchBenchmarkJob>;
-  cancelBenchmarkJob(jobId: string): Promise<ResearchBenchmarkJob>;
+  listBenchmarkJobs(projectId?: string): Promise<ResearchBenchmarkJob[]>;
+  getBenchmarkJob(jobId: string, projectId?: string): Promise<ResearchBenchmarkJob>;
+  cancelBenchmarkJob(jobId: string, projectId?: string): Promise<ResearchBenchmarkJob>;
 }
 
 export function isResearchDataPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchDataPort {

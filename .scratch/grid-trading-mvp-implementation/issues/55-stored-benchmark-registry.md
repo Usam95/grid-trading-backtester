@@ -129,15 +129,27 @@ declared allocation fails closed. Comparability is
 backend-owned and reports exact dataset, range/evaluation, allocation, starting
 holdings, cost, execution, venue, engine, build, or schema mismatches.
 
-The audited XRPEUR drift run is stored separately as historical/unverified
-evidence: 1-minute XRPEUR candles from 2022-01-01 through 2023-02-28 (610,560
-candles), rolling/Donchian-style range, 100-bar lookback, 0.25 drift-triggered
-teardown/rebuild, 12 arithmetic levels, 2,297 transitions, -71.75% return,
-2,825.21 final equity, -72.32% maximum drawdown, 67,198 trades, and 5,386.60 EUR
-fees. Its exact dataset/range, fee-rate, venue-rule, and engine/build identities
-cannot be proven from the surviving audit, so it remains ineligible for
-quantitative comparison and candidate promotion and is explicitly not described
-as regime-aware.
+The audited XRPEUR drift run is retained in the durable registry as
+historical/unverified audit evidence: 1-minute XRPEUR candles from 2022-01-01
+through 2023-02-28 (610,560 candles), rolling/Donchian-style range, 100-bar
+lookback, 0.25 drift-triggered teardown/rebuild, 12 arithmetic levels, 2,297
+transitions, -71.75% return, 2,825.21 final equity, -72.32% maximum drawdown,
+67,198 trades, and 5,386.60 EUR fees. Its exact dataset/range, fee-rate,
+venue-rule, and engine/build identities cannot be proven from the surviving
+audit, so it remains ineligible for quantitative comparison and candidate
+promotion and is explicitly not described as regime-aware. It is not injected
+into active project benchmark catalogues; a project page contains only the
+artifacts selected for that project's own bound dataset and revision. Explicit
+audit/history tooling may retrieve the retained record when needed.
+
+### Post-resolution cleanup (Ticket 55A)
+
+Ticket 55A hardened the boundary that this ticket established. Active catalogue
+responses no longer expose the global historical import, benchmark workers seal
+the actual allocation/holdings/bootstrap/cost inputs used by execution, and
+comparison stays unavailable until every selected artifact is present, complete,
+eligible, and identity-compatible. Data/configuration references and benchmark
+job routes are project-scoped at the backend boundary.
 
 Evidence: focused backend identity/cache/route/durable/canonical-engine tests
 `11 passed`; Ruff passed; Research V2 typecheck passed; Vitest `42 passed`;

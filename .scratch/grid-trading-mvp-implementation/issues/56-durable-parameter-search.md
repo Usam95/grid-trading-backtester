@@ -5,7 +5,8 @@ configuration directly or declare which parameters are searched, review the
 complete immutable execution plan, then start one reproducible durable research
 job whose evidence is preserved for later analysis and candidate selection.
 
-**Blocked by:** 55 — Store and reuse identified benchmark results.
+**Blocked by:** 55 — Store and reuse identified benchmark results; 55A — Harden
+benchmark project isolation and identity semantics.
 
 **Status:** ready-for-agent
 
@@ -122,7 +123,8 @@ acceptance criterion.
 
 ## Required branch, commit, merge, and next ticket
 
-- Integration base: `codex/regime-aware-research-studio-migration`, with Ticket 55 merged
+- Integration base: `codex/regime-aware-research-studio-migration`, with Tickets
+  55 and 55A merged
 - Feature branch: `codex/ticket-56-parameter-search`
 - Required commit message: `feat(research): execute durable parameter search`
 

@@ -7119,7 +7119,9 @@ export interface operations {
     };
     list_research_benchmark_jobs_api_studio_research_benchmarks_jobs_get: {
         parameters: {
-            query?: never;
+            query?: {
+                project_id?: string | null;
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -7150,7 +7152,9 @@ export interface operations {
     };
     get_research_benchmark_job_api_studio_research_benchmarks_jobs__job_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                project_id?: string | null;
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -7183,7 +7187,9 @@ export interface operations {
     };
     cancel_research_benchmark_job_api_studio_research_benchmarks_jobs__job_id__cancel_post: {
         parameters: {
-            query?: never;
+            query?: {
+                project_id?: string | null;
+            };
             header?: {
                 authorization?: string | null;
             };

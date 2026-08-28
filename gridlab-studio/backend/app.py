@@ -1970,15 +1970,18 @@ def get_research_benchmark_catalogue(
     artifacts = [
         artifact for artifact in store.list_benchmark_artifacts()
         if artifact.artifact_id in artifact_ids
+        or artifact.identity.cache_key in artifact_ids
     ]
-    historical = benchmark_registry.audited_legacy_drift_artifact()
-    store.save_benchmark_artifact(historical)
     return ResearchBenchmarkCatalogue(
         project=project,
         definitions=_BENCHMARK_DEFINITIONS,
         selection=selection,
         artifacts=artifacts,
-        historical_artifacts=[historical],
+        # Historical imports are deliberately not active project evidence.
+        # They remain retained in the durable registry for an explicit audit
+        # surface, but an isolated project must never receive another symbol's
+        # legacy result in its benchmark page.
+        historical_artifacts=[],
     )
 
 
@@ -2006,7 +2009,12 @@ def bind_research_benchmarks(
             )
         selection_record = store.get_data_selection(project.references.data)
         configuration_record = store.get_configuration(project.references.configuration)
-        if selection_record is None or configuration_record is None:
+        if selection_record is None or selection_record.project_id != project.id:
+            raise HTTPException(
+                status_code=409,
+                detail="The bound data selection does not belong to this project",
+            )
+        if configuration_record is None or configuration_record.project_id != project.id:
             raise HTTPException(status_code=409, detail="project benchmark dependencies are unavailable")
         effective = configuration_record.effective
         declared_allocation = effective.get("initial_cash")
@@ -2035,7 +2043,12 @@ def bind_research_benchmarks(
                 range_identity=selection_record.range_identity,
                 configuration_identity=configuration_record.configuration_id,
                 allocation={"quote": quote_allocation, "quote_asset": selection_record.quote_asset},
-                starting_holdings={"base": 0, "quote": quote_allocation},
+                starting_holdings={
+                    "base": 0,
+                    "quote": quote_allocation,
+                    "quote_asset": selection_record.quote_asset,
+                    "bootstrap": effective.get("bootstrap", {}),
+                },
                 costs=effective.get("fees", {}),
                 execution={
                     "fill": effective.get("fill", {}),
@@ -2058,6 +2071,7 @@ def bind_research_benchmarks(
             artifacts = [
                 artifact for artifact in store.list_benchmark_artifacts()
                 if artifact.artifact_id in selection.artifact_ids
+                or artifact.identity.cache_key in selection.artifact_ids
             ]
             return ResearchBenchmarkBindResponse(
                 project=project, selection=selection, jobs=jobs, artifacts=artifacts
@@ -2138,30 +2152,53 @@ def get_research_benchmarks(
     return get_research_benchmark_catalogue(project_id, store)
 
 
+def _scoped_benchmark_job(
+    job_id: str,
+    store: SqliteStudioRunStore,
+    project_id: str | None,
+) -> ResearchBenchmarkJob:
+    job = store.get_benchmark_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Research benchmark job not found")
+    if project_id is not None:
+        _project_or_404(project_id, store)
+        if job.request.project_id != project_id:
+            raise HTTPException(status_code=404, detail="Research benchmark job not found")
+    return job
+
+
 @app.get("/api/studio/research/benchmarks/jobs", response_model=list[ResearchBenchmarkJob])
 def list_research_benchmark_jobs(
     store: SqliteStudioRunStore = Depends(studio_run_store),
+    project_id: str | None = None,
 ) -> list[ResearchBenchmarkJob]:
-    return store.list_benchmark_jobs()
+    if project_id is None:
+        # Compatibility for Classic Studio callers. Research Studio V2 always
+        # supplies a project scope and receives only its own jobs.
+        return store.list_benchmark_jobs()
+    _project_or_404(project_id, store)
+    return [
+        job for job in store.list_benchmark_jobs()
+        if job.request.project_id == project_id
+    ]
 
 
 @app.get("/api/studio/research/benchmarks/jobs/{job_id}", response_model=ResearchBenchmarkJob)
 def get_research_benchmark_job(
-    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+    job_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+    project_id: str | None = None,
 ) -> ResearchBenchmarkJob:
-    job = store.get_benchmark_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Research benchmark job not found")
-    return job
+    return _scoped_benchmark_job(job_id, store, project_id)
 
 
 @app.post("/api/studio/research/benchmarks/jobs/{job_id}/cancel", response_model=ResearchBenchmarkJob)
 def cancel_research_benchmark_job(
-    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+    job_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+    project_id: str | None = None,
 ) -> ResearchBenchmarkJob:
-    job = store.get_benchmark_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Research benchmark job not found")
+    job = _scoped_benchmark_job(job_id, store, project_id)
     if job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
         return job
     running = job.status in {"RUNNING", "CANCELLING"}
@@ -2180,7 +2217,19 @@ def compare_research_benchmarks(
     project_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
 ) -> dict[str, Any]:
     catalogue = get_research_benchmark_catalogue(project_id, store)
-    return compare_artifacts(catalogue.artifacts)
+    selection = catalogue.selection
+    if selection is None:
+        return compare_artifacts([], required_artifact_ids=[])
+    jobs = [
+        job for job in store.list_benchmark_jobs()
+        if job.request.project_id == project_id
+        and job.identity.cache_key in selection.artifact_ids
+    ]
+    return compare_artifacts(
+        catalogue.artifacts,
+        required_artifact_ids=selection.artifact_ids,
+        jobs=jobs,
+    )
 
 
 def _symbol_state(entry: dict[str, Any]) -> str:

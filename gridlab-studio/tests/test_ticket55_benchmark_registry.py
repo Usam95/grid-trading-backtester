@@ -198,16 +198,25 @@ def test_project_benchmark_binding_is_revision_guarded_and_catalogue_scoped(
     with SqliteStudioRunStore(tmp_path / "studio.sqlite") as store:
         store.save_project(current)
         route_request = ResearchBenchmarkChoice(kind=req.kind)
-        monkeypatch.setattr(store, "get_data_selection", lambda _: SimpleNamespace(
-            selection_id="selection-a", dataset_identity="dataset-a",
-            range_identity="range-a", quote_asset="USDT"
-        ))
+        def data_selection(selection_id):
+            owner = "project-d" if selection_id == "data-d" else current.id
+            return SimpleNamespace(
+                selection_id="selection-a", project_id=owner, dataset_identity="dataset-a",
+                range_identity="range-a", quote_asset="USDT"
+            )
+
+        monkeypatch.setattr(store, "get_data_selection", data_selection)
         def configuration(configuration_id):
             effective = {"fees": {"taker": 0.001}}
             if configuration_id != "config-missing-allocation":
                 effective["initial_cash"] = 251 if configuration_id == "config-b" else 250
+            owner = {
+                "config-a": current.id,
+                "config-missing-allocation": "project-d",
+            }.get(configuration_id, "other-project")
             return SimpleNamespace(
                 configuration_id=configuration_id,
+                project_id=owner,
                 effective=effective,
             )
 
@@ -224,42 +233,27 @@ def test_project_benchmark_binding_is_revision_guarded_and_catalogue_scoped(
             "buy_and_hold", "fixed_grid", "legacy_price_drift"
         ]
         assert catalogue.selection is not None
-        assert catalogue.historical_artifacts[0].eligible_for_comparison is False
+        assert catalogue.historical_artifacts == []
         assert catalogue.selection.artifact_ids == [response.jobs[0].identity.cache_key]
         sealed = completed_artifact(response.jobs[0].request, {"total_return": 0.1})
         store.save_benchmark_artifact(sealed)
 
-        exact_project = project().model_copy(update={
+        foreign_project = project().model_copy(update={
             "id": "project-b",
             "references": ResearchProjectReferences(data="data-a", configuration="config-a"),
         })
-        store.save_project(exact_project)
-        exact = app.bind_research_benchmarks(
-            exact_project.id,
-            ResearchBenchmarkBindRequest(expected_revision=1, benchmarks=[route_request]),
-            store,
-        )
-        assert exact.jobs[0].status == "COMPLETED"
-        assert exact.jobs[0].cache_hit is True
-        assert exact.artifacts[0].cached_from_artifact_id == sealed.artifact_id
-
-        changed_project = project().model_copy(update={
-            "id": "project-c",
-            "references": ResearchProjectReferences(data="data-a", configuration="config-b"),
-        })
-        store.save_project(changed_project)
-        changed = app.bind_research_benchmarks(
-            changed_project.id,
-            ResearchBenchmarkBindRequest(expected_revision=1, benchmarks=[route_request]),
-            store,
-        )
-        assert changed.jobs[0].status == "QUEUED"
-        assert changed.jobs[0].identity.cache_key != sealed.identity.cache_key
+        store.save_project(foreign_project)
+        with pytest.raises(Exception, match="does not belong to this project"):
+            app.bind_research_benchmarks(
+                foreign_project.id,
+                ResearchBenchmarkBindRequest(expected_revision=1, benchmarks=[route_request]),
+                store,
+            )
 
         invalid_project = project().model_copy(update={
             "id": "project-d",
             "references": ResearchProjectReferences(
-                data="data-a", configuration="config-missing-allocation"
+                data="data-d", configuration="config-missing-allocation"
             ),
         })
         store.save_project(invalid_project)

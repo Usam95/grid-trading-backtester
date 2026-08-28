@@ -11,7 +11,7 @@ without breaking the contract the UI depends on.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import numpy as np
@@ -161,7 +161,12 @@ def _build_data(spec: BacktestSpec) -> DataSource:
     )
 
 
-def _enrich_indicators(data: DataSource, gc: GridConfig) -> DataSource:
+def _enrich_indicators(
+    data: DataSource,
+    gc: GridConfig,
+    *,
+    history_records: list[dict[str, Any]] | None = None,
+) -> DataSource:
     """Attach ATR/EMA/ADX/rolling extremes to candles for adaptive policies."""
     if not isinstance(data, InMemoryDataSource):
         data = InMemoryDataSource(symbol=getattr(data, "symbol", "SYMBOL"),
@@ -169,25 +174,38 @@ def _enrich_indicators(data: DataSource, gc: GridConfig) -> DataSource:
     candles = data.as_list()
     if not candles:
         return data
-    df = pd.DataFrame({
+    history = history_records or []
+    prefix = pd.DataFrame(
+        {
+            "high": [row.get("high") for row in history],
+            "low": [row.get("low") for row in history],
+            "close": [row.get("close") for row in history],
+        }
+    )
+    current = pd.DataFrame({
         "high": [c.high for c in candles],
         "low": [c.low for c in candles],
         "close": [c.close for c in candles],
     })
+    df = pd.concat([prefix, current], ignore_index=True) if not prefix.empty else current
     atr_s = atr(df["high"], df["low"], df["close"], gc.atr_period)
     ema_s = ema(df["close"], max(2, gc.lookback))
     adx_s = adx(df["high"], df["low"], df["close"], gc.atr_period)
     rsi_s = rsi(df["close"], gc.atr_period)
     roll_lo = df["close"].rolling(gc.lookback, min_periods=1).min()
     roll_hi = df["close"].rolling(gc.lookback, min_periods=1).max()
+    offset = len(history)
     for i, c in enumerate(candles):
-        c.extra["atr"] = float(atr_s.iloc[i])
-        c.extra["center"] = float(ema_s.iloc[i])
-        c.extra["trend_ema"] = float(ema_s.iloc[i])
-        c.extra["adx"] = float(adx_s.iloc[i])
-        c.extra["rsi"] = float(rsi_s.iloc[i])
-        c.extra["roll_low"] = float(roll_lo.iloc[i])
-        c.extra["roll_high"] = float(roll_hi.iloc[i])
+        source_index = offset + i
+        c.extra["atr"] = float(atr_s.iloc[source_index])
+        c.extra["center"] = float(ema_s.iloc[source_index])
+        c.extra["trend_ema"] = float(ema_s.iloc[source_index])
+        c.extra["adx"] = float(adx_s.iloc[source_index])
+        c.extra["rsi"] = float(rsi_s.iloc[source_index])
+        c.extra["roll_low"] = float(roll_lo.iloc[source_index])
+        c.extra["roll_high"] = float(roll_hi.iloc[source_index])
+        if offset:
+            c.extra["history_bars"] = offset
     return data
 
 
@@ -251,7 +269,10 @@ def run_backtest_with_data(spec: BacktestSpec, data: DataSource, *,
     config = _build_config(spec)
     gc = GridConfig(**spec.grid)
     if gc.adaptive or (spec.filter or {}).get("kind") in ("trend", "regime", "rsi"):
-        data = _enrich_indicators(data, gc)
+        calibration_records = spec.data.get("calibration_records")
+        if not isinstance(calibration_records, list):
+            calibration_records = None
+        data = _enrich_indicators(data, gc, history_records=calibration_records)
 
     strategy = _build_strategy(spec)
     engine = BacktestEngine(config)

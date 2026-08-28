@@ -221,17 +221,20 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
     );
   }
 
-  listBenchmarkJobs(): Promise<ResearchBenchmarkJob[]> {
-    return requestJson<ResearchBenchmarkJob[]>(BENCHMARK_JOBS_PATH);
+  listBenchmarkJobs(projectId?: string): Promise<ResearchBenchmarkJob[]> {
+    const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+    return requestJson<ResearchBenchmarkJob[]>(`${BENCHMARK_JOBS_PATH}${query}`);
   }
 
-  getBenchmarkJob(jobId: string): Promise<ResearchBenchmarkJob> {
-    return requestJson<ResearchBenchmarkJob>(`${BENCHMARK_JOBS_PATH}/${encodeURIComponent(jobId)}`);
+  getBenchmarkJob(jobId: string, projectId?: string): Promise<ResearchBenchmarkJob> {
+    const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+    return requestJson<ResearchBenchmarkJob>(`${BENCHMARK_JOBS_PATH}/${encodeURIComponent(jobId)}${query}`);
   }
 
-  cancelBenchmarkJob(jobId: string): Promise<ResearchBenchmarkJob> {
+  cancelBenchmarkJob(jobId: string, projectId?: string): Promise<ResearchBenchmarkJob> {
+    const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
     return requestJson<ResearchBenchmarkJob>(
-      `${BENCHMARK_JOBS_PATH}/${encodeURIComponent(jobId)}/cancel`,
+      `${BENCHMARK_JOBS_PATH}/${encodeURIComponent(jobId)}/cancel${query}`,
       { method: "POST" },
     );
   }

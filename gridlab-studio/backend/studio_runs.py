@@ -506,6 +506,10 @@ class SqliteStudioRunStore:
             current = ResearchProject.model_validate_json(row[0])
             if current.revision != expected_revision:
                 raise ProjectRevisionConflictError(expected_revision, current.revision)
+            if selection.project_id != project.id:
+                raise ValueError("benchmark selection does not belong to project")
+            if any(job.request.project_id != project.id for job in jobs):
+                raise ValueError("benchmark job does not belong to project")
             for artifact in artifacts:
                 self._connection.execute(
                     "INSERT OR IGNORE INTO studio_research_benchmark_artifacts "
