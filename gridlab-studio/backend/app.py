@@ -96,6 +96,21 @@ from backend.schemas import (
     PanelRobustnessJobRequest,
     CandidateSelectionBody,
     CandidateSelectionArtifact,
+    ResearchBenchmarkArtifact,
+    ResearchBenchmarkBindRequest,
+    ResearchBenchmarkBindResponse,
+    ResearchBenchmarkCatalogue,
+    ResearchBenchmarkDefinition,
+    ResearchBenchmarkJob,
+    ResearchBenchmarkRequest,
+    ResearchBenchmarkSelection,
+)
+from backend import benchmark_registry
+from backend.benchmark_registry import benchmark_identity, compare_artifacts
+from gridlab.canonical._identity import content_identity
+from gridlab.data.binance_panel import (
+    create_production_snapshot_manifest,
+    load_production_snapshot_candles,
 )
 from backend.experiments_jobs import (
     ResolvedExperimentsExecution,
@@ -233,6 +248,7 @@ _JOB_RESUME_ELIGIBLE_STATUSES: dict[str, frozenset[str]] = {
     "archive_sync": frozenset({"QUEUED", "RUNNING", "CANCELLING"}),
     "panel_robustness": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
     "gridlab_runs": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
+    "benchmarks": frozenset({"QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"}),
 }
 
 # Serializes each durable job's lookup-through-insert critical section within
@@ -313,6 +329,17 @@ def resume_local_research_jobs() -> None:
         threading.Thread(
             target=run_gridlab_job,
             args=(gridlab_job.id, gridlab_job.request, database, gridlab_root),
+            daemon=True,
+        ).start()
+    with SqliteStudioRunStore(database) as store:
+        benchmark_jobs = [
+            job for job in store.list_benchmark_jobs()
+            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["benchmarks"]
+        ]
+    for benchmark_job in benchmark_jobs:
+        threading.Thread(
+            target=_execute_benchmark_job,
+            args=(benchmark_job.id, benchmark_job.request, database),
             daemon=True,
         ).start()
 
@@ -1303,6 +1330,158 @@ def _execute_panel_robustness_job(
                 )
 
 
+def _resolve_benchmark_request_data(
+    request: ResearchBenchmarkRequest, database: Path
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Resolve candles/configuration from the project-bound backend records."""
+    with SqliteStudioRunStore(database) as store:
+        project = store.get_project(request.project_id)
+        if project is None:
+            raise ValueError("benchmark project is unavailable")
+        selection = store.get_data_selection(request.data_selection_id)
+        if (
+            selection is None
+            or selection.project_id != project.id
+            or selection.dataset_identity != request.dataset_identity
+            or selection.range_identity != request.range_identity
+        ):
+            raise ValueError("immutable benchmark data binding is unavailable")
+        configuration = store.get_configuration(request.configuration_identity)
+        if configuration is None or configuration.project_id != project.id:
+            raise ValueError("immutable benchmark configuration is unavailable")
+    repository_root = getattr(studio_production_panel_repository(), "root", DEFAULT_ARCHIVE)
+    snapshot = create_production_snapshot_manifest(
+        repository_root,
+        selection.dataset_id,
+        selection.requested_start,
+        selection.requested_end,
+        retrieved_at=datetime.now(timezone.utc),
+    )
+    manifest_path = snapshot.get("manifest_path")
+    if not isinstance(manifest_path, str):
+        raise ValueError("benchmark snapshot manifest is unavailable")
+    candles = load_production_snapshot_candles(Path(manifest_path))
+    records = [
+        {
+            "timestamp": candle.timestamp.isoformat(), "open": candle.open,
+            "high": candle.high, "low": candle.low, "close": candle.close,
+            "volume": candle.volume,
+        }
+        for candle in candles
+    ]
+    spec = dict(configuration.effective)
+    spec["symbol"] = selection.symbol
+    return records, spec
+
+
+def _finalize_benchmark_cancellation(
+    job: ResearchBenchmarkJob,
+) -> ResearchBenchmarkJob:
+    now = datetime.now(timezone.utc)
+    return job.model_copy(update={
+        "status": "CANCELLED",
+        "updated_at": now,
+        "completed_at": now,
+        "phase": "CANCELLED",
+        "checkpoint": "cancelled",
+        "worker_history": [
+            *job.worker_history,
+            {"phase": "CANCELLED", "checkpoint": "cancelled"},
+        ],
+    })
+
+
+def _execute_benchmark_job(
+    job_id: str, request: ResearchBenchmarkRequest, database: Path | None = None
+) -> None:
+    """Execute one benchmark through the shared durable job store."""
+    database = database or _research_store_path()
+    try:
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_benchmark_job(job_id)
+            if current is None or current.status == "CANCELLED":
+                return
+            if current.status == "CANCELLING":
+                store.save_benchmark_job(_finalize_benchmark_cancellation(current))
+                return
+            now = datetime.now(timezone.utc)
+            current = current.model_copy(
+                update={
+                    "status": "RUNNING",
+                    "started_at": current.started_at or now,
+                    "updated_at": now,
+                    "progress": 10,
+                    "phase": "REPLAYING",
+                    "checkpoint": "benchmark-inputs-bound",
+                    "worker_history": [
+                        *current.worker_history,
+                        {"phase": "REPLAYING", "checkpoint": "benchmark-inputs-bound"},
+                    ],
+                }
+            )
+            store.save_benchmark_job(current)
+        records, base_spec = _resolve_benchmark_request_data(request, database)
+        metrics = benchmark_registry.run_benchmark(
+            request, records=records, base_spec=base_spec
+        )
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_benchmark_job(job_id)
+            if current is None or current.status == "CANCELLED":
+                return
+            if current.status == "CANCELLING":
+                store.save_benchmark_job(_finalize_benchmark_cancellation(current))
+                return
+            artifact = benchmark_registry.completed_artifact(
+                request,
+                metrics,
+                provenance={"job_id": job_id},
+            )
+            store.save_benchmark_artifact(artifact)
+            now = datetime.now(timezone.utc)
+            store.save_benchmark_job(
+                current.model_copy(
+                    update={
+                        "status": "COMPLETED",
+                        "updated_at": now,
+                        "completed_at": now,
+                        "elapsed_seconds": max(
+                            0, int((now - (current.started_at or now)).total_seconds())
+                        ),
+                        "progress": 100,
+                        "phase": "SEALED",
+                        "checkpoint": "benchmark-artifact-sealed",
+                        "artifact": artifact,
+                        "worker_history": [
+                            *current.worker_history,
+                            {"phase": "SEALED", "checkpoint": "benchmark-artifact-sealed"},
+                        ],
+                    }
+                )
+            )
+    except Exception as exc:  # noqa: BLE001
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_benchmark_job(job_id)
+            if current is not None and current.status == "CANCELLING":
+                store.save_benchmark_job(_finalize_benchmark_cancellation(current))
+            elif current is not None and current.status != "CANCELLED":
+                terminal = isinstance(exc, (ValueError, KeyError))
+                store.save_benchmark_job(
+                    current.model_copy(
+                        update={
+                            "status": "FAILED" if terminal else "RESUMABLE",
+                            "updated_at": datetime.now(timezone.utc),
+                            "phase": "FAILED",
+                            "checkpoint": "benchmark-failure",
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "worker_history": [
+                                *current.worker_history,
+                                {"phase": "FAILED", "checkpoint": "benchmark-failure"},
+                            ],
+                        }
+                    )
+                )
+
+
 def _execute_experiments_job(
     job_id: str, request: ExperimentsJobRequest, database: Path | None = None
 ) -> None:
@@ -1738,6 +1917,270 @@ def save_research_configuration(
         configuration=record,
         staled_dependencies=sorted(stale),
     )
+
+
+_BENCHMARK_DEFINITIONS = [
+    ResearchBenchmarkDefinition(
+        kind="buy_and_hold",
+        label="Buy and hold",
+        purpose="Contextual baseline: acquire base asset at the first admitted price and hold.",
+        limitations=["Does not trade the grid or model grid inventory obligations."],
+    ),
+    ResearchBenchmarkDefinition(
+        kind="fixed_grid",
+        label="Fixed grid",
+        purpose="Diagnostic comparison with one unchanged grid plan over the same range.",
+        limitations=["Not a regime-aware strategy and not searchable as a primary family."],
+    ),
+    ResearchBenchmarkDefinition(
+        kind="legacy_price_drift",
+        label="Legacy price-drift grid",
+        purpose="Historical comparator for the previously audited rolling-range drift experiment.",
+        limitations=[
+            "Execution is not regime-aware; imported evidence is unverified or historical until source identities are proven.",
+            "Never eligible for candidate promotion or quantitative gates without proven inputs.",
+        ],
+    ),
+]
+
+
+def _project_benchmark_selection(
+    project: ResearchProject, store: SqliteStudioRunStore
+) -> ResearchBenchmarkSelection | None:
+    reference = project.references.benchmark
+    if not reference:
+        return None
+    selection = store.get_benchmark_selection(reference)
+    if selection is None or selection.project_id != project.id:
+        raise HTTPException(status_code=409, detail="Project benchmark selection is unavailable")
+    return selection
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/benchmarks/catalogue",
+    response_model=ResearchBenchmarkCatalogue,
+)
+def get_research_benchmark_catalogue(
+    project_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchBenchmarkCatalogue:
+    project = _project_or_404(project_id, store)
+    selection = _project_benchmark_selection(project, store)
+    artifact_ids = set(selection.artifact_ids) if selection else set()
+    artifacts = [
+        artifact for artifact in store.list_benchmark_artifacts()
+        if artifact.artifact_id in artifact_ids
+    ]
+    historical = benchmark_registry.audited_legacy_drift_artifact()
+    store.save_benchmark_artifact(historical)
+    return ResearchBenchmarkCatalogue(
+        project=project,
+        definitions=_BENCHMARK_DEFINITIONS,
+        selection=selection,
+        artifacts=artifacts,
+        historical_artifacts=[historical],
+    )
+
+
+@app.post(
+    "/api/studio/research/projects/{project_id}/benchmarks",
+    response_model=ResearchBenchmarkBindResponse,
+    status_code=202,
+)
+def bind_research_benchmarks(
+    project_id: str,
+    body: ResearchBenchmarkBindRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchBenchmarkBindResponse:
+    """Select and durably materialize comparable project benchmarks."""
+    with _PROJECT_MUTATION_LOCK:
+        project = _project_or_404(project_id, store)
+        if body.expected_revision != project.revision:
+            raise HTTPException(status_code=409, detail="stale project revision")
+        if len({request.kind for request in body.benchmarks}) != len(body.benchmarks):
+            raise HTTPException(status_code=400, detail="each benchmark kind may be selected once")
+        if not project.references.data or not project.references.configuration:
+            raise HTTPException(
+                status_code=400,
+                detail="bind data and save the regime-aware configuration before selecting benchmarks",
+            )
+        selection_record = store.get_data_selection(project.references.data)
+        configuration_record = store.get_configuration(project.references.configuration)
+        if selection_record is None or configuration_record is None:
+            raise HTTPException(status_code=409, detail="project benchmark dependencies are unavailable")
+        effective = configuration_record.effective
+        declared_allocation = effective.get("initial_cash")
+        if (
+            isinstance(declared_allocation, bool)
+            or not isinstance(declared_allocation, (int, float))
+            or declared_allocation <= 0
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="bound configuration has no valid declared quote allocation",
+            )
+        quote_allocation = float(declared_allocation)
+        backend_requests = []
+        for choice in body.benchmarks:
+            parameters = _guard(
+                benchmark_registry.normalize_parameters,
+                choice.kind,
+                choice.parameters,
+            )
+            backend_requests.append(ResearchBenchmarkRequest(
+                kind=choice.kind,
+                parameters=parameters,
+                data_selection_id=selection_record.selection_id,
+                dataset_identity=selection_record.dataset_identity,
+                range_identity=selection_record.range_identity,
+                configuration_identity=configuration_record.configuration_id,
+                allocation={"quote": quote_allocation, "quote_asset": selection_record.quote_asset},
+                starting_holdings={"base": 0, "quote": quote_allocation},
+                costs=effective.get("fees", {}),
+                execution={
+                    "fill": effective.get("fill", {}),
+                    "slippage": effective.get("slippage", {}),
+                },
+                venue=effective.get("exchange_rules", {}),
+                engine_identity="gridlab-engine/v1",
+                build_identity="gridlab-studio-backend/v1",
+                schema_identity="studio-research-benchmark/v1",
+                project_id=project.id,
+            ))
+        selection = _project_benchmark_selection(project, store)
+        if selection is not None and set(selection.artifact_ids) == {
+            benchmark_identity(request).cache_key for request in backend_requests
+        }:
+            jobs = [
+                job for job in store.list_benchmark_jobs()
+                if job.identity.cache_key in selection.artifact_ids
+            ]
+            artifacts = [
+                artifact for artifact in store.list_benchmark_artifacts()
+                if artifact.artifact_id in selection.artifact_ids
+            ]
+            return ResearchBenchmarkBindResponse(
+                project=project, selection=selection, jobs=jobs, artifacts=artifacts
+            )
+        now = datetime.now(timezone.utc)
+        bound_requests = backend_requests
+        identities = [benchmark_identity(request) for request in bound_requests]
+        jobs: list[ResearchBenchmarkJob] = []
+        artifacts: list[ResearchBenchmarkArtifact] = []
+        for request, identity in zip(bound_requests, identities):
+            existing_artifact = store.latest_benchmark_artifact_by_cache_key(identity.cache_key)
+            if existing_artifact is not None:
+                artifact = existing_artifact.model_copy(update={
+                    "cache_hit": True,
+                    "cached_from_artifact_id": existing_artifact.artifact_id,
+                })
+                artifacts.append(artifact)
+                jobs.append(ResearchBenchmarkJob(
+                    id=str(uuid4()), status="COMPLETED", created_at=now,
+                    updated_at=now, started_at=now, completed_at=now,
+                    progress=100, phase="CACHED", checkpoint="cached-artifact",
+                    worker_history=[{"phase": "CACHED", "checkpoint": "cached-artifact"}],
+                    request=request, identity=identity, cache_hit=True,
+                    cached_from_job_id=None, artifact=artifact,
+                ))
+                continue
+            active = store.latest_benchmark_job_by_cache_key(identity.cache_key)
+            if active is not None and active.status in _JOB_RESUME_ELIGIBLE_STATUSES["benchmarks"]:
+                jobs.append(active)
+                continue
+            jobs.append(ResearchBenchmarkJob(
+                id=str(uuid4()), status="QUEUED", created_at=now, updated_at=now,
+                progress=0, phase="QUEUED", request=request, identity=identity,
+            ))
+        selection_id = content_identity(
+            "research-benchmark-selection/v1",
+            {"project": project.id, "artifacts": [item.cache_key for item in identities]},
+        )
+        selection = ResearchBenchmarkSelection(
+            selection_id=selection_id,
+            project_id=project.id,
+            project_revision=project.revision + 1,
+            artifact_ids=[item.cache_key for item in identities],
+            created_at=now,
+        )
+        updated = project.model_copy(update={
+            "revision": project.revision + 1,
+            "updated_at": now,
+            "resume_step": "research",
+            "references": project.references.model_copy(update={"benchmark": selection_id}),
+        })
+        try:
+            store.bind_benchmark_selection_atomic(
+                selection, updated, artifacts, jobs, expected_revision=body.expected_revision
+            )
+        except ProjectRevisionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    for job in jobs:
+        if job.status == "QUEUED":
+            threading.Thread(
+                target=_execute_benchmark_job,
+                args=(job.id, job.request, store.database),
+                daemon=True,
+            ).start()
+    return ResearchBenchmarkBindResponse(
+        project=updated, selection=selection, jobs=jobs, artifacts=artifacts
+    )
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/benchmarks",
+    response_model=ResearchBenchmarkCatalogue,
+)
+def get_research_benchmarks(
+    project_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchBenchmarkCatalogue:
+    return get_research_benchmark_catalogue(project_id, store)
+
+
+@app.get("/api/studio/research/benchmarks/jobs", response_model=list[ResearchBenchmarkJob])
+def list_research_benchmark_jobs(
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> list[ResearchBenchmarkJob]:
+    return store.list_benchmark_jobs()
+
+
+@app.get("/api/studio/research/benchmarks/jobs/{job_id}", response_model=ResearchBenchmarkJob)
+def get_research_benchmark_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> ResearchBenchmarkJob:
+    job = store.get_benchmark_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Research benchmark job not found")
+    return job
+
+
+@app.post("/api/studio/research/benchmarks/jobs/{job_id}/cancel", response_model=ResearchBenchmarkJob)
+def cancel_research_benchmark_job(
+    job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> ResearchBenchmarkJob:
+    job = store.get_benchmark_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Research benchmark job not found")
+    if job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
+        return job
+    running = job.status in {"RUNNING", "CANCELLING"}
+    cancelled = job.model_copy(update={
+        "status": "CANCELLING" if running else "CANCELLED",
+        "phase": "CANCELLING" if running else "CANCELLED",
+        "checkpoint": "cancellation-requested" if running else "cancelled",
+        "updated_at": datetime.now(timezone.utc),
+    })
+    store.save_benchmark_job(cancelled)
+    return cancelled
+
+
+@app.get("/api/studio/research/projects/{project_id}/benchmarks/compare")
+def compare_research_benchmarks(
+    project_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> dict[str, Any]:
+    catalogue = get_research_benchmark_catalogue(project_id, store)
+    return compare_artifacts(catalogue.artifacts)
 
 
 def _symbol_state(entry: dict[str, Any]) -> str:

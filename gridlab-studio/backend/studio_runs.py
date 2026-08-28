@@ -19,6 +19,9 @@ from backend.schemas import (
     ResearchProject,
     ResearchDataSelection,
     ResearchConfigurationRecord,
+    ResearchBenchmarkArtifact,
+    ResearchBenchmarkJob,
+    ResearchBenchmarkSelection,
     StudioBacktestRun,
 )
 
@@ -105,6 +108,43 @@ class SqliteStudioRunStore:
                 created_at TEXT NOT NULL,
                 payload_json TEXT NOT NULL
             )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_benchmark_artifacts (
+                artifact_id TEXT PRIMARY KEY,
+                cache_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_benchmark_jobs (
+                job_id TEXT PRIMARY KEY,
+                updated_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                cache_key TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_benchmark_selections (
+                selection_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_benchmark_jobs_cache_idx
+            ON studio_research_benchmark_jobs (cache_key, updated_at DESC)
             """
         )
         self._connection.execute(
@@ -349,6 +389,142 @@ class SqliteStudioRunStore:
                     configuration.created_at.isoformat(),
                     configuration.model_dump_json(),
                 ),
+            )
+            self._connection.execute(
+                "UPDATE studio_research_projects SET updated_at = ?, payload_json = ? WHERE project_id = ?",
+                (project.updated_at.isoformat(), project.model_dump_json(), project.id),
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def save_benchmark_artifact(self, artifact: ResearchBenchmarkArtifact) -> None:
+        """Persist an immutable artifact; an identity can never be replaced."""
+        self._connection.execute(
+            "INSERT OR IGNORE INTO studio_research_benchmark_artifacts "
+            "(artifact_id, cache_key, created_at, payload_json) VALUES (?, ?, ?, ?)",
+            (
+                artifact.artifact_id,
+                artifact.identity.cache_key,
+                artifact.created_at.isoformat(),
+                artifact.model_dump_json(),
+            ),
+        )
+        self._connection.commit()
+
+    def get_benchmark_artifact(self, artifact_id: str) -> ResearchBenchmarkArtifact | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_benchmark_artifacts "
+            "WHERE artifact_id = ?",
+            (artifact_id,),
+        ).fetchone()
+        return None if row is None else ResearchBenchmarkArtifact.model_validate_json(row[0])
+
+    def latest_benchmark_artifact_by_cache_key(
+        self, cache_key: str
+    ) -> ResearchBenchmarkArtifact | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_benchmark_artifacts "
+            "WHERE cache_key = ? ORDER BY created_at DESC LIMIT 1",
+            (cache_key,),
+        ).fetchone()
+        return None if row is None else ResearchBenchmarkArtifact.model_validate_json(row[0])
+
+    def list_benchmark_artifacts(self) -> list[ResearchBenchmarkArtifact]:
+        rows = self._connection.execute(
+            "SELECT payload_json FROM studio_research_benchmark_artifacts "
+            "ORDER BY created_at DESC"
+        ).fetchall()
+        return [ResearchBenchmarkArtifact.model_validate_json(row[0]) for row in rows]
+
+    def save_benchmark_job(self, job: ResearchBenchmarkJob) -> None:
+        self._connection.execute(
+            "INSERT OR REPLACE INTO studio_research_benchmark_jobs "
+            "(job_id, updated_at, status, cache_key, payload_json) VALUES (?, ?, ?, ?, ?)",
+            (job.id, job.updated_at.isoformat(), job.status,
+             job.identity.cache_key, job.model_dump_json()),
+        )
+        self._connection.commit()
+
+    def get_benchmark_job(self, job_id: str) -> ResearchBenchmarkJob | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_benchmark_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        return None if row is None else ResearchBenchmarkJob.model_validate_json(row[0])
+
+    def list_benchmark_jobs(self) -> list[ResearchBenchmarkJob]:
+        rows = self._connection.execute(
+            "SELECT payload_json FROM studio_research_benchmark_jobs ORDER BY updated_at DESC"
+        ).fetchall()
+        return [ResearchBenchmarkJob.model_validate_json(row[0]) for row in rows]
+
+    def latest_benchmark_job_by_cache_key(
+        self, cache_key: str
+    ) -> ResearchBenchmarkJob | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_benchmark_jobs "
+            "WHERE cache_key = ? ORDER BY updated_at DESC LIMIT 1",
+            (cache_key,),
+        ).fetchone()
+        return None if row is None else ResearchBenchmarkJob.model_validate_json(row[0])
+
+    def save_benchmark_selection(self, selection: ResearchBenchmarkSelection) -> None:
+        self._connection.execute(
+            "INSERT INTO studio_research_benchmark_selections "
+            "(selection_id, project_id, created_at, payload_json) VALUES (?, ?, ?, ?)",
+            (selection.selection_id, selection.project_id, selection.created_at.isoformat(), selection.model_dump_json()),
+        )
+        self._connection.commit()
+
+    def get_benchmark_selection(self, selection_id: str) -> ResearchBenchmarkSelection | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_benchmark_selections WHERE selection_id = ?",
+            (selection_id,),
+        ).fetchone()
+        return None if row is None else ResearchBenchmarkSelection.model_validate_json(row[0])
+
+    def bind_benchmark_selection_atomic(
+        self,
+        selection: ResearchBenchmarkSelection,
+        project: ResearchProject,
+        artifacts: list[ResearchBenchmarkArtifact],
+        jobs: list[ResearchBenchmarkJob],
+        *,
+        expected_revision: int,
+    ) -> None:
+        """Atomically persist benchmark records and bind their selection."""
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_projects WHERE project_id = ?",
+                (project.id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(project.id)
+            current = ResearchProject.model_validate_json(row[0])
+            if current.revision != expected_revision:
+                raise ProjectRevisionConflictError(expected_revision, current.revision)
+            for artifact in artifacts:
+                self._connection.execute(
+                    "INSERT OR IGNORE INTO studio_research_benchmark_artifacts "
+                    "(artifact_id, cache_key, created_at, payload_json) VALUES (?, ?, ?, ?)",
+                    (artifact.artifact_id, artifact.identity.cache_key,
+                     artifact.created_at.isoformat(), artifact.model_dump_json()),
+                )
+            for job in jobs:
+                self._connection.execute(
+                    "INSERT OR REPLACE INTO studio_research_benchmark_jobs "
+                    "(job_id, updated_at, status, cache_key, payload_json) VALUES (?, ?, ?, ?, ?)",
+                    (job.id, job.updated_at.isoformat(), job.status,
+                     job.identity.cache_key, job.model_dump_json()),
+                )
+            self._connection.execute(
+                "INSERT OR IGNORE INTO studio_research_benchmark_selections "
+                "(selection_id, project_id, created_at, payload_json) VALUES (?, ?, ?, ?)",
+                (selection.selection_id, selection.project_id,
+                 selection.created_at.isoformat(), selection.model_dump_json()),
             )
             self._connection.execute(
                 "UPDATE studio_research_projects SET updated_at = ?, payload_json = ? WHERE project_id = ?",
