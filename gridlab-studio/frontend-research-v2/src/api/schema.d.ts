@@ -3953,6 +3953,22 @@ export interface components {
             /** Spacing Atr Multiplier */
             spacing_atr_multiplier?: number | null;
         };
+        /**
+         * ResearchConfigurationActivationRule
+         * @description A backend-owned predicate controlling whether a catalogue field applies.
+         */
+        ResearchConfigurationActivationRule: {
+            /**
+             * Operator
+             * @default equals
+             * @constant
+             */
+            operator: "equals";
+            /** Path */
+            path: string;
+            /** Values */
+            values: unknown[];
+        };
         /** ResearchConfigurationCatalogue */
         ResearchConfigurationCatalogue: {
             /** Exclusions */
@@ -3990,6 +4006,8 @@ export interface components {
          * @description One backend-owned entry in the complete strategy field catalogue.
          */
         ResearchConfigurationField: {
+            /** Active When */
+            active_when?: components["schemas"]["ResearchConfigurationActivationRule"][];
             /** Allowed Values */
             allowed_values?: unknown[];
             /** Canonical Name */
@@ -4014,6 +4032,8 @@ export interface components {
              * @enum {string}
              */
             group: "Core grid" | "Range adaptation" | "Regime classifier" | "Transition policy" | "State action policy" | "Sizing and bootstrap" | "Costs and execution" | "Risk and constraints" | "Venue rules";
+            /** Inactive Reason */
+            inactive_reason?: string | null;
             /** Increase Consequence */
             increase_consequence?: string | null;
             /** Interactions */

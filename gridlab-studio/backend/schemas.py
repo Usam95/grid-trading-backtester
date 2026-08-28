@@ -697,6 +697,14 @@ ResearchConfigurationGroupName = Literal[
 ]
 
 
+class ResearchConfigurationActivationRule(_Block):
+    """A backend-owned predicate controlling whether a catalogue field applies."""
+
+    path: str
+    operator: Literal["equals"] = "equals"
+    values: list[Any]
+
+
 class ResearchConfigurationField(_Block):
     """One backend-owned entry in the complete strategy field catalogue."""
 
@@ -715,6 +723,8 @@ class ResearchConfigurationField(_Block):
     fixed: bool = False
     search_eligible: bool = False
     interactions: list[str] = Field(default_factory=list)
+    active_when: list[ResearchConfigurationActivationRule] = Field(default_factory=list)
+    inactive_reason: Optional[str] = None
     increase_consequence: Optional[str] = None
     decrease_consequence: Optional[str] = None
 

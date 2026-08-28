@@ -205,6 +205,13 @@ test("reviews and saves one guided regime-aware configuration", async ({ page, r
   await expect(page.getByRole("heading", { name: "Regime-aware configuration" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Guided" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("group", { name: /Allowed actions for Trend Down actions/i })).toBeVisible();
+  await expect(page.getByLabel("Range lookback")).toBeVisible();
+  await expect(page.getByLabel("Range ATR multiplier")).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: /inactive controls hidden/ })).toBeVisible();
+  await page.getByLabel("Range policy").selectOption("atr");
+  await expect(page.getByLabel("Range lookback")).toHaveCount(0);
+  await expect(page.getByLabel("Range ATR multiplier")).toBeVisible();
+  await page.getByLabel("Range policy").selectOption("rolling");
   await page.getByRole("button", { name: "Review effective configuration" }).click();
   await expect(page.getByText("Configuration valid")).toBeVisible();
   await expect(page.getByText("1m", { exact: true })).toBeVisible();
@@ -216,6 +223,8 @@ test("reviews and saves one guided regime-aware configuration", async ({ page, r
   await page.setViewportSize({ width: 390, height: 780 });
   await page.getByRole("button", { name: "Advanced" }).click();
   await expect(page.getByRole("heading", { name: "Venue rules" })).toBeVisible();
+  await expect(page.getByLabel("Range ATR multiplier")).toBeDisabled();
+  await expect(page.getByText(/Only used when Range policy is ATR\./)).toBeVisible();
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );

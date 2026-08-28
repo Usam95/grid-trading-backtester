@@ -1063,6 +1063,16 @@ select:focus {
   font-size: 13px;
 }
 
+.config-activity {
+  margin: -6px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .config-group {
   padding: 18px 20px;
 }
@@ -1102,6 +1112,13 @@ select:focus {
 .config-field:first-child {
   padding-top: 0;
   border-top: 0;
+}
+
+.config-field.is-inactive {
+  margin-inline: -10px;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
 }
 
 .config-field__label {
@@ -1188,6 +1205,14 @@ select:focus {
   grid-column: 1 / -1;
   margin: 2px 0 0;
   color: var(--danger);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.config-field__inactive {
+  grid-column: 1 / -1;
+  margin: 3px 0 0;
+  color: var(--text-muted);
   font-size: 12px;
   font-weight: 600;
 }
