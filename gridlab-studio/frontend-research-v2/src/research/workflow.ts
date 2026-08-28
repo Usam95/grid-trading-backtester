@@ -77,15 +77,15 @@ export function workflowState(project: ResearchProject): Record<WorkflowDestinat
           label: "Configured",
           detail: "A strategy configuration is bound to this project.",
           tone: "done",
-          available: false,
+          available: true,
           action: "Review configuration",
         }
       : hasData
         ? {
             label: "Ready to configure",
-            detail: "Data is selected. Configuration and search arrive in a later ticket.",
+            detail: "Data is selected. Configure the regime-aware strategy before starting research.",
             tone: "action",
-            available: false,
+            available: true,
             action: "Configure strategy",
           }
         : {

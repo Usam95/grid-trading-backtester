@@ -177,3 +177,47 @@ test("keeps the Data chooser and summary usable without horizontal overflow at 3
   );
   expect(overflow).toBeLessThanOrEqual(1);
 });
+
+test("reviews and saves one guided regime-aware configuration", async ({ page, request }) => {
+  const createdResponse = await request.post("/api/studio/research/projects", {
+    data: { name: `Ticket54 guided ${Date.now()}` },
+  });
+  expect(createdResponse.ok()).toBeTruthy();
+  const project = (await createdResponse.json()) as { id: string };
+
+  const workspaceResponse = await request.get(
+    `/api/studio/research/projects/${project.id}/data-workspace`,
+  );
+  const workspace = (await workspaceResponse.json()) as {
+    datasets: Array<{ symbol: string; verified_ranges: Array<{ identity: string }> }>;
+  };
+  const admitted = workspace.datasets.find((dataset) => dataset.verified_ranges.length > 0);
+  expect(admitted, "browser fixture must expose a verified strict range").toBeTruthy();
+
+  await page.goto(`/research-v2/#/projects/${project.id}/data`);
+  await page.getByRole("button", { name: new RegExp(admitted!.symbol) }).click();
+  await page.getByLabel("Use for strict replay").check();
+  await page.getByRole("button", { name: "Use in Research" }).click();
+  const workflow = page.getByRole("navigation", { name: "Research workflow" });
+  await expect(workflow.getByText("Ready to configure")).toBeVisible();
+  await workflow.getByRole("link", { name: /Research/ }).click();
+
+  await expect(page.getByRole("heading", { name: "Regime-aware configuration" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Guided" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("group", { name: /Allowed actions for Trend Down actions/i })).toBeVisible();
+  await page.getByRole("button", { name: "Review effective configuration" }).click();
+  await expect(page.getByText("Configuration valid")).toBeVisible();
+  await expect(page.getByText("1m", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Save and bind configuration" }).click();
+  await expect(page.getByText(/Saved immutable configuration/)).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByText("Bound configuration is available.")).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.getByRole("button", { name: "Advanced" }).click();
+  await expect(page.getByRole("heading", { name: "Venue rules" })).toBeVisible();
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+});

@@ -2128,6 +2128,17 @@
       },
       "ConstraintsSpec": {
         "properties": {
+          "allow_negative_cash": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Negative Cash"
+          },
           "max_base_inventory": {
             "anyOf": [
               {
@@ -8243,6 +8254,756 @@
         "title": "RegimeSpec",
         "type": "object"
       },
+      "ResearchConfigurationCatalogue": {
+        "properties": {
+          "exclusions": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchConfigurationExclusion"
+            },
+            "title": "Exclusions",
+            "type": "array"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchConfigurationField"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchConfigurationGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "strategy_family": {
+            "const": "regime_aware",
+            "title": "Strategy Family",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "strategy_family",
+          "groups",
+          "fields"
+        ],
+        "title": "ResearchConfigurationCatalogue",
+        "type": "object"
+      },
+      "ResearchConfigurationError": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "message",
+          "action"
+        ],
+        "title": "ResearchConfigurationError",
+        "type": "object"
+      },
+      "ResearchConfigurationExclusion": {
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ],
+        "title": "ResearchConfigurationExclusion",
+        "type": "object"
+      },
+      "ResearchConfigurationField": {
+        "description": "One backend-owned entry in the complete strategy field catalogue.",
+        "properties": {
+          "allowed_values": {
+            "items": {},
+            "title": "Allowed Values",
+            "type": "array"
+          },
+          "canonical_name": {
+            "title": "Canonical Name",
+            "type": "string"
+          },
+          "canonical_path": {
+            "title": "Canonical Path",
+            "type": "string"
+          },
+          "decrease_consequence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decrease Consequence"
+          },
+          "default_source": {
+            "title": "Default Source",
+            "type": "string"
+          },
+          "default_value": {
+            "title": "Default Value"
+          },
+          "default_version": {
+            "title": "Default Version",
+            "type": "string"
+          },
+          "fixed": {
+            "default": false,
+            "title": "Fixed",
+            "type": "boolean"
+          },
+          "group": {
+            "enum": [
+              "Core grid",
+              "Range adaptation",
+              "Regime classifier",
+              "Transition policy",
+              "State action policy",
+              "Sizing and bootstrap",
+              "Costs and execution",
+              "Risk and constraints",
+              "Venue rules"
+            ],
+            "title": "Group",
+            "type": "string"
+          },
+          "increase_consequence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Increase Consequence"
+          },
+          "interactions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Interactions",
+            "type": "array"
+          },
+          "legal_range": {
+            "title": "Legal Range",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "search_eligible": {
+            "default": false,
+            "title": "Search Eligible",
+            "type": "boolean"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "canonical_path",
+          "name",
+          "canonical_name",
+          "group",
+          "purpose",
+          "unit",
+          "legal_range",
+          "default_source",
+          "default_version"
+        ],
+        "title": "ResearchConfigurationField",
+        "type": "object"
+      },
+      "ResearchConfigurationGroup": {
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchConfigurationField"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "name": {
+            "enum": [
+              "Core grid",
+              "Range adaptation",
+              "Regime classifier",
+              "Transition policy",
+              "State action policy",
+              "Sizing and bootstrap",
+              "Costs and execution",
+              "Risk and constraints",
+              "Venue rules"
+            ],
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "fields"
+        ],
+        "title": "ResearchConfigurationGroup",
+        "type": "object"
+      },
+      "ResearchConfigurationPreviewRequest": {
+        "description": "Draft values plus the project revision used by a save operation.\n\n``values`` is the preferred shape. ``configuration`` and ``spec`` are\naccepted as compatibility aliases for API consumers that already submit a\nfull Grid Lab-style object.",
+        "properties": {
+          "bootstrap": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bootstrap"
+          },
+          "configuration": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configuration"
+          },
+          "constraints": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Constraints"
+          },
+          "exchange_rules": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exchange Rules"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
+          "fees": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fees"
+          },
+          "fill": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill"
+          },
+          "grid": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid"
+          },
+          "initial_cash": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initial Cash"
+          },
+          "sizing": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sizing"
+          },
+          "slippage": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slippage"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec"
+          },
+          "values": {
+            "additionalProperties": true,
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "title": "ResearchConfigurationPreviewRequest",
+        "type": "object"
+      },
+      "ResearchConfigurationRecord": {
+        "properties": {
+          "configuration_id": {
+            "title": "Configuration Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "effective": {
+            "additionalProperties": true,
+            "title": "Effective",
+            "type": "object"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "project_revision": {
+            "minimum": 1.0,
+            "title": "Project Revision",
+            "type": "integer"
+          },
+          "requested": {
+            "additionalProperties": true,
+            "title": "Requested",
+            "type": "object"
+          },
+          "review": {
+            "$ref": "#/components/schemas/ResearchConfigurationReview"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "staled_dependencies": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Staled Dependencies",
+            "type": "object"
+          },
+          "strategy_family": {
+            "const": "regime_aware",
+            "title": "Strategy Family",
+            "type": "string"
+          }
+        },
+        "required": [
+          "configuration_id",
+          "project_id",
+          "project_revision",
+          "schema_version",
+          "strategy_family",
+          "requested",
+          "effective",
+          "review",
+          "created_at"
+        ],
+        "title": "ResearchConfigurationRecord",
+        "type": "object"
+      },
+      "ResearchConfigurationReview": {
+        "properties": {
+          "active_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Active Fields",
+            "type": "array"
+          },
+          "bound_dataset_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bound Dataset Identity"
+          },
+          "bound_range_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bound Range Identity"
+          },
+          "configuration_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configuration Identity"
+          },
+          "dataset_interval": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Interval"
+          },
+          "derived": {
+            "additionalProperties": true,
+            "title": "Derived",
+            "type": "object"
+          },
+          "effective": {
+            "additionalProperties": true,
+            "title": "Effective",
+            "type": "object"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchConfigurationError"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "estimated_eligible_replay_start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Eligible Replay Start"
+          },
+          "ignored_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ignored Fields",
+            "type": "array"
+          },
+          "requested": {
+            "additionalProperties": true,
+            "title": "Requested",
+            "type": "object"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          },
+          "warmup_bars": {
+            "minimum": 0.0,
+            "title": "Warmup Bars",
+            "type": "integer"
+          },
+          "warmup_duration_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warmup Duration Seconds"
+          }
+        },
+        "required": [
+          "valid",
+          "requested",
+          "effective",
+          "warmup_bars"
+        ],
+        "title": "ResearchConfigurationReview",
+        "type": "object"
+      },
+      "ResearchConfigurationSaveRequest": {
+        "properties": {
+          "bootstrap": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bootstrap"
+          },
+          "configuration": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configuration"
+          },
+          "constraints": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Constraints"
+          },
+          "exchange_rules": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exchange Rules"
+          },
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "fees": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fees"
+          },
+          "fill": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill"
+          },
+          "grid": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid"
+          },
+          "initial_cash": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initial Cash"
+          },
+          "sizing": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sizing"
+          },
+          "slippage": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slippage"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec"
+          },
+          "values": {
+            "additionalProperties": true,
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "title": "ResearchConfigurationSaveRequest",
+        "type": "object"
+      },
+      "ResearchConfigurationSaveResponse": {
+        "properties": {
+          "configuration": {
+            "$ref": "#/components/schemas/ResearchConfigurationRecord"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ResearchProject"
+          },
+          "staled_dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Staled Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "project",
+          "configuration"
+        ],
+        "title": "ResearchConfigurationSaveResponse",
+        "type": "object"
+      },
       "ResearchDataSelection": {
         "description": "A durable, backend-owned record of one project's bound market data.\n\nThis is a retrievable record, not a transient hash: refreshing the project\nresolves the same selection and identities. Every field is a backend fact\ncaptured at bind time; the browser never invents identity, readiness, or\nfindings.",
         "properties": {
@@ -13108,6 +13869,62 @@
         "summary": "Cancel Panel Robustness Job"
       }
     },
+    "/api/studio/research/configurations/{configuration_id}": {
+      "get": {
+        "description": "Retrieve an immutable configuration record by its identity.",
+        "operationId": "get_research_configuration_record_api_studio_research_configurations__configuration_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "configuration_id",
+            "required": true,
+            "schema": {
+              "title": "Configuration Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchConfigurationRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Configuration Record"
+      }
+    },
     "/api/studio/research/jobs": {
       "get": {
         "operationId": "list_research_jobs_api_studio_research_jobs_get",
@@ -13545,6 +14362,306 @@
           }
         },
         "summary": "Update Research Project"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/configuration": {
+      "get": {
+        "operationId": "get_research_configuration_api_studio_research_projects__project_id__configuration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchConfigurationRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Configuration"
+      },
+      "post": {
+        "description": "Create an immutable config record and bind it with optimistic revision.",
+        "operationId": "save_research_configuration_api_studio_research_projects__project_id__configuration_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchConfigurationSaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchConfigurationSaveResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Research Configuration"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/configuration/catalogue": {
+      "get": {
+        "description": "Return the complete backend catalogue for the regime-aware strategy.",
+        "operationId": "get_research_configuration_catalogue_api_studio_research_projects__project_id__configuration_catalogue_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchConfigurationCatalogue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Configuration Catalogue"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/configuration/preview": {
+      "post": {
+        "description": "Validate a draft and return backend-owned effective/derived values.",
+        "operationId": "preview_research_configuration_api_studio_research_projects__project_id__configuration_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchConfigurationPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchConfigurationReview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Research Configuration"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/configurations": {
+      "get": {
+        "operationId": "list_research_configurations_api_studio_research_projects__project_id__configurations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ResearchConfigurationRecord"
+                  },
+                  "title": "Response List Research Configurations Api Studio Research Projects  Project Id  Configurations Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Research Configurations"
       }
     },
     "/api/studio/research/projects/{project_id}/data-selection": {

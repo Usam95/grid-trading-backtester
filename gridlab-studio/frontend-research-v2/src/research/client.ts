@@ -13,6 +13,13 @@ import {
   type ResearchDataSelectionBindResponse,
   type GridLabDatasetSelectionRequest,
   type GridLabDatasetSelectionResponse,
+  type ResearchConfigurationCatalogue,
+  type ResearchConfigurationPreviewRequest,
+  type ResearchConfigurationSaveRequest,
+  type ResearchConfigurationReview,
+  type ResearchConfigurationRecord,
+  type ResearchConfigurationSaveResponse,
+  type ResearchConfigurationPort,
 } from "./port";
 
 const PROJECTS_PATH = "/api/studio/research/projects";
@@ -20,6 +27,22 @@ const ARCHIVE_JOBS_PATH = "/api/studio/archives/binance/eur/synchronize/jobs";
 
 function detailMessage(detail: unknown, fallback: string): string {
   if (typeof detail === "string" && detail.trim()) return detail;
+  if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+    const value = detail as { message?: unknown; errors?: unknown };
+    const heading = typeof value.message === "string" ? value.message : fallback;
+    if (Array.isArray(value.errors)) {
+      const errors = value.errors
+        .map((item) => {
+          if (!item || typeof item !== "object") return undefined;
+          const issue = item as { field?: unknown; message?: unknown };
+          if (typeof issue.message !== "string") return undefined;
+          return `${typeof issue.field === "string" ? `${issue.field}: ` : ""}${issue.message}`;
+        })
+        .filter((item): item is string => Boolean(item));
+      return errors.length ? `${heading}: ${errors.join("; ")}` : heading;
+    }
+    return heading;
+  }
   if (Array.isArray(detail)) {
     const parts = detail
       .map((item) => {
@@ -66,7 +89,7 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
  * project endpoints on the Shared Studio backend. It introduces no V2-only
  * record, store, or policy — every durable fact lives in the backend.
  */
-export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort {
+export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort, ResearchConfigurationPort {
   async checkConnection(): Promise<boolean> {
     try {
       const response = await fetch("/api/health");
@@ -143,6 +166,32 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
   ): Promise<ResearchDataSelectionBindResponse> {
     return requestJson<ResearchDataSelectionBindResponse>(
       `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/data-selection`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) },
+    );
+  }
+
+  loadConfigurationCatalogue(projectId: string): Promise<ResearchConfigurationCatalogue> {
+    return requestJson<ResearchConfigurationCatalogue>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/configuration/catalogue`,
+    );
+  }
+
+  previewConfiguration(projectId: string, request: ResearchConfigurationPreviewRequest): Promise<ResearchConfigurationReview> {
+    return requestJson<ResearchConfigurationReview>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/configuration/preview`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) },
+    );
+  }
+
+  getConfiguration(projectId: string): Promise<ResearchConfigurationRecord> {
+    return requestJson<ResearchConfigurationRecord>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/configuration`,
+    );
+  }
+
+  saveConfiguration(projectId: string, request: ResearchConfigurationSaveRequest): Promise<ResearchConfigurationSaveResponse> {
+    return requestJson<ResearchConfigurationSaveResponse>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/configuration`,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) },
     );
   }

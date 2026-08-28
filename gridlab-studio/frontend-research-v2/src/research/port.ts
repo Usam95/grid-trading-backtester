@@ -29,6 +29,16 @@ export type DatasetAnalysisResponse = components["schemas"]["DatasetAnalysisResp
 export type GridLabDatasetSelectionRequest = components["schemas"]["GridLabDatasetSelectionRequest"];
 export type GridLabDatasetSelectionResponse = components["schemas"]["GridLabDatasetSelectionResponse"];
 
+/** Ticket 54 backend-owned regime-aware configuration contract. */
+export type ResearchConfigurationField = components["schemas"]["ResearchConfigurationField"];
+export type ResearchConfigurationGroup = components["schemas"]["ResearchConfigurationGroup"];
+export type ResearchConfigurationCatalogue = components["schemas"]["ResearchConfigurationCatalogue"];
+export type ResearchConfigurationPreviewRequest = components["schemas"]["ResearchConfigurationPreviewRequest"];
+export type ResearchConfigurationSaveRequest = components["schemas"]["ResearchConfigurationSaveRequest"];
+export type ResearchConfigurationReview = components["schemas"]["ResearchConfigurationReview"];
+export type ResearchConfigurationRecord = components["schemas"]["ResearchConfigurationRecord"];
+export type ResearchConfigurationSaveResponse = components["schemas"]["ResearchConfigurationSaveResponse"];
+
 export type LifecycleState = ResearchProject["lifecycle_state"];
 export type ResumeStep = ResearchProject["resume_step"];
 
@@ -87,6 +97,13 @@ export interface ResearchDataPort {
   ): Promise<ResearchDataSelectionBindResponse>;
 }
 
+export interface ResearchConfigurationPort {
+  loadConfigurationCatalogue(projectId: string): Promise<ResearchConfigurationCatalogue>;
+  previewConfiguration(projectId: string, request: ResearchConfigurationPreviewRequest): Promise<ResearchConfigurationReview>;
+  getConfiguration(projectId: string): Promise<ResearchConfigurationRecord>;
+  saveConfiguration(projectId: string, request: ResearchConfigurationSaveRequest): Promise<ResearchConfigurationSaveResponse>;
+}
+
 export function isResearchDataPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchDataPort {
   const candidate = port as Partial<ResearchDataPort>;
   return (
@@ -97,6 +114,14 @@ export function isResearchDataPort(port: ResearchProjectPort): port is ResearchP
     typeof candidate.resolveDataSelection === "function" &&
     typeof candidate.bindDataSelection === "function"
   );
+}
+
+export function isResearchConfigurationPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchConfigurationPort {
+  const candidate = port as Partial<ResearchConfigurationPort>;
+  return typeof candidate.loadConfigurationCatalogue === "function" &&
+    typeof candidate.previewConfiguration === "function" &&
+    typeof candidate.getConfiguration === "function" &&
+    typeof candidate.saveConfiguration === "function";
 }
 
 /** Distinguishable failure kinds so the shell can explain, not just fail. */
