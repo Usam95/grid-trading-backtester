@@ -789,6 +789,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/configurations/{configuration_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Research Configuration Record
+         * @description Retrieve an immutable configuration record by its identity.
+         */
+        get: operations["get_research_configuration_record_api_studio_research_configurations__configuration_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/jobs": {
         parameters: {
             query?: never;
@@ -888,6 +908,84 @@ export interface paths {
          *     transition is rejected with 400. Neither rejection mutates the record.
          */
         patch: operations["update_research_project_api_studio_research_projects__project_id__patch"];
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Configuration */
+        get: operations["get_research_configuration_api_studio_research_projects__project_id__configuration_get"];
+        put?: never;
+        /**
+         * Save Research Configuration
+         * @description Create an immutable config record and bind it with optimistic revision.
+         */
+        post: operations["save_research_configuration_api_studio_research_projects__project_id__configuration_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/configuration/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Research Configuration Catalogue
+         * @description Return the complete backend catalogue for the regime-aware strategy.
+         */
+        get: operations["get_research_configuration_catalogue_api_studio_research_projects__project_id__configuration_catalogue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/configuration/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Research Configuration
+         * @description Validate a draft and return backend-owned effective/derived values.
+         */
+        post: operations["preview_research_configuration_api_studio_research_projects__project_id__configuration_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/configurations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Research Configurations */
+        get: operations["list_research_configurations_api_studio_research_projects__project_id__configurations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/studio/research/projects/{project_id}/data-selection": {
@@ -1853,6 +1951,8 @@ export interface components {
         };
         /** ConstraintsSpec */
         ConstraintsSpec: {
+            /** Allow Negative Cash */
+            allow_negative_cash?: boolean | null;
             /** Max Base Inventory */
             max_base_inventory?: number | null;
             /** Max Gross Exposure Frac */
@@ -3852,6 +3952,284 @@ export interface components {
             schema_version?: "regime-adaptation-config/v2" | null;
             /** Spacing Atr Multiplier */
             spacing_atr_multiplier?: number | null;
+        };
+        /** ResearchConfigurationCatalogue */
+        ResearchConfigurationCatalogue: {
+            /** Exclusions */
+            exclusions?: components["schemas"]["ResearchConfigurationExclusion"][];
+            /** Fields */
+            fields: components["schemas"]["ResearchConfigurationField"][];
+            /** Groups */
+            groups: components["schemas"]["ResearchConfigurationGroup"][];
+            /** Schema Version */
+            schema_version: string;
+            /**
+             * Strategy Family
+             * @constant
+             */
+            strategy_family: "regime_aware";
+        };
+        /** ResearchConfigurationError */
+        ResearchConfigurationError: {
+            /** Action */
+            action: string;
+            /** Field */
+            field: string;
+            /** Message */
+            message: string;
+        };
+        /** ResearchConfigurationExclusion */
+        ResearchConfigurationExclusion: {
+            /** Path */
+            path: string;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * ResearchConfigurationField
+         * @description One backend-owned entry in the complete strategy field catalogue.
+         */
+        ResearchConfigurationField: {
+            /** Allowed Values */
+            allowed_values?: unknown[];
+            /** Canonical Name */
+            canonical_name: string;
+            /** Canonical Path */
+            canonical_path: string;
+            /** Decrease Consequence */
+            decrease_consequence?: string | null;
+            /** Default Source */
+            default_source: string;
+            /** Default Value */
+            default_value?: unknown;
+            /** Default Version */
+            default_version: string;
+            /**
+             * Fixed
+             * @default false
+             */
+            fixed: boolean;
+            /**
+             * Group
+             * @enum {string}
+             */
+            group: "Core grid" | "Range adaptation" | "Regime classifier" | "Transition policy" | "State action policy" | "Sizing and bootstrap" | "Costs and execution" | "Risk and constraints" | "Venue rules";
+            /** Increase Consequence */
+            increase_consequence?: string | null;
+            /** Interactions */
+            interactions?: string[];
+            /** Legal Range */
+            legal_range: string;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Purpose */
+            purpose: string;
+            /**
+             * Search Eligible
+             * @default false
+             */
+            search_eligible: boolean;
+            /** Unit */
+            unit: string;
+        };
+        /** ResearchConfigurationGroup */
+        ResearchConfigurationGroup: {
+            /** Fields */
+            fields: components["schemas"]["ResearchConfigurationField"][];
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "Core grid" | "Range adaptation" | "Regime classifier" | "Transition policy" | "State action policy" | "Sizing and bootstrap" | "Costs and execution" | "Risk and constraints" | "Venue rules";
+        };
+        /**
+         * ResearchConfigurationPreviewRequest
+         * @description Draft values plus the project revision used by a save operation.
+         *
+         *     ``values`` is the preferred shape. ``configuration`` and ``spec`` are
+         *     accepted as compatibility aliases for API consumers that already submit a
+         *     full Grid Lab-style object.
+         */
+        ResearchConfigurationPreviewRequest: {
+            /** Bootstrap */
+            bootstrap?: {
+                [key: string]: unknown;
+            } | null;
+            /** Configuration */
+            configuration?: {
+                [key: string]: unknown;
+            } | null;
+            /** Constraints */
+            constraints?: {
+                [key: string]: unknown;
+            } | null;
+            /** Exchange Rules */
+            exchange_rules?: {
+                [key: string]: unknown;
+            } | null;
+            /** Expected Revision */
+            expected_revision?: number | null;
+            /** Fees */
+            fees?: {
+                [key: string]: unknown;
+            } | null;
+            /** Fill */
+            fill?: {
+                [key: string]: unknown;
+            } | null;
+            /** Grid */
+            grid?: {
+                [key: string]: unknown;
+            } | null;
+            /** Initial Cash */
+            initial_cash?: number | null;
+            /** Sizing */
+            sizing?: {
+                [key: string]: unknown;
+            } | null;
+            /** Slippage */
+            slippage?: {
+                [key: string]: unknown;
+            } | null;
+            /** Spec */
+            spec?: {
+                [key: string]: unknown;
+            } | null;
+            /** Values */
+            values?: {
+                [key: string]: unknown;
+            };
+        };
+        /** ResearchConfigurationRecord */
+        ResearchConfigurationRecord: {
+            /** Configuration Id */
+            configuration_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Effective */
+            effective: {
+                [key: string]: unknown;
+            };
+            /** Project Id */
+            project_id: string;
+            /** Project Revision */
+            project_revision: number;
+            /** Requested */
+            requested: {
+                [key: string]: unknown;
+            };
+            review: components["schemas"]["ResearchConfigurationReview"];
+            /** Schema Version */
+            schema_version: string;
+            /** Staled Dependencies */
+            staled_dependencies?: {
+                [key: string]: string;
+            };
+            /**
+             * Strategy Family
+             * @constant
+             */
+            strategy_family: "regime_aware";
+        };
+        /** ResearchConfigurationReview */
+        ResearchConfigurationReview: {
+            /** Active Fields */
+            active_fields?: string[];
+            /** Bound Dataset Identity */
+            bound_dataset_identity?: string | null;
+            /** Bound Range Identity */
+            bound_range_identity?: string | null;
+            /** Configuration Identity */
+            configuration_identity?: string | null;
+            /** Dataset Interval */
+            dataset_interval?: string | null;
+            /** Derived */
+            derived?: {
+                [key: string]: unknown;
+            };
+            /** Effective */
+            effective: {
+                [key: string]: unknown;
+            };
+            /** Errors */
+            errors?: components["schemas"]["ResearchConfigurationError"][];
+            /** Estimated Eligible Replay Start */
+            estimated_eligible_replay_start?: string | null;
+            /** Ignored Fields */
+            ignored_fields?: string[];
+            /** Requested */
+            requested: {
+                [key: string]: unknown;
+            };
+            /** Valid */
+            valid: boolean;
+            /** Warmup Bars */
+            warmup_bars: number;
+            /** Warmup Duration Seconds */
+            warmup_duration_seconds?: number | null;
+        };
+        /** ResearchConfigurationSaveRequest */
+        ResearchConfigurationSaveRequest: {
+            /** Bootstrap */
+            bootstrap?: {
+                [key: string]: unknown;
+            } | null;
+            /** Configuration */
+            configuration?: {
+                [key: string]: unknown;
+            } | null;
+            /** Constraints */
+            constraints?: {
+                [key: string]: unknown;
+            } | null;
+            /** Exchange Rules */
+            exchange_rules?: {
+                [key: string]: unknown;
+            } | null;
+            /** Expected Revision */
+            expected_revision: number;
+            /** Fees */
+            fees?: {
+                [key: string]: unknown;
+            } | null;
+            /** Fill */
+            fill?: {
+                [key: string]: unknown;
+            } | null;
+            /** Grid */
+            grid?: {
+                [key: string]: unknown;
+            } | null;
+            /** Initial Cash */
+            initial_cash?: number | null;
+            /** Sizing */
+            sizing?: {
+                [key: string]: unknown;
+            } | null;
+            /** Slippage */
+            slippage?: {
+                [key: string]: unknown;
+            } | null;
+            /** Spec */
+            spec?: {
+                [key: string]: unknown;
+            } | null;
+            /** Values */
+            values?: {
+                [key: string]: unknown;
+            };
+        };
+        /** ResearchConfigurationSaveResponse */
+        ResearchConfigurationSaveResponse: {
+            configuration: components["schemas"]["ResearchConfigurationRecord"];
+            project: components["schemas"]["ResearchProject"];
+            /** Staled Dependencies */
+            staled_dependencies?: string[];
         };
         /**
          * ResearchDataSelection
@@ -6332,6 +6710,39 @@ export interface operations {
             };
         };
     };
+    get_research_configuration_record_api_studio_research_configurations__configuration_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                configuration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchConfigurationRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_research_jobs_api_studio_research_jobs_get: {
         parameters: {
             query?: never;
@@ -6587,6 +6998,179 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchProject"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_configuration_api_studio_research_projects__project_id__configuration_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchConfigurationRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_research_configuration_api_studio_research_projects__project_id__configuration_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchConfigurationSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchConfigurationSaveResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_configuration_catalogue_api_studio_research_projects__project_id__configuration_catalogue_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchConfigurationCatalogue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_research_configuration_api_studio_research_projects__project_id__configuration_preview_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchConfigurationPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchConfigurationReview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_research_configurations_api_studio_research_projects__project_id__configurations_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchConfigurationRecord"][];
                 };
             };
             /** @description Validation Error */

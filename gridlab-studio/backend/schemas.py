@@ -296,6 +296,7 @@ class ConstraintsSpec(_Block):
     max_open_orders: Optional[int] = Field(default=None, ge=1)
     min_order_qty: Optional[float] = Field(default=None, ge=0)
     min_notional: Optional[float] = Field(default=None, ge=0)
+    allow_negative_cash: Optional[bool] = None
 
 
 class DataSpec(_Block):
@@ -679,6 +680,130 @@ class ResearchDataSelectionBindResponse(_Block):
     project: ResearchProject
     selection: ResearchDataSelection
     staled_dependencies: list[str]
+
+
+# --- Research regime-aware configuration (Ticket 54) ----------------------
+
+ResearchConfigurationGroupName = Literal[
+    "Core grid",
+    "Range adaptation",
+    "Regime classifier",
+    "Transition policy",
+    "State action policy",
+    "Sizing and bootstrap",
+    "Costs and execution",
+    "Risk and constraints",
+    "Venue rules",
+]
+
+
+class ResearchConfigurationField(_Block):
+    """One backend-owned entry in the complete strategy field catalogue."""
+
+    path: str
+    canonical_path: str
+    name: str
+    canonical_name: str
+    group: ResearchConfigurationGroupName
+    purpose: str
+    unit: str
+    legal_range: str
+    allowed_values: list[Any] = Field(default_factory=list)
+    default_value: Any = None
+    default_source: str
+    default_version: str
+    fixed: bool = False
+    search_eligible: bool = False
+    interactions: list[str] = Field(default_factory=list)
+    increase_consequence: Optional[str] = None
+    decrease_consequence: Optional[str] = None
+
+
+class ResearchConfigurationGroup(_Block):
+    name: ResearchConfigurationGroupName
+    fields: list[ResearchConfigurationField]
+
+
+class ResearchConfigurationExclusion(_Block):
+    path: str
+    reason: str
+
+
+class ResearchConfigurationCatalogue(_Block):
+    schema_version: str
+    strategy_family: Literal["regime_aware"]
+    groups: list[ResearchConfigurationGroup]
+    fields: list[ResearchConfigurationField]
+    exclusions: list[ResearchConfigurationExclusion] = Field(default_factory=list)
+
+
+class ResearchConfigurationPreviewRequest(_Block):
+    """Draft values plus the project revision used by a save operation.
+
+    ``values`` is the preferred shape. ``configuration`` and ``spec`` are
+    accepted as compatibility aliases for API consumers that already submit a
+    full Grid Lab-style object.
+    """
+
+    expected_revision: Optional[int] = Field(default=None, ge=1)
+    values: dict[str, Any] = Field(default_factory=dict)
+    configuration: Optional[dict[str, Any]] = None
+    spec: Optional[dict[str, Any]] = None
+    grid: Optional[dict[str, Any]] = None
+    sizing: Optional[dict[str, Any]] = None
+    bootstrap: Optional[dict[str, Any]] = None
+    fees: Optional[dict[str, Any]] = None
+    slippage: Optional[dict[str, Any]] = None
+    fill: Optional[dict[str, Any]] = None
+    constraints: Optional[dict[str, Any]] = None
+    exchange_rules: Optional[dict[str, Any]] = None
+    initial_cash: Optional[float] = Field(default=None, gt=0)
+
+
+class ResearchConfigurationSaveRequest(ResearchConfigurationPreviewRequest):
+    expected_revision: int = Field(ge=1)
+
+
+class ResearchConfigurationError(_Block):
+    field: str
+    message: str
+    action: str
+
+
+class ResearchConfigurationReview(_Block):
+    valid: bool
+    requested: dict[str, Any]
+    effective: dict[str, Any]
+    derived: dict[str, Any] = Field(default_factory=dict)
+    dataset_interval: Optional[str] = None
+    bound_dataset_identity: Optional[str] = None
+    bound_range_identity: Optional[str] = None
+    warmup_bars: int = Field(ge=0)
+    warmup_duration_seconds: Optional[int] = None
+    estimated_eligible_replay_start: Optional[datetime] = None
+    active_fields: list[str] = Field(default_factory=list)
+    ignored_fields: list[str] = Field(default_factory=list)
+    errors: list[ResearchConfigurationError] = Field(default_factory=list)
+    configuration_identity: Optional[str] = None
+
+
+class ResearchConfigurationRecord(_Block):
+    configuration_id: str
+    project_id: str
+    project_revision: int = Field(ge=1)
+    schema_version: str
+    strategy_family: Literal["regime_aware"]
+    requested: dict[str, Any]
+    effective: dict[str, Any]
+    review: ResearchConfigurationReview
+    staled_dependencies: dict[str, str] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class ResearchConfigurationSaveResponse(_Block):
+    project: ResearchProject
+    configuration: ResearchConfigurationRecord
+    staled_dependencies: list[str] = Field(default_factory=list)
 
 
 class ExperimentsJobRequest(_Block):

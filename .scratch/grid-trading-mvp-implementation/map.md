@@ -2,6 +2,13 @@
 
 ## Decisions so far
 
+- Ticket 54 — resolved (2026-08-28). Research Studio V2 now configures the
+  regime-aware strategy through one backend-validated 60-field catalogue,
+  Guided/Advanced presentations, project/data-bound immutable identities,
+  field-linked review, and responsive accessible controls. Final evidence: 25
+  Ticket 53/54 backend tests, 38 V2 unit tests, typecheck/build, and 7
+  real-backend browser tests passed. Ticket 55 is next.
+
 - Ticket 53 — resolved (2026-08-27). Research Studio V2 now has a real
   project-scoped Data workspace backed by the Shared Studio backend: qualified
   inventory/readiness, analysis versus strict ranges, durable acquisition and
@@ -212,7 +219,7 @@ paths.
 - [Ticket 62 — Establish the Research Studio V2 frontend](issues/62-establish-research-studio-v2-frontend.md) — resolved and merged; independent V2 frontend foundation at `/research-v2/`.
 - [Ticket 63 — Refine the Research Studio V2 guided shell](issues/63-refine-research-studio-v2-shell.md) — resolved; approved visual/interaction foundation.
 - [Ticket 53 — Bind Data selections to Research projects](issues/53-bind-data-selection-to-project.md) — resolved; first real Data/project slice inside Research Studio V2.
-- [Ticket 54 — Deliver guided regime-aware configuration](issues/54-guided-regime-aware-configuration.md) — ready-for-agent after Ticket 53.
+- [Ticket 54 — Deliver guided regime-aware configuration](issues/54-guided-regime-aware-configuration.md) — resolved; backend-owned catalogue, immutable project/data-bound configurations, and V2 Guided/Advanced workflow.
 - [Ticket 55 — Store and reuse identified benchmark results](issues/55-stored-benchmark-registry.md) — future; blocked by 54.
 - [Ticket 56 — Configure and execute durable parameter search](issues/56-durable-parameter-search.md) — future; blocked by 55.
 - [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — future; blocked by 56.
@@ -221,8 +228,8 @@ paths.
 - [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by 58 and 59.
 - [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — future; blocked by 53–60.
 
-Ticket 54 is the next unblocked implementation ticket. Do not start Tickets
-55–61 until their declared blockers are resolved; then work the dependency
+Ticket 55 is the next unblocked implementation ticket. Do not start Tickets
+56–61 until their declared blockers are resolved; then work the dependency
 frontier in order. Each agent must
 read `AGENTS.md`, this map, the complete ticket, `CONTEXT-MAP.md`, and the relevant
 domain documents plus `research-studio-v2-ui-contract.md`, claim only an

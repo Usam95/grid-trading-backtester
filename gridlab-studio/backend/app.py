@@ -76,6 +76,12 @@ from backend.schemas import (
     ResearchDataSelectionBindResponse,
     ResearchDataWorkspace,
     ResearchDataWorkspaceSymbol,
+    ResearchConfigurationCatalogue,
+    ResearchConfigurationPreviewRequest,
+    ResearchConfigurationReview,
+    ResearchConfigurationRecord,
+    ResearchConfigurationSaveRequest,
+    ResearchConfigurationSaveResponse,
     OperatorControlsPresentation,
     RobustnessBody,
     RunBacktestBody,
@@ -127,6 +133,12 @@ from backend.research_projects import (
 from backend.research_data_selection import (
     bind_data_selection,
     build_data_selection,
+)
+from backend.research_configurations import (
+    bind_configuration,
+    build_catalogue,
+    build_record,
+    build_review,
 )
 from backend.gridlab_runs import (
     build_gridlab_run_configuration_preview,
@@ -1580,6 +1592,152 @@ def update_research_project(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         store.save_project(updated)
     return updated
+
+
+def _project_or_404(project_id: str, store: SqliteStudioRunStore) -> ResearchProject:
+    project = store.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Research project not found")
+    return project
+
+
+def _bound_configuration_selection(
+    project: ResearchProject, store: SqliteStudioRunStore
+) -> ResearchDataSelection | None:
+    if not project.references.data:
+        return None
+    selection = store.get_data_selection(project.references.data)
+    if selection is None or selection.project_id != project.id:
+        raise HTTPException(
+            status_code=409,
+            detail="The project's bound data selection is unavailable; rebind a verified range.",
+        )
+    return selection
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/configuration/catalogue",
+    response_model=ResearchConfigurationCatalogue,
+)
+def get_research_configuration_catalogue(
+    project_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchConfigurationCatalogue:
+    """Return the complete backend catalogue for the regime-aware strategy."""
+    project = _project_or_404(project_id, store)
+    return build_catalogue(_bound_configuration_selection(project, store))
+
+
+@app.post(
+    "/api/studio/research/projects/{project_id}/configuration/preview",
+    response_model=ResearchConfigurationReview,
+)
+def preview_research_configuration(
+    project_id: str,
+    body: ResearchConfigurationPreviewRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchConfigurationReview:
+    """Validate a draft and return backend-owned effective/derived values."""
+    project = _project_or_404(project_id, store)
+    return build_review(
+        body,
+        project_id=project.id,
+        selection=_bound_configuration_selection(project, store),
+    )
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/configuration",
+    response_model=ResearchConfigurationRecord,
+)
+def get_research_configuration(
+    project_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchConfigurationRecord:
+    project = _project_or_404(project_id, store)
+    if not project.references.configuration:
+        raise HTTPException(status_code=404, detail="No configuration is bound to this project")
+    record = store.get_configuration(project.references.configuration)
+    if record is None or record.project_id != project.id:
+        raise HTTPException(status_code=409, detail="The project's configuration record is unavailable; create a new draft.")
+    return record
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/configurations",
+    response_model=list[ResearchConfigurationRecord],
+)
+def list_research_configurations(
+    project_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> list[ResearchConfigurationRecord]:
+    _project_or_404(project_id, store)
+    return store.list_configurations(project_id)
+
+
+@app.get(
+    "/api/studio/research/configurations/{configuration_id}",
+    response_model=ResearchConfigurationRecord,
+)
+def get_research_configuration_record(
+    configuration_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchConfigurationRecord:
+    """Retrieve an immutable configuration record by its identity."""
+    record = store.get_configuration(configuration_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Research configuration not found")
+    return record
+
+
+@app.post(
+    "/api/studio/research/projects/{project_id}/configuration",
+    response_model=ResearchConfigurationSaveResponse,
+    status_code=201,
+)
+def save_research_configuration(
+    project_id: str,
+    body: ResearchConfigurationSaveRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchConfigurationSaveResponse:
+    """Create an immutable config record and bind it with optimistic revision."""
+    with _PROJECT_MUTATION_LOCK:
+        project = _project_or_404(project_id, store)
+        if body.expected_revision != project.revision:
+            raise HTTPException(
+                status_code=409,
+                detail=str(StaleProjectRevisionError(body.expected_revision, project.revision)),
+            )
+        selection = _bound_configuration_selection(project, store)
+        review = build_review(body, project_id=project.id, selection=selection)
+        if not review.valid:
+            raise HTTPException(
+                status_code=400,
+                detail={"message": "Invalid regime-aware configuration", "errors": review.errors},
+            )
+        record = build_record(project, review, now=datetime.now(timezone.utc))
+        # Re-submitting an identical immutable config is safe and does not
+        # manufacture a new history row. An actual edit always has a new ID.
+        existing = store.get_configuration(record.configuration_id)
+        if existing is not None:
+            if existing.project_id != project.id:
+                raise HTTPException(status_code=409, detail="Configuration identity is already owned by another project")
+            return ResearchConfigurationSaveResponse(project=project, configuration=existing)
+        updated, stale = bind_configuration(project, record, now=datetime.now(timezone.utc))
+        record = record.model_copy(update={"staled_dependencies": stale})
+        try:
+            store.bind_configuration_atomic(
+                record,
+                updated,
+                expected_revision=body.expected_revision,
+            )
+        except ProjectRevisionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ResearchConfigurationSaveResponse(
+        project=updated,
+        configuration=record,
+        staled_dependencies=sorted(stale),
+    )
 
 
 def _symbol_state(entry: dict[str, Any]) -> str:

@@ -22,7 +22,7 @@ export const DESTINATION_META: Record<WorkflowDestination, DestinationMeta> = {
   research: {
     label: "Research",
     summary:
-      "Configure the regime-aware strategy and run durable parameter search. The backend performs every financial calculation.",
+      "Configure the regime-aware strategy with guided defaults or inspect the complete backend catalogue before research runs.",
   },
   results: {
     label: "Results",

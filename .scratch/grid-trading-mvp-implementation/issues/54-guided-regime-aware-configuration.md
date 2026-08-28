@@ -7,7 +7,7 @@ strategy parameter.
 
 **Blocked by:** 53 — Bind Data selections to Research projects.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Frontend target (Research Studio V2)
 
@@ -51,20 +51,20 @@ must explain consequences without pretending that defaults are profitable.
 
 ## Acceptance criteria
 
-- [ ] The catalogue is generated or validated against the backend schema so no
+- [x] The catalogue is generated or validated against the backend schema so no
   supported regime-aware parameter is silently omitted.
-- [ ] A novice can accept explained backend defaults and reach a valid effective
+- [x] A novice can accept explained backend defaults and reach a valid effective
   configuration without knowing bar-level terminology in advance.
-- [ ] An advanced operator can inspect and edit every supported parameter using
+- [x] An advanced operator can inspect and edit every supported parameter using
   correct units and constraints.
-- [ ] Cross-field invalid combinations fail with field-linked, actionable
+- [x] Cross-field invalid combinations fail with field-linked, actionable
   backend messages.
-- [ ] The review shows requested values, effective/derived values, dataset interval
+- [x] The review shows requested values, effective/derived values, dataset interval
   consequences, warm-up, estimated eligible replay start, and configuration
   identity before submission.
-- [ ] Materially different valid configurations produce different canonical
+- [x] Materially different valid configurations produce different canonical
   identities and reach the backend unchanged.
-- [ ] Tests cover schema/catalogue completeness, defaults, cross-field failures,
+- [x] Tests cover schema/catalogue completeness, defaults, cross-field failures,
   guided/advanced parity, revision immutability, accessibility, and responsive
   progressive disclosure.
 
@@ -112,3 +112,35 @@ git status --short
 
 Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
 warnings, and risks. If complete and merged, Ticket 55 is the next ticket.
+
+## Answer
+
+Implemented the Research Studio V2 regime-aware Strategy stage over one
+backend-owned catalogue. Guided mode provides explained defaults and the five
+explicit adaptation-state action policies; Advanced renders all 60 supported
+fields across the required nine groups. Fixed Spot safety, the common 250 quote
+allocation, and Binance research filter presets remain backend-owned. Shorting,
+margin/leverage, legacy drift fields, raw data inputs, execution filters, and
+search controls are explicitly classified as excluded rather than silently
+omitted.
+
+Preview validation returns field-linked reasons plus requested, effective, and
+derived values; dataset/range identities, interval, warm-up, eligible replay
+start, and project/data-bound configuration identity are visible before save.
+Equivalent action sets canonicalize to one identity, materially different
+values produce different identities, and immutable SQLite records bind through
+optimistic project revisions without mutating prior configurations.
+
+The V2 UI uses generated OpenAPI types, filters saved effective records back to
+editable catalogue fields, invalidates stale previews after edits, associates
+backend errors with their controls, and preserves DOM/visual reading order at
+390 px. No Classic frontend components were imported.
+
+Evidence: Ruff passed; Ticket 54 plus Ticket 53 backend regressions `25 passed`;
+Research V2 typecheck and production build passed; Vitest `38 passed`; real
+backend Playwright `7 passed`, including Guided preview/save/reload, generated
+venue defaults, and Advanced-mode no-overflow coverage at 390 px. The browser
+flow uses the repository's admitted production-archive fixture. Known
+pre-existing warnings are the two Pydantic `schema` shadow warnings, FastAPI
+`on_event` deprecation, Starlette TestClient deprecation, and the shell's missing
+Anaconda profile command.

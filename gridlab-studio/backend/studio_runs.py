@@ -18,6 +18,7 @@ from backend.schemas import (
     ResearchJob,
     ResearchProject,
     ResearchDataSelection,
+    ResearchConfigurationRecord,
     StudioBacktestRun,
 )
 
@@ -90,6 +91,16 @@ class SqliteStudioRunStore:
             """
             CREATE TABLE IF NOT EXISTS studio_research_data_selections (
                 selection_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_configurations (
+                configuration_id TEXT PRIMARY KEY,
                 project_id TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 payload_json TEXT NOT NULL
@@ -278,6 +289,75 @@ class SqliteStudioRunStore:
             if row is None
             else ResearchDataSelection.model_validate(json.loads(row[0]))
         )
+
+    def save_configuration(self, configuration: ResearchConfigurationRecord) -> None:
+        """Insert one immutable configuration record; never overwrite history."""
+        self._connection.execute(
+            "INSERT INTO studio_research_configurations VALUES (?, ?, ?, ?)",
+            (
+                configuration.configuration_id,
+                configuration.project_id,
+                configuration.created_at.isoformat(),
+                configuration.model_dump_json(),
+            ),
+        )
+        self._connection.commit()
+
+    def get_configuration(self, configuration_id: str) -> ResearchConfigurationRecord | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_configurations WHERE configuration_id = ?",
+            (configuration_id,),
+        ).fetchone()
+        return None if row is None else ResearchConfigurationRecord.model_validate(json.loads(row[0]))
+
+    def list_configurations(self, project_id: str | None = None) -> list[ResearchConfigurationRecord]:
+        if project_id is None:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_configurations ORDER BY created_at DESC"
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_configurations WHERE project_id = ? ORDER BY created_at DESC",
+                (project_id,),
+            ).fetchall()
+        return [ResearchConfigurationRecord.model_validate(json.loads(row[0])) for row in rows]
+
+    def bind_configuration_atomic(
+        self,
+        configuration: ResearchConfigurationRecord,
+        project: ResearchProject,
+        *,
+        expected_revision: int,
+    ) -> None:
+        """Insert immutable configuration and bind its project revision atomically."""
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_projects WHERE project_id = ?",
+                (project.id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(project.id)
+            current = ResearchProject.model_validate(json.loads(row[0]))
+            if current.revision != expected_revision:
+                raise ProjectRevisionConflictError(expected_revision, current.revision)
+            self._connection.execute(
+                "INSERT INTO studio_research_configurations VALUES (?, ?, ?, ?)",
+                (
+                    configuration.configuration_id,
+                    configuration.project_id,
+                    configuration.created_at.isoformat(),
+                    configuration.model_dump_json(),
+                ),
+            )
+            self._connection.execute(
+                "UPDATE studio_research_projects SET updated_at = ?, payload_json = ? WHERE project_id = ?",
+                (project.updated_at.isoformat(), project.model_dump_json(), project.id),
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
 
     def save_experiments_job(self, job: ExperimentsJob) -> None:
         self._connection.execute(
