@@ -1,9 +1,9 @@
 # 56 — Configure and execute durable parameter search
 
-**What to build:** Allow the operator to declare which regime-aware parameters
-are fixed or searched, review each legal domain and the total bounded research
-budget, then run one reproducible durable search whose complete trial family is
-preserved for later evidence and candidate selection.
+**What to build:** Allow the operator to execute the selected regime-aware
+configuration directly or declare which parameters are searched, review the
+complete immutable execution plan, then start one reproducible durable research
+job whose evidence is preserved for later analysis and candidate selection.
 
 **Blocked by:** 55 — Store and reuse identified benchmark results.
 
@@ -11,8 +11,8 @@ preserved for later evidence and candidate selection.
 
 ## Frontend target (Research Studio V2)
 
-Implement Search and Review/Run as the remaining guided stages inside the
-Research destination in `frontend-research-v2`. Follow
+Implement Execution mode, Search, and Review/Run as the remaining guided stages
+inside the Research destination in `frontend-research-v2`. Follow
 `research-studio-v2-ui-contract.md`; preserve the shared shell, project context,
 and persistent jobs affordance. The browser submits typed domains and renders
 backend preview/execution facts; it does not implement a second optimizer,
@@ -23,10 +23,31 @@ budget policy, job store, or ranking engine.
 A few example search dimensions exist, but the desired workflow needs a complete
 backend-supported parameter catalogue, practical range guidance, fixed safety and
 accounting assumptions, bounded execution, and protection against selecting one
-isolated lucky result.
+isolated lucky result. The workflow also needs a direct path for executing the
+already selected configuration without forcing the operator to invent a
+parameter search.
 
 ## Required behaviour
 
+- Present two explicit execution modes after a valid immutable configuration is
+  bound to the project:
+  - **Run selected configuration** executes exactly that saved effective
+    configuration as one reproducible trial.
+  - **Run parameter search** evaluates a backend-normalized family derived from
+    the saved configuration and the declared search domains.
+- Both modes use the same backend-owned preview, immutable execution identity,
+  durable job/store boundary, progress, cancellation, restart/resume,
+  reattachment, and evidence contracts. Do not create a separate synchronous
+  or browser-owned path for the single-configuration mode.
+- The final review identifies the execution mode and shows the dataset/range,
+  saved configuration, benchmarks, fixed and searched parameters, trial count,
+  allocation/accounting, costs, execution assumptions, venue rules,
+  validation/fold design, seed where relevant, estimated work/runtime, and
+  storage estimate before **Start research run** is enabled.
+- The selected-configuration mode submits no search domains, produces exactly
+  one attempted trial, and proves that the executed effective configuration
+  identity matches the project-bound configuration identity. It must not
+  silently apply optimizer defaults or mutate the saved configuration.
 - Derive searchable parameters from the canonical regime-aware catalogue. Each
   parameter can be fixed or assigned a legal discrete/range/domain definition
   with unit, scale, resolution, and mapping.
@@ -51,6 +72,14 @@ isolated lucky result.
 
 ## Acceptance criteria
 
+- [ ] The operator can choose **Run selected configuration** or **Run parameter
+  search** after saving and binding a valid configuration.
+- [ ] Selected-configuration mode runs exactly one trial using the bound
+  effective configuration identity and the same durable lifecycle and evidence
+  path as search.
+- [ ] The immutable review clearly identifies the execution mode and all data,
+  configuration, benchmark, accounting, cost, execution, venue, evaluation,
+  budget, and identity inputs before **Start research run** is enabled.
 - [ ] Every backend-declared search-eligible parameter can be configured; fixed
   and prohibited dimensions are visibly distinguished.
 - [ ] Invalid domains, excessive budgets, inadequate data/warm-up, and unsafe
@@ -70,15 +99,20 @@ isolated lucky result.
 ## Non-goals
 
 - Do not implement unbounded Bayesian optimization or manual winner cherry-picking.
+- Do not make a separate ad-hoc backtest button that bypasses project identity,
+  benchmark comparability, durable execution, or preserved evidence.
 - Do not open or consume the locked promotion holdout.
 - Do not rank or hand off the final candidate in this ticket.
 
 ## Verification and handoff
 
-Run focused domain/search-producer tests, durable job lifecycle tests, API
-contracts, affected frontend tests, and one real backend browser submission using
-a bounded development dataset. Report trial count, execution type, elapsed time,
-and whether evidence was fixture, reduced-scale, or full-scale.
+Run focused single-configuration and domain/search-producer tests, durable job
+lifecycle tests, API contracts, affected frontend tests, and real backend browser
+submissions for both execution modes using a bounded development dataset. Prove
+the selected-configuration submission executes one identity-matching trial and
+the search submission executes its reviewed bounded family. Report trial count,
+execution type, elapsed time, and whether evidence was fixture, reduced-scale,
+or full-scale.
 
 The primary agent owns search-family semantics, deterministic generation,
 budgets, durable lifecycle, integration, review, and final acceptance. It may use
