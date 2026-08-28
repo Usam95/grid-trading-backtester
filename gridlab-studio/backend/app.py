@@ -1450,6 +1450,7 @@ def _execute_benchmark_job(
                         "progress": 100,
                         "phase": "SEALED",
                         "checkpoint": "benchmark-artifact-sealed",
+                        "error": None,
                         "artifact": artifact,
                         "worker_history": [
                             *current.worker_history,

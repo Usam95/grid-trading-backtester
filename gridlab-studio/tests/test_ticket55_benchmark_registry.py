@@ -94,8 +94,9 @@ def test_durable_worker_completes_and_reuses_artifact(tmp_path, monkeypatch):
     identity = benchmark_identity(req)
     now = datetime.now(timezone.utc)
     job = ResearchBenchmarkJob(
-        id="job-a", status="QUEUED", created_at=now, updated_at=now,
-        progress=0, phase="QUEUED", request=req, identity=identity,
+        id="job-a", status="RESUMABLE", created_at=now, updated_at=now,
+        progress=10, phase="FAILED", error="previous attempt failed",
+        request=req, identity=identity,
     )
     monkeypatch.setattr(app, "_resolve_benchmark_request_data", lambda *_: ([], {}))
     monkeypatch.setattr(app.benchmark_registry, "run_benchmark", lambda *_args, **_kwargs: {"total_return": 0.1})
@@ -105,6 +106,7 @@ def test_durable_worker_completes_and_reuses_artifact(tmp_path, monkeypatch):
     with SqliteStudioRunStore(tmp_path / "studio.sqlite") as store:
         completed = store.get_benchmark_job(job.id)
         assert completed.status == "COMPLETED"
+        assert completed.error is None
         assert completed.artifact is not None
         assert store.latest_benchmark_artifact_by_cache_key(identity.cache_key) is not None
 
