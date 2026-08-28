@@ -789,6 +789,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/benchmarks/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Research Benchmark Jobs */
+        get: operations["list_research_benchmark_jobs_api_studio_research_benchmarks_jobs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/benchmarks/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Benchmark Job */
+        get: operations["get_research_benchmark_job_api_studio_research_benchmarks_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/benchmarks/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Research Benchmark Job */
+        post: operations["cancel_research_benchmark_job_api_studio_research_benchmarks_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/configurations/{configuration_id}": {
         parameters: {
             query?: never;
@@ -908,6 +959,61 @@ export interface paths {
          *     transition is rejected with 400. Neither rejection mutates the record.
          */
         patch: operations["update_research_project_api_studio_research_projects__project_id__patch"];
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/benchmarks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Benchmarks */
+        get: operations["get_research_benchmarks_api_studio_research_projects__project_id__benchmarks_get"];
+        put?: never;
+        /**
+         * Bind Research Benchmarks
+         * @description Select and durably materialize comparable project benchmarks.
+         */
+        post: operations["bind_research_benchmarks_api_studio_research_projects__project_id__benchmarks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/benchmarks/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Benchmark Catalogue */
+        get: operations["get_research_benchmark_catalogue_api_studio_research_projects__project_id__benchmarks_catalogue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/benchmarks/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Compare Research Benchmarks */
+        get: operations["compare_research_benchmarks_api_studio_research_projects__project_id__benchmarks_compare_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/studio/research/projects/{project_id}/configuration": {
@@ -3954,6 +4060,287 @@ export interface components {
             spacing_atr_multiplier?: number | null;
         };
         /**
+         * ResearchBenchmarkArtifact
+         * @description Immutable benchmark evidence, reusable only under exact identity.
+         */
+        ResearchBenchmarkArtifact: {
+            /** Artifact Id */
+            artifact_id: string;
+            /**
+             * Benchmark Kind
+             * @enum {string}
+             */
+            benchmark_kind: "buy_and_hold" | "fixed_grid" | "legacy_price_drift";
+            /**
+             * Cache Hit
+             * @default false
+             */
+            cache_hit: boolean;
+            /** Cached From Artifact Id */
+            cached_from_artifact_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Eligible For Comparison
+             * @default true
+             */
+            eligible_for_comparison: boolean;
+            /**
+             * Historical
+             * @default false
+             */
+            historical: boolean;
+            identity: components["schemas"]["ResearchBenchmarkIdentity"];
+            /** Metrics */
+            metrics?: {
+                [key: string]: unknown;
+            };
+            /** Provenance */
+            provenance?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "COMPLETED" | "HISTORICAL" | "UNVERIFIED" | "FAILED";
+        };
+        /**
+         * ResearchBenchmarkBindRequest
+         * @description Bind one or more benchmark kinds atomically to a project revision.
+         */
+        ResearchBenchmarkBindRequest: {
+            /** Benchmarks */
+            benchmarks: components["schemas"]["ResearchBenchmarkChoice"][];
+            /** Expected Revision */
+            expected_revision: number;
+        };
+        /** ResearchBenchmarkBindResponse */
+        ResearchBenchmarkBindResponse: {
+            /** Artifacts */
+            artifacts?: components["schemas"]["ResearchBenchmarkArtifact"][];
+            /** Jobs */
+            jobs?: components["schemas"]["ResearchBenchmarkJob"][];
+            project: components["schemas"]["ResearchProject"];
+            selection: components["schemas"]["ResearchBenchmarkSelection"];
+        };
+        /** ResearchBenchmarkCatalogue */
+        ResearchBenchmarkCatalogue: {
+            /** Artifacts */
+            artifacts?: components["schemas"]["ResearchBenchmarkArtifact"][];
+            /** Definitions */
+            definitions: components["schemas"]["ResearchBenchmarkDefinition"][];
+            /** Historical Artifacts */
+            historical_artifacts?: components["schemas"]["ResearchBenchmarkArtifact"][];
+            project: components["schemas"]["ResearchProject"];
+            selection?: components["schemas"]["ResearchBenchmarkSelection"] | null;
+        };
+        /**
+         * ResearchBenchmarkChoice
+         * @description The only benchmark input accepted from the Research browser.
+         */
+        ResearchBenchmarkChoice: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "buy_and_hold" | "fixed_grid" | "legacy_price_drift";
+            /** Parameters */
+            parameters?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * ResearchBenchmarkDefinition
+         * @description One backend-supported comparison benchmark.
+         */
+        ResearchBenchmarkDefinition: {
+            /**
+             * Available
+             * @default true
+             */
+            available: boolean;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "buy_and_hold" | "fixed_grid" | "legacy_price_drift";
+            /** Label */
+            label: string;
+            /** Limitations */
+            limitations?: string[];
+            /** Purpose */
+            purpose: string;
+        };
+        /**
+         * ResearchBenchmarkIdentity
+         * @description Every material input to an identified benchmark artifact.
+         */
+        ResearchBenchmarkIdentity: {
+            /** Allocation */
+            allocation: string;
+            /** Build */
+            build: string;
+            /** Cache Key */
+            cache_key: string;
+            /** Configuration */
+            configuration: string;
+            /** Costs */
+            costs: string;
+            /** Dataset */
+            dataset: string;
+            /** Engine */
+            engine: string;
+            /** Evaluation */
+            evaluation: string;
+            /** Execution */
+            execution: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "buy_and_hold" | "fixed_grid" | "legacy_price_drift";
+            /** Range */
+            range: string;
+            /** Schema Identity */
+            schema_identity: string;
+            /** Seed */
+            seed?: string | null;
+            /** Starting Holdings */
+            starting_holdings: string;
+            /** Venue */
+            venue: string;
+        };
+        /**
+         * ResearchBenchmarkJob
+         * @description Durable benchmark execution state using the shared Studio job lifecycle.
+         */
+        ResearchBenchmarkJob: {
+            artifact?: components["schemas"]["ResearchBenchmarkArtifact"] | null;
+            /**
+             * Cache Hit
+             * @default false
+             */
+            cache_hit: boolean;
+            /** Cached From Job Id */
+            cached_from_job_id?: string | null;
+            /** Checkpoint */
+            checkpoint?: string | null;
+            /** Completed At */
+            completed_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Elapsed Seconds
+             * @default 0
+             */
+            elapsed_seconds: number;
+            /** Error */
+            error?: string | null;
+            /** Id */
+            id: string;
+            identity: components["schemas"]["ResearchBenchmarkIdentity"];
+            /** Phase */
+            phase: string;
+            /** Progress */
+            progress: number;
+            request: components["schemas"]["ResearchBenchmarkRequest"];
+            /** Started At */
+            started_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "QUEUED" | "RUNNING" | "RESUMABLE" | "CANCELLING" | "COMPLETED" | "CANCELLED" | "FAILED";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Worker History */
+            worker_history?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /**
+         * ResearchBenchmarkRequest
+         * @description Backend-resolved immutable request persisted with a benchmark job.
+         */
+        ResearchBenchmarkRequest: {
+            /** Allocation */
+            allocation?: {
+                [key: string]: unknown;
+            };
+            /** Build Identity */
+            build_identity: string;
+            /** Configuration Identity */
+            configuration_identity: string;
+            /** Costs */
+            costs?: {
+                [key: string]: unknown;
+            };
+            /** Data Selection Id */
+            data_selection_id: string;
+            /** Dataset Identity */
+            dataset_identity: string;
+            /** Engine Identity */
+            engine_identity: string;
+            /** Execution */
+            execution?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "buy_and_hold" | "fixed_grid" | "legacy_price_drift";
+            /** Parameters */
+            parameters?: {
+                [key: string]: unknown;
+            };
+            /** Project Id */
+            project_id: string;
+            /** Range Identity */
+            range_identity: string;
+            /** Schema Identity */
+            schema_identity: string;
+            /** Seed */
+            seed?: number | null;
+            /** Starting Holdings */
+            starting_holdings?: {
+                [key: string]: unknown;
+            };
+            /** Venue */
+            venue?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * ResearchBenchmarkSelection
+         * @description Project-owned immutable set of selected benchmark artifacts.
+         */
+        ResearchBenchmarkSelection: {
+            /** Artifact Ids */
+            artifact_ids: string[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Project Id */
+            project_id: string;
+            /** Project Revision */
+            project_revision: number;
+            /** Selection Id */
+            selection_id: string;
+        };
+        /**
          * ResearchConfigurationActivationRule
          * @description A backend-owned predicate controlling whether a catalogue field applies.
          */
@@ -6730,6 +7117,109 @@ export interface operations {
             };
         };
     };
+    list_research_benchmark_jobs_api_studio_research_benchmarks_jobs_get: {
+        parameters: {
+            query?: {
+                project_id?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchBenchmarkJob"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_benchmark_job_api_studio_research_benchmarks_jobs__job_id__get: {
+        parameters: {
+            query?: {
+                project_id?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchBenchmarkJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_research_benchmark_job_api_studio_research_benchmarks_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: {
+                project_id?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchBenchmarkJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_research_configuration_record_api_studio_research_configurations__configuration_id__get: {
         parameters: {
             query?: never;
@@ -7018,6 +7508,144 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchProject"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_benchmarks_api_studio_research_projects__project_id__benchmarks_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchBenchmarkCatalogue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bind_research_benchmarks_api_studio_research_projects__project_id__benchmarks_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchBenchmarkBindRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchBenchmarkBindResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_benchmark_catalogue_api_studio_research_projects__project_id__benchmarks_catalogue_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchBenchmarkCatalogue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    compare_research_benchmarks_api_studio_research_projects__project_id__benchmarks_compare_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

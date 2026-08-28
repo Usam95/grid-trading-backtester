@@ -39,7 +39,8 @@ class RollingRange:
         self.lookback = max(1, lookback)
 
     def compute(self, ctx: StrategyContext) -> Optional[tuple[float, float]]:
-        if ctx.bar_index < self.lookback - 1:
+        history_bars = int(ctx.candle.extra.get("history_bars", 0))
+        if ctx.bar_index + history_bars < self.lookback - 1:
             return None  # warmup: fewer than `lookback` bars observed so far
         lo = ctx.indicator(self.low_key, 0.0)
         hi = ctx.indicator(self.high_key, 0.0)
@@ -67,7 +68,8 @@ class ATRRange:
         self.atr_period = max(1, atr_period)
 
     def compute(self, ctx: StrategyContext) -> Optional[tuple[float, float]]:
-        if ctx.bar_index < self.atr_period:
+        history_bars = int(ctx.candle.extra.get("history_bars", 0))
+        if ctx.bar_index + history_bars < self.atr_period:
             return None  # warmup: ATR needs > atr_period observed bars
         atr = ctx.indicator(self.atr_key, 0.0)
         if atr <= 0:

@@ -12,6 +12,7 @@ function runEvidence(finalEquity: number, feesPaid: number, totalReturn: number)
     dataset: {
       selection: {
         actual_admitted_bytes: 1,
+        analysis_readiness: "ready",
         archive_sync: { list_jobs_path: "", create_job_path: "", create_symbol_job_path: "" },
         blocking_reasons: [],
         browser: { archive_id: "a", status: "ready", retrieved_at: "2026-08-01T12:00:00Z", symbols: [], blocking_reasons: [], datasets: [] },
@@ -23,6 +24,7 @@ function runEvidence(finalEquity: number, feesPaid: number, totalReturn: number)
         readiness: "ready",
         selected_range: null,
         strict_replay: true,
+        strict_replay_readiness: "ready",
       },
       snapshot: {},
     },

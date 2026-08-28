@@ -230,3 +230,57 @@ test("reviews and saves one guided regime-aware configuration", async ({ page, r
   );
   expect(overflow).toBeLessThanOrEqual(1);
 });
+
+test("selects backend benchmark choices without changing the primary strategy", async ({ page }) => {
+  const project = {
+    id: "project-ticket55-browser", name: "Ticket55 mocked", revision: 4,
+    lifecycle_state: "draft", resume_step: "research",
+    created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+    references: { data: "data-1", configuration: "config-1" },
+  };
+  const catalogue = {
+    project,
+    definitions: [
+      { kind: "buy_and_hold", label: "Buy and hold", purpose: "Contextual baseline", limitations: ["Does not trade the grid."], available: true },
+      { kind: "fixed_grid", label: "Fixed grid", purpose: "Fixed comparison", limitations: ["Not regime-aware."], available: true },
+      { kind: "legacy_price_drift", label: "Legacy price-drift grid", purpose: "Historical comparator", limitations: ["Not eligible for promotion."], available: true },
+    ],
+    artifacts: [],
+    historical_artifacts: [],
+    selection: null,
+  };
+  const requests: unknown[] = [];
+  await page.route("**/api/health", (route) => route.fulfill({ status: 200, body: JSON.stringify({ status: "ok" }) }));
+  await page.route(`**/api/studio/research/projects/${project.id}`, async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(project) });
+    return route.continue();
+  });
+  await page.route(`**/api/studio/research/projects/${project.id}/benchmarks/catalogue`, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(catalogue) }));
+  await page.route(`**/api/studio/research/projects/${project.id}/benchmarks/compare`, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ comparable: false, mismatches: { allocation: ["allocation-a", "allocation-b"] } }) }));
+  await page.route("**/api/studio/research/benchmarks/jobs", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
+  await page.route(`**/api/studio/research/projects/${project.id}/benchmarks`, async (route) => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({
+      project: { ...project, revision: 5, references: { ...project.references, benchmark: "selection-1" } },
+      selection: { selection_id: "selection-1", project_id: project.id, project_revision: 5, artifact_ids: ["artifact-1"], created_at: "2026-01-01T00:00:00Z" },
+      artifacts: [], jobs: [],
+    }) });
+  });
+
+  await page.goto(`/research-v2/#/projects/${project.id}/research`);
+  await page.getByRole("button", { name: "Benchmarks" }).click();
+  await expect(page.getByRole("heading", { name: "Choose comparison evidence" })).toBeVisible();
+  await expect(page.getByText(/never replace or edit your regime-aware configuration/i)).toBeVisible();
+  await page.getByLabel("Buy and hold").check();
+  await page.getByRole("button", { name: "Save benchmark choices" }).click();
+  await expect(page.getByText(/Benchmark choices saved/)).toBeVisible();
+  expect(requests).toEqual([{ expected_revision: 4, benchmarks: [{ kind: "buy_and_hold", parameters: {} }] }]);
+  await expect(page.getByText("Strategy bound")).toBeVisible();
+  await expect(page.locator(".research-stage-nav button").filter({ hasText: "Search" })).toBeEnabled();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+});

@@ -816,6 +816,144 @@ class ResearchConfigurationSaveResponse(_Block):
     staled_dependencies: list[str] = Field(default_factory=list)
 
 
+# --- Research benchmark registry (Ticket 55) -------------------------------
+
+ResearchBenchmarkKind = Literal["buy_and_hold", "fixed_grid", "legacy_price_drift"]
+ResearchBenchmarkStatus = Literal[
+    "COMPLETED", "HISTORICAL", "UNVERIFIED", "FAILED"
+]
+
+
+class ResearchBenchmarkDefinition(_Block):
+    """One backend-supported comparison benchmark."""
+
+    kind: ResearchBenchmarkKind
+    label: str
+    purpose: str
+    limitations: list[str] = Field(default_factory=list)
+    available: bool = True
+
+
+class ResearchBenchmarkIdentity(_Block):
+    """Every material input to an identified benchmark artifact."""
+
+    kind: ResearchBenchmarkKind
+    dataset: str
+    range: str
+    evaluation: str
+    configuration: str
+    allocation: str
+    starting_holdings: str
+    costs: str
+    execution: str
+    venue: str
+    engine: str
+    build: str
+    schema_identity: str
+    seed: Optional[str] = None
+    cache_key: str
+
+
+class ResearchBenchmarkChoice(_Block):
+    """The only benchmark input accepted from the Research browser."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: ResearchBenchmarkKind
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class ResearchBenchmarkRequest(ResearchBenchmarkChoice):
+    """Backend-resolved immutable request persisted with a benchmark job."""
+
+    data_selection_id: str
+    dataset_identity: str
+    range_identity: str
+    configuration_identity: str
+    allocation: dict[str, Any] = Field(default_factory=dict)
+    starting_holdings: dict[str, Any] = Field(default_factory=dict)
+    costs: dict[str, Any] = Field(default_factory=dict)
+    execution: dict[str, Any] = Field(default_factory=dict)
+    venue: dict[str, Any] = Field(default_factory=dict)
+    engine_identity: str
+    build_identity: str
+    schema_identity: str
+    seed: Optional[int] = None
+    project_id: str
+
+
+class ResearchBenchmarkArtifact(_Block):
+    """Immutable benchmark evidence, reusable only under exact identity."""
+
+    artifact_id: str
+    benchmark_kind: ResearchBenchmarkKind
+    identity: ResearchBenchmarkIdentity
+    status: ResearchBenchmarkStatus
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    provenance: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+    historical: bool = False
+    eligible_for_comparison: bool = True
+    cache_hit: bool = False
+    cached_from_artifact_id: Optional[str] = None
+
+
+class ResearchBenchmarkJob(_Block):
+    """Durable benchmark execution state using the shared Studio job lifecycle."""
+
+    id: str
+    status: Literal[
+        "QUEUED", "RUNNING", "RESUMABLE", "CANCELLING", "COMPLETED", "CANCELLED", "FAILED"
+    ]
+    created_at: datetime
+    updated_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    elapsed_seconds: int = Field(default=0, ge=0)
+    progress: int = Field(ge=0, le=100)
+    phase: str
+    checkpoint: Optional[str] = None
+    worker_history: list[dict[str, Any]] = Field(default_factory=list)
+    error: Optional[str] = None
+    request: ResearchBenchmarkRequest
+    identity: ResearchBenchmarkIdentity
+    cache_hit: bool = False
+    cached_from_job_id: Optional[str] = None
+    artifact: Optional[ResearchBenchmarkArtifact] = None
+
+
+class ResearchBenchmarkBindRequest(_Block):
+    """Bind one or more benchmark kinds atomically to a project revision."""
+
+    expected_revision: int = Field(ge=1)
+    benchmarks: list[ResearchBenchmarkChoice] = Field(min_length=1)
+
+
+class ResearchBenchmarkSelection(_Block):
+    """Project-owned immutable set of selected benchmark artifacts."""
+
+    selection_id: str
+    project_id: str
+    project_revision: int = Field(ge=1)
+    artifact_ids: list[str] = Field(min_length=1)
+    created_at: datetime
+
+
+class ResearchBenchmarkCatalogue(_Block):
+    project: ResearchProject
+    definitions: list[ResearchBenchmarkDefinition]
+    selection: Optional[ResearchBenchmarkSelection] = None
+    artifacts: list[ResearchBenchmarkArtifact] = Field(default_factory=list)
+    historical_artifacts: list[ResearchBenchmarkArtifact] = Field(default_factory=list)
+
+
+class ResearchBenchmarkBindResponse(_Block):
+    project: ResearchProject
+    selection: ResearchBenchmarkSelection
+    jobs: list[ResearchBenchmarkJob] = Field(default_factory=list)
+    artifacts: list[ResearchBenchmarkArtifact] = Field(default_factory=list)
+
+
 class ExperimentsJobRequest(_Block):
     """A durable local Experiments run command owned by the backend."""
 

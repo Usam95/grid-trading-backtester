@@ -39,6 +39,18 @@ export type ResearchConfigurationReview = components["schemas"]["ResearchConfigu
 export type ResearchConfigurationRecord = components["schemas"]["ResearchConfigurationRecord"];
 export type ResearchConfigurationSaveResponse = components["schemas"]["ResearchConfigurationSaveResponse"];
 
+/** Ticket 55 backend-owned benchmark registry and durable execution types. */
+export type ResearchBenchmarkKind = components["schemas"]["ResearchBenchmarkChoice"]["kind"];
+export type ResearchBenchmarkDefinition = components["schemas"]["ResearchBenchmarkDefinition"];
+export type ResearchBenchmarkIdentity = components["schemas"]["ResearchBenchmarkIdentity"];
+export type ResearchBenchmarkArtifact = components["schemas"]["ResearchBenchmarkArtifact"];
+export type ResearchBenchmarkChoice = components["schemas"]["ResearchBenchmarkChoice"];
+export type ResearchBenchmarkBindRequest = components["schemas"]["ResearchBenchmarkBindRequest"];
+export type ResearchBenchmarkBindResponse = components["schemas"]["ResearchBenchmarkBindResponse"];
+export type ResearchBenchmarkCatalogue = components["schemas"]["ResearchBenchmarkCatalogue"];
+export type ResearchBenchmarkJob = components["schemas"]["ResearchBenchmarkJob"];
+export type ResearchBenchmarkSelection = components["schemas"]["ResearchBenchmarkSelection"];
+
 export type LifecycleState = ResearchProject["lifecycle_state"];
 export type ResumeStep = ResearchProject["resume_step"];
 
@@ -104,6 +116,21 @@ export interface ResearchConfigurationPort {
   saveConfiguration(projectId: string, request: ResearchConfigurationSaveRequest): Promise<ResearchConfigurationSaveResponse>;
 }
 
+/**
+ * Project-scoped benchmark seam. The browser can choose backend-defined
+ * benchmark kinds and inspect durable state, but it never constructs an
+ * identity or computes a metric. The bind request intentionally contains only
+ * the current project revision and browser-visible choices.
+ */
+export interface ResearchBenchmarkPort {
+  loadBenchmarkCatalogue(projectId: string): Promise<ResearchBenchmarkCatalogue>;
+  bindBenchmarks(projectId: string, request: ResearchBenchmarkBindRequest): Promise<ResearchBenchmarkBindResponse>;
+  compareBenchmarks(projectId: string): Promise<Record<string, unknown>>;
+  listBenchmarkJobs(projectId?: string): Promise<ResearchBenchmarkJob[]>;
+  getBenchmarkJob(jobId: string, projectId?: string): Promise<ResearchBenchmarkJob>;
+  cancelBenchmarkJob(jobId: string, projectId?: string): Promise<ResearchBenchmarkJob>;
+}
+
 export function isResearchDataPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchDataPort {
   const candidate = port as Partial<ResearchDataPort>;
   return (
@@ -122,6 +149,16 @@ export function isResearchConfigurationPort(port: ResearchProjectPort): port is 
     typeof candidate.previewConfiguration === "function" &&
     typeof candidate.getConfiguration === "function" &&
     typeof candidate.saveConfiguration === "function";
+}
+
+export function isResearchBenchmarkPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchBenchmarkPort {
+  const candidate = port as Partial<ResearchBenchmarkPort>;
+  return typeof candidate.loadBenchmarkCatalogue === "function" &&
+    typeof candidate.bindBenchmarks === "function" &&
+    typeof candidate.compareBenchmarks === "function" &&
+    typeof candidate.listBenchmarkJobs === "function" &&
+    typeof candidate.getBenchmarkJob === "function" &&
+    typeof candidate.cancelBenchmarkJob === "function";
 }
 
 /** Distinguishable failure kinds so the shell can explain, not just fail. */

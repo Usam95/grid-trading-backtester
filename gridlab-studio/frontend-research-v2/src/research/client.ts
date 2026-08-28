@@ -20,10 +20,16 @@ import {
   type ResearchConfigurationRecord,
   type ResearchConfigurationSaveResponse,
   type ResearchConfigurationPort,
+  type ResearchBenchmarkPort,
+  type ResearchBenchmarkCatalogue,
+  type ResearchBenchmarkBindRequest,
+  type ResearchBenchmarkBindResponse,
+  type ResearchBenchmarkJob,
 } from "./port";
 
 const PROJECTS_PATH = "/api/studio/research/projects";
 const ARCHIVE_JOBS_PATH = "/api/studio/archives/binance/eur/synchronize/jobs";
+const BENCHMARK_JOBS_PATH = "/api/studio/research/benchmarks/jobs";
 
 function detailMessage(detail: unknown, fallback: string): string {
   if (typeof detail === "string" && detail.trim()) return detail;
@@ -89,7 +95,7 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
  * project endpoints on the Shared Studio backend. It introduces no V2-only
  * record, store, or policy — every durable fact lives in the backend.
  */
-export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort, ResearchConfigurationPort {
+export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort, ResearchConfigurationPort, ResearchBenchmarkPort {
   async checkConnection(): Promise<boolean> {
     try {
       const response = await fetch("/api/health");
@@ -193,6 +199,43 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
     return requestJson<ResearchConfigurationSaveResponse>(
       `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/configuration`,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) },
+    );
+  }
+
+  loadBenchmarkCatalogue(projectId: string): Promise<ResearchBenchmarkCatalogue> {
+    return requestJson<ResearchBenchmarkCatalogue>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/benchmarks/catalogue`,
+    );
+  }
+
+  bindBenchmarks(projectId: string, request: ResearchBenchmarkBindRequest): Promise<ResearchBenchmarkBindResponse> {
+    return requestJson<ResearchBenchmarkBindResponse>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/benchmarks`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) },
+    );
+  }
+
+  compareBenchmarks(projectId: string): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/benchmarks/compare`,
+    );
+  }
+
+  listBenchmarkJobs(projectId?: string): Promise<ResearchBenchmarkJob[]> {
+    const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+    return requestJson<ResearchBenchmarkJob[]>(`${BENCHMARK_JOBS_PATH}${query}`);
+  }
+
+  getBenchmarkJob(jobId: string, projectId?: string): Promise<ResearchBenchmarkJob> {
+    const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+    return requestJson<ResearchBenchmarkJob>(`${BENCHMARK_JOBS_PATH}/${encodeURIComponent(jobId)}${query}`);
+  }
+
+  cancelBenchmarkJob(jobId: string, projectId?: string): Promise<ResearchBenchmarkJob> {
+    const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+    return requestJson<ResearchBenchmarkJob>(
+      `${BENCHMARK_JOBS_PATH}/${encodeURIComponent(jobId)}/cancel${query}`,
+      { method: "POST" },
     );
   }
 }

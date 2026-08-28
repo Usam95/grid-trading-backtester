@@ -6,7 +6,7 @@ matches, or compute it through the durable execution path when it does not.
 
 **Blocked by:** 54 — Deliver guided regime-aware configuration.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Frontend target (Research Studio V2)
 
@@ -48,16 +48,16 @@ new regime-aware family.
 
 ## Acceptance criteria
 
-- [ ] The project can select benchmarks without changing its primary
+- [x] The project can select benchmarks without changing its primary
   regime-aware configuration.
-- [ ] Exact repeated requests reuse one identified artifact and expose cache-hit
+- [x] Exact repeated requests reuse one identified artifact and expose cache-hit
   provenance; one changed material assumption computes a distinct artifact.
-- [ ] A missing benchmark runs durably and remains available after refresh.
-- [ ] The legacy drift-adaptive result is accurately labelled and cannot be
+- [x] A missing benchmark runs durably and remains available after refresh.
+- [x] The legacy drift-adaptive result is accurately labelled and cannot be
   mistaken for a regime-aware result or promotion-eligible candidate.
-- [ ] Comparability failures identify the mismatched allocation, data, cost,
+- [x] Comparability failures identify the mismatched allocation, data, cost,
   execution, or build dimension.
-- [ ] Tests prove exact cache reuse, material cache invalidation, durable lifecycle,
+- [x] Tests prove exact cache reuse, material cache invalidation, durable lifecycle,
   historical/unverified treatment, and common-allocation comparison.
 
 ## Non-goals
@@ -104,3 +104,62 @@ git status --short
 
 Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
 warnings, and risks. If complete and merged, Ticket 56 is the next ticket.
+
+## Answer
+
+Implemented a backend-owned benchmark registry and the subordinate Benchmarks
+stage in Research Studio V2. Projects can choose buy-and-hold, fixed-grid, and
+legacy price-drift diagnostics without changing the bound regime-aware primary
+configuration. The public request contains only benchmark choices; data,
+range, allocation, starting holdings, costs, execution/fill assumptions, venue,
+engine/build/schema, seed, and project bindings are resolved by the backend and
+sealed into immutable identities. Unknown browser-supplied identity or cost
+fields are rejected.
+
+All three computed benchmarks share an explicit past-only calibration boundary
+and evaluation-window identity. Fixed-grid bounds use only calibration candles;
+buy-and-hold and newly computed legacy drift begin at the same later evaluation
+window. Exact cache hits reuse the existing artifact and identify its source;
+material changes create a distinct cache key. Missing artifacts use the existing
+SQLite Studio store and durable queued/running/resumable/cancelling/failed/
+completed/cancelled lifecycle, including startup resume and browser reattachment.
+Invalid inputs fail terminally, transient failures remain resumable, running
+cancellation stays observable until the worker acknowledges it, and a missing
+declared allocation fails closed. Comparability is
+backend-owned and reports exact dataset, range/evaluation, allocation, starting
+holdings, cost, execution, venue, engine, build, or schema mismatches.
+
+The audited XRPEUR drift run is retained in the durable registry as
+historical/unverified audit evidence: 1-minute XRPEUR candles from 2022-01-01
+through 2023-02-28 (610,560 candles), rolling/Donchian-style range, 100-bar
+lookback, 0.25 drift-triggered teardown/rebuild, 12 arithmetic levels, 2,297
+transitions, -71.75% return, 2,825.21 final equity, -72.32% maximum drawdown,
+67,198 trades, and 5,386.60 EUR fees. Its exact dataset/range, fee-rate,
+venue-rule, and engine/build identities cannot be proven from the surviving
+audit, so it remains ineligible for quantitative comparison and candidate
+promotion and is explicitly not described as regime-aware. It is not injected
+into active project benchmark catalogues; a project page contains only the
+artifacts selected for that project's own bound dataset and revision. Explicit
+audit/history tooling may retrieve the retained record when needed.
+
+### Post-resolution cleanup (Ticket 55A)
+
+Ticket 55A hardened the boundary that this ticket established. Active catalogue
+responses no longer expose the global historical import, benchmark workers seal
+the actual allocation/holdings/bootstrap/cost inputs used by execution, and
+comparison stays unavailable until every selected artifact is present, complete,
+eligible, and identity-compatible. Data/configuration references and benchmark
+job routes are project-scoped at the backend boundary.
+
+Evidence: focused backend identity/cache/route/durable/canonical-engine tests
+`11 passed`; Ruff passed; Research V2 typecheck passed; Vitest `42 passed`;
+production build passed; the repository fast frontend verifier passed; and the
+mocked Ticket 55 Playwright workflow passed, including 390 px no-overflow. The
+canonical-engine test uses a deliberately reduced synthetic candle set; no
+multi-year production benchmark was executed. Known pre-existing warnings are
+the two Pydantic `schema` shadow warnings, FastAPI `on_event` deprecation, the
+short synthetic annualization overflow warning, and the local PowerShell profile's
+missing Anaconda command. A broader Tickets 52–55 regression check passed 45 of
+46 tests; its one failure is a pre-existing Ticket 52 test that still expects
+direct project-reference mutation even though the integration base already
+rejects that operation in favour of Ticket 53's verified binding endpoint.

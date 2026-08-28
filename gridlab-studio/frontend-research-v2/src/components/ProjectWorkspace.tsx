@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { DestinationPanel } from "./DestinationPanel";
 import { DataWorkspace } from "./DataWorkspace";
-import { ResearchConfiguration } from "./ResearchConfiguration";
+import { ResearchWorkspace } from "./ResearchWorkspace";
 import { ManageProjectDialog } from "./ManageProjectDialog";
 import { WorkflowNav } from "./WorkflowNav";
 import { lifecycleLabel } from "../research/destinations";
@@ -212,7 +212,7 @@ export function ProjectWorkspace({
         {activeDestination === "data" && isResearchDataPort(port) ? (
           <DataWorkspace port={port} project={project} onProjectChange={applyLoaded} />
         ) : activeDestination === "research" && isResearchConfigurationPort(port) && project.references?.data ? (
-          <ResearchConfiguration port={port} project={project} onProjectChange={applyLoaded} />
+          <ResearchWorkspace port={port} project={project} onProjectChange={applyLoaded} />
         ) : (
           <DestinationPanel
             destination={activeDestination}

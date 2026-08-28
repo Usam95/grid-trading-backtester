@@ -127,6 +127,7 @@ const archive = {
 
 const readySelection: GridLabDatasetSelectionResponse = {
   actual_admitted_bytes: 654321,
+  analysis_readiness: "ready",
   archive_sync: {
     list_jobs_path: "/api/studio/archives/binance/eur/synchronize/jobs",
     create_job_path: "/api/studio/archives/binance/eur/synchronize/jobs",
@@ -155,6 +156,7 @@ const readySelection: GridLabDatasetSelectionResponse = {
     end_close_price: "118.500000000000000000",
   } as GridLabDatasetSelectionResponse["selected_range"],
   strict_replay: true,
+  strict_replay_readiness: "ready",
 };
 
 const pendingSelection: GridLabDatasetSelectionResponse = {

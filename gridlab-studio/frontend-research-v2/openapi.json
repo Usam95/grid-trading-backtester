@@ -8254,6 +8254,633 @@
         "title": "RegimeSpec",
         "type": "object"
       },
+      "ResearchBenchmarkArtifact": {
+        "description": "Immutable benchmark evidence, reusable only under exact identity.",
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "benchmark_kind": {
+            "enum": [
+              "buy_and_hold",
+              "fixed_grid",
+              "legacy_price_drift"
+            ],
+            "title": "Benchmark Kind",
+            "type": "string"
+          },
+          "cache_hit": {
+            "default": false,
+            "title": "Cache Hit",
+            "type": "boolean"
+          },
+          "cached_from_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached From Artifact Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "eligible_for_comparison": {
+            "default": true,
+            "title": "Eligible For Comparison",
+            "type": "boolean"
+          },
+          "historical": {
+            "default": false,
+            "title": "Historical",
+            "type": "boolean"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/ResearchBenchmarkIdentity"
+          },
+          "metrics": {
+            "additionalProperties": true,
+            "title": "Metrics",
+            "type": "object"
+          },
+          "provenance": {
+            "additionalProperties": true,
+            "title": "Provenance",
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "COMPLETED",
+              "HISTORICAL",
+              "UNVERIFIED",
+              "FAILED"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "benchmark_kind",
+          "identity",
+          "status",
+          "created_at"
+        ],
+        "title": "ResearchBenchmarkArtifact",
+        "type": "object"
+      },
+      "ResearchBenchmarkBindRequest": {
+        "description": "Bind one or more benchmark kinds atomically to a project revision.",
+        "properties": {
+          "benchmarks": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchBenchmarkChoice"
+            },
+            "minItems": 1,
+            "title": "Benchmarks",
+            "type": "array"
+          },
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "benchmarks"
+        ],
+        "title": "ResearchBenchmarkBindRequest",
+        "type": "object"
+      },
+      "ResearchBenchmarkBindResponse": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchBenchmarkArtifact"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchBenchmarkJob"
+            },
+            "title": "Jobs",
+            "type": "array"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ResearchProject"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/ResearchBenchmarkSelection"
+          }
+        },
+        "required": [
+          "project",
+          "selection"
+        ],
+        "title": "ResearchBenchmarkBindResponse",
+        "type": "object"
+      },
+      "ResearchBenchmarkCatalogue": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchBenchmarkArtifact"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          },
+          "definitions": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchBenchmarkDefinition"
+            },
+            "title": "Definitions",
+            "type": "array"
+          },
+          "historical_artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchBenchmarkArtifact"
+            },
+            "title": "Historical Artifacts",
+            "type": "array"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ResearchProject"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchBenchmarkSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "definitions"
+        ],
+        "title": "ResearchBenchmarkCatalogue",
+        "type": "object"
+      },
+      "ResearchBenchmarkChoice": {
+        "additionalProperties": false,
+        "description": "The only benchmark input accepted from the Research browser.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "buy_and_hold",
+              "fixed_grid",
+              "legacy_price_drift"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "title": "Parameters",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "ResearchBenchmarkChoice",
+        "type": "object"
+      },
+      "ResearchBenchmarkDefinition": {
+        "description": "One backend-supported comparison benchmark.",
+        "properties": {
+          "available": {
+            "default": true,
+            "title": "Available",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "buy_and_hold",
+              "fixed_grid",
+              "legacy_price_drift"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "purpose"
+        ],
+        "title": "ResearchBenchmarkDefinition",
+        "type": "object"
+      },
+      "ResearchBenchmarkIdentity": {
+        "description": "Every material input to an identified benchmark artifact.",
+        "properties": {
+          "allocation": {
+            "title": "Allocation",
+            "type": "string"
+          },
+          "build": {
+            "title": "Build",
+            "type": "string"
+          },
+          "cache_key": {
+            "title": "Cache Key",
+            "type": "string"
+          },
+          "configuration": {
+            "title": "Configuration",
+            "type": "string"
+          },
+          "costs": {
+            "title": "Costs",
+            "type": "string"
+          },
+          "dataset": {
+            "title": "Dataset",
+            "type": "string"
+          },
+          "engine": {
+            "title": "Engine",
+            "type": "string"
+          },
+          "evaluation": {
+            "title": "Evaluation",
+            "type": "string"
+          },
+          "execution": {
+            "title": "Execution",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "buy_and_hold",
+              "fixed_grid",
+              "legacy_price_drift"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "range": {
+            "title": "Range",
+            "type": "string"
+          },
+          "schema_identity": {
+            "title": "Schema Identity",
+            "type": "string"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "starting_holdings": {
+            "title": "Starting Holdings",
+            "type": "string"
+          },
+          "venue": {
+            "title": "Venue",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "dataset",
+          "range",
+          "evaluation",
+          "configuration",
+          "allocation",
+          "starting_holdings",
+          "costs",
+          "execution",
+          "venue",
+          "engine",
+          "build",
+          "schema_identity",
+          "cache_key"
+        ],
+        "title": "ResearchBenchmarkIdentity",
+        "type": "object"
+      },
+      "ResearchBenchmarkJob": {
+        "description": "Durable benchmark execution state using the shared Studio job lifecycle.",
+        "properties": {
+          "artifact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchBenchmarkArtifact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cache_hit": {
+            "default": false,
+            "title": "Cache Hit",
+            "type": "boolean"
+          },
+          "cached_from_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached From Job Id"
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "elapsed_seconds": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Elapsed Seconds",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/ResearchBenchmarkIdentity"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "progress": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "integer"
+          },
+          "request": {
+            "$ref": "#/components/schemas/ResearchBenchmarkRequest"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "RESUMABLE",
+              "CANCELLING",
+              "COMPLETED",
+              "CANCELLED",
+              "FAILED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "worker_history": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Worker History",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "created_at",
+          "updated_at",
+          "progress",
+          "phase",
+          "request",
+          "identity"
+        ],
+        "title": "ResearchBenchmarkJob",
+        "type": "object"
+      },
+      "ResearchBenchmarkRequest": {
+        "additionalProperties": false,
+        "description": "Backend-resolved immutable request persisted with a benchmark job.",
+        "properties": {
+          "allocation": {
+            "additionalProperties": true,
+            "title": "Allocation",
+            "type": "object"
+          },
+          "build_identity": {
+            "title": "Build Identity",
+            "type": "string"
+          },
+          "configuration_identity": {
+            "title": "Configuration Identity",
+            "type": "string"
+          },
+          "costs": {
+            "additionalProperties": true,
+            "title": "Costs",
+            "type": "object"
+          },
+          "data_selection_id": {
+            "title": "Data Selection Id",
+            "type": "string"
+          },
+          "dataset_identity": {
+            "title": "Dataset Identity",
+            "type": "string"
+          },
+          "engine_identity": {
+            "title": "Engine Identity",
+            "type": "string"
+          },
+          "execution": {
+            "additionalProperties": true,
+            "title": "Execution",
+            "type": "object"
+          },
+          "kind": {
+            "enum": [
+              "buy_and_hold",
+              "fixed_grid",
+              "legacy_price_drift"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "title": "Parameters",
+            "type": "object"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "range_identity": {
+            "title": "Range Identity",
+            "type": "string"
+          },
+          "schema_identity": {
+            "title": "Schema Identity",
+            "type": "string"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "starting_holdings": {
+            "additionalProperties": true,
+            "title": "Starting Holdings",
+            "type": "object"
+          },
+          "venue": {
+            "additionalProperties": true,
+            "title": "Venue",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "data_selection_id",
+          "dataset_identity",
+          "range_identity",
+          "configuration_identity",
+          "engine_identity",
+          "build_identity",
+          "schema_identity",
+          "project_id"
+        ],
+        "title": "ResearchBenchmarkRequest",
+        "type": "object"
+      },
+      "ResearchBenchmarkSelection": {
+        "description": "Project-owned immutable set of selected benchmark artifacts.",
+        "properties": {
+          "artifact_ids": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Artifact Ids",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "project_revision": {
+            "minimum": 1.0,
+            "title": "Project Revision",
+            "type": "integer"
+          },
+          "selection_id": {
+            "title": "Selection Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "selection_id",
+          "project_id",
+          "project_revision",
+          "artifact_ids",
+          "created_at"
+        ],
+        "title": "ResearchBenchmarkSelection",
+        "type": "object"
+      },
       "ResearchConfigurationActivationRule": {
         "description": "A backend-owned predicate controlling whether a catalogue field applies.",
         "properties": {
@@ -13913,6 +14540,214 @@
         "summary": "Cancel Panel Robustness Job"
       }
     },
+    "/api/studio/research/benchmarks/jobs": {
+      "get": {
+        "operationId": "list_research_benchmark_jobs_api_studio_research_benchmarks_jobs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ResearchBenchmarkJob"
+                  },
+                  "title": "Response List Research Benchmark Jobs Api Studio Research Benchmarks Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Research Benchmark Jobs"
+      }
+    },
+    "/api/studio/research/benchmarks/jobs/{job_id}": {
+      "get": {
+        "operationId": "get_research_benchmark_job_api_studio_research_benchmarks_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchBenchmarkJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Benchmark Job"
+      }
+    },
+    "/api/studio/research/benchmarks/jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_research_benchmark_job_api_studio_research_benchmarks_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchBenchmarkJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Research Benchmark Job"
+      }
+    },
     "/api/studio/research/configurations/{configuration_id}": {
       "get": {
         "description": "Retrieve an immutable configuration record by its identity.",
@@ -14406,6 +15241,237 @@
           }
         },
         "summary": "Update Research Project"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/benchmarks": {
+      "get": {
+        "operationId": "get_research_benchmarks_api_studio_research_projects__project_id__benchmarks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchBenchmarkCatalogue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Benchmarks"
+      },
+      "post": {
+        "description": "Select and durably materialize comparable project benchmarks.",
+        "operationId": "bind_research_benchmarks_api_studio_research_projects__project_id__benchmarks_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchBenchmarkBindRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchBenchmarkBindResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Bind Research Benchmarks"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/benchmarks/catalogue": {
+      "get": {
+        "operationId": "get_research_benchmark_catalogue_api_studio_research_projects__project_id__benchmarks_catalogue_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchBenchmarkCatalogue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Benchmark Catalogue"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/benchmarks/compare": {
+      "get": {
+        "operationId": "compare_research_benchmarks_api_studio_research_projects__project_id__benchmarks_compare_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Compare Research Benchmarks Api Studio Research Projects  Project Id  Benchmarks Compare Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare Research Benchmarks"
       }
     },
     "/api/studio/research/projects/{project_id}/configuration": {
