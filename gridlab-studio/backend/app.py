@@ -170,9 +170,12 @@ from backend.gridlab_runs import (
     run_gridlab_job,
 )
 from backend.research_search import (
-    build_search_identity,
     build_search_plan,
     materialize_job as materialize_research_search_job,
+)
+from backend.research_search_service import (
+    execute_research_search_job,
+    research_search_service,
 )
 from gridlab.research.panel_robustness import EvidenceCancelled
 
@@ -259,7 +262,7 @@ _JOB_RESUME_ELIGIBLE_STATUSES: dict[str, frozenset[str]] = {
     "panel_robustness": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
     "gridlab_runs": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
     "benchmarks": frozenset({"QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"}),
-    "research_search": frozenset({"QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"}),
+    "research_search": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
 }
 
 # Serializes each durable job's lookup-through-insert critical section within
@@ -354,6 +357,13 @@ def resume_local_research_jobs() -> None:
             daemon=True,
         ).start()
     with SqliteStudioRunStore(database) as store:
+        all_search_jobs = store.list_research_search_jobs()
+        # A cancellation is a durable one-way transition. Startup finalises
+        # persisted CANCELLING rows directly; it never feeds them back into a
+        # worker that could revive them as RUNNING.
+        for search_job in all_search_jobs:
+            if search_job.status == "CANCELLING":
+                store.finalize_cancelling_research_search_job(search_job.id)
         search_jobs = [
             job for job in store.list_research_search_jobs()
             if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["research_search"]
@@ -2281,11 +2291,14 @@ def preview_research_search(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchSearchPreview:
     """Build a deterministic, bounded execution plan without starting work."""
-    project, selection, configuration, benchmark = _project_search_dependencies(project_id, store)
-    if body.expected_revision != project.revision:
-        raise HTTPException(status_code=409, detail="stale project revision")
-    preview, _ = build_search_plan(project, selection, configuration, benchmark, body)
-    return preview
+    try:
+        return research_search_service.preview(project_id, body, store)
+    except ProjectRevisionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _search_trial_request(
@@ -2317,7 +2330,7 @@ def _search_trial_request(
     )
 
 
-def _execute_research_search_job(
+def _legacy_execute_research_search_job(
     job_id: str,
     database: Path | None = None,
     repository_root: Path | None = None,
@@ -2455,6 +2468,15 @@ def _execute_research_search_job(
                 }))
 
 
+def _execute_research_search_job(
+    job_id: str,
+    database: Path | None = None,
+    repository_root: Path | None = None,
+) -> None:
+    """Compatibility wrapper for the Ticket 64 application service."""
+    execute_research_search_job(job_id, database, repository_root)
+
+
 @app.post(
     "/api/studio/research/projects/{project_id}/search/jobs",
     response_model=ResearchSearchJob,
@@ -2465,40 +2487,18 @@ def create_research_search_job(
     body: ResearchSearchRequest,
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchSearchJob:
-    with _JOB_CREATION_LOCK:
-        project, selection, configuration, benchmark = _project_search_dependencies(project_id, store)
-        if body.expected_revision != project.revision:
-            raise HTTPException(status_code=409, detail="stale project revision")
-        preview, trials = build_search_plan(project, selection, configuration, benchmark, body)
-        if not preview.valid:
-            raise HTTPException(status_code=400, detail={"message": "Invalid research execution plan", "errors": preview.errors})
-        identity = build_search_identity(preview, body)
-        existing = store.latest_research_search_job_by_cache_key(identity.cache_key, project_id)
-        if existing is not None and existing.status in _JOB_RESUME_ELIGIBLE_STATUSES["research_search"]:
-            return materialize_research_search_job(existing)
-        if existing is not None and existing.status == "COMPLETED":
-            cached = existing.model_copy(update={
-                "id": str(uuid4()), "created_at": datetime.now(timezone.utc), "updated_at": datetime.now(timezone.utc),
-                "started_at": datetime.now(timezone.utc), "completed_at": datetime.now(timezone.utc),
-                "phase": "CACHED", "checkpoint": "cached-result", "cache_hit": True,
-                "cached_from_job_id": existing.id,
-            })
-            store.save_research_search_job(cached)
-            return cached
-        now = datetime.now(timezone.utc)
-        job = ResearchSearchJob(
-            id=str(uuid4()), status="QUEUED", created_at=now, updated_at=now,
-            progress=0, phase="QUEUED", project_id=project.id, request=body,
-            preview=preview, identity=identity, trials=trials,
-        )
-        updated = project.model_copy(update={
-            "revision": project.revision + 1, "updated_at": now, "resume_step": "results",
-            "references": project.references.model_copy(update={"search": identity.family}),
-        })
-        try:
-            store.bind_research_search_job_atomic(job, updated, expected_revision=body.expected_revision)
-        except ProjectRevisionConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    try:
+        job = research_search_service.create(project_id, body, store)
+    except ProjectRevisionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        detail = str(exc)
+        if detail.startswith("Invalid research execution plan:"):
+            errors = detail.removeprefix("Invalid research execution plan: ").split("; ")
+            raise HTTPException(status_code=400, detail={"message": "Invalid research execution plan", "errors": errors}) from exc
+        raise HTTPException(status_code=400, detail=detail) from exc
     threading.Thread(target=_execute_research_search_job, args=(job.id, store.database), daemon=True).start()
     return job
 
@@ -2520,21 +2520,10 @@ def get_research_search_job(project_id: str, job_id: str, store: SqliteStudioRun
 
 @app.post("/api/studio/research/projects/{project_id}/search/jobs/{job_id}/cancel", response_model=ResearchSearchJob)
 def cancel_research_search_job(project_id: str, job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)) -> ResearchSearchJob:
-    _project_or_404(project_id, store)
-    job = store.get_research_search_job(job_id)
-    if job is None or job.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Research search job not found")
-    if job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
-        return job
-    now = datetime.now(timezone.utc)
-    updated = job.model_copy(update={
-        "status": "CANCELLING" if job.status == "RUNNING" else "CANCELLED",
-        "phase": "CANCELLING" if job.status == "RUNNING" else "CANCELLED",
-        "checkpoint": "cancellation-requested", "updated_at": now,
-        "winner_eligible": False,
-    })
-    store.save_research_search_job(updated)
-    return updated
+    try:
+        return research_search_service.cancel(project_id, job_id, store)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 def _symbol_state(entry: dict[str, Any]) -> str:

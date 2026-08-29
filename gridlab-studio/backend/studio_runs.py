@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -567,6 +568,369 @@ class SqliteStudioRunStore:
              job.identity.cache_key, job.model_dump_json()),
         )
         self._connection.commit()
+
+    @staticmethod
+    def _search_counts(job: ResearchSearchJob) -> dict[str, int]:
+        """Derive honest family counts from persisted trial checkpoints."""
+        statuses = [trial.status for trial in job.trials]
+        return {
+            "planned_trials": job.preview.generated_trial_count or len(statuses),
+            "attempted_trials": sum(status in {"RUNNING", "COMPLETED", "FAILED"} for status in statuses),
+            "completed_trials": sum(status == "COMPLETED" for status in statuses),
+            "failed_trials": sum(status == "FAILED" for status in statuses),
+            "invalid_trials": sum(status == "INVALID" for status in statuses),
+            "duplicate_trials": sum(status == "DUPLICATE" for status in statuses),
+        }
+
+    @staticmethod
+    def _parse_claimed_at(value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+    @staticmethod
+    def _search_transition_allowed(previous: str, next_status: str) -> bool:
+        if previous == next_status:
+            return True
+        allowed = {
+            "QUEUED": {"RUNNING", "CANCELLED"},
+            "RUNNING": {"RUNNING", "RESUMABLE", "CANCELLING", "CANCELLED", "COMPLETED", "FAILED"},
+            "RESUMABLE": {"RUNNING", "CANCELLED", "FAILED"},
+            "CANCELLING": {"CANCELLED"},
+            "CANCELLED": set(),
+            "COMPLETED": set(),
+            "FAILED": set(),
+        }
+        return next_status in allowed.get(previous, set())
+
+    def _read_search_job_in_transaction(self, job_id: str) -> ResearchSearchJob | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        return None if row is None else ResearchSearchJob.model_validate_json(row[0])
+
+    def _write_search_job_in_transaction(self, job: ResearchSearchJob) -> None:
+        self._connection.execute(
+            "INSERT OR REPLACE INTO studio_research_search_jobs "
+            "(job_id, project_id, updated_at, status, cache_key, payload_json) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (job.id, job.project_id, job.updated_at.isoformat(), job.status,
+             job.identity.cache_key, job.model_dump_json()),
+        )
+
+    def claim_research_search_job(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        now: datetime | None = None,
+        lease_seconds: int = 30,
+    ) -> ResearchSearchJob | None:
+        """Atomically acquire one resumable search job lease.
+
+        A live RUNNING lease is never stolen. Rows written by older builds (or
+        a crashed worker whose lease expired) remain reclaimable, while
+        CANCELLING and every terminal state are intentionally unclaimable.
+        """
+        now = now or datetime.now(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current = self._read_search_job_in_transaction(job_id)
+            if current is None:
+                self._connection.commit()
+                return None
+            if current.status in {"CANCELLING", "CANCELLED", "COMPLETED", "FAILED"}:
+                self._connection.commit()
+                return None
+            claimed_at = self._parse_claimed_at(current.claimed_at)
+            same_worker = current.worker_id == worker_id
+            stale = claimed_at is None or now - claimed_at >= timedelta(seconds=lease_seconds)
+            if current.status == "RUNNING" and not same_worker and not stale:
+                self._connection.commit()
+                return None
+            claimed = current.model_copy(update={
+                "status": "RUNNING",
+                "started_at": current.started_at or now,
+                "updated_at": now,
+                "worker_id": worker_id,
+                "claimed_at": now,
+                "phase": "ADMITTING",
+                "progress": max(current.progress, 5),
+                "error": None,
+                "checkpoint": "dependencies-verified",
+            })
+            claimed = claimed.model_copy(update=self._search_counts(claimed))
+            self._write_search_job_in_transaction(claimed)
+            self._connection.commit()
+            return claimed
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def claim_research_search_trial(
+        self,
+        job_id: str,
+        ordinal: int,
+        *,
+        worker_id: str,
+        now: datetime | None = None,
+    ) -> ResearchSearchJob | None:
+        """Claim one pending/unsealed trial under the owning job lease."""
+        now = now or datetime.now(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current = self._read_search_job_in_transaction(job_id)
+            if (
+                current is None
+                or current.status != "RUNNING"
+                or current.worker_id != worker_id
+                or ordinal < 0
+                or ordinal >= len(current.trials)
+            ):
+                self._connection.commit()
+                return None
+            trial = current.trials[ordinal]
+            if trial.status in {"COMPLETED", "FAILED", "INVALID", "DUPLICATE"}:
+                self._connection.commit()
+                return None
+            trials = list(current.trials)
+            trials[ordinal] = trial.model_copy(update={"status": "RUNNING", "error": None})
+            planned_count = max(1, current.preview.generated_trial_count or len(trials))
+            claimed = current.model_copy(update={
+                "updated_at": now,
+                "checkpoint": f"trial-{ordinal}-started",
+                "phase": "EXECUTING",
+                "progress": max(
+                    current.progress,
+                    min(99, 10 + int(80 * ordinal / planned_count)),
+                ),
+                "trials": trials,
+            })
+            claimed = claimed.model_copy(update=self._search_counts(claimed))
+            self._write_search_job_in_transaction(claimed)
+            self._connection.commit()
+            return claimed
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def seal_research_search_trial(
+        self,
+        job_id: str,
+        ordinal: int,
+        trial: Any,
+        *,
+        worker_id: str,
+        now: datetime | None = None,
+    ) -> ResearchSearchJob | None:
+        """Seal a trial and atomically honour a concurrent cancellation."""
+        now = now or datetime.now(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current = self._read_search_job_in_transaction(job_id)
+            if (
+                current is None
+                or current.worker_id != worker_id
+                or ordinal < 0
+                or ordinal >= len(current.trials)
+            ):
+                self._connection.commit()
+                return None
+            trials = list(current.trials)
+            # A terminal checkpoint is immutable. A stale worker can therefore
+            # never overwrite a completed trial after a restart/reattachment.
+            if trials[ordinal].status in {"COMPLETED", "FAILED", "INVALID", "DUPLICATE"}:
+                self._connection.commit()
+                return current
+            trials[ordinal] = trial
+            counts = self._search_counts(current.model_copy(update={"trials": trials}))
+            cancelling = current.status == "CANCELLING"
+            planned_count = max(1, counts["planned_trials"])
+            sealed_count = sum(
+                item.status in {"COMPLETED", "FAILED", "INVALID", "DUPLICATE"}
+                for item in trials
+            )
+            updated = current.model_copy(update={
+                **counts,
+                "trials": trials,
+                "updated_at": now,
+                "checkpoint": f"trial-{ordinal}-sealed",
+                "phase": "CANCELLED" if cancelling else "EXECUTING",
+                "status": "CANCELLED" if cancelling else "RUNNING",
+                "progress": min(
+                    current.progress,
+                    99,
+                ) if cancelling else max(
+                    current.progress,
+                    min(99, 10 + int(80 * sealed_count / planned_count)),
+                ),
+                "completed_at": now if cancelling else current.completed_at,
+                "winner_eligible": False,
+                "worker_id": None if cancelling else worker_id,
+                "claimed_at": None if cancelling else current.claimed_at,
+            })
+            self._write_search_job_in_transaction(updated)
+            self._connection.commit()
+            return updated
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def finalize_research_search_job(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        cancelled: bool = False,
+        now: datetime | None = None,
+    ) -> ResearchSearchJob | None:
+        """Seal a family only if the caller still owns its durable lease."""
+        now = now or datetime.now(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current = self._read_search_job_in_transaction(job_id)
+            if current is None or current.worker_id != worker_id:
+                self._connection.commit()
+                return current
+            counts = self._search_counts(current)
+            should_cancel = cancelled or current.status == "CANCELLING"
+            status = "CANCELLED" if should_cancel else "COMPLETED"
+            updated = current.model_copy(update={
+                **counts,
+                "status": status,
+                "phase": "CANCELLED" if should_cancel else "SEALED",
+                "progress": min(current.progress, 99) if should_cancel else 100,
+                "completed_at": now,
+                "updated_at": now,
+                "checkpoint": "cancelled" if should_cancel else "search-family-sealed",
+                "winner_eligible": False if should_cancel else (
+                    counts["completed_trials"] == counts["planned_trials"]
+                    and counts["failed_trials"] == counts["invalid_trials"] == counts["duplicate_trials"] == 0
+                ),
+                "worker_id": None,
+                "claimed_at": None,
+            })
+            self._write_search_job_in_transaction(updated)
+            self._connection.commit()
+            return updated
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def cancel_research_search_job(self, job_id: str, *, now: datetime | None = None) -> ResearchSearchJob | None:
+        """Request cancellation with one idempotent durable transition."""
+        now = now or datetime.now(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current = self._read_search_job_in_transaction(job_id)
+            if current is None:
+                self._connection.commit()
+                return None
+            if current.status in {"COMPLETED", "CANCELLED", "FAILED", "CANCELLING"}:
+                self._connection.commit()
+                return current
+            immediate = current.status in {"QUEUED", "RESUMABLE"}
+            updated = current.model_copy(update={
+                "status": "CANCELLED" if immediate else "CANCELLING",
+                "phase": "CANCELLED" if immediate else "CANCELLING",
+                "checkpoint": "cancelled" if immediate else "cancellation-requested",
+                "updated_at": now,
+                "completed_at": now if immediate else current.completed_at,
+                "winner_eligible": False,
+                "worker_id": None if immediate else current.worker_id,
+                "claimed_at": None if immediate else current.claimed_at,
+            })
+            updated = updated.model_copy(update=self._search_counts(updated))
+            self._write_search_job_in_transaction(updated)
+            self._connection.commit()
+            return updated
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def finalize_cancelling_research_search_job(
+        self, job_id: str, *, now: datetime | None = None
+    ) -> ResearchSearchJob | None:
+        """Finalize a persisted cancellation without acquiring execution."""
+        now = now or datetime.now(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current = self._read_search_job_in_transaction(job_id)
+            if current is None:
+                self._connection.commit()
+                return None
+            if current.status != "CANCELLING":
+                self._connection.commit()
+                return current
+            updated = current.model_copy(update={
+                **self._search_counts(current),
+                "status": "CANCELLED",
+                "phase": "CANCELLED",
+                "checkpoint": "cancelled",
+                "completed_at": current.completed_at or now,
+                "updated_at": now,
+                "winner_eligible": False,
+                "worker_id": None,
+                "claimed_at": None,
+            })
+            self._write_search_job_in_transaction(updated)
+            self._connection.commit()
+            return updated
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def refresh_research_search_job_counts(
+        self, job_id: str, *, now: datetime | None = None
+    ) -> ResearchSearchJob | None:
+        """Reconcile materialized count fields with the trial ledger."""
+        now = now or datetime.now(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current = self._read_search_job_in_transaction(job_id)
+            if current is None:
+                self._connection.commit()
+                return None
+            updated = current.model_copy(update={
+                **self._search_counts(current),
+                "updated_at": now,
+            })
+            self._write_search_job_in_transaction(updated)
+            self._connection.commit()
+            return updated
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def transition_research_search_job(
+        self,
+        job_id: str,
+        *,
+        status: str,
+        updates: dict[str, Any] | None = None,
+        worker_id: str | None = None,
+        now: datetime | None = None,
+    ) -> ResearchSearchJob | None:
+        """Apply one policy-checked state transition atomically."""
+        now = now or datetime.now(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current = self._read_search_job_in_transaction(job_id)
+            if current is None or (worker_id is not None and current.worker_id != worker_id):
+                self._connection.commit()
+                return None
+            if not self._search_transition_allowed(current.status, status):
+                self._connection.commit()
+                raise ValueError(f"invalid research-search transition {current.status} -> {status}")
+            merged = current.model_copy(update={**(updates or {}), "status": status, "updated_at": now})
+            merged = merged.model_copy(update=self._search_counts(merged))
+            self._write_search_job_in_transaction(merged)
+            self._connection.commit()
+            return merged
+        except Exception:
+            self._connection.rollback()
+            raise
 
     def get_research_search_job(self, job_id: str) -> ResearchSearchJob | None:
         row = self._connection.execute(

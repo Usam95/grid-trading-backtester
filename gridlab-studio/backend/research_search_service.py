@@ -1,0 +1,397 @@
+"""Durable Research Studio search orchestration (Ticket 64).
+
+HTTP handlers should only perform transport concerns.  This module owns the
+bounded plan admission, one durable job/trial lease, transition policy, and
+cooperative cancellation boundary used by both selected-configuration and
+parameter-search execution modes.
+"""
+
+from __future__ import annotations
+
+import copy
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+from uuid import uuid4
+
+from backend.gridlab_runs import (
+    build_gridlab_studio_configuration,
+    compute_gridlab_run_evidence,
+)
+from backend.research_configurations import (
+    _path_set,
+    build_review,
+)
+from backend.research_search import (
+    build_search_identity,
+    build_search_plan,
+    materialize_job,
+)
+from backend.schemas import (
+    ResearchBenchmarkSelection,
+    ResearchConfigurationPreviewRequest,
+    ResearchConfigurationRecord,
+    ResearchDataSelection,
+    ResearchProject,
+    ResearchSearchJob,
+    ResearchSearchRequest,
+    ResearchSearchTrial,
+    GridLabRunRequest,
+    GridLabRunSubmissionSpec,
+)
+from backend.studio_analysis import DatasetAnalysisService
+from backend.studio_panels import DEFAULT_ARCHIVE, studio_production_panel_repository
+from backend.studio_runs import (
+    ProjectRevisionConflictError,
+    SqliteStudioRunStore,
+)
+
+
+ACTIVE_SEARCH_STATUSES = frozenset({"QUEUED", "RUNNING", "RESUMABLE"})
+TERMINAL_SEARCH_STATUSES = frozenset({"COMPLETED", "CANCELLED", "FAILED"})
+_CREATION_LOCK = threading.Lock()
+
+
+class ResearchSearchServiceError(ValueError):
+    """A bounded plan/admission failure suitable for an HTTP 400 response."""
+
+
+TrialExecutor = Callable[
+    [GridLabRunRequest, Any, Any, Path, Any],
+    Any,
+]
+
+
+def _project_or_error(project_id: str, store: SqliteStudioRunStore) -> ResearchProject:
+    project = store.get_project(project_id)
+    if project is None:
+        raise KeyError(f"research project not found: {project_id}")
+    return project
+
+
+def _bound_selection(
+    project: ResearchProject, store: SqliteStudioRunStore
+) -> ResearchDataSelection | None:
+    if not project.references.data:
+        return None
+    selection = store.get_data_selection(project.references.data)
+    if selection is None or selection.project_id != project.id:
+        raise ResearchSearchServiceError(
+            "the project's bound data selection is unavailable; rebind a verified range"
+        )
+    return selection
+
+
+def _benchmark_selection(
+    project: ResearchProject, store: SqliteStudioRunStore
+) -> ResearchBenchmarkSelection | None:
+    if not project.references.benchmark:
+        return None
+    selection = store.get_benchmark_selection(project.references.benchmark)
+    if selection is None or selection.project_id != project.id:
+        raise ResearchSearchServiceError("the project's benchmark selection is unavailable")
+    return selection
+
+
+def _dependencies(
+    project_id: str, store: SqliteStudioRunStore
+) -> tuple[
+    ResearchProject,
+    ResearchDataSelection | None,
+    ResearchConfigurationRecord | None,
+    ResearchBenchmarkSelection | None,
+]:
+    project = _project_or_error(project_id, store)
+    selection = _bound_selection(project, store)
+    configuration = None
+    if project.references.configuration:
+        configuration = store.get_configuration(project.references.configuration)
+        if configuration is None or configuration.project_id != project.id:
+            raise ResearchSearchServiceError(
+                "the project's configuration record is unavailable"
+            )
+    return project, selection, configuration, _benchmark_selection(project, store)
+
+
+def _trial_request(
+    project: ResearchProject,
+    selection: ResearchDataSelection,
+    configuration: ResearchConfigurationRecord,
+    trial: ResearchSearchTrial,
+) -> GridLabRunRequest:
+    # Rebuild the exact immutable effective request from the saved requested
+    # values.  Dotted paths must use the canonical setter; assigning a literal
+    # dotted key would silently execute the saved default instead.
+    values = copy.deepcopy(configuration.requested)
+    for path, value in trial.parameters.items():
+        _path_set(values, path, value)
+    review = build_review(
+        ResearchConfigurationPreviewRequest(values=values),
+        project_id=project.id,
+        selection=selection,
+    )
+    if not review.valid or review.configuration_identity != trial.configuration_identity:
+        raise ResearchSearchServiceError(
+            "generated trial no longer matches its reviewed configuration identity"
+        )
+    return GridLabRunRequest(
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        start=selection.requested_start,
+        end=selection.requested_end,
+        strict_replay=True,
+        spec=GridLabRunSubmissionSpec.model_validate(review.effective),
+    )
+
+
+def _counts(job: ResearchSearchJob) -> dict[str, int]:
+    statuses = [trial.status for trial in job.trials]
+    return {
+        "planned_trials": job.preview.generated_trial_count or len(statuses),
+        "attempted_trials": sum(status in {"RUNNING", "COMPLETED", "FAILED"} for status in statuses),
+        "completed_trials": sum(status == "COMPLETED" for status in statuses),
+        "failed_trials": sum(status == "FAILED" for status in statuses),
+        "invalid_trials": sum(status == "INVALID" for status in statuses),
+        "duplicate_trials": sum(status == "DUPLICATE" for status in statuses),
+    }
+
+
+class ResearchSearchApplicationService:
+    """Bounded application service shared by the four search HTTP routes."""
+
+    creation_lock = _CREATION_LOCK
+
+    def preview(
+        self, project_id: str, body: ResearchSearchRequest, store: SqliteStudioRunStore
+    ):
+        project, selection, configuration, benchmark = _dependencies(project_id, store)
+        if body.expected_revision != project.revision:
+            raise ProjectRevisionConflictError(body.expected_revision, project.revision)
+        return build_search_plan(project, selection, configuration, benchmark, body)[0]
+
+    def create(
+        self, project_id: str, body: ResearchSearchRequest, store: SqliteStudioRunStore
+    ) -> ResearchSearchJob:
+        with self.creation_lock:
+            project, selection, configuration, benchmark = _dependencies(project_id, store)
+            if body.expected_revision != project.revision:
+                raise ProjectRevisionConflictError(body.expected_revision, project.revision)
+            preview, trials = build_search_plan(project, selection, configuration, benchmark, body)
+            if not preview.valid:
+                raise ResearchSearchServiceError(
+                    f"Invalid research execution plan: {'; '.join(preview.errors)}"
+                )
+            if body.reviewed_plan_identity and body.reviewed_plan_identity != preview.family_identity:
+                raise ResearchSearchServiceError(
+                    "reviewed plan identity does not match the current immutable execution plan"
+                )
+            identity = build_search_identity(preview, body)
+            existing = store.latest_research_search_job_by_cache_key(identity.cache_key, project_id)
+            if existing is not None and existing.status in ACTIVE_SEARCH_STATUSES:
+                return materialize_job(existing)
+            now = datetime.now(timezone.utc)
+            if existing is not None and existing.status == "COMPLETED":
+                cached = existing.model_copy(update={
+                    "id": str(uuid4()),
+                    "created_at": now,
+                    "updated_at": now,
+                    "started_at": now,
+                    "completed_at": now,
+                    "phase": "CACHED",
+                    "checkpoint": "cached-result",
+                    "cache_hit": True,
+                    "cached_from_job_id": existing.id,
+                    "worker_id": None,
+                    "claimed_at": None,
+                })
+                return store.save_research_search_job(cached) or cached
+            job = ResearchSearchJob(
+                id=str(uuid4()),
+                status="QUEUED",
+                created_at=now,
+                updated_at=now,
+                progress=0,
+                phase="QUEUED",
+                project_id=project.id,
+                request=body,
+                preview=preview,
+                identity=identity,
+                trials=trials,
+                planned_trials=preview.generated_trial_count,
+                invalid_trials=sum(trial.status == "INVALID" for trial in trials),
+                duplicate_trials=sum(trial.status == "DUPLICATE" for trial in trials),
+            )
+            updated = project.model_copy(update={
+                "revision": project.revision + 1,
+                "updated_at": now,
+                "resume_step": "results",
+                "references": project.references.model_copy(update={"search": identity.family}),
+            })
+            store.bind_research_search_job_atomic(
+                job, updated, expected_revision=body.expected_revision
+            )
+            return job
+
+    def cancel(
+        self, project_id: str, job_id: str, store: SqliteStudioRunStore
+    ) -> ResearchSearchJob:
+        _project_or_error(project_id, store)
+        job = store.get_research_search_job(job_id)
+        if job is None or job.project_id != project_id:
+            raise KeyError("research search job not found")
+        updated = store.cancel_research_search_job(job_id)
+        assert updated is not None
+        return updated
+
+    def execute(
+        self,
+        job_id: str,
+        database: Path,
+        repository_root: Path | None = None,
+        *,
+        trial_executor: TrialExecutor | None = None,
+    ) -> None:
+        worker_id = str(uuid4())
+        with SqliteStudioRunStore(database) as store:
+            claimed = store.claim_research_search_job(
+                job_id, worker_id=worker_id, lease_seconds=300
+            )
+        if claimed is None:
+            return
+        try:
+            with SqliteStudioRunStore(database) as store:
+                project, selection, configuration, benchmark = _dependencies(claimed.project_id, store)
+                current = store.get_research_search_job(job_id)
+                if current is None or current.status == "CANCELLING":
+                    store.finalize_research_search_job(job_id, worker_id=worker_id, cancelled=True)
+                    return
+                if selection is None or configuration is None:
+                    raise ResearchSearchServiceError("project search dependencies are unavailable")
+            verified_preview, verified_trials = build_search_plan(
+                project, selection, configuration, benchmark, claimed.request
+            )
+            if (
+                not verified_preview.valid
+                or verified_preview.family_identity != claimed.identity.family
+                or (
+                    claimed.request.reviewed_plan_identity
+                    and claimed.request.reviewed_plan_identity != verified_preview.family_identity
+                )
+            ):
+                raise ResearchSearchServiceError(
+                    "search family identity is no longer compatible with the reviewed plan"
+                )
+            if len(verified_trials) != len(claimed.trials) or any(
+                left.ordinal != right.ordinal
+                or left.configuration_identity != right.configuration_identity
+                or left.parameters != right.parameters
+                for left, right in zip(verified_trials, claimed.trials)
+            ):
+                raise ResearchSearchServiceError(
+                    "persisted trial checkpoints no longer match the immutable reviewed plan"
+                )
+
+            repository = studio_production_panel_repository()
+            if repository_root is not None:
+                # The repository factory is authoritative for archive identity;
+                # the explicit root is retained for test/replay callers.
+                repository_root = Path(repository_root)
+            else:
+                repository_root = getattr(repository, "root", DEFAULT_ARCHIVE)
+            browser = DatasetAnalysisService(repository_root).datasets()
+            panel = repository.get()
+            defaults = build_gridlab_studio_configuration()
+            executor = trial_executor or compute_gridlab_run_evidence
+
+            for ordinal, planned in enumerate(verified_trials):
+                with SqliteStudioRunStore(database) as store:
+                    current = store.get_research_search_job(job_id)
+                    if current is None:
+                        return
+                    if current.status in {"CANCELLING", "CANCELLED"}:
+                        store.finalize_research_search_job(
+                            job_id, worker_id=worker_id, cancelled=True
+                        )
+                        return
+                    if ordinal >= len(current.trials):
+                        raise ResearchSearchServiceError("persisted trial list is incomplete")
+                    if current.trials[ordinal].status in {"COMPLETED", "FAILED", "INVALID", "DUPLICATE"}:
+                        continue
+                    claimed_trial = store.claim_research_search_trial(
+                        job_id, ordinal, worker_id=worker_id
+                    )
+                if claimed_trial is None:
+                    continue
+                try:
+                    request = _trial_request(project, selection, configuration, planned)
+                    evidence = executor(request, browser, panel, repository_root, defaults)
+                    sealed = planned.model_copy(update={
+                        "status": "COMPLETED",
+                        "engine_configuration_identity": evidence.submitted_configuration.effective_identity,
+                        "result": evidence.model_dump(mode="json"),
+                    })
+                except Exception as exc:  # preserve failures in the family ledger
+                    sealed = planned.model_copy(update={
+                        "status": "FAILED",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    })
+                with SqliteStudioRunStore(database) as store:
+                    updated = store.seal_research_search_trial(
+                        job_id, ordinal, sealed, worker_id=worker_id
+                    )
+                if updated is None or updated.status == "CANCELLED":
+                    return
+
+            with SqliteStudioRunStore(database) as store:
+                store.finalize_research_search_job(job_id, worker_id=worker_id)
+        except Exception as exc:  # noqa: BLE001
+            with SqliteStudioRunStore(database) as store:
+                current = store.get_research_search_job(job_id)
+                if current is None or current.status in TERMINAL_SEARCH_STATUSES:
+                    return
+                if current.status == "CANCELLING":
+                    store.finalize_research_search_job(
+                        job_id, worker_id=worker_id, cancelled=True
+                    )
+                    return
+                terminal_failure = "identity" in str(exc).lower() or "reviewed plan" in str(exc).lower()
+                status = "FAILED" if terminal_failure else "RESUMABLE"
+                try:
+                    store.transition_research_search_job(
+                        job_id,
+                        status=status,
+                        worker_id=worker_id,
+                        updates={
+                            "phase": "FAILED",
+                            "checkpoint": "search-failure",
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "winner_eligible": False,
+                            "worker_id": None,
+                            "claimed_at": None,
+                        },
+                    )
+                except ValueError:
+                    # A concurrent cancellation or terminal seal won the
+                    # transaction; never overwrite its evidence.
+                    return
+
+
+research_search_service = ResearchSearchApplicationService()
+
+
+def execute_research_search_job(
+    job_id: str,
+    database: Path | None = None,
+    repository_root: Path | None = None,
+    *,
+    trial_executor: TrialExecutor | None = None,
+) -> None:
+    """Compatibility entry point used by startup hooks and focused tests."""
+    database = database or Path(__file__).resolve().parent.parent / ".studio" / "studio.sqlite3"
+    research_search_service.execute(
+        job_id,
+        database,
+        repository_root,
+        trial_executor=trial_executor,
+    )

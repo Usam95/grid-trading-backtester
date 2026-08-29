@@ -5909,6 +5909,18 @@
             "title": "Dataset Identity",
             "type": "string"
           },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
           "range_identity": {
             "minLength": 1,
             "title": "Range Identity",
@@ -5916,6 +5928,18 @@
           },
           "spec": {
             "$ref": "#/components/schemas/GridLabRunSubmissionSpec"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
           },
           "strict_replay": {
             "default": true,
@@ -10904,6 +10928,18 @@
             ],
             "title": "Checkpoint"
           },
+          "claimed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claimed At"
+          },
           "completed_at": {
             "anyOf": [
               {
@@ -10926,6 +10962,12 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "duplicate_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Duplicate Trials",
+            "type": "integer"
           },
           "elapsed_seconds": {
             "default": 0,
@@ -10957,9 +10999,21 @@
           "identity": {
             "$ref": "#/components/schemas/ResearchSearchIdentity"
           },
+          "invalid_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Invalid Trials",
+            "type": "integer"
+          },
           "phase": {
             "title": "Phase",
             "type": "string"
+          },
+          "planned_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Planned Trials",
+            "type": "integer"
           },
           "preview": {
             "$ref": "#/components/schemas/ResearchSearchPreview"
@@ -11026,6 +11080,17 @@
             },
             "title": "Worker History",
             "type": "array"
+          },
+          "worker_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Id"
           }
         },
         "required": [
@@ -11244,6 +11309,18 @@
             "minimum": 1.0,
             "title": "Expected Revision",
             "type": "integer"
+          },
+          "reviewed_plan_identity": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Plan Identity"
           },
           "seed": {
             "default": 18018,

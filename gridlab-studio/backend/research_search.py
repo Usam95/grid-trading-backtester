@@ -403,7 +403,13 @@ def build_search_identity(
 ) -> ResearchSearchIdentity:
     if not preview.family_identity:
         raise SearchPlanError("cannot identify an invalid search plan")
-    request_identity = content_identity("research-search-request/v1", request.model_dump())
+    # Revision and the reviewed-plan proof are admission metadata, not
+    # economic inputs. Excluding them keeps retries/cache lookups stable while
+    # the service still validates both at the HTTP boundary.
+    request_identity = content_identity(
+        "research-search-request/v1",
+        request.model_dump(exclude={"expected_revision", "reviewed_plan_identity"}),
+    )
     cache_key = content_identity(
         "research-search-cache/v1",
         {"family": preview.family_identity, "request": request_identity},
