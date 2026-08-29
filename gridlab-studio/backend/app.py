@@ -12,6 +12,7 @@ import os
 import threading
 from dataclasses import asdict
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import uuid4
@@ -105,6 +106,11 @@ from backend.schemas import (
     ResearchBenchmarkJob,
     ResearchBenchmarkRequest,
     ResearchBenchmarkSelection,
+    ResearchBenchmarkAllocation,
+    ResearchBenchmarkExecution,
+    ResearchBenchmarkHoldings,
+    ResearchBenchmarkCosts,
+    ResearchBenchmarkVenue,
     ResearchSearchJob,
     ResearchSearchPreview,
     ResearchSearchRequest,
@@ -352,7 +358,8 @@ def resume_local_research_jobs() -> None:
         ).start()
     with SqliteStudioRunStore(database) as store:
         benchmark_jobs = [
-            job for job in store.list_benchmark_jobs()
+            job
+            for job in store.list_benchmark_jobs()
             if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["benchmarks"]
         ]
     for benchmark_job in benchmark_jobs:
@@ -370,7 +377,8 @@ def resume_local_research_jobs() -> None:
             if search_job.status == "CANCELLING":
                 store.finalize_cancelling_research_search_job(search_job.id)
         search_jobs = [
-            job for job in store.list_research_search_jobs()
+            job
+            for job in store.list_research_search_jobs()
             if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["research_search"]
         ]
     search_repository = studio_production_panel_repository()
@@ -1388,7 +1396,9 @@ def _resolve_benchmark_request_data(
         configuration = store.get_configuration(request.configuration_identity)
         if configuration is None or configuration.project_id != project.id:
             raise ValueError("immutable benchmark configuration is unavailable")
-    repository_root = getattr(studio_production_panel_repository(), "root", DEFAULT_ARCHIVE)
+    repository_root = getattr(
+        studio_production_panel_repository(), "root", DEFAULT_ARCHIVE
+    )
     snapshot = create_production_snapshot_manifest(
         repository_root,
         selection.dataset_id,
@@ -1402,8 +1412,11 @@ def _resolve_benchmark_request_data(
     candles = load_production_snapshot_candles(Path(manifest_path))
     records = [
         {
-            "timestamp": candle.timestamp.isoformat(), "open": candle.open,
-            "high": candle.high, "low": candle.low, "close": candle.close,
+            "timestamp": candle.timestamp.isoformat(),
+            "open": candle.open,
+            "high": candle.high,
+            "low": candle.low,
+            "close": candle.close,
             "volume": candle.volume,
         }
         for candle in candles
@@ -1417,17 +1430,19 @@ def _finalize_benchmark_cancellation(
     job: ResearchBenchmarkJob,
 ) -> ResearchBenchmarkJob:
     now = datetime.now(timezone.utc)
-    return job.model_copy(update={
-        "status": "CANCELLED",
-        "updated_at": now,
-        "completed_at": now,
-        "phase": "CANCELLED",
-        "checkpoint": "cancelled",
-        "worker_history": [
-            *job.worker_history,
-            {"phase": "CANCELLED", "checkpoint": "cancelled"},
-        ],
-    })
+    return job.model_copy(
+        update={
+            "status": "CANCELLED",
+            "updated_at": now,
+            "completed_at": now,
+            "phase": "CANCELLED",
+            "checkpoint": "cancelled",
+            "worker_history": [
+                *job.worker_history,
+                {"phase": "CANCELLED", "checkpoint": "cancelled"},
+            ],
+        }
+    )
 
 
 def _execute_benchmark_job(
@@ -1493,7 +1508,10 @@ def _execute_benchmark_job(
                         "artifact": artifact,
                         "worker_history": [
                             *current.worker_history,
-                            {"phase": "SEALED", "checkpoint": "benchmark-artifact-sealed"},
+                            {
+                                "phase": "SEALED",
+                                "checkpoint": "benchmark-artifact-sealed",
+                            },
                         ],
                     }
                 )
@@ -1875,10 +1893,15 @@ def get_research_configuration(
 ) -> ResearchConfigurationRecord:
     project = _project_or_404(project_id, store)
     if not project.references.configuration:
-        raise HTTPException(status_code=404, detail="No configuration is bound to this project")
+        raise HTTPException(
+            status_code=404, detail="No configuration is bound to this project"
+        )
     record = store.get_configuration(project.references.configuration)
     if record is None or record.project_id != project.id:
-        raise HTTPException(status_code=409, detail="The project's configuration record is unavailable; create a new draft.")
+        raise HTTPException(
+            status_code=409,
+            detail="The project's configuration record is unavailable; create a new draft.",
+        )
     return record
 
 
@@ -1925,14 +1948,19 @@ def save_research_configuration(
         if body.expected_revision != project.revision:
             raise HTTPException(
                 status_code=409,
-                detail=str(StaleProjectRevisionError(body.expected_revision, project.revision)),
+                detail=str(
+                    StaleProjectRevisionError(body.expected_revision, project.revision)
+                ),
             )
         selection = _bound_configuration_selection(project, store)
         review = build_review(body, project_id=project.id, selection=selection)
         if not review.valid:
             raise HTTPException(
                 status_code=400,
-                detail={"message": "Invalid regime-aware configuration", "errors": review.errors},
+                detail={
+                    "message": "Invalid regime-aware configuration",
+                    "errors": review.errors,
+                },
             )
         record = build_record(project, review, now=datetime.now(timezone.utc))
         # Re-submitting an identical immutable config is safe and does not
@@ -1940,9 +1968,16 @@ def save_research_configuration(
         existing = store.get_configuration(record.configuration_id)
         if existing is not None:
             if existing.project_id != project.id:
-                raise HTTPException(status_code=409, detail="Configuration identity is already owned by another project")
-            return ResearchConfigurationSaveResponse(project=project, configuration=existing)
-        updated, stale = bind_configuration(project, record, now=datetime.now(timezone.utc))
+                raise HTTPException(
+                    status_code=409,
+                    detail="Configuration identity is already owned by another project",
+                )
+            return ResearchConfigurationSaveResponse(
+                project=project, configuration=existing
+            )
+        updated, stale = bind_configuration(
+            project, record, now=datetime.now(timezone.utc)
+        )
         record = record.model_copy(update={"staled_dependencies": stale})
         try:
             store.bind_configuration_atomic(
@@ -1970,7 +2005,9 @@ _BENCHMARK_DEFINITIONS = [
         kind="fixed_grid",
         label="Fixed grid",
         purpose="Diagnostic comparison with one unchanged grid plan over the same range.",
-        limitations=["Not a regime-aware strategy and not searchable as a primary family."],
+        limitations=[
+            "Not a regime-aware strategy and not searchable as a primary family."
+        ],
     ),
     ResearchBenchmarkDefinition(
         kind="legacy_price_drift",
@@ -1992,7 +2029,9 @@ def _project_benchmark_selection(
         return None
     selection = store.get_benchmark_selection(reference)
     if selection is None or selection.project_id != project.id:
-        raise HTTPException(status_code=409, detail="Project benchmark selection is unavailable")
+        raise HTTPException(
+            status_code=409, detail="Project benchmark selection is unavailable"
+        )
     return selection
 
 
@@ -2008,7 +2047,8 @@ def get_research_benchmark_catalogue(
     selection = _project_benchmark_selection(project, store)
     artifact_ids = set(selection.artifact_ids) if selection else set()
     artifacts = [
-        artifact for artifact in store.list_benchmark_artifacts()
+        artifact
+        for artifact in store.list_benchmark_artifacts()
         if artifact.artifact_id in artifact_ids
         or artifact.identity.cache_key in artifact_ids
     ]
@@ -2041,7 +2081,9 @@ def bind_research_benchmarks(
         if body.expected_revision != project.revision:
             raise HTTPException(status_code=409, detail="stale project revision")
         if len({request.kind for request in body.benchmarks}) != len(body.benchmarks):
-            raise HTTPException(status_code=400, detail="each benchmark kind may be selected once")
+            raise HTTPException(
+                status_code=400, detail="each benchmark kind may be selected once"
+            )
         if not project.references.data or not project.references.configuration:
             raise HTTPException(
                 status_code=400,
@@ -2054,8 +2096,13 @@ def bind_research_benchmarks(
                 status_code=409,
                 detail="The bound data selection does not belong to this project",
             )
-        if configuration_record is None or configuration_record.project_id != project.id:
-            raise HTTPException(status_code=409, detail="project benchmark dependencies are unavailable")
+        if (
+            configuration_record is None
+            or configuration_record.project_id != project.id
+        ):
+            raise HTTPException(
+                status_code=409, detail="project benchmark dependencies are unavailable"
+            )
         effective = configuration_record.effective
         declared_allocation = effective.get("initial_cash")
         if (
@@ -2075,49 +2122,67 @@ def bind_research_benchmarks(
                 choice.kind,
                 choice.parameters,
             )
-            backend_requests.append(ResearchBenchmarkRequest(
-                kind=choice.kind,
-                parameters=parameters,
-                data_selection_id=selection_record.selection_id,
-                dataset_identity=selection_record.dataset_identity,
-                range_identity=selection_record.range_identity,
-                configuration_identity=configuration_record.configuration_id,
-                allocation={"quote": quote_allocation, "quote_asset": selection_record.quote_asset},
-                starting_holdings={
-                    "base": 0,
-                    "quote": quote_allocation,
-                    "quote_asset": selection_record.quote_asset,
-                    "bootstrap": effective.get("bootstrap", {}),
-                },
-                costs=effective.get("fees", {}),
-                execution={
-                    "fill": effective.get("fill", {}),
-                    "slippage": effective.get("slippage", {}),
-                },
-                venue=effective.get("exchange_rules", {}),
-                configuration_economic_identity=economic_configuration_identity(effective),
-                engine_identity=benchmark_registry.ENGINE_IDENTITY,
-                build_identity=benchmark_registry.BUILD_IDENTITY,
-                schema_identity=benchmark_registry.SCHEMA_IDENTITY,
-                project_id=project.id,
-                project_revision=project.revision,
-            ))
+            backend_requests.append(
+                ResearchBenchmarkRequest(
+                    kind=choice.kind,
+                    parameters=parameters,
+                    data_selection_id=selection_record.selection_id,
+                    dataset_identity=selection_record.dataset_identity,
+                    range_identity=selection_record.range_identity,
+                    configuration_identity=configuration_record.configuration_id,
+                    allocation=ResearchBenchmarkAllocation(
+                        quote=Decimal(str(quote_allocation)),
+                        quote_asset=selection_record.quote_asset,
+                    ),
+                    starting_holdings=ResearchBenchmarkHoldings(
+                        base=Decimal("0"),
+                        quote=Decimal(str(quote_allocation)),
+                        quote_asset=selection_record.quote_asset,
+                        bootstrap=effective.get("bootstrap", {}),
+                    ),
+                    costs=ResearchBenchmarkCosts.model_validate(
+                        effective.get("fees", {})
+                    ),
+                    execution=ResearchBenchmarkExecution.model_validate(
+                        {
+                            "fill": effective.get("fill", {}),
+                            "slippage": effective.get("slippage", {}),
+                        }
+                    ),
+                    venue=ResearchBenchmarkVenue.model_validate(
+                        effective.get("exchange_rules", {})
+                    ),
+                    configuration_economic_identity=economic_configuration_identity(
+                        effective
+                    ),
+                    engine_identity=benchmark_registry.ENGINE_IDENTITY,
+                    build_identity=benchmark_registry.BUILD_IDENTITY,
+                    schema_identity=benchmark_registry.SCHEMA_IDENTITY,
+                    project_id=project.id,
+                    project_revision=project.revision,
+                )
+            )
         selection = _project_benchmark_selection(project, store)
         if selection is not None and set(selection.artifact_ids) == {
             benchmark_identity(request).cache_key for request in backend_requests
         }:
-            jobs = [
-                job for job in store.list_benchmark_jobs()
+            existing_jobs = [
+                job
+                for job in store.list_benchmark_jobs()
                 if job.request.project_id == project.id
                 and job.identity.cache_key in selection.artifact_ids
             ]
-            artifacts = [
-                artifact for artifact in store.list_benchmark_artifacts()
+            existing_artifacts = [
+                artifact
+                for artifact in store.list_benchmark_artifacts()
                 if artifact.artifact_id in selection.artifact_ids
                 or artifact.identity.cache_key in selection.artifact_ids
             ]
             return ResearchBenchmarkBindResponse(
-                project=project, selection=selection, jobs=jobs, artifacts=artifacts
+                project=project,
+                selection=selection,
+                jobs=existing_jobs,
+                artifacts=existing_artifacts,
             )
         now = datetime.now(timezone.utc)
         bound_requests = backend_requests
@@ -2125,7 +2190,9 @@ def bind_research_benchmarks(
         jobs: list[ResearchBenchmarkJob] = []
         artifacts: list[ResearchBenchmarkArtifact] = []
         for request, identity in zip(bound_requests, identities):
-            existing_artifact = store.latest_benchmark_artifact_by_cache_key(identity.cache_key)
+            existing_artifact = store.latest_benchmark_artifact_by_cache_key(
+                identity.cache_key
+            )
             if (
                 existing_artifact is not None
                 and existing_artifact.status == "COMPLETED"
@@ -2143,19 +2210,34 @@ def bind_research_benchmarks(
                     existing_artifact.request, existing_artifact.metrics
                 )
             ):
-                artifact = existing_artifact.model_copy(update={
-                    "cache_hit": True,
-                    "cached_from_artifact_id": existing_artifact.artifact_id,
-                })
+                artifact = existing_artifact.model_copy(
+                    update={
+                        "cache_hit": True,
+                        "cached_from_artifact_id": existing_artifact.artifact_id,
+                    }
+                )
                 artifacts.append(artifact)
-                jobs.append(ResearchBenchmarkJob(
-                    id=str(uuid4()), status="COMPLETED", created_at=now,
-                    updated_at=now, started_at=now, completed_at=now,
-                    progress=100, phase="CACHED", checkpoint="cached-artifact",
-                    worker_history=[{"phase": "CACHED", "checkpoint": "cached-artifact"}],
-                    request=request, identity=identity, cache_hit=True,
-                    cached_from_job_id=None, artifact=artifact,
-                ))
+                jobs.append(
+                    ResearchBenchmarkJob(
+                        id=str(uuid4()),
+                        status="COMPLETED",
+                        created_at=now,
+                        updated_at=now,
+                        started_at=now,
+                        completed_at=now,
+                        progress=100,
+                        phase="CACHED",
+                        checkpoint="cached-artifact",
+                        worker_history=[
+                            {"phase": "CACHED", "checkpoint": "cached-artifact"}
+                        ],
+                        request=request,
+                        identity=identity,
+                        cache_hit=True,
+                        cached_from_job_id=None,
+                        artifact=artifact,
+                    )
+                )
                 continue
             # Active jobs are owned by their project.  An equivalent active
             # job in another project is deliberately not attached here; this
@@ -2163,16 +2245,30 @@ def bind_research_benchmarks(
             active = store.latest_benchmark_job_by_cache_key(
                 identity.cache_key, project.id
             )
-            if active is not None and active.status in _JOB_RESUME_ELIGIBLE_STATUSES["benchmarks"]:
+            if (
+                active is not None
+                and active.status in _JOB_RESUME_ELIGIBLE_STATUSES["benchmarks"]
+            ):
                 jobs.append(active)
                 continue
-            jobs.append(ResearchBenchmarkJob(
-                id=str(uuid4()), status="QUEUED", created_at=now, updated_at=now,
-                progress=0, phase="QUEUED", request=request, identity=identity,
-            ))
+            jobs.append(
+                ResearchBenchmarkJob(
+                    id=str(uuid4()),
+                    status="QUEUED",
+                    created_at=now,
+                    updated_at=now,
+                    progress=0,
+                    phase="QUEUED",
+                    request=request,
+                    identity=identity,
+                )
+            )
         selection_id = content_identity(
             "research-benchmark-selection/v1",
-            {"project": project.id, "artifacts": [item.cache_key for item in identities]},
+            {
+                "project": project.id,
+                "artifacts": [item.cache_key for item in identities],
+            },
         )
         selection = ResearchBenchmarkSelection(
             selection_id=selection_id,
@@ -2181,15 +2277,23 @@ def bind_research_benchmarks(
             artifact_ids=[item.cache_key for item in identities],
             created_at=now,
         )
-        updated = project.model_copy(update={
-            "revision": project.revision + 1,
-            "updated_at": now,
-            "resume_step": "research",
-            "references": project.references.model_copy(update={"benchmark": selection_id}),
-        })
+        updated = project.model_copy(
+            update={
+                "revision": project.revision + 1,
+                "updated_at": now,
+                "resume_step": "research",
+                "references": project.references.model_copy(
+                    update={"benchmark": selection_id}
+                ),
+            }
+        )
         try:
             store.bind_benchmark_selection_atomic(
-                selection, updated, artifacts, jobs, expected_revision=body.expected_revision
+                selection,
+                updated,
+                artifacts,
+                jobs,
+                expected_revision=body.expected_revision,
             )
         except ProjectRevisionConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -2227,11 +2331,15 @@ def _scoped_benchmark_job(
     if project_id is not None:
         _project_or_404(project_id, store)
         if job.request.project_id != project_id:
-            raise HTTPException(status_code=404, detail="Research benchmark job not found")
+            raise HTTPException(
+                status_code=404, detail="Research benchmark job not found"
+            )
     return job
 
 
-@app.get("/api/studio/research/benchmarks/jobs", response_model=list[ResearchBenchmarkJob])
+@app.get(
+    "/api/studio/research/benchmarks/jobs", response_model=list[ResearchBenchmarkJob]
+)
 def list_research_benchmark_jobs(
     store: SqliteStudioRunStore = Depends(studio_run_store),
     project_id: str | None = None,
@@ -2242,12 +2350,15 @@ def list_research_benchmark_jobs(
         return store.list_benchmark_jobs()
     _project_or_404(project_id, store)
     return [
-        job for job in store.list_benchmark_jobs()
+        job
+        for job in store.list_benchmark_jobs()
         if job.request.project_id == project_id
     ]
 
 
-@app.get("/api/studio/research/benchmarks/jobs/{job_id}", response_model=ResearchBenchmarkJob)
+@app.get(
+    "/api/studio/research/benchmarks/jobs/{job_id}", response_model=ResearchBenchmarkJob
+)
 def get_research_benchmark_job(
     job_id: str,
     store: SqliteStudioRunStore = Depends(studio_run_store),
@@ -2256,7 +2367,10 @@ def get_research_benchmark_job(
     return _scoped_benchmark_job(job_id, store, project_id)
 
 
-@app.post("/api/studio/research/benchmarks/jobs/{job_id}/cancel", response_model=ResearchBenchmarkJob)
+@app.post(
+    "/api/studio/research/benchmarks/jobs/{job_id}/cancel",
+    response_model=ResearchBenchmarkJob,
+)
 def cancel_research_benchmark_job(
     job_id: str,
     store: SqliteStudioRunStore = Depends(studio_run_store),
@@ -2266,12 +2380,14 @@ def cancel_research_benchmark_job(
     if job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
         return job
     running = job.status in {"RUNNING", "CANCELLING"}
-    cancelled = job.model_copy(update={
-        "status": "CANCELLING" if running else "CANCELLED",
-        "phase": "CANCELLING" if running else "CANCELLED",
-        "checkpoint": "cancellation-requested" if running else "cancelled",
-        "updated_at": datetime.now(timezone.utc),
-    })
+    cancelled = job.model_copy(
+        update={
+            "status": "CANCELLING" if running else "CANCELLED",
+            "phase": "CANCELLING" if running else "CANCELLED",
+            "checkpoint": "cancellation-requested" if running else "cancelled",
+            "updated_at": datetime.now(timezone.utc),
+        }
+    )
     store.save_benchmark_job(cancelled)
     return cancelled
 
@@ -2286,7 +2402,8 @@ def compare_research_benchmarks(
     if selection is None:
         return compare_artifacts([], required_artifact_ids=[])
     jobs = [
-        job for job in store.list_benchmark_jobs()
+        job
+        for job in store.list_benchmark_jobs()
         if job.request.project_id == project_id
         and job.identity.cache_key in selection.artifact_ids
     ]
@@ -2308,16 +2425,16 @@ def compare_research_benchmarks(
                 expected = project_benchmark_expectations(
                     configuration.effective, data_selection
                 )
-                admission_errors = benchmark_registry.benchmark_selection_admission_errors(
-                    selection,
-                    artifacts=store.list_benchmark_artifacts(),
-                    jobs=store.list_benchmark_jobs(),
-                    expected=expected,
+                admission_errors = (
+                    benchmark_registry.benchmark_selection_admission_errors(
+                        selection,
+                        artifacts=store.list_benchmark_artifacts(),
+                        jobs=store.list_benchmark_jobs(),
+                        expected=expected,
+                    )
                 )
             except ValueError as exc:
-                admission_errors = [
-                    f"benchmark selection cannot be compared: {exc}"
-                ]
+                admission_errors = [f"benchmark selection cannot be compared: {exc}"]
             if admission_errors:
                 comparison["comparable"] = False
                 comparison["mismatches"].setdefault("admission", []).extend(
@@ -2328,14 +2445,22 @@ def compare_research_benchmarks(
 
 def _project_search_dependencies(
     project_id: str, store: SqliteStudioRunStore
-) -> tuple[ResearchProject, ResearchDataSelection | None, ResearchConfigurationRecord | None, ResearchBenchmarkSelection | None]:
+) -> tuple[
+    ResearchProject,
+    ResearchDataSelection | None,
+    ResearchConfigurationRecord | None,
+    ResearchBenchmarkSelection | None,
+]:
     project = _project_or_404(project_id, store)
     selection = _bound_configuration_selection(project, store)
     configuration = None
     if project.references.configuration:
         configuration = store.get_configuration(project.references.configuration)
         if configuration is None or configuration.project_id != project.id:
-            raise HTTPException(status_code=409, detail="The project's configuration record is unavailable")
+            raise HTTPException(
+                status_code=409,
+                detail="The project's configuration record is unavailable",
+            )
     benchmark = _project_benchmark_selection(project, store)
     return project, selection, configuration, benchmark
 
@@ -2376,8 +2501,13 @@ def _search_trial_request(
         project_id=project.id,
         selection=selection,
     )
-    if not review.valid or review.configuration_identity != trial.configuration_identity:
-        raise ValueError("generated trial no longer matches its reviewed configuration identity")
+    if (
+        not review.valid
+        or review.configuration_identity != trial.configuration_identity
+    ):
+        raise ValueError(
+            "generated trial no longer matches its reviewed configuration identity"
+        )
     spec = GridLabRunSubmissionSpec.model_validate(review.effective)
     return GridLabRunRequest(
         dataset_identity=selection.dataset_identity,
@@ -2396,7 +2526,9 @@ def _legacy_execute_research_search_job(
 ) -> None:
     """Resume a project-scoped deterministic search, checkpointing each trial."""
     database = database or _research_store_path()
-    repository_root = repository_root or getattr(studio_production_panel_repository(), "root", DEFAULT_ARCHIVE)
+    repository_root = repository_root or getattr(
+        studio_production_panel_repository(), "root", DEFAULT_ARCHIVE
+    )
     try:
         with SqliteStudioRunStore(database) as store:
             job = store.get_research_search_job(job_id)
@@ -2406,32 +2538,54 @@ def _legacy_execute_research_search_job(
             if project is None:
                 raise ValueError("research project no longer exists")
             selection = _bound_configuration_selection(project, store)
-            configuration = store.get_configuration(project.references.configuration or "")
+            configuration = store.get_configuration(
+                project.references.configuration or ""
+            )
             if selection is None or configuration is None:
                 raise ValueError("project search dependencies are no longer available")
-            current = job.model_copy(update={
-                "status": "RUNNING",
-                "started_at": job.started_at or datetime.now(timezone.utc),
-                "updated_at": datetime.now(timezone.utc),
-                "phase": "ADMITTING",
-                "progress": max(job.progress, 5),
-                "checkpoint": "dependencies-verified",
-                "error": None,
-                "worker_history": [*job.worker_history, {"phase": "ADMITTING", "checkpoint": "dependencies-verified"}],
-            })
+            current = job.model_copy(
+                update={
+                    "status": "RUNNING",
+                    "started_at": job.started_at or datetime.now(timezone.utc),
+                    "updated_at": datetime.now(timezone.utc),
+                    "phase": "ADMITTING",
+                    "progress": max(job.progress, 5),
+                    "checkpoint": "dependencies-verified",
+                    "error": None,
+                    "worker_history": [
+                        *job.worker_history,
+                        {"phase": "ADMITTING", "checkpoint": "dependencies-verified"},
+                    ],
+                }
+            )
             store.save_research_search_job(current)
         # The stored plan is immutable. Rebuild only to verify that a changed
         # project/data/config cannot make an old family execute under new IDs.
         with SqliteStudioRunStore(database) as store:
             project = store.get_project(current.project_id)
-            selection = _bound_configuration_selection(project, store) if project else None
-            configuration = store.get_configuration(project.references.configuration or "") if project and project.references.configuration else None
-            benchmark = _project_benchmark_selection(project, store) if project else None
+            selection = (
+                _bound_configuration_selection(project, store) if project else None
+            )
+            configuration = (
+                store.get_configuration(project.references.configuration or "")
+                if project and project.references.configuration
+                else None
+            )
+            benchmark = (
+                _project_benchmark_selection(project, store) if project else None
+            )
         if project is None or selection is None or configuration is None:
             raise ValueError("project search dependencies are unavailable")
-        verified_preview, verified_trials = build_search_plan(project, selection, configuration, benchmark, current.request)
-        if not verified_preview.valid or verified_preview.family_identity != current.identity.family:
-            raise ValueError("search family identity is no longer compatible with the project")
+        verified_preview, verified_trials = build_search_plan(
+            project, selection, configuration, benchmark, current.request
+        )
+        if (
+            not verified_preview.valid
+            or verified_preview.family_identity != current.identity.family
+        ):
+            raise ValueError(
+                "search family identity is no longer compatible with the project"
+            )
         repository = studio_production_panel_repository()
         browser = _guard(DatasetAnalysisService(repository.root).datasets)
         panel = _guard(repository.get)
@@ -2442,14 +2596,27 @@ def _legacy_execute_research_search_job(
                 if current is None:
                     return
                 if current.status in {"CANCELLED", "CANCELLING"}:
-                    store.save_research_search_job(current.model_copy(update={
-                        "status": "CANCELLED", "phase": "CANCELLED", "progress": min(current.progress, 99),
-                        "updated_at": datetime.now(timezone.utc), "checkpoint": "cancelled",
-                        "winner_eligible": False,
-                        "worker_history": [*current.worker_history, {"phase": "CANCELLED", "checkpoint": "cancelled"}],
-                    }))
+                    store.save_research_search_job(
+                        current.model_copy(
+                            update={
+                                "status": "CANCELLED",
+                                "phase": "CANCELLED",
+                                "progress": min(current.progress, 99),
+                                "updated_at": datetime.now(timezone.utc),
+                                "checkpoint": "cancelled",
+                                "winner_eligible": False,
+                                "worker_history": [
+                                    *current.worker_history,
+                                    {"phase": "CANCELLED", "checkpoint": "cancelled"},
+                                ],
+                            }
+                        )
+                    )
                     return
-                if index < len(current.trials) and current.trials[index].status == "COMPLETED":
+                if (
+                    index < len(current.trials)
+                    and current.trials[index].status == "COMPLETED"
+                ):
                     continue
                 running = planned.model_copy(update={"status": "RUNNING"})
                 trials = list(current.trials)
@@ -2457,21 +2624,35 @@ def _legacy_execute_research_search_job(
                     trials[index] = running
                 else:
                     trials.append(running)
-                current = current.model_copy(update={
-                    "status": "RUNNING", "phase": "EXECUTING", "progress": 10 + int(index * 80 / max(1, len(verified_trials))),
-                    "updated_at": datetime.now(timezone.utc), "checkpoint": f"trial-{index}-started", "trials": trials,
-                })
+                current = current.model_copy(
+                    update={
+                        "status": "RUNNING",
+                        "phase": "EXECUTING",
+                        "progress": 10 + int(index * 80 / max(1, len(verified_trials))),
+                        "updated_at": datetime.now(timezone.utc),
+                        "checkpoint": f"trial-{index}-started",
+                        "trials": trials,
+                    }
+                )
                 store.save_research_search_job(current)
             try:
-                request = _search_trial_request(project, selection, configuration, planned)
-                evidence = compute_gridlab_run_evidence(request, browser, panel, repository.root, configuration_defaults)
-                completed = planned.model_copy(update={
-                    "status": "COMPLETED",
-                    "engine_configuration_identity": evidence.submitted_configuration.effective_identity,
-                    "result": evidence.model_dump(mode="json"),
-                })
+                request = _search_trial_request(
+                    project, selection, configuration, planned
+                )
+                evidence = compute_gridlab_run_evidence(
+                    request, browser, panel, repository.root, configuration_defaults
+                )
+                completed = planned.model_copy(
+                    update={
+                        "status": "COMPLETED",
+                        "engine_configuration_identity": evidence.submitted_configuration.effective_identity,
+                        "result": evidence.model_dump(mode="json"),
+                    }
+                )
             except Exception as exc:  # preserve failure as part of the family
-                completed = planned.model_copy(update={"status": "FAILED", "error": f"{type(exc).__name__}: {exc}"})
+                completed = planned.model_copy(
+                    update={"status": "FAILED", "error": f"{type(exc).__name__}: {exc}"}
+                )
             with SqliteStudioRunStore(database) as store:
                 current = store.get_research_search_job(job_id)
                 if current is None:
@@ -2482,49 +2663,102 @@ def _legacy_execute_research_search_job(
                 else:
                     trials.append(completed)
                 completed_count = sum(item.status == "COMPLETED" for item in trials)
-                failed_count = sum(item.status in {"FAILED", "INVALID", "DUPLICATE"} for item in trials)
-                store.save_research_search_job(current.model_copy(update={
-                    "status": "RUNNING", "updated_at": datetime.now(timezone.utc),
-                    "progress": 10 + int((index + 1) * 80 / max(1, len(verified_trials))),
-                    "checkpoint": f"trial-{index}-sealed", "trials": trials,
-                    "attempted_trials": len(trials), "completed_trials": completed_count,
-                    "failed_trials": failed_count,
-                    "worker_history": [*current.worker_history, {"phase": "TRIAL_SEALED", "checkpoint": f"trial-{index}-sealed"}],
-                }))
+                failed_count = sum(
+                    item.status in {"FAILED", "INVALID", "DUPLICATE"} for item in trials
+                )
+                store.save_research_search_job(
+                    current.model_copy(
+                        update={
+                            "status": "RUNNING",
+                            "updated_at": datetime.now(timezone.utc),
+                            "progress": 10
+                            + int((index + 1) * 80 / max(1, len(verified_trials))),
+                            "checkpoint": f"trial-{index}-sealed",
+                            "trials": trials,
+                            "attempted_trials": len(trials),
+                            "completed_trials": completed_count,
+                            "failed_trials": failed_count,
+                            "worker_history": [
+                                *current.worker_history,
+                                {
+                                    "phase": "TRIAL_SEALED",
+                                    "checkpoint": f"trial-{index}-sealed",
+                                },
+                            ],
+                        }
+                    )
+                )
         with SqliteStudioRunStore(database) as store:
             current = store.get_research_search_job(job_id)
             if current is None:
                 return
             if current.status in {"CANCELLED", "CANCELLING"}:
                 now = datetime.now(timezone.utc)
-                store.save_research_search_job(current.model_copy(update={
-                    "status": "CANCELLED", "phase": "CANCELLED", "progress": min(current.progress, 99),
-                    "updated_at": now, "completed_at": now, "checkpoint": "cancelled",
-                    "winner_eligible": False,
-                    "worker_history": [*current.worker_history, {"phase": "CANCELLED", "checkpoint": "cancelled"}],
-                }))
+                store.save_research_search_job(
+                    current.model_copy(
+                        update={
+                            "status": "CANCELLED",
+                            "phase": "CANCELLED",
+                            "progress": min(current.progress, 99),
+                            "updated_at": now,
+                            "completed_at": now,
+                            "checkpoint": "cancelled",
+                            "winner_eligible": False,
+                            "worker_history": [
+                                *current.worker_history,
+                                {"phase": "CANCELLED", "checkpoint": "cancelled"},
+                            ],
+                        }
+                    )
+                )
                 return
             completed_count = sum(item.status == "COMPLETED" for item in current.trials)
-            failed_count = sum(item.status in {"FAILED", "INVALID", "DUPLICATE"} for item in current.trials)
+            failed_count = sum(
+                item.status in {"FAILED", "INVALID", "DUPLICATE"}
+                for item in current.trials
+            )
             now = datetime.now(timezone.utc)
-            store.save_research_search_job(current.model_copy(update={
-                "status": "COMPLETED", "phase": "SEALED", "progress": 100,
-                "completed_at": now, "updated_at": now, "checkpoint": "search-family-sealed",
-                "attempted_trials": len(current.trials), "completed_trials": completed_count,
-                "failed_trials": failed_count,
-                "winner_eligible": completed_count == len(current.trials) and failed_count == 0,
-                "worker_history": [*current.worker_history, {"phase": "SEALED", "checkpoint": "search-family-sealed"}],
-            }))
+            store.save_research_search_job(
+                current.model_copy(
+                    update={
+                        "status": "COMPLETED",
+                        "phase": "SEALED",
+                        "progress": 100,
+                        "completed_at": now,
+                        "updated_at": now,
+                        "checkpoint": "search-family-sealed",
+                        "attempted_trials": len(current.trials),
+                        "completed_trials": completed_count,
+                        "failed_trials": failed_count,
+                        "winner_eligible": completed_count == len(current.trials)
+                        and failed_count == 0,
+                        "worker_history": [
+                            *current.worker_history,
+                            {"phase": "SEALED", "checkpoint": "search-family-sealed"},
+                        ],
+                    }
+                )
+            )
     except Exception as exc:  # noqa: BLE001
         with SqliteStudioRunStore(database) as store:
             current = store.get_research_search_job(job_id)
             if current is not None and current.status not in {"CANCELLED", "COMPLETED"}:
-                store.save_research_search_job(current.model_copy(update={
-                    "status": "RESUMABLE", "phase": "FAILED", "updated_at": datetime.now(timezone.utc),
-                    "checkpoint": "search-failure", "error": f"{type(exc).__name__}: {exc}",
-                    "winner_eligible": False,
-                    "worker_history": [*current.worker_history, {"phase": "FAILED", "checkpoint": "search-failure"}],
-                }))
+                store.save_research_search_job(
+                    current.model_copy(
+                        update={
+                            "status": "RESUMABLE",
+                            "phase": "FAILED",
+                            "updated_at": datetime.now(timezone.utc),
+                            "checkpoint": "search-failure",
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "winner_eligible": False,
+                            "worker_history": [
+                                *current.worker_history,
+                                {"phase": "FAILED", "checkpoint": "search-failure"},
+                            ],
+                        }
+                    )
+                )
 
 
 def _execute_research_search_job(
@@ -2555,21 +2789,43 @@ def create_research_search_job(
     except ValueError as exc:
         detail = str(exc)
         if detail.startswith("Invalid research execution plan:"):
-            errors = detail.removeprefix("Invalid research execution plan: ").split("; ")
-            raise HTTPException(status_code=400, detail={"message": "Invalid research execution plan", "errors": errors}) from exc
+            errors = detail.removeprefix("Invalid research execution plan: ").split(
+                "; "
+            )
+            raise HTTPException(
+                status_code=400,
+                detail={"message": "Invalid research execution plan", "errors": errors},
+            ) from exc
         raise HTTPException(status_code=400, detail=detail) from exc
-    threading.Thread(target=_execute_research_search_job, args=(job.id, store.database), daemon=True).start()
+    threading.Thread(
+        target=_execute_research_search_job, args=(job.id, store.database), daemon=True
+    ).start()
     return job
 
 
-@app.get("/api/studio/research/projects/{project_id}/search/jobs", response_model=list[ResearchSearchJob])
-def list_research_search_jobs(project_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)) -> list[ResearchSearchJob]:
+@app.get(
+    "/api/studio/research/projects/{project_id}/search/jobs",
+    response_model=list[ResearchSearchJob],
+)
+def list_research_search_jobs(
+    project_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> list[ResearchSearchJob]:
     _project_or_404(project_id, store)
-    return [materialize_research_search_job(job) for job in store.list_research_search_jobs(project_id)]
+    return [
+        materialize_research_search_job(job)
+        for job in store.list_research_search_jobs(project_id)
+    ]
 
 
-@app.get("/api/studio/research/projects/{project_id}/search/jobs/{job_id}", response_model=ResearchSearchJob)
-def get_research_search_job(project_id: str, job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)) -> ResearchSearchJob:
+@app.get(
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}",
+    response_model=ResearchSearchJob,
+)
+def get_research_search_job(
+    project_id: str,
+    job_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchSearchJob:
     _project_or_404(project_id, store)
     job = store.get_research_search_job(job_id)
     if job is None or job.project_id != project_id:
@@ -2577,8 +2833,15 @@ def get_research_search_job(project_id: str, job_id: str, store: SqliteStudioRun
     return materialize_research_search_job(job)
 
 
-@app.post("/api/studio/research/projects/{project_id}/search/jobs/{job_id}/cancel", response_model=ResearchSearchJob)
-def cancel_research_search_job(project_id: str, job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)) -> ResearchSearchJob:
+@app.post(
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/cancel",
+    response_model=ResearchSearchJob,
+)
+def cancel_research_search_job(
+    project_id: str,
+    job_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchSearchJob:
     try:
         return research_search_service.cancel(project_id, job_id, store)
     except KeyError as exc:

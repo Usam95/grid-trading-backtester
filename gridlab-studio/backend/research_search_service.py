@@ -91,7 +91,9 @@ def _benchmark_selection(
         return None
     selection = store.get_benchmark_selection(project.references.benchmark)
     if selection is None or selection.project_id != project.id:
-        raise ResearchSearchServiceError("the project's benchmark selection is unavailable")
+        raise ResearchSearchServiceError(
+            "the project's benchmark selection is unavailable"
+        )
     return selection
 
 
@@ -132,7 +134,10 @@ def _trial_request(
         project_id=project.id,
         selection=selection,
     )
-    if not review.valid or review.configuration_identity != trial.configuration_identity:
+    if (
+        not review.valid
+        or review.configuration_identity != trial.configuration_identity
+    ):
         raise ResearchSearchServiceError(
             "generated trial no longer matches its reviewed configuration identity"
         )
@@ -150,7 +155,9 @@ def _counts(job: ResearchSearchJob) -> dict[str, int]:
     statuses = [trial.status for trial in job.trials]
     return {
         "planned_trials": job.preview.generated_trial_count or len(statuses),
-        "attempted_trials": sum(status in {"RUNNING", "COMPLETED", "FAILED"} for status in statuses),
+        "attempted_trials": sum(
+            status in {"RUNNING", "COMPLETED", "FAILED"} for status in statuses
+        ),
         "completed_trials": sum(status == "COMPLETED" for status in statuses),
         "failed_trials": sum(status == "FAILED" for status in statuses),
         "invalid_trials": sum(status == "INVALID" for status in statuses),
@@ -166,9 +173,7 @@ def _benchmark_admission_errors(
     store: SqliteStudioRunStore,
 ) -> list[str]:
     if benchmark is None:
-        return [
-            "benchmark selection is missing; bind a completed comparable artifact"
-        ]
+        return ["benchmark selection is missing; bind a completed comparable artifact"]
     if selection is None or configuration is None:
         return [
             "benchmark selection cannot be compared: project data/configuration is unavailable"
@@ -213,7 +218,9 @@ class ResearchSearchApplicationService:
         project, selection, configuration, benchmark = _dependencies(project_id, store)
         if body.expected_revision != project.revision:
             raise ProjectRevisionConflictError(body.expected_revision, project.revision)
-        preview = build_search_plan(project, selection, configuration, benchmark, body)[0]
+        preview = build_search_plan(project, selection, configuration, benchmark, body)[
+            0
+        ]
         return _apply_benchmark_admission(
             preview,
             errors=_benchmark_admission_errors(
@@ -225,46 +232,56 @@ class ResearchSearchApplicationService:
         self, project_id: str, body: ResearchSearchRequest, store: SqliteStudioRunStore
     ) -> ResearchSearchJob:
         with self.creation_lock:
-            project, selection, configuration, benchmark = _dependencies(project_id, store)
+            project, selection, configuration, benchmark = _dependencies(
+                project_id, store
+            )
             if body.expected_revision != project.revision:
-                raise ProjectRevisionConflictError(body.expected_revision, project.revision)
+                raise ProjectRevisionConflictError(
+                    body.expected_revision, project.revision
+                )
             preview, trials = build_search_plan(
                 project, selection, configuration, benchmark, body
             )
             admission_errors = _benchmark_admission_errors(
                 project, selection, configuration, benchmark, store
             )
-            preview = _apply_benchmark_admission(
-                preview, errors=admission_errors
-            )
+            preview = _apply_benchmark_admission(preview, errors=admission_errors)
             if not preview.valid:
                 raise ResearchSearchServiceError(
                     f"Invalid research execution plan: {'; '.join(preview.errors)}"
                 )
-            if body.reviewed_plan_identity and body.reviewed_plan_identity != preview.family_identity:
+            if (
+                body.reviewed_plan_identity
+                and body.reviewed_plan_identity != preview.family_identity
+            ):
                 raise ResearchSearchServiceError(
                     "reviewed plan identity does not match the current immutable execution plan"
                 )
             identity = build_search_identity(preview, body)
-            existing = store.latest_research_search_job_by_cache_key(identity.cache_key, project_id)
+            existing = store.latest_research_search_job_by_cache_key(
+                identity.cache_key, project_id
+            )
             if existing is not None and existing.status in ACTIVE_SEARCH_STATUSES:
                 return materialize_job(existing)
             now = datetime.now(timezone.utc)
             if existing is not None and existing.status == "COMPLETED":
-                cached = existing.model_copy(update={
-                    "id": str(uuid4()),
-                    "created_at": now,
-                    "updated_at": now,
-                    "started_at": now,
-                    "completed_at": now,
-                    "phase": "CACHED",
-                    "checkpoint": "cached-result",
-                    "cache_hit": True,
-                    "cached_from_job_id": existing.id,
-                    "worker_id": None,
-                    "claimed_at": None,
-                })
-                return store.save_research_search_job(cached) or cached
+                cached = existing.model_copy(
+                    update={
+                        "id": str(uuid4()),
+                        "created_at": now,
+                        "updated_at": now,
+                        "started_at": now,
+                        "completed_at": now,
+                        "phase": "CACHED",
+                        "checkpoint": "cached-result",
+                        "cache_hit": True,
+                        "cached_from_job_id": existing.id,
+                        "worker_id": None,
+                        "claimed_at": None,
+                    }
+                )
+                store.save_research_search_job(cached)
+                return cached
             job = ResearchSearchJob(
                 id=str(uuid4()),
                 status="QUEUED",
@@ -281,12 +298,16 @@ class ResearchSearchApplicationService:
                 invalid_trials=sum(trial.status == "INVALID" for trial in trials),
                 duplicate_trials=sum(trial.status == "DUPLICATE" for trial in trials),
             )
-            updated = project.model_copy(update={
-                "revision": project.revision + 1,
-                "updated_at": now,
-                "resume_step": "results",
-                "references": project.references.model_copy(update={"search": identity.family}),
-            })
+            updated = project.model_copy(
+                update={
+                    "revision": project.revision + 1,
+                    "updated_at": now,
+                    "resume_step": "results",
+                    "references": project.references.model_copy(
+                        update={"search": identity.family}
+                    ),
+                }
+            )
             store.bind_research_search_job_atomic(
                 job, updated, expected_revision=body.expected_revision
             )
@@ -320,13 +341,19 @@ class ResearchSearchApplicationService:
             return
         try:
             with SqliteStudioRunStore(database) as store:
-                project, selection, configuration, benchmark = _dependencies(claimed.project_id, store)
+                project, selection, configuration, benchmark = _dependencies(
+                    claimed.project_id, store
+                )
                 current = store.get_research_search_job(job_id)
                 if current is None or current.status == "CANCELLING":
-                    store.finalize_research_search_job(job_id, worker_id=worker_id, cancelled=True)
+                    store.finalize_research_search_job(
+                        job_id, worker_id=worker_id, cancelled=True
+                    )
                     return
                 if selection is None or configuration is None:
-                    raise ResearchSearchServiceError("project search dependencies are unavailable")
+                    raise ResearchSearchServiceError(
+                        "project search dependencies are unavailable"
+                    )
                 admission_errors = _benchmark_admission_errors(
                     project, selection, configuration, benchmark, store
                 )
@@ -343,7 +370,8 @@ class ResearchSearchApplicationService:
                 or verified_preview.family_identity != claimed.identity.family
                 or (
                     claimed.request.reviewed_plan_identity
-                    and claimed.request.reviewed_plan_identity != verified_preview.family_identity
+                    and claimed.request.reviewed_plan_identity
+                    != verified_preview.family_identity
                 )
             ):
                 raise ResearchSearchServiceError(
@@ -382,8 +410,15 @@ class ResearchSearchApplicationService:
                         )
                         return
                     if ordinal >= len(current.trials):
-                        raise ResearchSearchServiceError("persisted trial list is incomplete")
-                    if current.trials[ordinal].status in {"COMPLETED", "FAILED", "INVALID", "DUPLICATE"}:
+                        raise ResearchSearchServiceError(
+                            "persisted trial list is incomplete"
+                        )
+                    if current.trials[ordinal].status in {
+                        "COMPLETED",
+                        "FAILED",
+                        "INVALID",
+                        "DUPLICATE",
+                    }:
                         continue
                     claimed_trial = store.claim_research_search_trial(
                         job_id, ordinal, worker_id=worker_id
@@ -392,17 +427,23 @@ class ResearchSearchApplicationService:
                     continue
                 try:
                     request = _trial_request(project, selection, configuration, planned)
-                    evidence = executor(request, browser, panel, repository_root, defaults)
-                    sealed = planned.model_copy(update={
-                        "status": "COMPLETED",
-                        "engine_configuration_identity": evidence.submitted_configuration.effective_identity,
-                        "result": evidence.model_dump(mode="json"),
-                    })
+                    evidence = executor(
+                        request, browser, panel, repository_root, defaults
+                    )
+                    sealed = planned.model_copy(
+                        update={
+                            "status": "COMPLETED",
+                            "engine_configuration_identity": evidence.submitted_configuration.effective_identity,
+                            "result": evidence.model_dump(mode="json"),
+                        }
+                    )
                 except Exception as exc:  # preserve failures in the family ledger
-                    sealed = planned.model_copy(update={
-                        "status": "FAILED",
-                        "error": f"{type(exc).__name__}: {exc}",
-                    })
+                    sealed = planned.model_copy(
+                        update={
+                            "status": "FAILED",
+                            "error": f"{type(exc).__name__}: {exc}",
+                        }
+                    )
                 with SqliteStudioRunStore(database) as store:
                     updated = store.seal_research_search_trial(
                         job_id, ordinal, sealed, worker_id=worker_id
@@ -458,7 +499,10 @@ def execute_research_search_job(
     trial_executor: TrialExecutor | None = None,
 ) -> None:
     """Compatibility entry point used by startup hooks and focused tests."""
-    database = database or Path(__file__).resolve().parent.parent / ".studio" / "studio.sqlite3"
+    database = (
+        database
+        or Path(__file__).resolve().parent.parent / ".studio" / "studio.sqlite3"
+    )
     research_search_service.execute(
         job_id,
         database,

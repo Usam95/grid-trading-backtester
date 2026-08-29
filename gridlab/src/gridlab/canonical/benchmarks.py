@@ -55,12 +55,8 @@ def buy_and_hold_with_terminal_disposal(
         raise ValueError("allocation.quote must be positive")
     acquisition_fee = _benchmark_rate(acquisition_fee_rate, "acquisition_fee_rate")
     disposal_fee = _benchmark_rate(disposal_fee_rate, "disposal_fee_rate")
-    acquisition_slippage = _benchmark_rate(
-        acquisition_slippage_frac, "acquisition_slippage_frac"
-    )
-    disposal_slippage = _benchmark_rate(
-        disposal_slippage_frac, "disposal_slippage_frac"
-    )
+    acquisition_slippage = _benchmark_rate(acquisition_slippage_frac, "acquisition_slippage_frac")
+    disposal_slippage = _benchmark_rate(disposal_slippage_frac, "disposal_slippage_frac")
     starting_base_quantity = _benchmark_decimal(starting_base, "starting_holdings.base")
     if starting_base_quantity < 0:
         raise ValueError("starting_holdings.base cannot be negative")
@@ -75,9 +71,7 @@ def buy_and_hold_with_terminal_disposal(
     terminal_disposal_price = terminal_market_price * (Decimal("1") - disposal_slippage)
     terminal_gross_proceeds = base_holdings * terminal_disposal_price
     terminal_disposal_fee_quote = terminal_gross_proceeds * disposal_fee
-    terminal_disposal_quote_proceeds = (
-        terminal_gross_proceeds - terminal_disposal_fee_quote
-    )
+    terminal_disposal_quote_proceeds = terminal_gross_proceeds - terminal_disposal_fee_quote
 
     # Disposal is a terminal event, not a repeated mark-to-market charge.
     equity_curve = [base_holdings * price for price in prices[:-1]]
