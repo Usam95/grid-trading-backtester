@@ -23,6 +23,7 @@ from backend.research_configurations import (
     build_catalogue,
     build_review,
 )
+from backend import __version__ as STUDIO_VERSION
 from backend.schemas import (
     ResearchBenchmarkSelection,
     ResearchConfigurationPreviewRequest,
@@ -37,11 +38,14 @@ from backend.schemas import (
     ResearchSearchTrial,
 )
 from gridlab.canonical._identity import content_identity
+from gridlab._version import __version__ as GRIDLAB_VERSION
 
 
 MAX_RAW_COMBINATIONS = 10_000
 MAX_DOMAIN_VALUES = 256
 DEFAULT_SEED = 18_018
+SEARCH_ENGINE_IDENTITY = f"gridlab-engine/{GRIDLAB_VERSION}"
+SEARCH_BUILD_IDENTITY = f"gridlab-studio-backend/{STUDIO_VERSION}"
 
 
 class SearchPlanError(ValueError):
@@ -88,6 +92,10 @@ def normalize_domain(
         raise SearchPlanError(f"{domain.path} is fixed or not search eligible")
     values: list[Any]
     if domain.values:
+        if any(value is not None for value in (domain.start, domain.stop, domain.step, domain.resolution)):
+            raise SearchPlanError(
+                f"{domain.path} cannot combine discrete values with a numeric range"
+            )
         values = [_normalise_value(value) for value in domain.values]
     else:
         if domain.start is None or domain.stop is None:
@@ -212,6 +220,8 @@ def build_search_plan(
             project_id=project.id,
             project_revision=project.revision,
             execution_mode=request.execution_mode,
+            engine_identity=SEARCH_ENGINE_IDENTITY,
+            build_identity=SEARCH_BUILD_IDENTITY,
             dataset_identity=getattr(selection, "dataset_identity", ""),
             range_identity=getattr(selection, "range_identity", ""),
             configuration_identity=getattr(configuration, "configuration_id", ""),
@@ -296,6 +306,7 @@ def build_search_plan(
         errors.append(
             "one or more generated combinations resolve to a duplicate configuration identity"
         )
+    available_bars = 0
     if selection.requested_end <= selection.requested_start:
         errors.append("selected data range is empty")
     else:
@@ -312,6 +323,8 @@ def build_search_plan(
             )
     benchmark_identity = benchmark.selection_id if benchmark else None
     family_payload = {
+        "engine_identity": SEARCH_ENGINE_IDENTITY,
+        "build_identity": SEARCH_BUILD_IDENTITY,
         "project": project.id,
         "configuration": configuration.configuration_id,
         "dataset": selection.dataset_identity,
@@ -330,11 +343,30 @@ def build_search_plan(
     search_parameters = {
         domain.path: domain.values for domain in normalized
     }
+    total_work = generated_count * max(available_bars, 1)
+    if total_work <= 100_000:
+        estimated_work = "small"
+    elif total_work <= 5_000_000:
+        estimated_work = "moderate"
+    else:
+        estimated_work = "large"
+    planner_warnings = (
+        ["Only the first bounded prefix of the deterministic family is evaluated."]
+        if raw_count > generated_count
+        else []
+    )
+    if available_bars > 50_000:
+        planner_warnings.append(
+            "Long replay range may require substantial memory; use a shorter "
+            "bounded range for discovery when practical."
+        )
     preview = ResearchSearchPreview(
         valid=not errors and all(trial.status == "PENDING" for trial in trials),
         project_id=project.id,
         project_revision=project.revision,
         execution_mode=request.execution_mode,
+        engine_identity=SEARCH_ENGINE_IDENTITY,
+        build_identity=SEARCH_BUILD_IDENTITY,
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
         configuration_identity=configuration.configuration_id,
@@ -353,13 +385,13 @@ def build_search_plan(
             "fold_design": "single admitted range; no future holdout opened",
         },
         seed=request.seed,
-        estimated_work=("small" if generated_count <= 8 else "moderate" if generated_count <= 64 else "large"),
-        estimated_runtime_seconds=max(1, generated_count * 10),
-        storage_estimate_bytes=generated_count * 20_000,
-        warnings=(
-            ["Only the first bounded prefix of the deterministic family is evaluated."]
-            if raw_count > generated_count else []
-        ),
+        estimated_work=estimated_work,
+        # The canonical engine processes each admitted one-minute bar.  This
+        # deliberately conservative estimate scales with the selected range
+        # instead of presenting every job as a ten-second run.
+        estimated_runtime_seconds=max(10, generated_count * max(10, math.ceil(available_bars / 100))),
+        storage_estimate_bytes=generated_count * max(20_000, available_bars * 256),
+        warnings=planner_warnings,
         errors=errors,
     )
     return preview, trials
@@ -378,6 +410,8 @@ def build_search_identity(
     )
     return ResearchSearchIdentity(
         code="research-search/v1",
+        engine_identity=preview.engine_identity,
+        build_identity=preview.build_identity,
         project=preview.project_id,
         configuration=preview.configuration_identity,
         dataset=preview.dataset_identity,

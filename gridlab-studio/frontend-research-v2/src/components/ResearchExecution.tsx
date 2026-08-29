@@ -224,7 +224,7 @@ export function ResearchExecution({
         </div>
       )}
 
-      {error && <div className="alert alert--error" role="alert">{error}</div>}
+      {error && <div className="inline-error" role="alert">{error}</div>}
       <div className="execution-actions">
         <button type="button" className="button button--primary" onClick={() => void review()} disabled={busy}>{busy ? "Reviewing…" : "Review execution plan"}</button>
         {preview?.valid && <button type="button" className="button button--primary" onClick={() => void start()} disabled={busy}>Start research run</button>}
@@ -241,6 +241,7 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
     <div className={`execution-plan${preview.valid ? " is-valid" : " is-invalid"}`} aria-live="polite">
       <div className="section-heading section-heading--compact"><div><h4>{preview.valid ? "Plan ready" : "Plan needs attention"}</h4><p>{preview.errors?.length ? preview.errors.join(" ") : "All inputs are backend-validated before execution."}</p></div><span className="badge">{preview.execution_mode === "selected_configuration" ? "1 selected trial" : `${preview.evaluated_trial_budget} trials`}</span></div>
       <dl className="execution-facts">
+        <div><dt>Execution mode</dt><dd>{preview.execution_mode === "selected_configuration" ? "Run selected configuration" : "Run parameter search"}</dd></div>
         <div><dt>Dataset / range</dt><dd className="tnum">{preview.dataset_identity.slice(0, 18)}… / {preview.range_identity.slice(0, 18)}…</dd></div>
         <div><dt>Configuration</dt><dd className="tnum">{preview.configuration_identity}</dd></div>
         <div><dt>Benchmark selection</dt><dd className="tnum">{preview.benchmark_identity ?? "None bound"}</dd></div>
@@ -252,6 +253,10 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
         <div><dt>Costs</dt><dd>{formatReviewFact(preview.effective ?? {}, ["fees", "slippage"])}</dd></div>
         <div><dt>Execution / venue</dt><dd>{formatReviewFact(preview.effective ?? {}, ["fill", "bootstrap", "exchange_rules"])}</dd></div>
         <div><dt>Validation</dt><dd>{String(preview.validation_plan?.fold_design ?? "Backend plan")}</dd></div>
+        <div><dt>Risk limits / constraints</dt><dd>{formatNestedFact(preview.effective ?? {}, ["constraints"])}</dd></div>
+        <div><dt>Safety gates</dt><dd>{formatNestedFact(preview.effective ?? {}, ["grid", "regime", "gates"])}</dd></div>
+        <div><dt>State action policy</dt><dd>{formatNestedFact(preview.effective ?? {}, ["grid", "regime", "action_policy"])}</dd></div>
+        <div><dt>Engine / build</dt><dd className="tnum">{preview.engine_identity} / {preview.build_identity}</dd></div>
       </dl>
       <details><summary>Fixed assumptions and normalized domains</summary><pre>{JSON.stringify({ fixed: preview.fixed_parameters, search: preview.search_parameters, domains: preview.normalized_domains, warnings: preview.warnings }, null, 2)}</pre></details>
     </div>
@@ -263,7 +268,16 @@ function formatReviewFact(effective: Record<string, unknown>, keys: string[]): s
   return Object.keys(facts).length ? JSON.stringify(facts) : "Backend defaults";
 }
 
+function formatNestedFact(effective: Record<string, unknown>, path: string[]): string {
+  let current: unknown = effective;
+  for (const key of path) {
+    if (!current || typeof current !== "object") return "Not declared";
+    current = (current as Record<string, unknown>)[key];
+  }
+  return current === undefined ? "Backend defaults" : JSON.stringify(current);
+}
+
 function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job: ResearchSearchJob) => void }) {
   if (!jobs.length) return <p className="muted">No research runs started for this project yet.</p>;
-  return <div className="execution-jobs"><div className="section-heading section-heading--compact"><h4>Research runs</h4><span className="muted">Jobs remain reattachable after refresh.</span></div>{jobs.map((job) => <article className="execution-job" key={job.id}><div><strong>{job.request.execution_mode === "selected_configuration" ? "Selected configuration" : "Parameter search"}</strong><span className="muted tnum"> · {job.status} · {job.progress}% · {job.attempted_trials}/{job.preview.generated_trial_count} trials</span></div>{["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"].includes(job.status) && <button type="button" className="button button--ghost" onClick={() => onCancel(job)}>Cancel</button>}{job.error && <p className="alert alert--error">{job.error}</p>}</article>)}</div>;
+  return <div className="execution-jobs"><div className="section-heading section-heading--compact"><h4>Research runs</h4><span className="muted">Jobs remain reattachable after refresh.</span></div>{jobs.map((job) => <article className="execution-job" key={job.id}><div><strong>{job.request.execution_mode === "selected_configuration" ? "Selected configuration" : "Parameter search"}</strong><span className="muted tnum"> · {job.status} · {job.progress}% · {job.attempted_trials}/{job.preview.generated_trial_count} trials</span></div>{["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"].includes(job.status) && <button type="button" className="button button--ghost" onClick={() => onCancel(job)}>Cancel</button>}{job.error && <p className="inline-error">{job.error}</p>}</article>)}</div>;
 }

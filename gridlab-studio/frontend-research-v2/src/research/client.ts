@@ -67,9 +67,19 @@ function detailMessage(detail: unknown, fallback: string): string {
   return fallback;
 }
 
-async function readError(response: Response): Promise<ProjectError> {
+async function readError(response: Response, input: string): Promise<ProjectError> {
   const body = (await response.json().catch(() => null)) as { detail?: unknown } | null;
   const message = detailMessage(body?.detail, `Research backend returned ${response.status}`);
+  const path = input.split("?", 1)[0];
+  const missingSearchRoute = response.status === 404 &&
+    path.includes("/api/studio/research/projects/") &&
+    (path.endsWith("/search/preview") || path.endsWith("/search/jobs"));
+  if (missingSearchRoute) {
+    return new ProjectError(
+      "outdated",
+      "Research Studio V2 search execution is unavailable on the connected backend. Restart the backend from the current integration branch, then refresh this page.",
+    );
+  }
   if (response.status === 404) return new ProjectError("not_found", message);
   if (response.status === 409) {
     return new ProjectError(message.toLowerCase().includes("stale project revision") ? "stale" : "conflict", message);
@@ -90,7 +100,7 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
         : "Cannot reach the Research backend.",
     );
   }
-  if (!response.ok) throw await readError(response);
+  if (!response.ok) throw await readError(response, input);
   return (await response.json()) as T;
 }
 

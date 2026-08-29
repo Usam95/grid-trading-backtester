@@ -2,9 +2,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import backend.app as app_module
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.research_configurations import build_record, build_review
+import backend.research_search as search_module
 from backend.research_search import build_search_plan, normalize_domain
 from backend.schemas import (
     ResearchBenchmarkSelection,
@@ -112,6 +114,24 @@ def test_parameter_search_is_deterministic_and_bounded():
     assert [trial.parameters for trial in first_trials] == [trial.parameters for trial in second_trials]
     assert first.raw_combination_count == 3
     assert first.generated_trial_count == 2
+    assert first.engine_identity == search_module.SEARCH_ENGINE_IDENTITY
+    assert first.build_identity == search_module.SEARCH_BUILD_IDENTITY
+
+
+def test_engine_identity_changes_search_family_identity(monkeypatch):
+    project, selection, configuration, benchmark = _inputs()
+    request = ResearchSearchRequest(
+        expected_revision=1,
+        execution_mode="parameter_search",
+        domains=[ResearchSearchDomain(path="grid.levels", values=[8, 12])],
+        trial_budget=2,
+        seed=7,
+    )
+    first, _ = build_search_plan(project, selection, configuration, benchmark, request)
+    monkeypatch.setattr(search_module, "SEARCH_ENGINE_IDENTITY", "gridlab-engine/1.0.1")
+    second, _ = build_search_plan(project, selection, configuration, benchmark, request)
+    assert first.family_identity != second.family_identity
+    assert second.engine_identity == "gridlab-engine/1.0.1"
 
 
 def test_fixed_and_invalid_domains_fail_before_execution():
@@ -139,6 +159,20 @@ def test_numeric_range_domain_is_normalized():
         ResearchSearchDomain(path="grid.levels", start=8, stop=16, step=4), field=field
     )
     assert normalized.values == [8, 12, 16]
+
+
+def test_mixed_discrete_and_numeric_domain_definitions_fail():
+    field = ResearchConfigurationField(
+        path="grid.levels", canonical_path="grid.levels", name="levels",
+        canonical_name="grid.levels", group="Core grid", purpose="levels",
+        unit="levels", legal_range="2–500", default_source="test",
+        default_version="test", search_eligible=True,
+    )
+    with pytest.raises(ValueError, match="cannot combine discrete values"):
+        normalize_domain(
+            ResearchSearchDomain(path="grid.levels", values=[8, 12], start=8, stop=16),
+            field=field,
+        )
 
 
 def test_duplicate_configuration_identities_are_reported_before_execution():

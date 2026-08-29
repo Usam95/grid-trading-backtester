@@ -187,7 +187,7 @@ export function isResearchSearchPort(port: ResearchProjectPort): port is Researc
 }
 
 /** Distinguishable failure kinds so the shell can explain, not just fail. */
-export type ProjectErrorKind = "not_found" | "stale" | "conflict" | "offline" | "unknown";
+export type ProjectErrorKind = "not_found" | "stale" | "conflict" | "offline" | "outdated" | "unknown";
 
 export class ProjectError extends Error {
   readonly kind: ProjectErrorKind;

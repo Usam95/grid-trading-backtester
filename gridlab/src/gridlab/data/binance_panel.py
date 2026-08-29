@@ -7,16 +7,17 @@ import hashlib
 import io
 import json
 import shutil
-import tempfile
 import time
 import zipfile
 from calendar import monthrange
+from contextlib import contextmanager
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, cast
+from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, Sequence, cast
+from uuid import uuid4
 
 import pyarrow as pa
 import pyarrow.dataset as ds
@@ -323,10 +324,37 @@ def read_synchronized_production_archive(root: Path) -> dict[str, object]:
     return status
 
 
-def _write_json_atomic(path: Path, payload: Mapping[str, object]) -> None:
+def _archive_staging_root(root: Path) -> Path:
+    """Return a writable staging directory beside archive data.
+
+    The workstation's system temp ACL omits the service user on newly-created
+    children, while the archive root has the explicit service-user grant used
+    for normal writes.  Keeping staging under this dedicated hidden directory
+    avoids both the protected partition trees and the broken system-temp ACL.
+    """
+    staging_root = root / ".staging"
+    staging_root.mkdir(parents=True, exist_ok=True)
+    return staging_root
+
+
+@contextmanager
+def _archive_staging_directory(staging_root: Path, prefix: str) -> Iterator[Path]:
+    """Create one staging directory with ordinary inherited archive ACLs."""
+    staging_root.mkdir(parents=True, exist_ok=True)
+    directory = staging_root / f"{prefix}{uuid4().hex}"
+    directory.mkdir()
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def _write_json_atomic(
+    path: Path, payload: Mapping[str, object], *, staging_root: Path
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="gridlab-archive-", dir=path.parent) as tmp:
-        temp_path = Path(tmp) / path.name
+    with _archive_staging_directory(staging_root, "gridlab-archive-") as tmp:
+        temp_path = tmp / path.name
         temp_path.write_text(
             json.dumps(payload, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
@@ -342,7 +370,7 @@ def _write_json_atomic(path: Path, payload: Mapping[str, object]) -> None:
 
 
 def _write_index(root: Path, payload: Mapping[str, object]) -> None:
-    _write_json_atomic(_index_path(root), payload)
+    _write_json_atomic(_index_path(root), payload, staging_root=_archive_staging_root(root))
 
 
 def _write_preview(root: Path, payload: Mapping[str, object]) -> None:
@@ -350,8 +378,11 @@ def _write_preview(root: Path, payload: Mapping[str, object]) -> None:
     preview_id = cast(str, preview["preview_id"])
     directory = _preview_dir(root)
     directory.mkdir(parents=True, exist_ok=True)
-    _write_json_atomic(directory / f"{preview_id}.json", payload)
-    _write_json_atomic(root / "latest-preview.json", {"preview_id": preview_id})
+    staging_root = _archive_staging_root(root)
+    _write_json_atomic(directory / f"{preview_id}.json", payload, staging_root=staging_root)
+    _write_json_atomic(
+        root / "latest-preview.json", {"preview_id": preview_id}, staging_root=staging_root
+    )
 
 
 def _read_latest_preview(root: Path) -> dict[str, object] | None:
@@ -1206,8 +1237,11 @@ def _write_partition(
         except ProductionArchiveError:
             shutil.rmtree(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="gridlab-partition-", dir=target.parent) as tmp:
-        staging = Path(tmp) / partition_id
+    # Stage outside the archive for the same Windows ACL reason described in
+    # ``_write_json_atomic``.  The final replace is still atomic on the
+    # supported same-volume archive layout.
+    with _archive_staging_directory(_archive_staging_root(root), "gridlab-partition-") as tmp:
+        staging = tmp / partition_id
         staging.mkdir(parents=True, exist_ok=True)
         parquet_path = staging / "data.parquet"
         pq.write_table(
@@ -1333,8 +1367,10 @@ def _acquire_partition(
     )
     coverage_start = _resolved_coverage_start(records, plan)
     sequence_sha256 = _sequence_identity(records)
-    with tempfile.TemporaryDirectory(prefix="gridlab-partition-hash-", dir=root) as tmp:
-        temp_parquet = Path(tmp) / "data.parquet"
+    with _archive_staging_directory(
+        _archive_staging_root(root), "gridlab-partition-hash-"
+    ) as tmp:
+        temp_parquet = tmp / "data.parquet"
         pq.write_table(
             pa.Table.from_pylist(records, schema=_PARTITION_SCHEMA),
             temp_parquet,
@@ -1698,7 +1734,7 @@ def create_production_snapshot_manifest(
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{snapshot['manifest_sha256']}.json"
     if not path.exists():
-        _write_json_atomic(path, snapshot)
+        _write_json_atomic(path, snapshot, staging_root=_archive_staging_root(root))
     snapshot["manifest_path"] = str(path)
     return snapshot
 
@@ -1933,7 +1969,7 @@ def create_production_analysis_snapshot_manifest(
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{snapshot['manifest_sha256']}.json"
     if not path.exists():
-        _write_json_atomic(path, snapshot)
+        _write_json_atomic(path, snapshot, staging_root=_archive_staging_root(root))
     snapshot["manifest_path"] = str(path)
     return snapshot
 

@@ -2310,6 +2310,8 @@ def _search_trial_request(
     return GridLabRunRequest(
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
+        start=selection.requested_start,
+        end=selection.requested_end,
         strict_replay=True,
         spec=spec,
     )

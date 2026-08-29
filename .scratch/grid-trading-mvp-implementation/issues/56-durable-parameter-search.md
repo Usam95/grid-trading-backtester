@@ -176,5 +176,29 @@ resolution domains with unit, scale, and mapping, and the review promotes
 benchmark, seed, accounting, cost, execution/venue, and storage facts to
 first-class fields. Existing archive-backed engine tests remain blocked in this
 workstation by the known Windows permission-denied partitions (not a Ticket 56
-failure). The complete baseline gate and real full-scale research run were not
-requested/executed.
+failure). The complete baseline gate was not requested.
+
+Hardening and live E2E evidence (2026-08-29): the backend was restarted from
+`codex/regime-aware-research-studio-migration`, and the four Ticket 56 routes
+were confirmed in live OpenAPI. The preview and durable worker now carry engine
+and Studio build identities; a worker refuses to execute when the rebuilt plan
+no longer matches the stored family identity. Selected ranges are persisted on
+the canonical run request, so a strict sub-range cannot silently expand to the
+full verified archive interval. The review explicitly shows execution mode,
+risk/constraint values, safety gates, state-action policy, and engine/build
+identity. The V2 client maps a missing Ticket 56 route on an older backend to an
+actionable restart message and uses the shared inline error styling.
+
+The Windows archive writer now uses an archive-local `.staging` directory with
+inherited archive permissions instead of system-temp child directories. The
+selected SOLEUR archive tree was repaired narrowly (63 partitions readable);
+other symbol trees remain isolated because their ACLs were not broadly changed.
+The live bounded project `30aad0a6-6871-4468-8eac-298fc025700e` completed both
+execution modes through the canonical engine: selected configuration job
+`5edab723-8b31-4440-8b1e-e7fe4af7828c` completed 1/1 with computed evidence, and
+parameter search job `b31b81e6-c963-492d-94ea-6e6c1f544e2f` completed 2/2 with
+computed evidence and no failed trials. Focused planner tests (8), client
+tests (2), Ruff, typecheck/build, and the Research V2 Playwright shell smoke
+test passed. A full archive test can still fail on untouched symbols when the
+workstation denies their partitions; cancellation remains cooperative between
+trials, and long ranges now produce a conservative work/runtime warning.

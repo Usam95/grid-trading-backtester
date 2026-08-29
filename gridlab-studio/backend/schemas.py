@@ -855,6 +855,8 @@ class ResearchSearchPreview(_Block):
     project_id: str
     project_revision: int = Field(ge=1)
     execution_mode: ResearchExecutionMode
+    engine_identity: str
+    build_identity: str
     dataset_identity: str
     range_identity: str
     configuration_identity: str
@@ -888,6 +890,8 @@ class ResearchSearchTrial(_Block):
 
 class ResearchSearchIdentity(_Block):
     code: str
+    engine_identity: str
+    build_identity: str
     project: str
     configuration: str
     dataset: str
@@ -2199,8 +2203,22 @@ class GridLabRunSubmissionSpec(_Block):
 class GridLabRunRequest(_Block):
     dataset_identity: str = Field(min_length=1)
     range_identity: str = Field(min_length=1)
+    # The selected range can be a strict sub-range of a verified archive
+    # interval. Persisting its UTC bounds lets the canonical resolver verify
+    # the range identity instead of silently falling back to the full archive
+    # interval.
+    start: Optional[AwareDatetime] = None
+    end: Optional[AwareDatetime] = None
     strict_replay: bool = True
     spec: GridLabRunSubmissionSpec = Field(default_factory=GridLabRunSubmissionSpec)
+
+    @model_validator(mode="after")
+    def range_bounds_are_complete(self) -> "GridLabRunRequest":
+        if (self.start is None) != (self.end is None):
+            raise ValueError("start and end must be supplied together")
+        if self.start is not None and self.end is not None and self.end <= self.start:
+            raise ValueError("end must be after start")
+        return self
 
 
 class GridLabEvidenceProvenance(_Block):

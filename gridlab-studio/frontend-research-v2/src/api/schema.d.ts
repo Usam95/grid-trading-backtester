@@ -5156,6 +5156,8 @@ export interface components {
         ResearchSearchIdentity: {
             /** Benchmark */
             benchmark?: string | null;
+            /** Build Identity */
+            build_identity: string;
             /** Cache Key */
             cache_key: string;
             /** Code */
@@ -5164,6 +5166,8 @@ export interface components {
             configuration: string;
             /** Dataset */
             dataset: string;
+            /** Engine Identity */
+            engine_identity: string;
             /** Family */
             family: string;
             /** Project */
@@ -5255,6 +5259,8 @@ export interface components {
         ResearchSearchPreview: {
             /** Benchmark Identity */
             benchmark_identity?: string | null;
+            /** Build Identity */
+            build_identity: string;
             /** Configuration Identity */
             configuration_identity: string;
             /** Dataset Identity */
@@ -5263,6 +5269,8 @@ export interface components {
             effective?: {
                 [key: string]: unknown;
             };
+            /** Engine Identity */
+            engine_identity: string;
             /** Errors */
             errors?: string[];
             /** Estimated Runtime Seconds */

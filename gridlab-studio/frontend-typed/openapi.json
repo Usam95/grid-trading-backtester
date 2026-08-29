@@ -10813,6 +10813,10 @@
             ],
             "title": "Benchmark"
           },
+          "build_identity": {
+            "title": "Build Identity",
+            "type": "string"
+          },
           "cache_key": {
             "title": "Cache Key",
             "type": "string"
@@ -10827,6 +10831,10 @@
           },
           "dataset": {
             "title": "Dataset",
+            "type": "string"
+          },
+          "engine_identity": {
+            "title": "Engine Identity",
             "type": "string"
           },
           "family": {
@@ -10848,6 +10856,8 @@
         },
         "required": [
           "code",
+          "engine_identity",
+          "build_identity",
           "project",
           "configuration",
           "dataset",
@@ -11047,6 +11057,10 @@
             ],
             "title": "Benchmark Identity"
           },
+          "build_identity": {
+            "title": "Build Identity",
+            "type": "string"
+          },
           "configuration_identity": {
             "title": "Configuration Identity",
             "type": "string"
@@ -11059,6 +11073,10 @@
             "additionalProperties": true,
             "title": "Effective",
             "type": "object"
+          },
+          "engine_identity": {
+            "title": "Engine Identity",
+            "type": "string"
           },
           "errors": {
             "items": {
@@ -11193,6 +11211,8 @@
           "project_id",
           "project_revision",
           "execution_mode",
+          "engine_identity",
+          "build_identity",
           "dataset_identity",
           "range_identity",
           "configuration_identity",

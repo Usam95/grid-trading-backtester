@@ -452,13 +452,27 @@ def resolve_gridlab_submission_selection(
     for dataset in browser["datasets"]:
         symbol = cast(str, dataset["symbol"])
         for range_item in dataset.get("verified_ranges", []):
+            candidate_start = (
+                request.start
+                if request.start is not None
+                else _coerce_datetime(range_item["start"])
+            )
+            candidate_end = (
+                request.end
+                if request.end is not None
+                else _coerce_datetime(range_item["end"])
+            )
+            verified_start = _coerce_datetime(range_item["start"])
+            verified_end = _coerce_datetime(range_item["end"])
+            if candidate_start < verified_start or candidate_end > verified_end:
+                continue
             try:
                 selection = resolve_gridlab_dataset_selection(
                     browser,
                     panel,
                     symbol,
-                    _coerce_datetime(range_item["start"]),
-                    _coerce_datetime(range_item["end"]),
+                    candidate_start,
+                    candidate_end,
                     strict_replay=request.strict_replay,
                     dataset_identity=request.dataset_identity,
                     range_identity=request.range_identity,
