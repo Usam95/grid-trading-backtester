@@ -37,7 +37,6 @@ from gridlab.config.models import (
 from gridlab.engine.engine import BacktestEngine
 from gridlab.strategy.base import Strategy
 from gridlab.strategy.grid import GridStrategy
-from gridlab.api.facade import run_backtest
 from gridlab.execution.exchange_rules import (
     ExchangeQuantizer,
     preset as exchange_preset,
@@ -50,6 +49,14 @@ from gridlab.data.loaders import (
     bars_per_year,
 )
 from gridlab.research.robustness import robustness_report
+
+
+def run_backtest(*args, **kwargs):
+    """Run a backtest while keeping the public package import cycle-free."""
+    from gridlab.api.facade import run_backtest as _run_backtest
+
+    return _run_backtest(*args, **kwargs)
+
 
 __all__ = [
     "__version__",

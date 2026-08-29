@@ -17,6 +17,6 @@ venv/
 htmlcov/
 
 # Artifacts
-results/
+/results/
 *.html.bak
 .DS_Store
