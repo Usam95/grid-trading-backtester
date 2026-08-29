@@ -21,8 +21,6 @@ type DomainDraft = {
   step: string;
   resolution: string;
   scale: "linear" | "log";
-  unit: string;
-  mapping: string;
 };
 
 const emptyDomain = (path = ""): DomainDraft => ({
@@ -33,8 +31,6 @@ const emptyDomain = (path = ""): DomainDraft => ({
   step: "",
   resolution: "",
   scale: "linear",
-  unit: "",
-  mapping: "",
 });
 
 function parseScalar(value: string): unknown {
@@ -83,7 +79,6 @@ export function ResearchExecution({
   const [catalogue, setCatalogue] = useState<ResearchConfigurationCatalogue>();
   const [domains, setDomains] = useState<DomainDraft[]>([emptyDomain()]);
   const [budget, setBudget] = useState("32");
-  const [seed, setSeed] = useState("18018");
   const [preview, setPreview] = useState<ResearchSearchPreview>();
   const [jobs, setJobs] = useState<ResearchSearchJob[]>([]);
   const [busy, setBusy] = useState(false);
@@ -141,7 +136,7 @@ export function ResearchExecution({
     [catalogue],
   );
 
-  const requestFor = (): { execution_mode: Mode; domains: ResearchSearchDomain[]; trial_budget: number; seed: number } => {
+  const requestFor = (): { execution_mode: Mode; domains: ResearchSearchDomain[]; trial_budget: number } => {
     const normalizedDomains: ResearchSearchDomain[] = mode === "selected_configuration" ? [] : domains.map((domain) => ({
       path: domain.path,
       values: parseValues(domain.values),
@@ -150,14 +145,11 @@ export function ResearchExecution({
       step: parseScalar(domain.step),
       resolution: domain.resolution.trim() ? Number(domain.resolution) : undefined,
       scale: domain.scale,
-      unit: domain.unit.trim() || undefined,
-      mapping: domain.mapping.trim() || undefined,
     }));
     return {
       execution_mode: mode,
       domains: normalizedDomains,
       trial_budget: Math.max(1, Number(budget) || 1),
-      seed: Math.max(0, Number(seed) || 0),
     };
   };
 
@@ -249,30 +241,45 @@ export function ResearchExecution({
           {domains.map((domain, index) => {
             const field = searchableFields.find((item) => item.path === domain.path);
             const enumField = Boolean(field?.allowed_values?.length);
+            const discreteField = field?.value_type === "boolean" || field?.value_type === "enum" || field?.value_type === "action_set";
+            const supportsValues = field?.supported_resolutions?.includes("values") ?? true;
+            const supportsStep = field?.supported_resolutions?.includes("step") ?? !discreteField;
+            const supportsCount = field?.supported_resolutions?.includes("count") ?? !discreteField;
+            const supportedScales = field?.supported_scales ?? ["linear"];
             return <div className="search-domain-row" key={`${index}-${domain.path}`}>
               <div className="search-domain-row__header">
-                <select aria-label={`Search parameter ${index + 1}`} value={domain.path} onChange={(event) => editDomain(index, { path: event.target.value })}>
+                <select aria-label={`Search parameter ${index + 1}`} value={domain.path} onChange={(event) => {
+                  const nextField = searchableFields.find((item) => item.path === event.target.value);
+                  editDomain(index, {
+                    path: event.target.value,
+                    values: "",
+                    start: "",
+                    stop: "",
+                    step: "",
+                    resolution: "",
+                    scale: (nextField?.supported_scales?.[0] ?? "linear") as DomainDraft["scale"],
+                  });
+                }}>
                 <option value="">Choose a searchable field</option>
                 {searchableFields.map((field) => <option key={field.path} value={field.path}>{field.path}</option>)}
                 </select>
                 <button type="button" className="button button--ghost" onClick={() => { setPreview(undefined); setDomains((current) => current.filter((_, itemIndex) => itemIndex !== index)); }} disabled={domains.length === 1}>Remove</button>
               </div>
-              {field && <p className="search-domain-meta"><strong>{field.name}</strong> · {field.unit} · {field.legal_range}{enumField ? ` · allowed: ${field.allowed_values?.join(", ")}` : ""}</p>}
+              {field && <p className="search-domain-meta"><strong>{field.name}</strong> · {field.unit} · {field.legal_range}{enumField ? ` · allowed: ${field.allowed_values?.join(", ")}` : ""} · backend mapping: {field.supported_mappings?.join(", ") || "identity"}</p>}
               <div className="search-domain-fields">
-                <label>{enumField ? "Discrete values" : "Discrete values (optional)"}<input aria-label={`Values for search parameter ${index + 1}`} value={domain.values} placeholder='JSON or comma separated, e.g. [8, 12, 16]' onChange={(event) => editDomain(index, { values: event.target.value })} /></label>
-                <label>Start<input aria-label={`Start for search parameter ${index + 1}`} value={domain.start} placeholder="numeric start" onChange={(event) => editDomain(index, { start: event.target.value })} /></label>
-                <label>Stop<input aria-label={`Stop for search parameter ${index + 1}`} value={domain.stop} placeholder="numeric stop" onChange={(event) => editDomain(index, { stop: event.target.value })} /></label>
-                <label>Step<input aria-label={`Step for search parameter ${index + 1}`} value={domain.step} placeholder="optional step" onChange={(event) => editDomain(index, { step: event.target.value })} /></label>
-                <label>Resolution<input type="number" min="2" max="256" aria-label={`Resolution for search parameter ${index + 1}`} value={domain.resolution} placeholder="optional count" onChange={(event) => editDomain(index, { resolution: event.target.value })} /></label>
-                <label>Scale<select aria-label={`Scale for search parameter ${index + 1}`} value={domain.scale} onChange={(event) => editDomain(index, { scale: event.target.value as DomainDraft["scale"] })}><option value="linear">Linear</option><option value="log">Log</option></select></label>
-                <label>Unit<input aria-label={`Unit for search parameter ${index + 1}`} value={domain.unit} placeholder={field?.unit ?? "optional"} onChange={(event) => editDomain(index, { unit: event.target.value })} /></label>
-                <label>Mapping<input aria-label={`Mapping for search parameter ${index + 1}`} value={domain.mapping} placeholder="optional mapping" onChange={(event) => editDomain(index, { mapping: event.target.value })} /></label>
+                {supportsValues && <label>{enumField ? "Discrete values" : "Discrete values (optional)"}<input aria-label={`Values for search parameter ${index + 1}`} value={domain.values} placeholder='JSON or comma separated, e.g. [8, 12, 16]' onChange={(event) => editDomain(index, { values: event.target.value })} /></label>}
+                {!discreteField && <>
+                  <label>Start<input aria-label={`Start for search parameter ${index + 1}`} value={domain.start} placeholder="numeric start" onChange={(event) => editDomain(index, { start: event.target.value })} /></label>
+                  <label>Stop<input aria-label={`Stop for search parameter ${index + 1}`} value={domain.stop} placeholder="numeric stop" onChange={(event) => editDomain(index, { stop: event.target.value })} /></label>
+                  {supportsStep && <label>Step<input aria-label={`Step for search parameter ${index + 1}`} value={domain.step} placeholder="optional step" onChange={(event) => editDomain(index, { step: event.target.value })} /></label>}
+                  {supportsCount && <label>Resolution<input type="number" min="2" max="256" aria-label={`Resolution for search parameter ${index + 1}`} value={domain.resolution} placeholder="optional count" onChange={(event) => editDomain(index, { resolution: event.target.value })} /></label>}
+                  {supportedScales.length > 1 && <label>Scale<select aria-label={`Scale for search parameter ${index + 1}`} value={domain.scale} onChange={(event) => editDomain(index, { scale: event.target.value as DomainDraft["scale"] })}>{supportedScales.map((scale) => <option key={scale} value={scale}>{scale === "linear" ? "Linear" : "Log"}</option>)}</select></label>}
+                </>}
               </div>
             </div>;
           })}
           <div className="execution-inputs">
             <label>Trial budget<input type="number" min="1" max="512" value={budget} onChange={(event) => { setPreview(undefined); setBudget(event.target.value); }} /></label>
-            <label>Seed<input type="number" min="0" value={seed} onChange={(event) => { setPreview(undefined); setSeed(event.target.value); }} /></label>
           </div>
         </div>
       )}
@@ -299,7 +306,7 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
         <div><dt>Configuration</dt><dd className="tnum">{preview.configuration_identity}</dd></div>
         <div><dt>Benchmark selection</dt><dd className="tnum">{preview.benchmark_identity ?? "None bound"}</dd></div>
         <div><dt>Search family</dt><dd className="tnum">{preview.family_identity ?? "Not assigned"}</dd></div>
-        <div><dt>Trials / budget / seed</dt><dd>{preview.generated_trial_count} / {preview.evaluated_trial_budget} / {preview.seed ?? "—"}</dd></div>
+        <div><dt>Trials / budget / deterministic policy</dt><dd>{preview.generated_trial_count} / {preview.evaluated_trial_budget} / {preview.deterministic_policy}</dd></div>
         <div><dt>Estimated work</dt><dd>{preview.estimated_work}{preview.estimated_runtime_seconds ? ` · ~${preview.estimated_runtime_seconds}s` : ""}</dd></div>
         <div><dt>Storage estimate</dt><dd>{preview.storage_estimate_bytes == null ? "—" : `${preview.storage_estimate_bytes.toLocaleString()} bytes`}</dd></div>
         <div><dt>Allocation / accounting</dt><dd>{formatReviewFact(preview.effective ?? {}, ["initial_cash", "sizing"])}</dd></div>

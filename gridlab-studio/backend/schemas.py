@@ -723,6 +723,16 @@ class ResearchConfigurationField(_Block):
     purpose: str
     unit: str
     legal_range: str
+    value_type: Literal["integer", "number", "boolean", "enum", "action_set"] = "number"
+    supported_units: list[str] = Field(default_factory=list)
+    supported_scales: list[Literal["linear", "log"]] = Field(
+        default_factory=lambda: ["linear"]
+    )
+    supported_resolutions: list[Literal["values", "step", "count"]] = Field(
+        default_factory=lambda: ["values"]
+    )
+    supported_mappings: list[str] = Field(default_factory=lambda: ["identity"])
+    nullable: bool = False
     allowed_values: list[Any] = Field(default_factory=list)
     default_value: Any = None
     default_source: str
@@ -852,7 +862,10 @@ class ResearchSearchRequest(_Block):
     execution_mode: ResearchExecutionMode
     domains: list[ResearchSearchDomain] = Field(default_factory=list)
     trial_budget: int = Field(default=32, ge=1, le=512)
-    seed: int = Field(default=18018, ge=0, le=2**31 - 1)
+    # Ticket 66 deliberately uses lexicographic bounded enumeration.  The
+    # legacy field remains accepted for wire compatibility, but is not a
+    # search-family input and is omitted from the V2 UI and all identities.
+    seed: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
     # The preview's family identity is the operator's reviewed-plan proof. It
     # is optional for compatibility with pre-Ticket-64 clients; when supplied
     # the backend must prove it still matches the rebuilt immutable plan.
@@ -880,6 +893,9 @@ class ResearchSearchPreview(_Block):
     raw_combination_count: int = Field(ge=0)
     evaluated_trial_budget: int = Field(ge=0)
     generated_trial_count: int = Field(ge=0)
+    deterministic_policy: Literal["lexicographic_bounded_enumeration/v1"] = (
+        "lexicographic_bounded_enumeration/v1"
+    )
     validation_plan: dict[str, Any] = Field(default_factory=dict)
     seed: Optional[int] = None
     estimated_work: str = "small"
@@ -893,6 +909,7 @@ class ResearchSearchTrial(_Block):
     ordinal: int = Field(ge=0)
     parameters: dict[str, Any] = Field(default_factory=dict)
     configuration_identity: str
+    planned_engine_configuration_identity: Optional[str] = None
     engine_configuration_identity: Optional[str] = None
     status: Literal["PENDING", "RUNNING", "COMPLETED", "FAILED", "INVALID", "DUPLICATE"]
     result: Optional[dict[str, Any]] = None

@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from backend import benchmark_registry
 from backend.gridlab_runs import (
+    build_gridlab_run_configuration_preview,
     build_gridlab_studio_configuration,
     compute_gridlab_run_evidence,
 )
@@ -47,6 +48,7 @@ from backend.studio_runs import (
     ProjectRevisionConflictError,
     SqliteStudioRunStore,
 )
+from gridlab.data.binance_panel import read_synchronized_production_archive
 
 
 ACTIVE_SEARCH_STATUSES = frozenset({"QUEUED", "RUNNING", "RESUMABLE"})
@@ -56,6 +58,10 @@ _CREATION_LOCK = threading.Lock()
 
 class ResearchSearchServiceError(ValueError):
     """A bounded plan/admission failure suitable for an HTTP 400 response."""
+
+
+class ResearchSearchIdentityMismatch(ResearchSearchServiceError):
+    """The canonical engine did not execute the identity that was planned."""
 
 
 TrialExecutor = Callable[
@@ -127,8 +133,8 @@ def _trial_request(
     # values.  Dotted paths must use the canonical setter; assigning a literal
     # dotted key would silently execute the saved default instead.
     values = copy.deepcopy(configuration.requested)
-    for path, value in trial.parameters.items():
-        _path_set(values, path, value)
+    for path, value in copy.deepcopy(trial.parameters).items():
+        _path_set(values, path, copy.deepcopy(value))
     review = build_review(
         ResearchConfigurationPreviewRequest(values=values),
         project_id=project.id,
@@ -264,7 +270,12 @@ class ResearchSearchApplicationService:
             if existing is not None and existing.status in ACTIVE_SEARCH_STATUSES:
                 return materialize_job(existing)
             now = datetime.now(timezone.utc)
-            if existing is not None and existing.status == "COMPLETED":
+            if (
+                existing is not None
+                and existing.status == "COMPLETED"
+                and existing.winner_eligible
+                and all(trial.status == "COMPLETED" for trial in existing.trials)
+            ):
                 cached = existing.model_copy(
                     update={
                         "id": str(uuid4()),
@@ -380,6 +391,8 @@ class ResearchSearchApplicationService:
             if len(verified_trials) != len(claimed.trials) or any(
                 left.ordinal != right.ordinal
                 or left.configuration_identity != right.configuration_identity
+                or left.planned_engine_configuration_identity
+                != right.planned_engine_configuration_identity
                 or left.parameters != right.parameters
                 for left, right in zip(verified_trials, claimed.trials)
             ):
@@ -387,15 +400,14 @@ class ResearchSearchApplicationService:
                     "persisted trial checkpoints no longer match the immutable reviewed plan"
                 )
 
-            repository = studio_production_panel_repository()
-            if repository_root is not None:
-                # The repository factory is authoritative for archive identity;
-                # the explicit root is retained for test/replay callers.
-                repository_root = Path(repository_root)
-            else:
+            if repository_root is None:
+                repository = studio_production_panel_repository()
                 repository_root = getattr(repository, "root", DEFAULT_ARCHIVE)
+                panel = repository.get()
+            else:
+                repository_root = Path(repository_root)
+                panel = read_synchronized_production_archive(repository_root)
             browser = DatasetAnalysisService(repository_root).datasets()
-            panel = repository.get()
             defaults = build_gridlab_studio_configuration()
             executor = trial_executor or compute_gridlab_run_evidence
 
@@ -430,13 +442,50 @@ class ResearchSearchApplicationService:
                     evidence = executor(
                         request, browser, panel, repository_root, defaults
                     )
+                    actual_engine_identity = (
+                        evidence.submitted_configuration.effective_identity
+                    )
+                    expected_engine_identity = (
+                        planned.planned_engine_configuration_identity
+                    )
+                    if expected_engine_identity is None:
+                        expected_engine_identity = (
+                            build_gridlab_run_configuration_preview(
+                                request,
+                                defaults,
+                                symbol=selection.symbol,
+                            ).effective_identity
+                        )
+                    if actual_engine_identity != expected_engine_identity:
+                        mismatch = (
+                            "executed configuration identity mismatch: "
+                            f"expected {expected_engine_identity}; "
+                            f"got {actual_engine_identity}"
+                        )
+                        sealed = planned.model_copy(
+                            update={
+                                "status": "FAILED",
+                                "engine_configuration_identity": actual_engine_identity,
+                                "result": evidence.model_dump(mode="json"),
+                                "error": mismatch,
+                            }
+                        )
+                        with SqliteStudioRunStore(database) as store:
+                            updated = store.seal_research_search_trial(
+                                job_id, ordinal, sealed, worker_id=worker_id
+                            )
+                        if updated is None or updated.status == "CANCELLED":
+                            return
+                        raise ResearchSearchIdentityMismatch(mismatch)
                     sealed = planned.model_copy(
                         update={
                             "status": "COMPLETED",
-                            "engine_configuration_identity": evidence.submitted_configuration.effective_identity,
+                            "engine_configuration_identity": actual_engine_identity,
                             "result": evidence.model_dump(mode="json"),
                         }
                     )
+                except ResearchSearchIdentityMismatch:
+                    raise
                 except Exception as exc:  # preserve failures in the family ledger
                     sealed = planned.model_copy(
                         update={

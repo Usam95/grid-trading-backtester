@@ -4512,6 +4512,11 @@ export interface components {
             interactions?: string[];
             /** Legal Range */
             legal_range: string;
+            /**
+             * Nullable
+             * @default false
+             */
+            nullable: boolean;
             /** Name */
             name: string;
             /** Path */
@@ -4523,8 +4528,22 @@ export interface components {
              * @default false
              */
             search_eligible: boolean;
+            /** Supported Mappings */
+            supported_mappings?: string[];
+            /** Supported Resolutions */
+            supported_resolutions?: ("values" | "step" | "count")[];
+            /** Supported Scales */
+            supported_scales?: ("linear" | "log")[];
+            /** Supported Units */
+            supported_units?: string[];
             /** Unit */
             unit: string;
+            /**
+             * Value Type
+             * @default number
+             * @enum {string}
+             */
+            value_type: "integer" | "number" | "boolean" | "enum" | "action_set";
         };
         /** ResearchConfigurationGroup */
         ResearchConfigurationGroup: {
@@ -5318,6 +5337,12 @@ export interface components {
             };
             /** Generated Trial Count */
             generated_trial_count: number;
+            /**
+             * Deterministic Policy
+             * @default lexicographic_bounded_enumeration/v1
+             * @constant
+             */
+            deterministic_policy: "lexicographic_bounded_enumeration/v1";
             /** Normalized Domains */
             normalized_domains?: components["schemas"]["ResearchSearchDomain"][];
             /** Project Id */
@@ -5358,11 +5383,8 @@ export interface components {
             expected_revision: number;
             /** Reviewed Plan Identity */
             reviewed_plan_identity?: string | null;
-            /**
-             * Seed
-             * @default 18018
-             */
-            seed: number;
+            /** Seed */
+            seed?: number | null;
             /**
              * Trial Budget
              * @default 32
@@ -5373,6 +5395,8 @@ export interface components {
         ResearchSearchTrial: {
             /** Configuration Identity */
             configuration_identity: string;
+            /** Planned Engine Configuration Identity */
+            planned_engine_configuration_identity?: string | null;
             /** Engine Configuration Identity */
             engine_configuration_identity?: string | null;
             /** Error */

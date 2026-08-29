@@ -12,6 +12,7 @@ import copy
 import itertools
 import json
 import math
+import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -22,6 +23,10 @@ from backend.research_configurations import (
     _path_set,
     build_catalogue,
     build_review,
+)
+from backend.gridlab_runs import (
+    build_gridlab_run_configuration_preview,
+    build_gridlab_studio_configuration,
 )
 from backend import __version__ as STUDIO_VERSION
 from backend.schemas import (
@@ -46,6 +51,7 @@ MAX_DOMAIN_VALUES = 256
 DEFAULT_SEED = 18_018
 SEARCH_ENGINE_IDENTITY = f"gridlab-engine/{GRIDLAB_VERSION}"
 SEARCH_BUILD_IDENTITY = f"gridlab-studio-backend/{STUDIO_VERSION}"
+SEARCH_DETERMINISTIC_POLICY = "lexicographic_bounded_enumeration/v1"
 
 
 class SearchPlanError(ValueError):
@@ -82,6 +88,140 @@ def _normalise_value(value: Any) -> Any:
     return value
 
 
+def _field_capabilities(field: Any) -> tuple[str, list[str], list[str], list[str], list[str], bool]:
+    """Read the complete backend-declared search contract for one field."""
+    fields_set = getattr(field, "model_fields_set", set())
+    value_type = getattr(field, "value_type", "number")
+    if "value_type" not in fields_set:
+        if field.allowed_values and all(isinstance(value, bool) for value in field.allowed_values):
+            value_type = "boolean"
+        elif field.allowed_values:
+            value_type = "enum"
+        elif field.unit in {"levels", "bars", "steps", "orders"}:
+            value_type = "integer"
+    units = list(getattr(field, "supported_units", None) or [field.unit])
+    scales = list(getattr(field, "supported_scales", None) or ["linear"])
+    resolutions = list(getattr(field, "supported_resolutions", None) or ["values"])
+    mappings = list(getattr(field, "supported_mappings", None) or ["identity"])
+    if "supported_resolutions" not in fields_set and value_type in {"integer", "number"}:
+        resolutions = ["values", "step", "count"]
+    if "supported_scales" not in fields_set and value_type == "number":
+        scales = ["linear", "log"]
+    nullable = bool(getattr(field, "nullable", False))
+    return value_type, units, scales, resolutions, mappings, nullable
+
+
+def _legal_numeric_bounds(field: Any) -> tuple[Decimal | None, Decimal | None, bool, bool]:
+    """Extract machine-checkable bounds from the catalogue's legal-range fact."""
+    text = str(getattr(field, "legal_range", "")).strip().lower()
+    range_match = re.match(
+        r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*[–-]\s*"
+        r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))",
+        text,
+    )
+    if range_match:
+        return (
+            Decimal(range_match.group(1)),
+            Decimal(range_match.group(2)),
+            True,
+            True,
+        )
+    greater_match = re.search(
+        r"(?:greater than|more than)\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))",
+        text,
+    )
+    if greater_match:
+        return Decimal(greater_match.group(1)), None, False, True
+    or_greater_match = re.search(
+        r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s+or\s+greater",
+        text,
+    )
+    if or_greater_match:
+        return Decimal(or_greater_match.group(1)), None, True, True
+    return None, None, True, True
+
+
+def _allowed_value_matches(value: Any, candidate: Any) -> bool:
+    """Avoid Python's bool/int equality collapsing distinct enum values."""
+    return type(value) is type(candidate) and value == candidate
+
+
+def _validate_domain_value(
+    value: Any,
+    *,
+    domain: ResearchSearchDomain,
+    field: Any,
+    value_type: str,
+    nullable: bool,
+    mapping: str,
+) -> Any:
+    if value is None:
+        if nullable:
+            return None
+        raise SearchPlanError(f"{domain.path} does not allow null values")
+
+    if value_type == "boolean":
+        if not isinstance(value, bool):
+            raise SearchPlanError(f"{domain.path} requires boolean values")
+    elif value_type == "integer":
+        number = _number(value, field=domain.path)
+        if number != number.to_integral_value():
+            raise SearchPlanError(f"{domain.path} requires whole-number values")
+        value = int(number)
+    elif value_type == "number":
+        value = _normalise_value(_number(value, field=domain.path))
+    elif value_type == "enum":
+        if not any(
+            _allowed_value_matches(value, candidate)
+            for candidate in field.allowed_values
+        ):
+            raise SearchPlanError(
+                f"{domain.path} contains unsupported value: {value!s}"
+            )
+    elif value_type == "action_set":
+        if not isinstance(value, (list, tuple)) or not value:
+            raise SearchPlanError(
+                f"{domain.path} requires non-empty action-set values"
+            )
+        actions = list(value)
+        if any(not isinstance(action, str) for action in actions):
+            raise SearchPlanError(f"{domain.path} action-set values must be strings")
+        if len(set(actions)) != len(actions):
+            raise SearchPlanError(f"{domain.path} contains duplicate actions")
+        unsupported = [
+            action for action in actions if action not in field.allowed_values
+        ]
+        if unsupported:
+            raise SearchPlanError(
+                f"{domain.path} contains unsupported actions: {', '.join(unsupported)}"
+            )
+        if mapping == "canonical_actions":
+            # The catalogue's allowed_values are the canonical action order.
+            value = [
+                action for action in field.allowed_values if action in actions
+            ]
+    else:  # pragma: no cover - catalogue schema prevents this branch
+        raise SearchPlanError(f"{domain.path} has unsupported value type {value_type}")
+
+    if value_type in {"integer", "number"}:
+        number = _number(value, field=domain.path)
+        minimum, maximum, minimum_inclusive, maximum_inclusive = _legal_numeric_bounds(
+            field
+        )
+        if (
+            minimum is not None
+            and (number < minimum or (number == minimum and not minimum_inclusive))
+        ) or (
+            maximum is not None
+            and (number > maximum or (number == maximum and not maximum_inclusive))
+        ):
+            raise SearchPlanError(
+                f"{domain.path} contains out-of-range value {value!s}; "
+                f"legal range is {field.legal_range}"
+            )
+    return value
+
+
 def normalize_domain(
     domain: ResearchSearchDomain,
     *,
@@ -90,17 +230,62 @@ def normalize_domain(
     """Expand one legal catalogue domain into a canonical sorted value list."""
     if field.fixed or not field.search_eligible:
         raise SearchPlanError(f"{domain.path} is fixed or not search eligible")
+    value_type, supported_units, supported_scales, supported_resolutions, supported_mappings, nullable = _field_capabilities(field)
+    unit = domain.unit or field.unit
+    if unit not in supported_units:
+        raise SearchPlanError(
+            f"{domain.path} unit {unit!r} is unsupported; backend declares "
+            f"{', '.join(supported_units)}"
+        )
+    mapping = domain.mapping or supported_mappings[0]
+    if mapping not in supported_mappings:
+        raise SearchPlanError(
+            f"{domain.path} mapping {mapping!r} is unsupported; backend declares "
+            f"{', '.join(supported_mappings)}"
+        )
+    if domain.scale not in supported_scales:
+        raise SearchPlanError(
+            f"{domain.path} scale {domain.scale!r} is unsupported; backend declares "
+            f"{', '.join(supported_scales)}"
+        )
     values: list[Any]
     if domain.values:
         if any(value is not None for value in (domain.start, domain.stop, domain.step, domain.resolution)):
             raise SearchPlanError(
                 f"{domain.path} cannot combine discrete values with a numeric range"
             )
-        values = [_normalise_value(value) for value in domain.values]
+        if domain.scale != "linear":
+            raise SearchPlanError(
+                f"{domain.path} non-linear scale requires a numeric range, not discrete values"
+            )
+        if "values" not in supported_resolutions:
+            raise SearchPlanError(
+                f"{domain.path} does not support discrete value resolution"
+            )
+        values = [
+            _validate_domain_value(
+                value,
+                domain=domain,
+                field=field,
+                value_type=value_type,
+                nullable=nullable,
+                mapping=mapping,
+            )
+            for value in copy.deepcopy(domain.values)
+        ]
     else:
         if domain.start is None or domain.stop is None:
             raise SearchPlanError(
                 f"{domain.path} needs values or numeric start and stop"
+            )
+        resolution_kind = "count" if domain.resolution is not None else "step"
+        if resolution_kind not in supported_resolutions:
+            raise SearchPlanError(
+                f"{domain.path} does not support {resolution_kind} resolution"
+            )
+        if value_type not in {"integer", "number"}:
+            raise SearchPlanError(
+                f"{domain.path} {value_type} domains require discrete values"
             )
         start = _number(domain.start, field=f"{domain.path}.start")
         stop = _number(domain.stop, field=f"{domain.path}.stop")
@@ -112,7 +297,9 @@ def normalize_domain(
             count = domain.resolution
             if domain.scale == "log":
                 ratio = (stop / start) ** (Decimal(1) / Decimal(count - 1))
-                values = [_normalise_value(start * (ratio**index)) for index in range(count)]
+                values = [
+                    _normalise_value(start * (ratio**index)) for index in range(count)
+                ]
             else:
                 increment = (stop - start) / Decimal(count - 1)
                 values = [_normalise_value(start + increment * index) for index in range(count)]
@@ -129,30 +316,37 @@ def normalize_domain(
                     raise SearchPlanError(
                         f"{domain.path} exceeds the {MAX_DOMAIN_VALUES}-value domain limit"
                     )
+        values = [
+            _validate_domain_value(
+                value,
+                domain=domain,
+                field=field,
+                value_type=value_type,
+                nullable=nullable,
+                mapping=mapping,
+            )
+            for value in values
+        ]
     if not values:
         raise SearchPlanError(f"{domain.path} has no values")
     if len(values) > MAX_DOMAIN_VALUES:
         raise SearchPlanError(
             f"{domain.path} exceeds the {MAX_DOMAIN_VALUES}-value domain limit"
         )
-    if field.allowed_values:
-        invalid = [value for value in values if value not in field.allowed_values]
-        if invalid:
-            raise SearchPlanError(
-                f"{domain.path} contains unsupported values: {', '.join(map(str, invalid))}"
-            )
     unique = {_json_sort_key(value) for value in values}
     if len(unique) != len(values):
         raise SearchPlanError(f"{domain.path} contains duplicate values")
     values = sorted(values, key=_value_sort_key)
     return domain.model_copy(
+        deep=True,
         update={
             "values": values,
             "start": None,
             "stop": None,
             "step": None,
             "resolution": None,
-            "unit": domain.unit or field.unit,
+            "unit": unit,
+            "mapping": mapping,
         }
     )
 
@@ -188,6 +382,51 @@ def _identity_for_effective(
     return configuration_identity(
         effective, project_id=project.id, selection=selection
     )
+
+
+def _trial_request_for_identity(
+    project: ResearchProject,
+    selection: ResearchDataSelection,
+    configuration: ResearchConfigurationRecord,
+    trial: ResearchSearchTrial,
+) -> Any:
+    """Build the same canonical submission used by the execution worker."""
+    values = copy.deepcopy(configuration.requested)
+    for path, value in copy.deepcopy(trial.parameters).items():
+        _path_set(values, path, copy.deepcopy(value))
+    review = _review_for_values(values, project_id=project.id, selection=selection)
+    if (
+        not review.valid
+        or not review.configuration_identity
+        or review.configuration_identity != trial.configuration_identity
+    ):
+        raise SearchPlanError(
+            f"generated trial {trial.ordinal} no longer matches its configuration identity"
+        )
+    from backend.schemas import GridLabRunRequest, GridLabRunSubmissionSpec
+
+    return GridLabRunRequest(
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        start=selection.requested_start,
+        end=selection.requested_end,
+        strict_replay=True,
+        spec=GridLabRunSubmissionSpec.model_validate(review.effective),
+    )
+
+
+def _planned_engine_identity(
+    project: ResearchProject,
+    selection: ResearchDataSelection,
+    configuration: ResearchConfigurationRecord,
+    trial: ResearchSearchTrial,
+) -> str:
+    request = _trial_request_for_identity(project, selection, configuration, trial)
+    return build_gridlab_run_configuration_preview(
+        request,
+        build_gridlab_studio_configuration(),
+        symbol=selection.symbol,
+    ).effective_identity
 
 
 def build_search_plan(
@@ -270,36 +509,62 @@ def build_search_plan(
         )
     generated_count = 1 if request.execution_mode == "selected_configuration" else min(raw_count, request.trial_budget)
     base_requested = copy.deepcopy(configuration.requested)
+    execution_defaults = build_gridlab_studio_configuration()
     trials: list[ResearchSearchTrial] = []
     combinations = itertools.product(*(domain.values for domain in normalized)) if normalized else [()]
     seen_identities: set[str] = set()
     for ordinal, combination in enumerate(itertools.islice(combinations, generated_count)):
         values = copy.deepcopy(base_requested)
         parameters = {
-            domain.path: value for domain, value in zip(normalized, combination)
+            domain.path: copy.deepcopy(value)
+            for domain, value in zip(normalized, combination)
         }
         for path, value in parameters.items():
-            _path_set(values, path, value)
+            _path_set(values, path, copy.deepcopy(value))
         review = _review_for_values(values, project_id=project.id, selection=selection)
         if not review.valid or not review.configuration_identity:
             message = "; ".join(error.message for error in review.errors) or "invalid configuration"
-            trials.append(ResearchSearchTrial(
-                ordinal=ordinal,
-                parameters=parameters,
-                configuration_identity="invalid",
-                status="INVALID",
-                error=message,
-            ))
+            trials.append(
+                ResearchSearchTrial(
+                    ordinal=ordinal,
+                    parameters=copy.deepcopy(parameters),
+                    configuration_identity="invalid",
+                    status="INVALID",
+                    error=message,
+                )
+            )
             continue
         identity = review.configuration_identity
         status = "DUPLICATE" if identity in seen_identities else "PENDING"
         seen_identities.add(identity)
-        trials.append(ResearchSearchTrial(
+        trial = ResearchSearchTrial(
             ordinal=ordinal,
-            parameters=parameters,
+            parameters=copy.deepcopy(parameters),
             configuration_identity=identity,
             status=status,
-        ))
+        )
+        try:
+            planned_engine_identity = build_gridlab_run_configuration_preview(
+                _trial_request_for_identity(
+                    project, selection, configuration, trial
+                ),
+                execution_defaults,
+                symbol=selection.symbol,
+            ).effective_identity
+        except Exception as exc:
+            trial = trial.model_copy(
+                update={
+                    "status": "INVALID",
+                    "error": f"cannot bind engine execution identity: {exc}",
+                }
+            )
+        else:
+            trial = trial.model_copy(
+                update={
+                    "planned_engine_configuration_identity": planned_engine_identity
+                }
+            )
+        trials.append(trial)
     if any(trial.status == "INVALID" for trial in trials):
         errors.append("one or more generated combinations fail configuration validation")
     if any(trial.status == "DUPLICATE" for trial in trials):
@@ -331,9 +596,9 @@ def build_search_plan(
         "range": selection.range_identity,
         "benchmark": benchmark_identity,
         "execution_mode": request.execution_mode,
+        "deterministic_policy": SEARCH_DETERMINISTIC_POLICY,
         "domains": [domain.model_dump(exclude_none=True) for domain in normalized],
         "trial_budget": request.trial_budget,
-        "seed": request.seed,
         "trials": [trial.parameters for trial in trials],
     }
     family_identity = content_identity("research-search-family/v1", family_payload)
@@ -365,6 +630,7 @@ def build_search_plan(
         project_id=project.id,
         project_revision=project.revision,
         execution_mode=request.execution_mode,
+        deterministic_policy=SEARCH_DETERMINISTIC_POLICY,
         engine_identity=SEARCH_ENGINE_IDENTITY,
         build_identity=SEARCH_BUILD_IDENTITY,
         dataset_identity=selection.dataset_identity,
@@ -384,7 +650,7 @@ def build_search_plan(
             "warmup_bars": configuration.review.warmup_bars,
             "fold_design": "single admitted range; no future holdout opened",
         },
-        seed=request.seed,
+        seed=None,
         estimated_work=estimated_work,
         # The canonical engine processes each admitted one-minute bar.  This
         # deliberately conservative estimate scales with the selected range
@@ -406,9 +672,19 @@ def build_search_identity(
     # Revision and the reviewed-plan proof are admission metadata, not
     # economic inputs. Excluding them keeps retries/cache lookups stable while
     # the service still validates both at the HTTP boundary.
+    request_payload = request.model_dump(
+        exclude={"expected_revision", "reviewed_plan_identity", "seed"}
+    )
+    # The backend-normalised domains, rather than browser spelling, define the
+    # request identity.  Equivalent explicit/default units, mappings, or range
+    # encodings therefore share one cache identity after admission.
+    request_payload["domains"] = [
+        domain.model_dump(exclude_none=True)
+        for domain in preview.normalized_domains
+    ]
     request_identity = content_identity(
         "research-search-request/v1",
-        request.model_dump(exclude={"expected_revision", "reviewed_plan_identity"}),
+        request_payload,
     )
     cache_key = content_identity(
         "research-search-cache/v1",

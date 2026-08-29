@@ -238,7 +238,9 @@ def test_service_cancellation_during_engine_preserves_attempt_and_stops_next_tri
     calls: list[int] = []
 
     class Evidence:
-        submitted_configuration = SimpleNamespace(effective_identity=job.trials[0].configuration_identity)
+        submitted_configuration = SimpleNamespace(
+            effective_identity=job.trials[0].planned_engine_configuration_identity
+        )
 
         @staticmethod
         def model_dump(**_kwargs):
@@ -282,7 +284,9 @@ def test_service_resume_skips_completed_checkpoint(tmp_path: Path, monkeypatch) 
     executed: list[str] = []
 
     class Evidence:
-        submitted_configuration = SimpleNamespace(effective_identity=job.trials[1].configuration_identity)
+        submitted_configuration = SimpleNamespace(
+            effective_identity=job.trials[1].planned_engine_configuration_identity
+        )
 
         @staticmethod
         def model_dump(**_kwargs):

@@ -68,6 +68,12 @@ def _field(
     legal_range: str,
     *,
     allowed_values: list[Any] | None = None,
+    value_type: str | None = None,
+    supported_units: list[str] | None = None,
+    supported_scales: list[str] | None = None,
+    supported_resolutions: list[str] | None = None,
+    supported_mappings: list[str] | None = None,
+    nullable: bool | None = None,
     source: str = "gridlab.config.models",
     version: str = "engine-config/v1",
     fixed: bool = False,
@@ -78,6 +84,38 @@ def _field(
     increase: str | None = None,
     decrease: str | None = None,
 ) -> dict[str, Any]:
+    allowed = allowed_values or []
+    if value_type is None:
+        if allowed and all(isinstance(value, bool) for value in allowed):
+            value_type = "boolean"
+        elif allowed:
+            value_type = "enum"
+        elif unit in {"levels", "bars", "steps", "orders"}:
+            value_type = "integer"
+        else:
+            value_type = "number"
+    if supported_scales is None:
+        supported_scales = [
+            "linear"
+        ] if value_type in {"boolean", "enum", "action_set", "integer"} else [
+            "linear", "log"
+        ]
+    if supported_resolutions is None:
+        supported_resolutions = (
+            ["values"]
+            if value_type in {"boolean", "enum", "action_set"}
+            else ["values", "step", "count"]
+        )
+    if supported_mappings is None:
+        supported_mappings = (
+            ["canonical_actions"]
+            if value_type == "action_set"
+            else ["identity"]
+        )
+    if supported_units is None:
+        supported_units = [unit]
+    if nullable is None:
+        nullable = legal_range.lower().startswith("none or")
     return {
         "path": path,
         "canonical_path": path,
@@ -87,7 +125,13 @@ def _field(
         "purpose": purpose,
         "unit": unit,
         "legal_range": legal_range,
-        "allowed_values": allowed_values or [],
+        "value_type": value_type,
+        "supported_units": supported_units,
+        "supported_scales": supported_scales,
+        "supported_resolutions": supported_resolutions,
+        "supported_mappings": supported_mappings,
+        "nullable": nullable,
+        "allowed_values": allowed,
         "default_source": source,
         "default_version": version,
         "fixed": fixed,
@@ -411,6 +455,7 @@ def _action_definitions() -> tuple[dict[str, Any], ...]:
             "Allowed action tokens for this adaptation state; hold and fail-closed states remain explicit.",
             "action set",
             "non-empty canonical action tokens",
+            value_type="action_set",
             allowed_values=[
                 "hold",
                 "exposure_increasing_buy",

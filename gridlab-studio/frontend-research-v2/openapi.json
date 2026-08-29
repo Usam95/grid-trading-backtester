@@ -9194,6 +9194,11 @@
             "title": "Legal Range",
             "type": "string"
           },
+          "nullable": {
+            "default": false,
+            "title": "Nullable",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -9211,8 +9216,57 @@
             "title": "Search Eligible",
             "type": "boolean"
           },
+          "supported_mappings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Supported Mappings",
+            "type": "array"
+          },
+          "supported_resolutions": {
+            "items": {
+              "enum": [
+                "values",
+                "step",
+                "count"
+              ],
+              "type": "string"
+            },
+            "title": "Supported Resolutions",
+            "type": "array"
+          },
+          "supported_scales": {
+            "items": {
+              "enum": [
+                "linear",
+                "log"
+              ],
+              "type": "string"
+            },
+            "title": "Supported Scales",
+            "type": "array"
+          },
+          "supported_units": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Supported Units",
+            "type": "array"
+          },
           "unit": {
             "title": "Unit",
+            "type": "string"
+          },
+          "value_type": {
+            "default": "number",
+            "enum": [
+              "integer",
+              "number",
+              "boolean",
+              "enum",
+              "action_set"
+            ],
+            "title": "Value Type",
             "type": "string"
           }
         },
@@ -11201,6 +11255,12 @@
             "title": "Generated Trial Count",
             "type": "integer"
           },
+          "deterministic_policy": {
+            "const": "lexicographic_bounded_enumeration/v1",
+            "default": "lexicographic_bounded_enumeration/v1",
+            "title": "Deterministic Policy",
+            "type": "string"
+          },
           "normalized_domains": {
             "items": {
               "$ref": "#/components/schemas/ResearchSearchDomain"
@@ -11323,11 +11383,17 @@
             "title": "Reviewed Plan Identity"
           },
           "seed": {
-            "default": 18018,
-            "maximum": 2147483647.0,
-            "minimum": 0.0,
-            "title": "Seed",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
           },
           "trial_budget": {
             "default": 32,
@@ -11349,6 +11415,17 @@
           "configuration_identity": {
             "title": "Configuration Identity",
             "type": "string"
+          },
+          "planned_engine_configuration_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned Engine Configuration Identity"
           },
           "engine_configuration_identity": {
             "anyOf": [

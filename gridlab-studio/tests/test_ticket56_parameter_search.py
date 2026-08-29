@@ -246,8 +246,8 @@ def test_duplicate_configuration_identities_are_reported_before_execution():
         ),
     )
     assert not preview.valid
-    assert any("duplicate configuration identity" in error for error in preview.errors)
-    assert [trial.status for trial in trials] == ["PENDING", "DUPLICATE"]
+    assert any("duplicate values" in error for error in preview.errors)
+    assert [trial.status for trial in trials] == ["PENDING"]
 
 
 def test_store_is_not_needed_for_plan_errors():
