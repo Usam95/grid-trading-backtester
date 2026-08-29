@@ -63,7 +63,9 @@ def test_identity_contains_all_material_dimensions_and_invalidates_changes():
     assert baseline.range == "range-a"
     assert baseline.allocation.startswith("sha256:")
     assert benchmark_identity(request(costs={"taker": 0.002})).cache_key != baseline.cache_key
-    assert benchmark_identity(request(allocation={"quote": 251})).cache_key != baseline.cache_key
+    assert benchmark_identity(
+        request(allocation={"quote": 251, "quote_asset": "USDT"})
+    ).cache_key != baseline.cache_key
     fixed = request(kind="fixed_grid", parameters=normalize_parameters("fixed_grid", {}))
     changed = request(kind="fixed_grid", parameters=normalize_parameters("fixed_grid", {"calibration_bars": 120}))
     assert benchmark_identity(fixed).cache_key != benchmark_identity(changed).cache_key

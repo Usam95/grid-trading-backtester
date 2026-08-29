@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
+from backend import benchmark_registry
 from backend.gridlab_runs import (
     build_gridlab_studio_configuration,
     compute_gridlab_run_evidence,
@@ -157,6 +158,50 @@ def _counts(job: ResearchSearchJob) -> dict[str, int]:
     }
 
 
+def _benchmark_admission_errors(
+    project: ResearchProject,
+    selection: ResearchDataSelection | None,
+    configuration: ResearchConfigurationRecord | None,
+    benchmark: ResearchBenchmarkSelection | None,
+    store: SqliteStudioRunStore,
+) -> list[str]:
+    if benchmark is None:
+        return [
+            "benchmark selection is missing; bind a completed comparable artifact"
+        ]
+    if selection is None or configuration is None:
+        return [
+            "benchmark selection cannot be compared: project data/configuration is unavailable"
+        ]
+    try:
+        expected = benchmark_registry.project_benchmark_expectations(
+            configuration.effective, selection
+        )
+    except ValueError as exc:
+        return [f"benchmark selection cannot be compared: {exc}"]
+    return benchmark_registry.benchmark_selection_admission_errors(
+        benchmark,
+        artifacts=store.list_benchmark_artifacts(),
+        jobs=store.list_benchmark_jobs(),
+        expected=expected,
+    )
+
+
+def _apply_benchmark_admission(
+    preview: Any,
+    *,
+    errors: list[str],
+):
+    if not errors:
+        return preview
+    return preview.model_copy(
+        update={
+            "valid": False,
+            "errors": [*preview.errors, *errors],
+        }
+    )
+
+
 class ResearchSearchApplicationService:
     """Bounded application service shared by the four search HTTP routes."""
 
@@ -168,7 +213,13 @@ class ResearchSearchApplicationService:
         project, selection, configuration, benchmark = _dependencies(project_id, store)
         if body.expected_revision != project.revision:
             raise ProjectRevisionConflictError(body.expected_revision, project.revision)
-        return build_search_plan(project, selection, configuration, benchmark, body)[0]
+        preview = build_search_plan(project, selection, configuration, benchmark, body)[0]
+        return _apply_benchmark_admission(
+            preview,
+            errors=_benchmark_admission_errors(
+                project, selection, configuration, benchmark, store
+            ),
+        )
 
     def create(
         self, project_id: str, body: ResearchSearchRequest, store: SqliteStudioRunStore
@@ -177,7 +228,15 @@ class ResearchSearchApplicationService:
             project, selection, configuration, benchmark = _dependencies(project_id, store)
             if body.expected_revision != project.revision:
                 raise ProjectRevisionConflictError(body.expected_revision, project.revision)
-            preview, trials = build_search_plan(project, selection, configuration, benchmark, body)
+            preview, trials = build_search_plan(
+                project, selection, configuration, benchmark, body
+            )
+            admission_errors = _benchmark_admission_errors(
+                project, selection, configuration, benchmark, store
+            )
+            preview = _apply_benchmark_admission(
+                preview, errors=admission_errors
+            )
             if not preview.valid:
                 raise ResearchSearchServiceError(
                     f"Invalid research execution plan: {'; '.join(preview.errors)}"
@@ -268,6 +327,14 @@ class ResearchSearchApplicationService:
                     return
                 if selection is None or configuration is None:
                     raise ResearchSearchServiceError("project search dependencies are unavailable")
+                admission_errors = _benchmark_admission_errors(
+                    project, selection, configuration, benchmark, store
+                )
+            if admission_errors:
+                raise ResearchSearchServiceError(
+                    "benchmark admission is no longer comparable: "
+                    + "; ".join(admission_errors)
+                )
             verified_preview, verified_trials = build_search_plan(
                 project, selection, configuration, benchmark, claimed.request
             )
@@ -355,7 +422,10 @@ class ResearchSearchApplicationService:
                         job_id, worker_id=worker_id, cancelled=True
                     )
                     return
-                terminal_failure = "identity" in str(exc).lower() or "reviewed plan" in str(exc).lower()
+                terminal_failure = any(
+                    marker in str(exc).lower()
+                    for marker in ("identity", "reviewed plan", "benchmark admission")
+                )
                 status = "FAILED" if terminal_failure else "RESUMABLE"
                 try:
                     store.transition_research_search_job(

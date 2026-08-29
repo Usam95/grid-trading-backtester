@@ -110,7 +110,12 @@ from backend.schemas import (
     ResearchSearchRequest,
 )
 from backend import benchmark_registry
-from backend.benchmark_registry import benchmark_identity, compare_artifacts
+from backend.benchmark_registry import (
+    benchmark_identity,
+    compare_artifacts,
+    economic_configuration_identity,
+    project_benchmark_expectations,
+)
 from gridlab.canonical._identity import content_identity
 from gridlab.data.binance_panel import (
     create_production_snapshot_manifest,
@@ -2090,10 +2095,12 @@ def bind_research_benchmarks(
                     "slippage": effective.get("slippage", {}),
                 },
                 venue=effective.get("exchange_rules", {}),
-                engine_identity="gridlab-engine/v1",
-                build_identity="gridlab-studio-backend/v1",
-                schema_identity="studio-research-benchmark/v1",
+                configuration_economic_identity=economic_configuration_identity(effective),
+                engine_identity=benchmark_registry.ENGINE_IDENTITY,
+                build_identity=benchmark_registry.BUILD_IDENTITY,
+                schema_identity=benchmark_registry.SCHEMA_IDENTITY,
                 project_id=project.id,
+                project_revision=project.revision,
             ))
         selection = _project_benchmark_selection(project, store)
         if selection is not None and set(selection.artifact_ids) == {
@@ -2101,7 +2108,8 @@ def bind_research_benchmarks(
         }:
             jobs = [
                 job for job in store.list_benchmark_jobs()
-                if job.identity.cache_key in selection.artifact_ids
+                if job.request.project_id == project.id
+                and job.identity.cache_key in selection.artifact_ids
             ]
             artifacts = [
                 artifact for artifact in store.list_benchmark_artifacts()
@@ -2118,7 +2126,23 @@ def bind_research_benchmarks(
         artifacts: list[ResearchBenchmarkArtifact] = []
         for request, identity in zip(bound_requests, identities):
             existing_artifact = store.latest_benchmark_artifact_by_cache_key(identity.cache_key)
-            if existing_artifact is not None:
+            if (
+                existing_artifact is not None
+                and existing_artifact.status == "COMPLETED"
+                and existing_artifact.eligible_for_comparison
+                and existing_artifact.provenance.computed
+                and existing_artifact.request is not None
+                and existing_artifact.artifact_id == identity.cache_key
+                and existing_artifact.benchmark_kind == request.kind
+                and existing_artifact.identity == identity
+                and benchmark_identity(existing_artifact.request) == identity
+                and not benchmark_registry._missing_required_metrics(
+                    request.kind, existing_artifact.metrics
+                )
+                and not benchmark_registry._buy_and_hold_evidence_errors(
+                    existing_artifact.request, existing_artifact.metrics
+                )
+            ):
                 artifact = existing_artifact.model_copy(update={
                     "cache_hit": True,
                     "cached_from_artifact_id": existing_artifact.artifact_id,
@@ -2133,7 +2157,12 @@ def bind_research_benchmarks(
                     cached_from_job_id=None, artifact=artifact,
                 ))
                 continue
-            active = store.latest_benchmark_job_by_cache_key(identity.cache_key)
+            # Active jobs are owned by their project.  An equivalent active
+            # job in another project is deliberately not attached here; this
+            # policy creates a project-local durable job instead.
+            active = store.latest_benchmark_job_by_cache_key(
+                identity.cache_key, project.id
+            )
             if active is not None and active.status in _JOB_RESUME_ELIGIBLE_STATUSES["benchmarks"]:
                 jobs.append(active)
                 continue
@@ -2251,6 +2280,7 @@ def cancel_research_benchmark_job(
 def compare_research_benchmarks(
     project_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
 ) -> dict[str, Any]:
+    project = _project_or_404(project_id, store)
     catalogue = get_research_benchmark_catalogue(project_id, store)
     selection = catalogue.selection
     if selection is None:
@@ -2260,11 +2290,40 @@ def compare_research_benchmarks(
         if job.request.project_id == project_id
         and job.identity.cache_key in selection.artifact_ids
     ]
-    return compare_artifacts(
+    comparison = compare_artifacts(
         catalogue.artifacts,
         required_artifact_ids=selection.artifact_ids,
         jobs=jobs,
     )
+    if project.references.data and project.references.configuration:
+        data_selection = store.get_data_selection(project.references.data)
+        configuration = store.get_configuration(project.references.configuration)
+        if (
+            data_selection is not None
+            and data_selection.project_id == project.id
+            and configuration is not None
+            and configuration.project_id == project.id
+        ):
+            try:
+                expected = project_benchmark_expectations(
+                    configuration.effective, data_selection
+                )
+                admission_errors = benchmark_registry.benchmark_selection_admission_errors(
+                    selection,
+                    artifacts=store.list_benchmark_artifacts(),
+                    jobs=store.list_benchmark_jobs(),
+                    expected=expected,
+                )
+            except ValueError as exc:
+                admission_errors = [
+                    f"benchmark selection cannot be compared: {exc}"
+                ]
+            if admission_errors:
+                comparison["comparable"] = False
+                comparison["mismatches"].setdefault("admission", []).extend(
+                    admission_errors
+                )
+    return comparison
 
 
 def _project_search_dependencies(

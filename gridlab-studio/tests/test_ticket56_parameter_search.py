@@ -5,10 +5,13 @@ import backend.app as app_module
 import pytest
 from fastapi.testclient import TestClient
 
+from backend import benchmark_registry
+from backend.benchmark_registry import completed_artifact, run_benchmark
 from backend.research_configurations import build_record, build_review
 import backend.research_search as search_module
 from backend.research_search import build_search_plan, normalize_domain
 from backend.schemas import (
+    ResearchBenchmarkRequest,
     ResearchBenchmarkSelection,
     ResearchConfigurationField,
     ResearchConfigurationPreviewRequest,
@@ -46,9 +49,65 @@ def _inputs():
     return project, selection, configuration, benchmark
 
 
+def _complete_buy_and_hold_metrics(
+    request: ResearchBenchmarkRequest,
+) -> dict[str, object]:
+    calibration_bars = int(
+        benchmark_registry.normalize_parameters(
+            request.kind, request.parameters
+        )["calibration_bars"]
+    )
+    records = [
+        {"close": 1, "open": 1, "high": 1, "low": 1, "volume": 1}
+        for _ in range(calibration_bars + 2)
+    ]
+    return run_benchmark(
+        request,
+        records=records,
+        base_spec={"initial_cash": float(request.allocation.quote)},
+    )
+
+
 def _persisted_client(tmp_path: Path) -> tuple[TestClient, dict[str, object], Path]:
     """Persist a complete ready project, then exercise it through HTTP."""
     project, selection, configuration, benchmark = _inputs()
+    benchmark_request = ResearchBenchmarkRequest(
+        kind="buy_and_hold",
+        data_selection_id=selection.selection_id,
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        configuration_identity=configuration.configuration_id,
+        configuration_economic_identity=benchmark_registry.economic_configuration_identity(
+            configuration.effective
+        ),
+        allocation={
+            "quote": configuration.effective["initial_cash"],
+            "quote_asset": selection.quote_asset,
+        },
+        starting_holdings={
+            "base": 0,
+            "quote": configuration.effective["initial_cash"],
+            "quote_asset": selection.quote_asset,
+            "bootstrap": configuration.effective.get("bootstrap", {}),
+        },
+        costs=configuration.effective.get("fees", {}),
+        execution={
+            "fill": configuration.effective.get("fill", {}),
+            "slippage": configuration.effective.get("slippage", {}),
+        },
+        venue=configuration.effective.get("exchange_rules", {}),
+        engine_identity=benchmark_registry.ENGINE_IDENTITY,
+        build_identity=benchmark_registry.BUILD_IDENTITY,
+        schema_identity=benchmark_registry.SCHEMA_IDENTITY,
+        project_id=project.id,
+    )
+    benchmark_artifact = completed_artifact(
+        benchmark_request,
+        _complete_buy_and_hold_metrics(benchmark_request),
+    )
+    benchmark = benchmark.model_copy(
+        update={"artifact_ids": [benchmark_artifact.artifact_id]}
+    )
     project = project.model_copy(update={
         "references": project.references.model_copy(update={
             "data": selection.selection_id,
@@ -75,6 +134,7 @@ def _persisted_client(tmp_path: Path) -> tuple[TestClient, dict[str, object], Pa
         })
         store.bind_data_selection_atomic(selection, data_bound, expected_revision=1)
         store.save_configuration(configuration)
+        store.save_benchmark_artifact(benchmark_artifact)
         store.save_benchmark_selection(benchmark)
         store.save_project(project)
 

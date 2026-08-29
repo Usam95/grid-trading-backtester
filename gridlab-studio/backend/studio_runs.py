@@ -7,6 +7,8 @@ import os
 import sqlite3
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from enum import Enum
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -26,6 +28,25 @@ from backend.schemas import (
     ResearchSearchJob,
     StudioBacktestRun,
 )
+
+
+def _exact_json_default(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, Enum):
+        return value.value
+    raise TypeError(f"cannot persist {type(value).__name__} as exact JSON")
+
+
+def _exact_model_json(value: Any) -> str:
+    """Persist Decimals as canonical strings without changing API serialization."""
+    return json.dumps(
+        value.model_dump(mode="python"),
+        default=_exact_json_default,
+        separators=(",", ":"),
+    )
 
 
 DEFAULT_DATABASE = Path(__file__).resolve().parent.parent / ".studio" / "studio.sqlite3"
@@ -428,7 +449,7 @@ class SqliteStudioRunStore:
                 artifact.artifact_id,
                 artifact.identity.cache_key,
                 artifact.created_at.isoformat(),
-                artifact.model_dump_json(),
+                _exact_model_json(artifact),
             ),
         )
         self._connection.commit()
@@ -463,7 +484,7 @@ class SqliteStudioRunStore:
             "INSERT OR REPLACE INTO studio_research_benchmark_jobs "
             "(job_id, updated_at, status, cache_key, payload_json) VALUES (?, ?, ?, ?, ?)",
             (job.id, job.updated_at.isoformat(), job.status,
-             job.identity.cache_key, job.model_dump_json()),
+             job.identity.cache_key, _exact_model_json(job)),
         )
         self._connection.commit()
 
@@ -481,13 +502,23 @@ class SqliteStudioRunStore:
         return [ResearchBenchmarkJob.model_validate_json(row[0]) for row in rows]
 
     def latest_benchmark_job_by_cache_key(
-        self, cache_key: str
+        self, cache_key: str, project_id: str | None = None
     ) -> ResearchBenchmarkJob | None:
-        row = self._connection.execute(
+        rows = self._connection.execute(
             "SELECT payload_json FROM studio_research_benchmark_jobs "
-            "WHERE cache_key = ? ORDER BY updated_at DESC LIMIT 1",
+            "WHERE cache_key = ? ORDER BY updated_at DESC",
             (cache_key,),
-        ).fetchone()
+        ).fetchall()
+        row = next(
+            (
+                candidate
+                for candidate in rows
+                if project_id is None
+                or ResearchBenchmarkJob.model_validate_json(candidate[0]).request.project_id
+                == project_id
+            ),
+            None,
+        )
         return None if row is None else ResearchBenchmarkJob.model_validate_json(row[0])
 
     def save_benchmark_selection(self, selection: ResearchBenchmarkSelection) -> None:
@@ -535,14 +566,14 @@ class SqliteStudioRunStore:
                     "INSERT OR IGNORE INTO studio_research_benchmark_artifacts "
                     "(artifact_id, cache_key, created_at, payload_json) VALUES (?, ?, ?, ?)",
                     (artifact.artifact_id, artifact.identity.cache_key,
-                     artifact.created_at.isoformat(), artifact.model_dump_json()),
+                     artifact.created_at.isoformat(), _exact_model_json(artifact)),
                 )
             for job in jobs:
                 self._connection.execute(
                     "INSERT OR REPLACE INTO studio_research_benchmark_jobs "
                     "(job_id, updated_at, status, cache_key, payload_json) VALUES (?, ?, ?, ?, ?)",
                     (job.id, job.updated_at.isoformat(), job.status,
-                     job.identity.cache_key, job.model_dump_json()),
+                     job.identity.cache_key, _exact_model_json(job)),
                 )
             self._connection.execute(
                 "INSERT OR IGNORE INTO studio_research_benchmark_selections "
