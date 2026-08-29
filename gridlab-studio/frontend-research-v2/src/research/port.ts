@@ -51,6 +51,14 @@ export type ResearchBenchmarkCatalogue = components["schemas"]["ResearchBenchmar
 export type ResearchBenchmarkJob = components["schemas"]["ResearchBenchmarkJob"];
 export type ResearchBenchmarkSelection = components["schemas"]["ResearchBenchmarkSelection"];
 
+/** Ticket 56 backend-owned execution/search family and durable job contracts. */
+export type ResearchExecutionMode = components["schemas"]["ResearchSearchRequest"]["execution_mode"];
+export type ResearchSearchDomain = components["schemas"]["ResearchSearchDomain"];
+export type ResearchSearchRequest = components["schemas"]["ResearchSearchRequest"];
+export type ResearchSearchPreview = components["schemas"]["ResearchSearchPreview"];
+export type ResearchSearchTrial = components["schemas"]["ResearchSearchTrial"];
+export type ResearchSearchJob = components["schemas"]["ResearchSearchJob"];
+
 export type LifecycleState = ResearchProject["lifecycle_state"];
 export type ResumeStep = ResearchProject["resume_step"];
 
@@ -131,6 +139,14 @@ export interface ResearchBenchmarkPort {
   cancelBenchmarkJob(jobId: string, projectId?: string): Promise<ResearchBenchmarkJob>;
 }
 
+export interface ResearchSearchPort {
+  previewSearch(projectId: string, request: ResearchSearchRequest): Promise<ResearchSearchPreview>;
+  startSearch(projectId: string, request: ResearchSearchRequest): Promise<ResearchSearchJob>;
+  listSearchJobs(projectId: string): Promise<ResearchSearchJob[]>;
+  getSearchJob(projectId: string, jobId: string): Promise<ResearchSearchJob>;
+  cancelSearchJob(projectId: string, jobId: string): Promise<ResearchSearchJob>;
+}
+
 export function isResearchDataPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchDataPort {
   const candidate = port as Partial<ResearchDataPort>;
   return (
@@ -159,6 +175,15 @@ export function isResearchBenchmarkPort(port: ResearchProjectPort): port is Rese
     typeof candidate.listBenchmarkJobs === "function" &&
     typeof candidate.getBenchmarkJob === "function" &&
     typeof candidate.cancelBenchmarkJob === "function";
+}
+
+export function isResearchSearchPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchSearchPort {
+  const candidate = port as Partial<ResearchSearchPort>;
+  return typeof candidate.previewSearch === "function" &&
+    typeof candidate.startSearch === "function" &&
+    typeof candidate.listSearchJobs === "function" &&
+    typeof candidate.getSearchJob === "function" &&
+    typeof candidate.cancelSearchJob === "function";
 }
 
 /** Distinguishable failure kinds so the shell can explain, not just fail. */

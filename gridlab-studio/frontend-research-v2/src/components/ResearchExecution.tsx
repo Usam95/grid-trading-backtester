@@ -1,0 +1,269 @@
+import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+
+import {
+  ProjectError,
+  type ResearchConfigurationCatalogue,
+  type ResearchProject,
+  type ResearchProjectPort,
+  type ResearchSearchDomain,
+  type ResearchSearchJob,
+  type ResearchSearchPort,
+  type ResearchSearchPreview,
+} from "../research/port";
+
+type Mode = "selected_configuration" | "parameter_search";
+
+type DomainDraft = {
+  path: string;
+  values: string;
+  start: string;
+  stop: string;
+  step: string;
+  resolution: string;
+  scale: "linear" | "log";
+  unit: string;
+  mapping: string;
+};
+
+const emptyDomain = (path = ""): DomainDraft => ({
+  path,
+  values: "",
+  start: "",
+  stop: "",
+  step: "",
+  resolution: "",
+  scale: "linear",
+  unit: "",
+  mapping: "",
+});
+
+function parseScalar(value: string): unknown {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
+function parseValues(value: string): unknown[] {
+  if (!value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    return value.split(",").map((item) => parseScalar(item)).filter((item) => item !== undefined);
+  }
+}
+
+function updateDraft(
+  setDomains: Dispatch<SetStateAction<DomainDraft[]>>,
+  index: number,
+  patch: Partial<DomainDraft>,
+) {
+  setDomains((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item));
+}
+
+function formatError(reason: unknown): string {
+  if (reason instanceof ProjectError) return reason.message;
+  return reason instanceof Error ? reason.message : "The research request failed.";
+}
+
+export function ResearchExecution({
+  port,
+  project,
+  onProjectChange,
+}: {
+  port: ResearchProjectPort & ResearchSearchPort;
+  project: ResearchProject;
+  onProjectChange: (project: ResearchProject) => void;
+}) {
+  const [mode, setMode] = useState<Mode>("selected_configuration");
+  const [catalogue, setCatalogue] = useState<ResearchConfigurationCatalogue>();
+  const [domains, setDomains] = useState<DomainDraft[]>([emptyDomain()]);
+  const [budget, setBudget] = useState("32");
+  const [seed, setSeed] = useState("18018");
+  const [preview, setPreview] = useState<ResearchSearchPreview>();
+  const [jobs, setJobs] = useState<ResearchSearchJob[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    const maybeCatalogue = port as ResearchProjectPort & {
+      loadConfigurationCatalogue?: (projectId: string) => Promise<ResearchConfigurationCatalogue>;
+    };
+    if (!maybeCatalogue.loadConfigurationCatalogue) return;
+    void maybeCatalogue.loadConfigurationCatalogue(project.id).then(setCatalogue).catch((reason) => setError(formatError(reason)));
+  }, [port, project.id]);
+
+  const refreshJobs = () => {
+    void port.listSearchJobs(project.id).then(setJobs).catch((reason) => setError(formatError(reason)));
+  };
+  useEffect(() => {
+    refreshJobs();
+    const interval = window.setInterval(() => {
+      if (jobs.some((job) => ["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"].includes(job.status))) refreshJobs();
+    }, 2000);
+    return () => window.clearInterval(interval);
+    // Polling is intentionally tied to the project, not a browser-owned job.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id]);
+
+  const searchableFields = useMemo(
+    () => catalogue?.fields.filter((field) => field.search_eligible) ?? [],
+    [catalogue],
+  );
+
+  const requestFor = (): { execution_mode: Mode; domains: ResearchSearchDomain[]; trial_budget: number; seed: number } => {
+    const normalizedDomains: ResearchSearchDomain[] = mode === "selected_configuration" ? [] : domains.map((domain) => ({
+      path: domain.path,
+      values: parseValues(domain.values),
+      start: parseScalar(domain.start),
+      stop: parseScalar(domain.stop),
+      step: parseScalar(domain.step),
+      resolution: domain.resolution.trim() ? Number(domain.resolution) : undefined,
+      scale: domain.scale,
+      unit: domain.unit.trim() || undefined,
+      mapping: domain.mapping.trim() || undefined,
+    }));
+    return {
+      execution_mode: mode,
+      domains: normalizedDomains,
+      trial_budget: Math.max(1, Number(budget) || 1),
+      seed: Math.max(0, Number(seed) || 0),
+    };
+  };
+
+  const review = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const next = await port.previewSearch(project.id, { expected_revision: project.revision, ...requestFor() });
+      setPreview(next);
+    } catch (reason) {
+      setPreview(undefined);
+      setError(formatError(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const start = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const request = { expected_revision: project.revision, ...requestFor() };
+      const job = await port.startSearch(project.id, request);
+      setJobs((current) => [job, ...current.filter((item) => item.id !== job.id)]);
+      const refreshed = await port.getProject(project.id);
+      onProjectChange(refreshed);
+    } catch (reason) {
+      setError(formatError(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="card research-execution" aria-labelledby="research-execution-heading">
+      <div className="section-heading">
+        <div>
+          <p className="eyebrow">Execution · backend-owned</p>
+          <h3 id="research-execution-heading">Choose how to run this configuration</h3>
+          <p>Review the immutable plan first. Both paths use the same durable research job and preserve every trial.</p>
+        </div>
+        <button type="button" className="button button--ghost" onClick={refreshJobs}>Refresh jobs</button>
+      </div>
+
+      <div className="execution-modes" role="radiogroup" aria-label="Execution mode">
+        <label className={`execution-mode${mode === "selected_configuration" ? " is-selected" : ""}`}>
+          <input type="radio" name="execution-mode" checked={mode === "selected_configuration"} onChange={() => { setMode("selected_configuration"); setPreview(undefined); }} />
+          <span><strong>Run selected configuration</strong><small>One trial using the saved identity exactly.</small></span>
+        </label>
+        <label className={`execution-mode${mode === "parameter_search" ? " is-selected" : ""}`}>
+          <input type="radio" name="execution-mode" checked={mode === "parameter_search"} onChange={() => { setMode("parameter_search"); setPreview(undefined); }} />
+          <span><strong>Run parameter search</strong><small>Evaluate a bounded deterministic family from searchable catalogue fields.</small></span>
+        </label>
+      </div>
+
+      {mode === "parameter_search" && (
+        <div className="search-domain-editor">
+          <div className="section-heading section-heading--compact">
+            <div><h4>Search parameters</h4><p>Fixed, safety, accounting, venue, and data assumptions stay backend-bound.</p></div>
+            <button type="button" className="button button--ghost" onClick={() => setDomains((current) => [...current, emptyDomain(searchableFields[0]?.path)])}>Add parameter</button>
+          </div>
+          {domains.map((domain, index) => {
+            const field = searchableFields.find((item) => item.path === domain.path);
+            const enumField = Boolean(field?.allowed_values?.length);
+            return <div className="search-domain-row" key={`${index}-${domain.path}`}>
+              <div className="search-domain-row__header">
+                <select aria-label={`Search parameter ${index + 1}`} value={domain.path} onChange={(event) => updateDraft(setDomains, index, { path: event.target.value })}>
+                <option value="">Choose a searchable field</option>
+                {searchableFields.map((field) => <option key={field.path} value={field.path}>{field.path}</option>)}
+                </select>
+                <button type="button" className="button button--ghost" onClick={() => setDomains((current) => current.filter((_, itemIndex) => itemIndex !== index))} disabled={domains.length === 1}>Remove</button>
+              </div>
+              {field && <p className="search-domain-meta"><strong>{field.name}</strong> · {field.unit} · {field.legal_range}{enumField ? ` · allowed: ${field.allowed_values?.join(", ")}` : ""}</p>}
+              <div className="search-domain-fields">
+                <label>{enumField ? "Discrete values" : "Discrete values (optional)"}<input aria-label={`Values for search parameter ${index + 1}`} value={domain.values} placeholder='JSON or comma separated, e.g. [8, 12, 16]' onChange={(event) => updateDraft(setDomains, index, { values: event.target.value })} /></label>
+                <label>Start<input aria-label={`Start for search parameter ${index + 1}`} value={domain.start} placeholder="numeric start" onChange={(event) => updateDraft(setDomains, index, { start: event.target.value })} /></label>
+                <label>Stop<input aria-label={`Stop for search parameter ${index + 1}`} value={domain.stop} placeholder="numeric stop" onChange={(event) => updateDraft(setDomains, index, { stop: event.target.value })} /></label>
+                <label>Step<input aria-label={`Step for search parameter ${index + 1}`} value={domain.step} placeholder="optional step" onChange={(event) => updateDraft(setDomains, index, { step: event.target.value })} /></label>
+                <label>Resolution<input type="number" min="2" max="256" aria-label={`Resolution for search parameter ${index + 1}`} value={domain.resolution} placeholder="optional count" onChange={(event) => updateDraft(setDomains, index, { resolution: event.target.value })} /></label>
+                <label>Scale<select aria-label={`Scale for search parameter ${index + 1}`} value={domain.scale} onChange={(event) => updateDraft(setDomains, index, { scale: event.target.value as DomainDraft["scale"] })}><option value="linear">Linear</option><option value="log">Log</option></select></label>
+                <label>Unit<input aria-label={`Unit for search parameter ${index + 1}`} value={domain.unit} placeholder={field?.unit ?? "optional"} onChange={(event) => updateDraft(setDomains, index, { unit: event.target.value })} /></label>
+                <label>Mapping<input aria-label={`Mapping for search parameter ${index + 1}`} value={domain.mapping} placeholder="optional mapping" onChange={(event) => updateDraft(setDomains, index, { mapping: event.target.value })} /></label>
+              </div>
+            </div>;
+          })}
+          <div className="execution-inputs">
+            <label>Trial budget<input type="number" min="1" max="512" value={budget} onChange={(event) => setBudget(event.target.value)} /></label>
+            <label>Seed<input type="number" min="0" value={seed} onChange={(event) => setSeed(event.target.value)} /></label>
+          </div>
+        </div>
+      )}
+
+      {error && <div className="alert alert--error" role="alert">{error}</div>}
+      <div className="execution-actions">
+        <button type="button" className="button button--primary" onClick={() => void review()} disabled={busy}>{busy ? "Reviewing…" : "Review execution plan"}</button>
+        {preview?.valid && <button type="button" className="button button--primary" onClick={() => void start()} disabled={busy}>Start research run</button>}
+      </div>
+
+      {preview && <PlanReview preview={preview} />}
+      <JobList jobs={jobs} onCancel={(job) => void port.cancelSearchJob(project.id, job.id).then((updated) => setJobs((current) => current.map((item) => item.id === updated.id ? updated : item))).catch((reason) => setError(formatError(reason)))} />
+    </section>
+  );
+}
+
+function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
+  return (
+    <div className={`execution-plan${preview.valid ? " is-valid" : " is-invalid"}`} aria-live="polite">
+      <div className="section-heading section-heading--compact"><div><h4>{preview.valid ? "Plan ready" : "Plan needs attention"}</h4><p>{preview.errors?.length ? preview.errors.join(" ") : "All inputs are backend-validated before execution."}</p></div><span className="badge">{preview.execution_mode === "selected_configuration" ? "1 selected trial" : `${preview.evaluated_trial_budget} trials`}</span></div>
+      <dl className="execution-facts">
+        <div><dt>Dataset / range</dt><dd className="tnum">{preview.dataset_identity.slice(0, 18)}… / {preview.range_identity.slice(0, 18)}…</dd></div>
+        <div><dt>Configuration</dt><dd className="tnum">{preview.configuration_identity}</dd></div>
+        <div><dt>Benchmark selection</dt><dd className="tnum">{preview.benchmark_identity ?? "None bound"}</dd></div>
+        <div><dt>Search family</dt><dd className="tnum">{preview.family_identity ?? "Not assigned"}</dd></div>
+        <div><dt>Trials / budget / seed</dt><dd>{preview.generated_trial_count} / {preview.evaluated_trial_budget} / {preview.seed ?? "—"}</dd></div>
+        <div><dt>Estimated work</dt><dd>{preview.estimated_work}{preview.estimated_runtime_seconds ? ` · ~${preview.estimated_runtime_seconds}s` : ""}</dd></div>
+        <div><dt>Storage estimate</dt><dd>{preview.storage_estimate_bytes == null ? "—" : `${preview.storage_estimate_bytes.toLocaleString()} bytes`}</dd></div>
+        <div><dt>Allocation / accounting</dt><dd>{formatReviewFact(preview.effective ?? {}, ["initial_cash", "sizing"])}</dd></div>
+        <div><dt>Costs</dt><dd>{formatReviewFact(preview.effective ?? {}, ["fees", "slippage"])}</dd></div>
+        <div><dt>Execution / venue</dt><dd>{formatReviewFact(preview.effective ?? {}, ["fill", "bootstrap", "exchange_rules"])}</dd></div>
+        <div><dt>Validation</dt><dd>{String(preview.validation_plan?.fold_design ?? "Backend plan")}</dd></div>
+      </dl>
+      <details><summary>Fixed assumptions and normalized domains</summary><pre>{JSON.stringify({ fixed: preview.fixed_parameters, search: preview.search_parameters, domains: preview.normalized_domains, warnings: preview.warnings }, null, 2)}</pre></details>
+    </div>
+  );
+}
+
+function formatReviewFact(effective: Record<string, unknown>, keys: string[]): string {
+  const facts = Object.fromEntries(keys.filter((key) => effective[key] !== undefined).map((key) => [key, effective[key]]));
+  return Object.keys(facts).length ? JSON.stringify(facts) : "Backend defaults";
+}
+
+function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job: ResearchSearchJob) => void }) {
+  if (!jobs.length) return <p className="muted">No research runs started for this project yet.</p>;
+  return <div className="execution-jobs"><div className="section-heading section-heading--compact"><h4>Research runs</h4><span className="muted">Jobs remain reattachable after refresh.</span></div>{jobs.map((job) => <article className="execution-job" key={job.id}><div><strong>{job.request.execution_mode === "selected_configuration" ? "Selected configuration" : "Parameter search"}</strong><span className="muted tnum"> · {job.status} · {job.progress}% · {job.attempted_trials}/{job.preview.generated_trial_count} trials</span></div>{["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"].includes(job.status) && <button type="button" className="button button--ghost" onClick={() => onCancel(job)}>Cancel</button>}{job.error && <p className="alert alert--error">{job.error}</p>}</article>)}</div>;
+}

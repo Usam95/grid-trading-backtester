@@ -1144,6 +1144,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/projects/{project_id}/search/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Research Search Jobs */
+        get: operations["list_research_search_jobs_api_studio_research_projects__project_id__search_jobs_get"];
+        put?: never;
+        /** Create Research Search Job */
+        post: operations["create_research_search_job_api_studio_research_projects__project_id__search_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Search Job */
+        get: operations["get_research_search_job_api_studio_research_projects__project_id__search_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Research Search Job */
+        post: operations["cancel_research_search_job_api_studio_research_projects__project_id__search_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/search/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Research Search
+         * @description Build a deterministic, bounded execution plan without starting work.
+         */
+        post: operations["preview_research_search_api_studio_research_projects__project_id__search_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/safety-posture": {
         parameters: {
             query?: never;
@@ -3269,7 +3341,16 @@ export interface components {
         };
         /** GridLabRunSubmissionSpec */
         GridLabRunSubmissionSpec: {
+            bootstrap?: components["schemas"]["BootstrapSpec"] | null;
+            constraints?: components["schemas"]["ConstraintsSpec"] | null;
+            exchange_rules?: components["schemas"]["ExchangeRulesSpec"] | null;
+            fees?: components["schemas"]["FeesSpec"] | null;
+            fill?: components["schemas"]["FillSpec"] | null;
             grid?: components["schemas"]["GridSpec"];
+            /** Initial Cash */
+            initial_cash?: number | null;
+            sizing?: components["schemas"]["SizingSpec"] | null;
+            slippage?: components["schemas"]["SlippageSpec"] | null;
         };
         /**
          * GridLabTerminalDispositionEvidence
@@ -5038,6 +5119,246 @@ export interface components {
             references?: components["schemas"]["ResearchProjectReferences"] | null;
             /** Resume Step */
             resume_step?: ("data" | "research" | "results" | "candidates") | null;
+        };
+        /**
+         * ResearchSearchDomain
+         * @description A browser-declared domain that the backend normalises and validates.
+         *
+         *     ``values`` is used for discrete/enum domains. Numeric domains may use an
+         *     explicit ``start``/``stop``/``step`` (or ``resolution``) definition. The
+         *     browser never expands a domain; expansion and legality are backend facts.
+         */
+        ResearchSearchDomain: {
+            /** Mapping */
+            mapping?: string | null;
+            /** Path */
+            path: string;
+            /** Resolution */
+            resolution?: number | null;
+            /**
+             * Scale
+             * @default linear
+             * @enum {string}
+             */
+            scale: "linear" | "log";
+            /** Start */
+            start?: unknown;
+            /** Step */
+            step?: unknown;
+            /** Stop */
+            stop?: unknown;
+            /** Unit */
+            unit?: string | null;
+            /** Values */
+            values?: unknown[];
+        };
+        /** ResearchSearchIdentity */
+        ResearchSearchIdentity: {
+            /** Benchmark */
+            benchmark?: string | null;
+            /** Cache Key */
+            cache_key: string;
+            /** Code */
+            code: string;
+            /** Configuration */
+            configuration: string;
+            /** Dataset */
+            dataset: string;
+            /** Family */
+            family: string;
+            /** Project */
+            project: string;
+            /** Range */
+            range: string;
+            /** Request */
+            request: string;
+        };
+        /** ResearchSearchJob */
+        ResearchSearchJob: {
+            /**
+             * Attempted Trials
+             * @default 0
+             */
+            attempted_trials: number;
+            /**
+             * Cache Hit
+             * @default false
+             */
+            cache_hit: boolean;
+            /** Cached From Job Id */
+            cached_from_job_id?: string | null;
+            /** Checkpoint */
+            checkpoint?: string | null;
+            /** Completed At */
+            completed_at?: string | null;
+            /**
+             * Completed Trials
+             * @default 0
+             */
+            completed_trials: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Elapsed Seconds
+             * @default 0
+             */
+            elapsed_seconds: number;
+            /** Error */
+            error?: string | null;
+            /**
+             * Failed Trials
+             * @default 0
+             */
+            failed_trials: number;
+            /** Id */
+            id: string;
+            identity: components["schemas"]["ResearchSearchIdentity"];
+            /** Phase */
+            phase: string;
+            preview: components["schemas"]["ResearchSearchPreview"];
+            /** Progress */
+            progress: number;
+            /** Project Id */
+            project_id: string;
+            request: components["schemas"]["ResearchSearchRequest"];
+            /** Started At */
+            started_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "QUEUED" | "RUNNING" | "RESUMABLE" | "CANCELLING" | "COMPLETED" | "CANCELLED" | "FAILED";
+            /** Trials */
+            trials?: components["schemas"]["ResearchSearchTrial"][];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Winner Eligible
+             * @default false
+             */
+            winner_eligible: boolean;
+            /** Worker History */
+            worker_history?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /**
+         * ResearchSearchPreview
+         * @description Immutable, backend-owned execution plan shown before submission.
+         */
+        ResearchSearchPreview: {
+            /** Benchmark Identity */
+            benchmark_identity?: string | null;
+            /** Configuration Identity */
+            configuration_identity: string;
+            /** Dataset Identity */
+            dataset_identity: string;
+            /** Effective */
+            effective?: {
+                [key: string]: unknown;
+            };
+            /** Errors */
+            errors?: string[];
+            /** Estimated Runtime Seconds */
+            estimated_runtime_seconds?: number | null;
+            /**
+             * Estimated Work
+             * @default small
+             */
+            estimated_work: string;
+            /** Evaluated Trial Budget */
+            evaluated_trial_budget: number;
+            /**
+             * Execution Mode
+             * @enum {string}
+             */
+            execution_mode: "selected_configuration" | "parameter_search";
+            /** Family Identity */
+            family_identity?: string | null;
+            /** Fixed Parameters */
+            fixed_parameters?: {
+                [key: string]: unknown;
+            };
+            /** Generated Trial Count */
+            generated_trial_count: number;
+            /** Normalized Domains */
+            normalized_domains?: components["schemas"]["ResearchSearchDomain"][];
+            /** Project Id */
+            project_id: string;
+            /** Project Revision */
+            project_revision: number;
+            /** Range Identity */
+            range_identity: string;
+            /** Raw Combination Count */
+            raw_combination_count: number;
+            /** Search Parameters */
+            search_parameters?: {
+                [key: string]: unknown;
+            };
+            /** Seed */
+            seed?: number | null;
+            /** Storage Estimate Bytes */
+            storage_estimate_bytes?: number | null;
+            /** Valid */
+            valid: boolean;
+            /** Validation Plan */
+            validation_plan?: {
+                [key: string]: unknown;
+            };
+            /** Warnings */
+            warnings?: string[];
+        };
+        /** ResearchSearchRequest */
+        ResearchSearchRequest: {
+            /** Domains */
+            domains?: components["schemas"]["ResearchSearchDomain"][];
+            /**
+             * Execution Mode
+             * @enum {string}
+             */
+            execution_mode: "selected_configuration" | "parameter_search";
+            /** Expected Revision */
+            expected_revision: number;
+            /**
+             * Seed
+             * @default 18018
+             */
+            seed: number;
+            /**
+             * Trial Budget
+             * @default 32
+             */
+            trial_budget: number;
+        };
+        /** ResearchSearchTrial */
+        ResearchSearchTrial: {
+            /** Configuration Identity */
+            configuration_identity: string;
+            /** Engine Configuration Identity */
+            engine_configuration_identity?: string | null;
+            /** Error */
+            error?: string | null;
+            /** Ordinal */
+            ordinal: number;
+            /** Parameters */
+            parameters?: {
+                [key: string]: unknown;
+            };
+            /** Result */
+            result?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "INVALID" | "DUPLICATE";
         };
         /** RobustnessBody */
         RobustnessBody: {
@@ -7924,6 +8245,181 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchDataWorkspace"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_research_search_jobs_api_studio_research_projects__project_id__search_jobs_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchSearchJob"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_research_search_job_api_studio_research_projects__project_id__search_jobs_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchSearchJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_search_job_api_studio_research_projects__project_id__search_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchSearchJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_research_search_job_api_studio_research_projects__project_id__search_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchSearchJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_research_search_api_studio_research_projects__project_id__search_preview_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchSearchPreview"];
                 };
             };
             /** @description Validation Error */

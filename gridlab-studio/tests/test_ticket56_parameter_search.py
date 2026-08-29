@@ -1,0 +1,234 @@
+from datetime import datetime, timezone
+from pathlib import Path
+
+import backend.app as app_module
+from fastapi.testclient import TestClient
+
+from backend.research_configurations import build_record, build_review
+from backend.research_search import build_search_plan, normalize_domain
+from backend.schemas import (
+    ResearchBenchmarkSelection,
+    ResearchConfigurationField,
+    ResearchConfigurationPreviewRequest,
+    ResearchDataSelection,
+    ResearchProject,
+    ResearchSearchDomain,
+    ResearchSearchRequest,
+)
+from backend.app import app
+from backend.studio_runs import SqliteStudioRunStore, studio_run_store
+
+
+def _inputs():
+    now = datetime.now(timezone.utc)
+    project = ResearchProject(
+        id="project-56", name="Ticket 56", revision=1, lifecycle_state="draft",
+        resume_step="research", created_at=now, updated_at=now,
+    )
+    selection = ResearchDataSelection(
+        selection_id="selection-56", project_id=project.id, project_revision=1,
+        archive_id="archive", dataset_id="dataset", dataset_identity="d" * 64,
+        symbol="SOLEUR", quote_asset="EUR", interval="1m", role="strict_replay",
+        requested_start=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        requested_end=datetime(2024, 2, 1, tzinfo=timezone.utc),
+        range_identity="r" * 64, partition_identities=[], analysis_readiness="ready",
+        strict_replay_readiness="ready", blocking_reasons=[], findings=[], created_at=now,
+    )
+    review = build_review(ResearchConfigurationPreviewRequest(values={}), project_id=project.id, selection=selection)
+    assert review.valid
+    configuration = build_record(project, review, now=now)
+    benchmark = ResearchBenchmarkSelection(
+        selection_id="benchmark-56", project_id=project.id, project_revision=1,
+        artifact_ids=["artifact-56"], created_at=now,
+    )
+    return project, selection, configuration, benchmark
+
+
+def _persisted_client(tmp_path: Path) -> tuple[TestClient, dict[str, object], Path]:
+    """Persist a complete ready project, then exercise it through HTTP."""
+    project, selection, configuration, benchmark = _inputs()
+    project = project.model_copy(update={
+        "references": project.references.model_copy(update={
+            "data": selection.selection_id,
+            "configuration": configuration.configuration_id,
+            "benchmark": benchmark.selection_id,
+        }),
+        "revision": 4,
+    })
+    database = tmp_path / "studio.sqlite3"
+    with SqliteStudioRunStore(database) as store:
+        # Use the same atomic binding seam as the HTTP data workflow, then
+        # persist the immutable configuration/benchmark records and final
+        # project references for the search routes.
+        initial = project.model_copy(update={
+            "revision": 1,
+            "references": project.references.model_copy(update={
+                "data": None, "configuration": None, "benchmark": None
+            }),
+        })
+        store.save_project(initial)
+        data_bound = initial.model_copy(update={
+            "revision": 2,
+            "references": initial.references.model_copy(update={"data": selection.selection_id}),
+        })
+        store.bind_data_selection_atomic(selection, data_bound, expected_revision=1)
+        store.save_configuration(configuration)
+        store.save_benchmark_selection(benchmark)
+        store.save_project(project)
+
+    def override_store():
+        with SqliteStudioRunStore(database) as store:
+            yield store
+
+    app.dependency_overrides[studio_run_store] = override_store
+    return TestClient(app), project.model_dump(mode="json"), database
+
+
+def test_selected_mode_is_one_identity_matching_trial():
+    project, selection, configuration, benchmark = _inputs()
+    preview, trials = build_search_plan(
+        project, selection, configuration, benchmark,
+        ResearchSearchRequest(expected_revision=1, execution_mode="selected_configuration"),
+    )
+    assert preview.valid
+    assert preview.generated_trial_count == 1
+    assert trials[0].configuration_identity == configuration.configuration_id
+    assert trials[0].status == "PENDING"
+
+
+def test_parameter_search_is_deterministic_and_bounded():
+    project, selection, configuration, benchmark = _inputs()
+    request = ResearchSearchRequest(
+        expected_revision=1,
+        execution_mode="parameter_search",
+        domains=[ResearchSearchDomain(path="grid.levels", values=[16, 8, 12])],
+        trial_budget=2,
+        seed=7,
+    )
+    first, first_trials = build_search_plan(project, selection, configuration, benchmark, request)
+    second, second_trials = build_search_plan(project, selection, configuration, benchmark, request)
+    assert first.valid and second.valid
+    assert first.family_identity == second.family_identity
+    assert [trial.parameters for trial in first_trials] == [trial.parameters for trial in second_trials]
+    assert first.raw_combination_count == 3
+    assert first.generated_trial_count == 2
+
+
+def test_fixed_and_invalid_domains_fail_before_execution():
+    project, selection, configuration, benchmark = _inputs()
+    preview, trials = build_search_plan(
+        project, selection, configuration, benchmark,
+        ResearchSearchRequest(
+            expected_revision=1, execution_mode="parameter_search",
+            domains=[ResearchSearchDomain(path="grid.adaptation_mode", values=["fixed"])],
+        ),
+    )
+    assert not preview.valid
+    assert any("fixed" in error or "unsupported" in error for error in preview.errors)
+    assert trials == [] or all(trial.status != "COMPLETED" for trial in trials)
+
+
+def test_numeric_range_domain_is_normalized():
+    field = ResearchConfigurationField(
+        path="grid.levels", canonical_path="grid.levels", name="levels",
+        canonical_name="grid.levels", group="Core grid", purpose="levels",
+        unit="levels", legal_range="2–500", default_source="test",
+        default_version="test", search_eligible=True,
+    )
+    normalized = normalize_domain(
+        ResearchSearchDomain(path="grid.levels", start=8, stop=16, step=4), field=field
+    )
+    assert normalized.values == [8, 12, 16]
+
+
+def test_duplicate_configuration_identities_are_reported_before_execution():
+    project, selection, configuration, benchmark = _inputs()
+    preview, trials = build_search_plan(
+        project, selection, configuration, benchmark,
+        ResearchSearchRequest(
+            expected_revision=1,
+            execution_mode="parameter_search",
+            domains=[ResearchSearchDomain(path="grid.levels", values=[8, 8.0])],
+        ),
+    )
+    assert not preview.valid
+    assert any("duplicate configuration identity" in error for error in preview.errors)
+    assert [trial.status for trial in trials] == ["PENDING", "DUPLICATE"]
+
+
+def test_store_is_not_needed_for_plan_errors():
+    project, selection, configuration, benchmark = _inputs()
+    preview, _ = build_search_plan(
+        project, selection, configuration, benchmark,
+        ResearchSearchRequest(expected_revision=1, execution_mode="parameter_search", domains=[]),
+    )
+    assert not preview.valid
+    assert "requires at least one" in " ".join(preview.errors)
+
+
+def test_search_preview_start_get_cancel_and_reattach_are_project_scoped(
+    tmp_path: Path, monkeypatch
+):
+    client, project, database = _persisted_client(tmp_path)
+
+    class NoopThread:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(app_module.threading, "Thread", NoopThread)
+    request = {
+        "expected_revision": project["revision"],
+        "execution_mode": "selected_configuration",
+        "domains": [],
+        "trial_budget": 1,
+        "seed": 7,
+    }
+    try:
+        preview = client.post(
+            f"/api/studio/research/projects/{project['id']}/search/preview",
+            json=request,
+        )
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["valid"] is True
+
+        started = client.post(
+            f"/api/studio/research/projects/{project['id']}/search/jobs",
+            json=request,
+        )
+        assert started.status_code == 202, started.text
+        job = started.json()
+        assert job["status"] == "QUEUED"
+        assert job["project_id"] == project["id"]
+
+        listed = client.get(
+            f"/api/studio/research/projects/{project['id']}/search/jobs"
+        )
+        assert listed.status_code == 200
+        assert listed.json()[0]["id"] == job["id"]
+
+        # A new client/store can reattach to the durable job after a refresh.
+        app.dependency_overrides.clear()
+        def override_store():
+            with SqliteStudioRunStore(database) as store:
+                yield store
+
+        app.dependency_overrides[studio_run_store] = override_store
+        reattached = TestClient(app)
+        try:
+            fetched = reattached.get(
+                f"/api/studio/research/projects/{project['id']}/search/jobs/{job['id']}"
+            )
+            assert fetched.status_code == 200
+            assert fetched.json()["checkpoint"] is None
+            cancelled = reattached.post(
+                f"/api/studio/research/projects/{project['id']}/search/jobs/{job['id']}/cancel"
+            )
+            assert cancelled.status_code == 200
+            assert cancelled.json()["status"] == "CANCELLED"
+        finally:
+            app.dependency_overrides.clear()
+    finally:
+        app.dependency_overrides.clear()

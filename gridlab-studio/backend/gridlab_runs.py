@@ -547,6 +547,14 @@ def _effective_grid_config(
                 regime = dict(regime)
                 regime[ignored_field] = default_value
                 effective_grid["regime"] = regime
+    # Ticket 56 submits the complete project-bound effective configuration,
+    # not only the grid block. Merge the non-grid blocks through the same
+    # backend defaults used by the regular Grid Lab run path so research
+    # execution cannot silently drop sizing, accounting, or safety controls.
+    submitted_spec = request.spec.model_dump(exclude_none=True)
+    for key, value in submitted_spec.items():
+        if key != "grid":
+            effective[key] = _deep_merge(effective.get(key), value) if isinstance(value, dict) else value
     effective["grid"] = effective_grid
     effective.pop("data", None)
     return effective

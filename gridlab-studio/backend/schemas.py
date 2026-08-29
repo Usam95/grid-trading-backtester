@@ -816,6 +816,116 @@ class ResearchConfigurationSaveResponse(_Block):
     staled_dependencies: list[str] = Field(default_factory=list)
 
 
+# --- Durable Research Studio execution/search (Ticket 56) ------------------
+
+ResearchExecutionMode = Literal["selected_configuration", "parameter_search"]
+
+
+class ResearchSearchDomain(_Block):
+    """A browser-declared domain that the backend normalises and validates.
+
+    ``values`` is used for discrete/enum domains. Numeric domains may use an
+    explicit ``start``/``stop``/``step`` (or ``resolution``) definition. The
+    browser never expands a domain; expansion and legality are backend facts.
+    """
+
+    path: str = Field(min_length=1)
+    values: list[Any] = Field(default_factory=list)
+    start: Any = None
+    stop: Any = None
+    step: Any = None
+    resolution: Optional[int] = Field(default=None, ge=2, le=256)
+    scale: Literal["linear", "log"] = "linear"
+    unit: Optional[str] = None
+    mapping: Optional[str] = None
+
+
+class ResearchSearchRequest(_Block):
+    expected_revision: int = Field(ge=1)
+    execution_mode: ResearchExecutionMode
+    domains: list[ResearchSearchDomain] = Field(default_factory=list)
+    trial_budget: int = Field(default=32, ge=1, le=512)
+    seed: int = Field(default=18018, ge=0, le=2**31 - 1)
+
+
+class ResearchSearchPreview(_Block):
+    """Immutable, backend-owned execution plan shown before submission."""
+
+    valid: bool
+    project_id: str
+    project_revision: int = Field(ge=1)
+    execution_mode: ResearchExecutionMode
+    dataset_identity: str
+    range_identity: str
+    configuration_identity: str
+    benchmark_identity: Optional[str] = None
+    family_identity: Optional[str] = None
+    effective: dict[str, Any] = Field(default_factory=dict)
+    fixed_parameters: dict[str, Any] = Field(default_factory=dict)
+    search_parameters: dict[str, Any] = Field(default_factory=dict)
+    normalized_domains: list[ResearchSearchDomain] = Field(default_factory=list)
+    raw_combination_count: int = Field(ge=0)
+    evaluated_trial_budget: int = Field(ge=0)
+    generated_trial_count: int = Field(ge=0)
+    validation_plan: dict[str, Any] = Field(default_factory=dict)
+    seed: Optional[int] = None
+    estimated_work: str = "small"
+    estimated_runtime_seconds: Optional[int] = Field(default=None, ge=0)
+    storage_estimate_bytes: Optional[int] = Field(default=None, ge=0)
+    warnings: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+class ResearchSearchTrial(_Block):
+    ordinal: int = Field(ge=0)
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    configuration_identity: str
+    engine_configuration_identity: Optional[str] = None
+    status: Literal["PENDING", "RUNNING", "COMPLETED", "FAILED", "INVALID", "DUPLICATE"]
+    result: Optional[dict[str, Any]] = None
+    error: Optional[str] = None
+
+
+class ResearchSearchIdentity(_Block):
+    code: str
+    project: str
+    configuration: str
+    dataset: str
+    range: str
+    benchmark: Optional[str] = None
+    family: str
+    request: str
+    cache_key: str
+
+
+class ResearchSearchJob(_Block):
+    id: str
+    status: Literal[
+        "QUEUED", "RUNNING", "RESUMABLE", "CANCELLING", "COMPLETED", "CANCELLED", "FAILED"
+    ]
+    created_at: datetime
+    updated_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    elapsed_seconds: int = Field(default=0, ge=0)
+    progress: int = Field(ge=0, le=100)
+    phase: str
+    checkpoint: Optional[str] = None
+    worker_history: list[dict[str, Any]] = Field(default_factory=list)
+    error: Optional[str] = None
+    project_id: str
+    request: ResearchSearchRequest
+    preview: ResearchSearchPreview
+    identity: ResearchSearchIdentity
+    trials: list[ResearchSearchTrial] = Field(default_factory=list)
+    attempted_trials: int = Field(default=0, ge=0)
+    completed_trials: int = Field(default=0, ge=0)
+    failed_trials: int = Field(default=0, ge=0)
+    cache_hit: bool = False
+    cached_from_job_id: Optional[str] = None
+    winner_eligible: bool = False
+
+
 # --- Research benchmark registry (Ticket 55) -------------------------------
 
 ResearchBenchmarkKind = Literal["buy_and_hold", "fixed_grid", "legacy_price_drift"]
@@ -2076,6 +2186,14 @@ class ResearchDataWorkspace(_Block):
 
 class GridLabRunSubmissionSpec(_Block):
     grid: GridSpec = Field(default_factory=GridSpec)
+    initial_cash: Optional[float] = Field(default=None, gt=0)
+    sizing: Optional[SizingSpec] = None
+    fees: Optional[FeesSpec] = None
+    slippage: Optional[SlippageSpec] = None
+    fill: Optional[FillSpec] = None
+    bootstrap: Optional[BootstrapSpec] = None
+    constraints: Optional[ConstraintsSpec] = None
+    exchange_rules: Optional[ExchangeRulesSpec] = None
 
 
 class GridLabRunRequest(_Block):

@@ -22,6 +22,7 @@ from backend.schemas import (
     ResearchBenchmarkArtifact,
     ResearchBenchmarkJob,
     ResearchBenchmarkSelection,
+    ResearchSearchJob,
     StudioBacktestRun,
 )
 
@@ -139,6 +140,24 @@ class SqliteStudioRunStore:
                 created_at TEXT NOT NULL,
                 payload_json TEXT NOT NULL
             )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_search_jobs (
+                job_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                cache_key TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_search_jobs_cache_idx
+            ON studio_research_search_jobs (cache_key, updated_at DESC)
             """
         )
         self._connection.execute(
@@ -532,6 +551,91 @@ class SqliteStudioRunStore:
             )
             self._connection.execute(
                 "UPDATE studio_research_projects SET updated_at = ?, payload_json = ? WHERE project_id = ?",
+                (project.updated_at.isoformat(), project.model_dump_json(), project.id),
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def save_research_search_job(self, job: ResearchSearchJob) -> None:
+        self._connection.execute(
+            "INSERT OR REPLACE INTO studio_research_search_jobs "
+            "(job_id, project_id, updated_at, status, cache_key, payload_json) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (job.id, job.project_id, job.updated_at.isoformat(), job.status,
+             job.identity.cache_key, job.model_dump_json()),
+        )
+        self._connection.commit()
+
+    def get_research_search_job(self, job_id: str) -> ResearchSearchJob | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        return None if row is None else ResearchSearchJob.model_validate_json(row[0])
+
+    def list_research_search_jobs(self, project_id: str | None = None) -> list[ResearchSearchJob]:
+        if project_id is None:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_search_jobs ORDER BY updated_at DESC"
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_search_jobs "
+                "WHERE project_id = ? ORDER BY updated_at DESC",
+                (project_id,),
+            ).fetchall()
+        return [ResearchSearchJob.model_validate_json(row[0]) for row in rows]
+
+    def latest_research_search_job_by_cache_key(
+        self, cache_key: str, project_id: str | None = None
+    ) -> ResearchSearchJob | None:
+        if project_id is None:
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_search_jobs "
+                "WHERE cache_key = ? ORDER BY updated_at DESC LIMIT 1",
+                (cache_key,),
+            ).fetchone()
+        else:
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_search_jobs "
+                "WHERE cache_key = ? AND project_id = ? ORDER BY updated_at DESC LIMIT 1",
+                (cache_key, project_id),
+            ).fetchone()
+        return None if row is None else ResearchSearchJob.model_validate_json(row[0])
+
+    def bind_research_search_job_atomic(
+        self,
+        job: ResearchSearchJob,
+        project: ResearchProject,
+        *,
+        expected_revision: int,
+    ) -> None:
+        """Persist a search job and its project reference in one transaction."""
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_projects WHERE project_id = ?",
+                (project.id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(project.id)
+            current = ResearchProject.model_validate_json(row[0])
+            if current.revision != expected_revision:
+                raise ProjectRevisionConflictError(expected_revision, current.revision)
+            if job.project_id != project.id:
+                raise ValueError("research search job does not belong to project")
+            self._connection.execute(
+                "INSERT OR REPLACE INTO studio_research_search_jobs "
+                "(job_id, project_id, updated_at, status, cache_key, payload_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (job.id, job.project_id, job.updated_at.isoformat(), job.status,
+                 job.identity.cache_key, job.model_dump_json()),
+            )
+            self._connection.execute(
+                "UPDATE studio_research_projects SET updated_at = ?, payload_json = ? "
+                "WHERE project_id = ?",
                 (project.updated_at.isoformat(), project.model_dump_json(), project.id),
             )
             self._connection.commit()

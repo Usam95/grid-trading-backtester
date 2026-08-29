@@ -8,7 +8,7 @@ job whose evidence is preserved for later analysis and candidate selection.
 **Blocked by:** 55 — Store and reuse identified benchmark results; 55A — Harden
 benchmark project isolation and identity semantics.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Frontend target (Research Studio V2)
 
@@ -146,3 +146,35 @@ git status --short
 
 Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
 warnings, and risks. If complete and merged, Ticket 57 is the next ticket.
+
+## Answer
+
+Implemented on `codex/ticket-56-parameter-search` and merged into
+`codex/regime-aware-research-studio-migration`. Research Studio V2 now offers
+the two explicit execution modes: selected configuration (exactly one identity-
+matching trial) and bounded deterministic parameter search. The backend
+normalises every domain against the Ticket 54 catalogue, rejects fixed or
+inactive dimensions, excessive combinations, unready strict-replay data, and
+insufficient warm-up before execution, and returns an immutable review with
+fixed/search parameters, benchmark/data/configuration identities, budget,
+validation plan, seed, work, and storage estimates.
+
+Search jobs are project-scoped and persisted in the existing `SqliteStudioRunStore`
+with resumable/cancellable lifecycle, deterministic family/request/cache
+identities, per-trial checkpoints, failures, and canonical Grid Lab evidence.
+Selected and searched trials both use the same `compute_gridlab_run_evidence`
+execution path; incomplete or cancelled jobs never become winner-eligible.
+V2 includes typed API/client contracts, execution/review UI, job refresh and
+cancel controls, and the production bundle.
+
+Evidence: Ticket 56 planner/API/store tests passed 7, including preview,
+durable start, project-scoped listing/get/cancel, and refresh reattachment;
+affected V2 Vitest passed 42 and TypeScript typecheck/build passed; Ruff passed
+on changed Python files; OpenAPI was regenerated for both Studio frontends.
+The execution editor exposes discrete values and numeric start/stop/step or
+resolution domains with unit, scale, and mapping, and the review promotes
+benchmark, seed, accounting, cost, execution/venue, and storage facts to
+first-class fields. Existing archive-backed engine tests remain blocked in this
+workstation by the known Windows permission-denied partitions (not a Ticket 56
+failure). The complete baseline gate and real full-scale research run were not
+requested/executed.
