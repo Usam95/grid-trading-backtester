@@ -7,14 +7,55 @@ from backend.research_search import build_search_identity, build_search_plan
 from backend.schemas import ResearchSearchDomain, ResearchSearchJob, ResearchSearchRequest
 from backend.studio_runs import SqliteStudioRunStore
 import backend.research_search_service as service_module
+from backend import benchmark_registry
+from backend.benchmark_registry import completed_artifact
 from backend.app import app
-from test_ticket56_parameter_search import _persisted_client
+from backend.schemas import ResearchBenchmarkRequest
+from test_ticket56_parameter_search import (
+    _complete_buy_and_hold_metrics,
+    _persisted_client,
+)
 
 from test_ticket56_parameter_search import _inputs
 
 
 def _job(tmp_path: Path, *, statuses: list[str] | None = None) -> tuple[Path, ResearchSearchJob]:
     project, selection, configuration, benchmark = _inputs()
+    benchmark_request = ResearchBenchmarkRequest(
+        kind="buy_and_hold",
+        data_selection_id=selection.selection_id,
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        configuration_identity=configuration.configuration_id,
+        configuration_economic_identity=benchmark_registry.economic_configuration_identity(
+            configuration.effective
+        ),
+        allocation={
+            "quote": configuration.effective["initial_cash"],
+            "quote_asset": selection.quote_asset,
+        },
+        starting_holdings={
+            "base": 0,
+            "quote": configuration.effective["initial_cash"],
+            "quote_asset": selection.quote_asset,
+            "bootstrap": configuration.effective.get("bootstrap", {}),
+        },
+        costs=configuration.effective.get("fees", {}),
+        execution={
+            "fill": configuration.effective.get("fill", {}),
+            "slippage": configuration.effective.get("slippage", {}),
+        },
+        venue=configuration.effective.get("exchange_rules", {}),
+        engine_identity=benchmark_registry.ENGINE_IDENTITY,
+        build_identity=benchmark_registry.BUILD_IDENTITY,
+        schema_identity=benchmark_registry.SCHEMA_IDENTITY,
+        project_id=project.id,
+    )
+    benchmark_artifact = completed_artifact(
+        benchmark_request,
+        _complete_buy_and_hold_metrics(benchmark_request),
+    ).model_copy(update={"artifact_id": "artifact-56"})
+    benchmark = benchmark.model_copy(update={"artifact_ids": [benchmark_artifact.artifact_id]})
     request = ResearchSearchRequest(
         expected_revision=project.revision,
         execution_mode="parameter_search" if statuses and len(statuses) > 1 else "selected_configuration",
@@ -46,6 +87,7 @@ def _job(tmp_path: Path, *, statuses: list[str] | None = None) -> tuple[Path, Re
     database = tmp_path / "studio.sqlite3"
     with SqliteStudioRunStore(database) as store:
         store.save_research_search_job(job)
+        store.save_benchmark_artifact(benchmark_artifact)
     return database, job
 
 

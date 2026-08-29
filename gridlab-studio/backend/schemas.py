@@ -10,16 +10,23 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import (
     AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
+    PlainSerializer,
     StrictStr,
     model_validator,
 )
+
+
+ApiDecimal = Annotated[
+    Decimal,
+    PlainSerializer(float, return_type=float, when_used="json"),
+]
 
 
 class _Block(BaseModel):
@@ -981,6 +988,148 @@ class ResearchBenchmarkIdentity(_Block):
     cache_key: str
 
 
+class _ResearchBenchmarkRecord(_Block):
+    """Typed benchmark records with a dict-compatible read surface.
+
+    Benchmark requests were historically persisted as nested dictionaries.
+    Keeping ``get``/``[]`` compatibility lets older callers read the durable
+    JSON shape while the required economic fields are now validated by
+    Pydantic at the backend boundary.  Extra keys remain available as
+    forward-compatible, identity-bearing extensions.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    def __getitem__(self, key: str) -> Any:
+        try:
+            return getattr(self, key)
+        except AttributeError as exc:
+            raise KeyError(key) from exc
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return getattr(self, key, default)
+
+    def items(self):
+        return self.model_dump(exclude_none=True).items()
+
+
+class ResearchBenchmarkAllocation(_ResearchBenchmarkRecord):
+    """The common quote allocation used by the primary run and benchmarks."""
+
+    quote: ApiDecimal = Field(gt=0)
+    quote_asset: str = Field(min_length=1)
+    base: ApiDecimal = Field(default=Decimal("0"), ge=0)
+    base_asset: Optional[str] = None
+
+
+class ResearchBenchmarkHoldings(_ResearchBenchmarkRecord):
+    """Exact starting base/quote holdings and their bootstrap policy."""
+
+    base: ApiDecimal = Field(default=Decimal("0"), ge=0)
+    quote: ApiDecimal = Field(default=Decimal("0"), ge=0)
+    base_asset: Optional[str] = None
+    quote_asset: Optional[str] = None
+    bootstrap: dict[str, Any] = Field(default_factory=dict)
+
+
+# The longer name is useful to API clients while the shorter name mirrors the
+# domain vocabulary used by the rest of the Studio backend.
+ResearchBenchmarkStartingHoldings = ResearchBenchmarkHoldings
+
+
+class ResearchBenchmarkCosts(_ResearchBenchmarkRecord):
+    """Declared fee rates, including optional side-specific overrides."""
+
+    maker: ApiDecimal = Field(default=Decimal("0"), ge=0)
+    taker: ApiDecimal = Field(default=Decimal("0.0005"), ge=0)
+    acquisition_fee_rate: Optional[ApiDecimal] = Field(default=None, ge=0)
+    disposal_fee_rate: Optional[ApiDecimal] = Field(default=None, ge=0)
+
+
+class ResearchBenchmarkSlippage(_ResearchBenchmarkRecord):
+    """Execution-price adjustments for acquisition and terminal disposal."""
+
+    spread_frac: Optional[ApiDecimal] = Field(default=None, ge=0)
+    impact_frac: Optional[ApiDecimal] = Field(default=None, ge=0)
+    acquisition_frac: Optional[ApiDecimal] = Field(default=None, ge=0)
+    disposal_frac: Optional[ApiDecimal] = Field(default=None, ge=0)
+    acquisition_slippage_frac: Optional[ApiDecimal] = Field(default=None, ge=0)
+    disposal_slippage_frac: Optional[ApiDecimal] = Field(default=None, ge=0)
+    terminal_disposal_slippage_frac: Optional[ApiDecimal] = Field(default=None, ge=0)
+
+
+class ResearchBenchmarkExecution(_ResearchBenchmarkRecord):
+    """Fill and slippage assumptions applied by the benchmark worker."""
+
+    fill: Any = Field(default_factory=dict)
+    slippage: ResearchBenchmarkSlippage = Field(
+        default_factory=ResearchBenchmarkSlippage
+    )
+
+
+class ResearchBenchmarkVenue(_ResearchBenchmarkRecord):
+    """Venue/rule facts that can change admissible execution economics."""
+
+    name: Optional[str] = None
+    venue: Optional[str] = None
+    market: Optional[str] = None
+    rules_identity: Optional[str] = None
+    enabled: Optional[bool] = None
+    tick_size: Optional[float] = Field(default=None, gt=0)
+    step_size: Optional[float] = Field(default=None, gt=0)
+    min_qty: Optional[float] = Field(default=None, gt=0)
+    min_notional: Optional[float] = Field(default=None, gt=0)
+
+
+class ResearchBenchmarkTerminalDisposal(_ResearchBenchmarkRecord):
+    """Sealed terminal base-to-quote conversion for a benchmark result."""
+
+    status: Literal["DISPOSED"]
+    base_quantity: ApiDecimal = Field(ge=0)
+    market_price: ApiDecimal = Field(gt=0)
+    execution_price: ApiDecimal = Field(gt=0)
+    gross_quote_proceeds: ApiDecimal = Field(ge=0)
+    fee_quote: ApiDecimal = Field(ge=0)
+    net_quote_proceeds: ApiDecimal = Field(ge=0)
+
+
+class ResearchBenchmarkMetrics(_ResearchBenchmarkRecord):
+    """Typed headline and terminal accounting metrics."""
+
+    total_return: Optional[ApiDecimal] = None
+    final_equity: Optional[ApiDecimal] = None
+    max_drawdown: Optional[ApiDecimal] = None
+    fees_paid: Optional[ApiDecimal] = Field(default=None, ge=0)
+    acquisition_fee_quote: Optional[ApiDecimal] = Field(default=None, ge=0)
+    terminal_disposal_fee_quote: Optional[ApiDecimal] = Field(default=None, ge=0)
+    base_holdings: Optional[ApiDecimal] = Field(default=None, ge=0)
+    final_base_holdings: Optional[ApiDecimal] = Field(default=None, ge=0)
+    final_quote_holdings: Optional[ApiDecimal] = Field(default=None, ge=0)
+    acquisition_market_price: Optional[ApiDecimal] = Field(default=None, gt=0)
+    acquisition_price: Optional[ApiDecimal] = Field(default=None, gt=0)
+    acquisition_slippage_frac: Optional[ApiDecimal] = Field(default=None, ge=0)
+    acquisition_fee_rate: Optional[ApiDecimal] = Field(default=None, ge=0)
+    terminal_disposal_market_price: Optional[ApiDecimal] = Field(default=None, gt=0)
+    terminal_disposal_price: Optional[ApiDecimal] = Field(default=None, gt=0)
+    terminal_disposal_slippage_frac: Optional[ApiDecimal] = Field(default=None, ge=0)
+    terminal_disposal_fee_rate: Optional[ApiDecimal] = Field(default=None, ge=0)
+    terminal_disposal_gross_quote_proceeds: Optional[ApiDecimal] = Field(default=None, ge=0)
+    terminal_disposal_quote_proceeds: Optional[ApiDecimal] = Field(default=None, ge=0)
+    quote_asset: Optional[str] = None
+    equity_curve: list[ApiDecimal] = Field(default_factory=list)
+    terminal_disposal: Optional[ResearchBenchmarkTerminalDisposal] = None
+
+
+class ResearchBenchmarkProvenance(_ResearchBenchmarkRecord):
+    """Evidence status needed before a benchmark can enter comparison."""
+
+    computed: bool = False
+    source: str = "unknown"
+    unverified_sections: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+    job_id: Optional[str] = None
+
+
 class ResearchBenchmarkChoice(_Block):
     """The only benchmark input accepted from the Research browser."""
 
@@ -997,16 +1146,26 @@ class ResearchBenchmarkRequest(ResearchBenchmarkChoice):
     dataset_identity: str
     range_identity: str
     configuration_identity: str
-    allocation: dict[str, Any] = Field(default_factory=dict)
-    starting_holdings: dict[str, Any] = Field(default_factory=dict)
-    costs: dict[str, Any] = Field(default_factory=dict)
-    execution: dict[str, Any] = Field(default_factory=dict)
-    venue: dict[str, Any] = Field(default_factory=dict)
+    allocation: ResearchBenchmarkAllocation
+    starting_holdings: ResearchBenchmarkHoldings = Field(
+        default_factory=ResearchBenchmarkHoldings
+    )
+    costs: ResearchBenchmarkCosts = Field(default_factory=ResearchBenchmarkCosts)
+    execution: ResearchBenchmarkExecution = Field(
+        default_factory=ResearchBenchmarkExecution
+    )
+    venue: ResearchBenchmarkVenue = Field(default_factory=ResearchBenchmarkVenue)
+    # ``configuration_identity`` is project-scoped.  This optional economic
+    # identity lets identical effective configurations be reused across
+    # projects without putting project ownership into the cache key.
+    configuration_economic_identity: Optional[str] = None
     engine_identity: str
     build_identity: str
     schema_identity: str
     seed: Optional[int] = None
     project_id: str
+    project_revision: Optional[int] = Field(default=None, ge=1)
+    presentation: dict[str, Any] = Field(default_factory=dict)
 
 
 class ResearchBenchmarkArtifact(_Block):
@@ -1016,8 +1175,11 @@ class ResearchBenchmarkArtifact(_Block):
     benchmark_kind: ResearchBenchmarkKind
     identity: ResearchBenchmarkIdentity
     status: ResearchBenchmarkStatus
-    metrics: dict[str, Any] = Field(default_factory=dict)
-    provenance: dict[str, Any] = Field(default_factory=dict)
+    metrics: ResearchBenchmarkMetrics = Field(default_factory=ResearchBenchmarkMetrics)
+    provenance: ResearchBenchmarkProvenance = Field(
+        default_factory=ResearchBenchmarkProvenance
+    )
+    request: Optional[ResearchBenchmarkRequest] = None
     created_at: datetime
     historical: bool = False
     eligible_for_comparison: bool = True
