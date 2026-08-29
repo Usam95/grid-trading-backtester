@@ -3330,9 +3330,13 @@ export interface components {
         GridLabRunRequest: {
             /** Dataset Identity */
             dataset_identity: string;
+            /** End */
+            end?: string | null;
             /** Range Identity */
             range_identity: string;
             spec?: components["schemas"]["GridLabRunSubmissionSpec"];
+            /** Start */
+            start?: string | null;
             /**
              * Strict Replay
              * @default true
@@ -5193,6 +5197,8 @@ export interface components {
             cached_from_job_id?: string | null;
             /** Checkpoint */
             checkpoint?: string | null;
+            /** Claimed At */
+            claimed_at?: string | null;
             /** Completed At */
             completed_at?: string | null;
             /**
@@ -5205,6 +5211,11 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Duplicate Trials
+             * @default 0
+             */
+            duplicate_trials: number;
             /**
              * Elapsed Seconds
              * @default 0
@@ -5220,8 +5231,18 @@ export interface components {
             /** Id */
             id: string;
             identity: components["schemas"]["ResearchSearchIdentity"];
+            /**
+             * Invalid Trials
+             * @default 0
+             */
+            invalid_trials: number;
             /** Phase */
             phase: string;
+            /**
+             * Planned Trials
+             * @default 0
+             */
+            planned_trials: number;
             preview: components["schemas"]["ResearchSearchPreview"];
             /** Progress */
             progress: number;
@@ -5251,6 +5272,8 @@ export interface components {
             worker_history?: {
                 [key: string]: unknown;
             }[];
+            /** Worker Id */
+            worker_id?: string | null;
         };
         /**
          * ResearchSearchPreview
@@ -5333,6 +5356,8 @@ export interface components {
             execution_mode: "selected_configuration" | "parameter_search";
             /** Expected Revision */
             expected_revision: number;
+            /** Reviewed Plan Identity */
+            reviewed_plan_identity?: string | null;
             /**
              * Seed
              * @default 18018

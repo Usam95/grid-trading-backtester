@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
 import {
   ProjectError,
@@ -88,6 +88,8 @@ export function ResearchExecution({
   const [jobs, setJobs] = useState<ResearchSearchJob[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const jobsRef = useRef<ResearchSearchJob[]>([]);
+  jobsRef.current = jobs;
 
   useEffect(() => {
     const maybeCatalogue = port as ResearchProjectPort & {
@@ -97,18 +99,42 @@ export function ResearchExecution({
     void maybeCatalogue.loadConfigurationCatalogue(project.id).then(setCatalogue).catch((reason) => setError(formatError(reason)));
   }, [port, project.id]);
 
-  const refreshJobs = () => {
-    void port.listSearchJobs(project.id).then(setJobs).catch((reason) => setError(formatError(reason)));
-  };
+  const refreshJobs = useCallback(async () => {
+    try {
+      const next = await port.listSearchJobs(project.id);
+      jobsRef.current = next;
+      setJobs(next);
+    } catch (reason) {
+      setError(formatError(reason));
+    }
+  }, [port, project.id]);
   useEffect(() => {
-    refreshJobs();
+    let disposed = false;
+    const poll = async () => {
+      try {
+        const next = await port.listSearchJobs(project.id);
+        if (disposed) return;
+        jobsRef.current = next;
+        setJobs(next);
+      } catch (reason) {
+        if (!disposed) setError(formatError(reason));
+      }
+    };
+    void poll();
     const interval = window.setInterval(() => {
-      if (jobs.some((job) => ["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"].includes(job.status))) refreshJobs();
+      if (jobsRef.current.some((job) => ["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"].includes(job.status))) void poll();
     }, 2000);
-    return () => window.clearInterval(interval);
-    // Polling is intentionally tied to the project, not a browser-owned job.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id]);
+    return () => {
+      disposed = true;
+      window.clearInterval(interval);
+    };
+  }, [port, project.id]);
+
+  useEffect(() => {
+    // A project revision change means the previous review no longer describes
+    // the inputs that a new job would admit.
+    setPreview(undefined);
+  }, [project.id, project.revision]);
 
   const searchableFields = useMemo(
     () => catalogue?.fields.filter((field) => field.search_eligible) ?? [],
@@ -135,6 +161,11 @@ export function ResearchExecution({
     };
   };
 
+  const editDomain = (index: number, patch: Partial<DomainDraft>) => {
+    setPreview(undefined);
+    updateDraft(setDomains, index, patch);
+  };
+
   const review = async () => {
     setBusy(true);
     setError(undefined);
@@ -153,15 +184,37 @@ export function ResearchExecution({
     setBusy(true);
     setError(undefined);
     try {
-      const request = { expected_revision: project.revision, ...requestFor() };
+      if (!preview?.valid || !preview.family_identity) return;
+      const request = {
+        expected_revision: project.revision,
+        reviewed_plan_identity: preview.family_identity,
+        ...requestFor(),
+      };
       const job = await port.startSearch(project.id, request);
-      setJobs((current) => [job, ...current.filter((item) => item.id !== job.id)]);
+      setJobs((current) => {
+        const next = [job, ...current.filter((item) => item.id !== job.id)];
+        jobsRef.current = next;
+        return next;
+      });
       const refreshed = await port.getProject(project.id);
       onProjectChange(refreshed);
     } catch (reason) {
       setError(formatError(reason));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const cancel = async (job: ResearchSearchJob) => {
+    try {
+      const updated = await port.cancelSearchJob(project.id, job.id);
+      setJobs((current) => {
+        const next = current.map((item) => item.id === updated.id ? updated : item);
+        jobsRef.current = next;
+        return next;
+      });
+    } catch (reason) {
+      setError(formatError(reason));
     }
   };
 
@@ -191,35 +244,35 @@ export function ResearchExecution({
         <div className="search-domain-editor">
           <div className="section-heading section-heading--compact">
             <div><h4>Search parameters</h4><p>Fixed, safety, accounting, venue, and data assumptions stay backend-bound.</p></div>
-            <button type="button" className="button button--ghost" onClick={() => setDomains((current) => [...current, emptyDomain(searchableFields[0]?.path)])}>Add parameter</button>
+            <button type="button" className="button button--ghost" onClick={() => { setPreview(undefined); setDomains((current) => [...current, emptyDomain(searchableFields[0]?.path)]); }}>Add parameter</button>
           </div>
           {domains.map((domain, index) => {
             const field = searchableFields.find((item) => item.path === domain.path);
             const enumField = Boolean(field?.allowed_values?.length);
             return <div className="search-domain-row" key={`${index}-${domain.path}`}>
               <div className="search-domain-row__header">
-                <select aria-label={`Search parameter ${index + 1}`} value={domain.path} onChange={(event) => updateDraft(setDomains, index, { path: event.target.value })}>
+                <select aria-label={`Search parameter ${index + 1}`} value={domain.path} onChange={(event) => editDomain(index, { path: event.target.value })}>
                 <option value="">Choose a searchable field</option>
                 {searchableFields.map((field) => <option key={field.path} value={field.path}>{field.path}</option>)}
                 </select>
-                <button type="button" className="button button--ghost" onClick={() => setDomains((current) => current.filter((_, itemIndex) => itemIndex !== index))} disabled={domains.length === 1}>Remove</button>
+                <button type="button" className="button button--ghost" onClick={() => { setPreview(undefined); setDomains((current) => current.filter((_, itemIndex) => itemIndex !== index)); }} disabled={domains.length === 1}>Remove</button>
               </div>
               {field && <p className="search-domain-meta"><strong>{field.name}</strong> · {field.unit} · {field.legal_range}{enumField ? ` · allowed: ${field.allowed_values?.join(", ")}` : ""}</p>}
               <div className="search-domain-fields">
-                <label>{enumField ? "Discrete values" : "Discrete values (optional)"}<input aria-label={`Values for search parameter ${index + 1}`} value={domain.values} placeholder='JSON or comma separated, e.g. [8, 12, 16]' onChange={(event) => updateDraft(setDomains, index, { values: event.target.value })} /></label>
-                <label>Start<input aria-label={`Start for search parameter ${index + 1}`} value={domain.start} placeholder="numeric start" onChange={(event) => updateDraft(setDomains, index, { start: event.target.value })} /></label>
-                <label>Stop<input aria-label={`Stop for search parameter ${index + 1}`} value={domain.stop} placeholder="numeric stop" onChange={(event) => updateDraft(setDomains, index, { stop: event.target.value })} /></label>
-                <label>Step<input aria-label={`Step for search parameter ${index + 1}`} value={domain.step} placeholder="optional step" onChange={(event) => updateDraft(setDomains, index, { step: event.target.value })} /></label>
-                <label>Resolution<input type="number" min="2" max="256" aria-label={`Resolution for search parameter ${index + 1}`} value={domain.resolution} placeholder="optional count" onChange={(event) => updateDraft(setDomains, index, { resolution: event.target.value })} /></label>
-                <label>Scale<select aria-label={`Scale for search parameter ${index + 1}`} value={domain.scale} onChange={(event) => updateDraft(setDomains, index, { scale: event.target.value as DomainDraft["scale"] })}><option value="linear">Linear</option><option value="log">Log</option></select></label>
-                <label>Unit<input aria-label={`Unit for search parameter ${index + 1}`} value={domain.unit} placeholder={field?.unit ?? "optional"} onChange={(event) => updateDraft(setDomains, index, { unit: event.target.value })} /></label>
-                <label>Mapping<input aria-label={`Mapping for search parameter ${index + 1}`} value={domain.mapping} placeholder="optional mapping" onChange={(event) => updateDraft(setDomains, index, { mapping: event.target.value })} /></label>
+                <label>{enumField ? "Discrete values" : "Discrete values (optional)"}<input aria-label={`Values for search parameter ${index + 1}`} value={domain.values} placeholder='JSON or comma separated, e.g. [8, 12, 16]' onChange={(event) => editDomain(index, { values: event.target.value })} /></label>
+                <label>Start<input aria-label={`Start for search parameter ${index + 1}`} value={domain.start} placeholder="numeric start" onChange={(event) => editDomain(index, { start: event.target.value })} /></label>
+                <label>Stop<input aria-label={`Stop for search parameter ${index + 1}`} value={domain.stop} placeholder="numeric stop" onChange={(event) => editDomain(index, { stop: event.target.value })} /></label>
+                <label>Step<input aria-label={`Step for search parameter ${index + 1}`} value={domain.step} placeholder="optional step" onChange={(event) => editDomain(index, { step: event.target.value })} /></label>
+                <label>Resolution<input type="number" min="2" max="256" aria-label={`Resolution for search parameter ${index + 1}`} value={domain.resolution} placeholder="optional count" onChange={(event) => editDomain(index, { resolution: event.target.value })} /></label>
+                <label>Scale<select aria-label={`Scale for search parameter ${index + 1}`} value={domain.scale} onChange={(event) => editDomain(index, { scale: event.target.value as DomainDraft["scale"] })}><option value="linear">Linear</option><option value="log">Log</option></select></label>
+                <label>Unit<input aria-label={`Unit for search parameter ${index + 1}`} value={domain.unit} placeholder={field?.unit ?? "optional"} onChange={(event) => editDomain(index, { unit: event.target.value })} /></label>
+                <label>Mapping<input aria-label={`Mapping for search parameter ${index + 1}`} value={domain.mapping} placeholder="optional mapping" onChange={(event) => editDomain(index, { mapping: event.target.value })} /></label>
               </div>
             </div>;
           })}
           <div className="execution-inputs">
-            <label>Trial budget<input type="number" min="1" max="512" value={budget} onChange={(event) => setBudget(event.target.value)} /></label>
-            <label>Seed<input type="number" min="0" value={seed} onChange={(event) => setSeed(event.target.value)} /></label>
+            <label>Trial budget<input type="number" min="1" max="512" value={budget} onChange={(event) => { setPreview(undefined); setBudget(event.target.value); }} /></label>
+            <label>Seed<input type="number" min="0" value={seed} onChange={(event) => { setPreview(undefined); setSeed(event.target.value); }} /></label>
           </div>
         </div>
       )}
@@ -231,7 +284,7 @@ export function ResearchExecution({
       </div>
 
       {preview && <PlanReview preview={preview} />}
-      <JobList jobs={jobs} onCancel={(job) => void port.cancelSearchJob(project.id, job.id).then((updated) => setJobs((current) => current.map((item) => item.id === updated.id ? updated : item))).catch((reason) => setError(formatError(reason)))} />
+      <JobList jobs={jobs} onCancel={(job) => void cancel(job)} />
     </section>
   );
 }
@@ -279,5 +332,5 @@ function formatNestedFact(effective: Record<string, unknown>, path: string[]): s
 
 function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job: ResearchSearchJob) => void }) {
   if (!jobs.length) return <p className="muted">No research runs started for this project yet.</p>;
-  return <div className="execution-jobs"><div className="section-heading section-heading--compact"><h4>Research runs</h4><span className="muted">Jobs remain reattachable after refresh.</span></div>{jobs.map((job) => <article className="execution-job" key={job.id}><div><strong>{job.request.execution_mode === "selected_configuration" ? "Selected configuration" : "Parameter search"}</strong><span className="muted tnum"> · {job.status} · {job.progress}% · {job.attempted_trials}/{job.preview.generated_trial_count} trials</span></div>{["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"].includes(job.status) && <button type="button" className="button button--ghost" onClick={() => onCancel(job)}>Cancel</button>}{job.error && <p className="inline-error">{job.error}</p>}</article>)}</div>;
+  return <div className="execution-jobs"><div className="section-heading section-heading--compact"><h4>Research runs</h4><span className="muted">Jobs remain reattachable after refresh.</span></div>{jobs.map((job) => <article className="execution-job" key={job.id}><div><strong>{job.request.execution_mode === "selected_configuration" ? "Selected configuration" : "Parameter search"}</strong><span className="muted tnum"> · {job.status} · {job.progress}% · {job.attempted_trials}/{job.planned_trials || job.preview.generated_trial_count} attempted · {job.completed_trials} completed · {job.failed_trials} failed · {job.invalid_trials} invalid · {job.duplicate_trials} duplicate</span></div>{["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"].includes(job.status) && <button type="button" className="button button--ghost" onClick={() => onCancel(job)}>Cancel</button>}{job.error && <p className="inline-error">{job.error}</p>}</article>)}</div>;
 }

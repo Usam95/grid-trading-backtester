@@ -846,6 +846,10 @@ class ResearchSearchRequest(_Block):
     domains: list[ResearchSearchDomain] = Field(default_factory=list)
     trial_budget: int = Field(default=32, ge=1, le=512)
     seed: int = Field(default=18018, ge=0, le=2**31 - 1)
+    # The preview's family identity is the operator's reviewed-plan proof. It
+    # is optional for compatibility with pre-Ticket-64 clients; when supplied
+    # the backend must prove it still matches the rebuilt immutable plan.
+    reviewed_plan_identity: Optional[str] = Field(default=None, min_length=1)
 
 
 class ResearchSearchPreview(_Block):
@@ -925,9 +929,18 @@ class ResearchSearchJob(_Block):
     attempted_trials: int = Field(default=0, ge=0)
     completed_trials: int = Field(default=0, ge=0)
     failed_trials: int = Field(default=0, ge=0)
+    planned_trials: int = Field(default=0, ge=0)
+    invalid_trials: int = Field(default=0, ge=0)
+    duplicate_trials: int = Field(default=0, ge=0)
     cache_hit: bool = False
     cached_from_job_id: Optional[str] = None
     winner_eligible: bool = False
+    # A short-lived durable lease prevents a second worker or startup hook
+    # from executing the same job concurrently. An absent lease denotes a
+    # legacy row and is reclaimable by the first worker that atomically claims
+    # it.
+    worker_id: Optional[str] = None
+    claimed_at: Optional[datetime] = None
 
 
 # --- Research benchmark registry (Ticket 55) -------------------------------
