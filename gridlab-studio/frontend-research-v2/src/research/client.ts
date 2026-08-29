@@ -25,6 +25,10 @@ import {
   type ResearchBenchmarkBindRequest,
   type ResearchBenchmarkBindResponse,
   type ResearchBenchmarkJob,
+  type ResearchSearchPort,
+  type ResearchSearchRequest,
+  type ResearchSearchPreview,
+  type ResearchSearchJob,
 } from "./port";
 
 const PROJECTS_PATH = "/api/studio/research/projects";
@@ -95,7 +99,7 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
  * project endpoints on the Shared Studio backend. It introduces no V2-only
  * record, store, or policy — every durable fact lives in the backend.
  */
-export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort, ResearchConfigurationPort, ResearchBenchmarkPort {
+export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort, ResearchConfigurationPort, ResearchBenchmarkPort, ResearchSearchPort {
   async checkConnection(): Promise<boolean> {
     try {
       const response = await fetch("/api/health");
@@ -235,6 +239,39 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
     const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
     return requestJson<ResearchBenchmarkJob>(
       `${BENCHMARK_JOBS_PATH}/${encodeURIComponent(jobId)}/cancel${query}`,
+      { method: "POST" },
+    );
+  }
+
+  previewSearch(projectId: string, request: ResearchSearchRequest): Promise<ResearchSearchPreview> {
+    return requestJson<ResearchSearchPreview>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/search/preview`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) },
+    );
+  }
+
+  startSearch(projectId: string, request: ResearchSearchRequest): Promise<ResearchSearchJob> {
+    return requestJson<ResearchSearchJob>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/search/jobs`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) },
+    );
+  }
+
+  listSearchJobs(projectId: string): Promise<ResearchSearchJob[]> {
+    return requestJson<ResearchSearchJob[]>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/search/jobs`,
+    );
+  }
+
+  getSearchJob(projectId: string, jobId: string): Promise<ResearchSearchJob> {
+    return requestJson<ResearchSearchJob>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/search/jobs/${encodeURIComponent(jobId)}`,
+    );
+  }
+
+  cancelSearchJob(projectId: string, jobId: string): Promise<ResearchSearchJob> {
+    return requestJson<ResearchSearchJob>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/search/jobs/${encodeURIComponent(jobId)}/cancel`,
       { method: "POST" },
     );
   }

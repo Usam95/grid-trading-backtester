@@ -58,6 +58,7 @@ from backend.schemas import (
     GridLabRunConfigurationEvidence,
     GridLabRunJob,
     GridLabRunRequest,
+    GridLabRunSubmissionSpec,
     FrozenProductionPanel,
     GridPreviewBody,
     GridSearchBody,
@@ -104,6 +105,9 @@ from backend.schemas import (
     ResearchBenchmarkJob,
     ResearchBenchmarkRequest,
     ResearchBenchmarkSelection,
+    ResearchSearchJob,
+    ResearchSearchPreview,
+    ResearchSearchRequest,
 )
 from backend import benchmark_registry
 from backend.benchmark_registry import benchmark_identity, compare_artifacts
@@ -159,10 +163,16 @@ from backend.gridlab_runs import (
     build_gridlab_run_configuration_preview,
     build_gridlab_run_job_identity,
     build_gridlab_studio_configuration,
+    compute_gridlab_run_evidence,
     materialize_gridlab_run_job,
     resolve_gridlab_dataset_selection,
     resolve_gridlab_submission_selection,
     run_gridlab_job,
+)
+from backend.research_search import (
+    build_search_identity,
+    build_search_plan,
+    materialize_job as materialize_research_search_job,
 )
 from gridlab.research.panel_robustness import EvidenceCancelled
 
@@ -249,6 +259,7 @@ _JOB_RESUME_ELIGIBLE_STATUSES: dict[str, frozenset[str]] = {
     "panel_robustness": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
     "gridlab_runs": frozenset({"QUEUED", "RUNNING", "RESUMABLE"}),
     "benchmarks": frozenset({"QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"}),
+    "research_search": frozenset({"QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"}),
 }
 
 # Serializes each durable job's lookup-through-insert critical section within
@@ -340,6 +351,19 @@ def resume_local_research_jobs() -> None:
         threading.Thread(
             target=_execute_benchmark_job,
             args=(benchmark_job.id, benchmark_job.request, database),
+            daemon=True,
+        ).start()
+    with SqliteStudioRunStore(database) as store:
+        search_jobs = [
+            job for job in store.list_research_search_jobs()
+            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["research_search"]
+        ]
+    search_repository = studio_production_panel_repository()
+    search_root = getattr(search_repository, "root", DEFAULT_ARCHIVE)
+    for search_job in search_jobs:
+        threading.Thread(
+            target=_execute_research_search_job,
+            args=(search_job.id, database, search_root),
             daemon=True,
         ).start()
 
@@ -2231,6 +2255,284 @@ def compare_research_benchmarks(
         required_artifact_ids=selection.artifact_ids,
         jobs=jobs,
     )
+
+
+def _project_search_dependencies(
+    project_id: str, store: SqliteStudioRunStore
+) -> tuple[ResearchProject, ResearchDataSelection | None, ResearchConfigurationRecord | None, ResearchBenchmarkSelection | None]:
+    project = _project_or_404(project_id, store)
+    selection = _bound_configuration_selection(project, store)
+    configuration = None
+    if project.references.configuration:
+        configuration = store.get_configuration(project.references.configuration)
+        if configuration is None or configuration.project_id != project.id:
+            raise HTTPException(status_code=409, detail="The project's configuration record is unavailable")
+    benchmark = _project_benchmark_selection(project, store)
+    return project, selection, configuration, benchmark
+
+
+@app.post(
+    "/api/studio/research/projects/{project_id}/search/preview",
+    response_model=ResearchSearchPreview,
+)
+def preview_research_search(
+    project_id: str,
+    body: ResearchSearchRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchSearchPreview:
+    """Build a deterministic, bounded execution plan without starting work."""
+    project, selection, configuration, benchmark = _project_search_dependencies(project_id, store)
+    if body.expected_revision != project.revision:
+        raise HTTPException(status_code=409, detail="stale project revision")
+    preview, _ = build_search_plan(project, selection, configuration, benchmark, body)
+    return preview
+
+
+def _search_trial_request(
+    project: ResearchProject,
+    selection: ResearchDataSelection,
+    configuration: ResearchConfigurationRecord,
+    trial: Any,
+) -> GridLabRunRequest:
+    values = dict(configuration.requested)
+    for path, value in trial.parameters.items():
+        # Dotted paths are accepted by the same configuration request seam as
+        # the browser configurator; build_review performs canonical validation.
+        values[path] = value
+    review = build_review(
+        ResearchConfigurationPreviewRequest(values=values),
+        project_id=project.id,
+        selection=selection,
+    )
+    if not review.valid or review.configuration_identity != trial.configuration_identity:
+        raise ValueError("generated trial no longer matches its reviewed configuration identity")
+    spec = GridLabRunSubmissionSpec.model_validate(review.effective)
+    return GridLabRunRequest(
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        strict_replay=True,
+        spec=spec,
+    )
+
+
+def _execute_research_search_job(
+    job_id: str,
+    database: Path | None = None,
+    repository_root: Path | None = None,
+) -> None:
+    """Resume a project-scoped deterministic search, checkpointing each trial."""
+    database = database or _research_store_path()
+    repository_root = repository_root or getattr(studio_production_panel_repository(), "root", DEFAULT_ARCHIVE)
+    try:
+        with SqliteStudioRunStore(database) as store:
+            job = store.get_research_search_job(job_id)
+            if job is None or job.status == "CANCELLED":
+                return
+            project = store.get_project(job.project_id)
+            if project is None:
+                raise ValueError("research project no longer exists")
+            selection = _bound_configuration_selection(project, store)
+            configuration = store.get_configuration(project.references.configuration or "")
+            if selection is None or configuration is None:
+                raise ValueError("project search dependencies are no longer available")
+            current = job.model_copy(update={
+                "status": "RUNNING",
+                "started_at": job.started_at or datetime.now(timezone.utc),
+                "updated_at": datetime.now(timezone.utc),
+                "phase": "ADMITTING",
+                "progress": max(job.progress, 5),
+                "checkpoint": "dependencies-verified",
+                "error": None,
+                "worker_history": [*job.worker_history, {"phase": "ADMITTING", "checkpoint": "dependencies-verified"}],
+            })
+            store.save_research_search_job(current)
+        # The stored plan is immutable. Rebuild only to verify that a changed
+        # project/data/config cannot make an old family execute under new IDs.
+        with SqliteStudioRunStore(database) as store:
+            project = store.get_project(current.project_id)
+            selection = _bound_configuration_selection(project, store) if project else None
+            configuration = store.get_configuration(project.references.configuration or "") if project and project.references.configuration else None
+            benchmark = _project_benchmark_selection(project, store) if project else None
+        if project is None or selection is None or configuration is None:
+            raise ValueError("project search dependencies are unavailable")
+        verified_preview, verified_trials = build_search_plan(project, selection, configuration, benchmark, current.request)
+        if not verified_preview.valid or verified_preview.family_identity != current.identity.family:
+            raise ValueError("search family identity is no longer compatible with the project")
+        repository = studio_production_panel_repository()
+        browser = _guard(DatasetAnalysisService(repository.root).datasets)
+        panel = _guard(repository.get)
+        configuration_defaults = build_gridlab_studio_configuration()
+        for index, planned in enumerate(verified_trials):
+            with SqliteStudioRunStore(database) as store:
+                current = store.get_research_search_job(job_id)
+                if current is None:
+                    return
+                if current.status in {"CANCELLED", "CANCELLING"}:
+                    store.save_research_search_job(current.model_copy(update={
+                        "status": "CANCELLED", "phase": "CANCELLED", "progress": min(current.progress, 99),
+                        "updated_at": datetime.now(timezone.utc), "checkpoint": "cancelled",
+                        "winner_eligible": False,
+                        "worker_history": [*current.worker_history, {"phase": "CANCELLED", "checkpoint": "cancelled"}],
+                    }))
+                    return
+                if index < len(current.trials) and current.trials[index].status == "COMPLETED":
+                    continue
+                running = planned.model_copy(update={"status": "RUNNING"})
+                trials = list(current.trials)
+                if index < len(trials):
+                    trials[index] = running
+                else:
+                    trials.append(running)
+                current = current.model_copy(update={
+                    "status": "RUNNING", "phase": "EXECUTING", "progress": 10 + int(index * 80 / max(1, len(verified_trials))),
+                    "updated_at": datetime.now(timezone.utc), "checkpoint": f"trial-{index}-started", "trials": trials,
+                })
+                store.save_research_search_job(current)
+            try:
+                request = _search_trial_request(project, selection, configuration, planned)
+                evidence = compute_gridlab_run_evidence(request, browser, panel, repository.root, configuration_defaults)
+                completed = planned.model_copy(update={
+                    "status": "COMPLETED",
+                    "engine_configuration_identity": evidence.submitted_configuration.effective_identity,
+                    "result": evidence.model_dump(mode="json"),
+                })
+            except Exception as exc:  # preserve failure as part of the family
+                completed = planned.model_copy(update={"status": "FAILED", "error": f"{type(exc).__name__}: {exc}"})
+            with SqliteStudioRunStore(database) as store:
+                current = store.get_research_search_job(job_id)
+                if current is None:
+                    return
+                trials = list(current.trials)
+                if index < len(trials):
+                    trials[index] = completed
+                else:
+                    trials.append(completed)
+                completed_count = sum(item.status == "COMPLETED" for item in trials)
+                failed_count = sum(item.status in {"FAILED", "INVALID", "DUPLICATE"} for item in trials)
+                store.save_research_search_job(current.model_copy(update={
+                    "status": "RUNNING", "updated_at": datetime.now(timezone.utc),
+                    "progress": 10 + int((index + 1) * 80 / max(1, len(verified_trials))),
+                    "checkpoint": f"trial-{index}-sealed", "trials": trials,
+                    "attempted_trials": len(trials), "completed_trials": completed_count,
+                    "failed_trials": failed_count,
+                    "worker_history": [*current.worker_history, {"phase": "TRIAL_SEALED", "checkpoint": f"trial-{index}-sealed"}],
+                }))
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_research_search_job(job_id)
+            if current is None:
+                return
+            if current.status in {"CANCELLED", "CANCELLING"}:
+                now = datetime.now(timezone.utc)
+                store.save_research_search_job(current.model_copy(update={
+                    "status": "CANCELLED", "phase": "CANCELLED", "progress": min(current.progress, 99),
+                    "updated_at": now, "completed_at": now, "checkpoint": "cancelled",
+                    "winner_eligible": False,
+                    "worker_history": [*current.worker_history, {"phase": "CANCELLED", "checkpoint": "cancelled"}],
+                }))
+                return
+            completed_count = sum(item.status == "COMPLETED" for item in current.trials)
+            failed_count = sum(item.status in {"FAILED", "INVALID", "DUPLICATE"} for item in current.trials)
+            now = datetime.now(timezone.utc)
+            store.save_research_search_job(current.model_copy(update={
+                "status": "COMPLETED", "phase": "SEALED", "progress": 100,
+                "completed_at": now, "updated_at": now, "checkpoint": "search-family-sealed",
+                "attempted_trials": len(current.trials), "completed_trials": completed_count,
+                "failed_trials": failed_count,
+                "winner_eligible": completed_count == len(current.trials) and failed_count == 0,
+                "worker_history": [*current.worker_history, {"phase": "SEALED", "checkpoint": "search-family-sealed"}],
+            }))
+    except Exception as exc:  # noqa: BLE001
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_research_search_job(job_id)
+            if current is not None and current.status not in {"CANCELLED", "COMPLETED"}:
+                store.save_research_search_job(current.model_copy(update={
+                    "status": "RESUMABLE", "phase": "FAILED", "updated_at": datetime.now(timezone.utc),
+                    "checkpoint": "search-failure", "error": f"{type(exc).__name__}: {exc}",
+                    "winner_eligible": False,
+                    "worker_history": [*current.worker_history, {"phase": "FAILED", "checkpoint": "search-failure"}],
+                }))
+
+
+@app.post(
+    "/api/studio/research/projects/{project_id}/search/jobs",
+    response_model=ResearchSearchJob,
+    status_code=202,
+)
+def create_research_search_job(
+    project_id: str,
+    body: ResearchSearchRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchSearchJob:
+    with _JOB_CREATION_LOCK:
+        project, selection, configuration, benchmark = _project_search_dependencies(project_id, store)
+        if body.expected_revision != project.revision:
+            raise HTTPException(status_code=409, detail="stale project revision")
+        preview, trials = build_search_plan(project, selection, configuration, benchmark, body)
+        if not preview.valid:
+            raise HTTPException(status_code=400, detail={"message": "Invalid research execution plan", "errors": preview.errors})
+        identity = build_search_identity(preview, body)
+        existing = store.latest_research_search_job_by_cache_key(identity.cache_key, project_id)
+        if existing is not None and existing.status in _JOB_RESUME_ELIGIBLE_STATUSES["research_search"]:
+            return materialize_research_search_job(existing)
+        if existing is not None and existing.status == "COMPLETED":
+            cached = existing.model_copy(update={
+                "id": str(uuid4()), "created_at": datetime.now(timezone.utc), "updated_at": datetime.now(timezone.utc),
+                "started_at": datetime.now(timezone.utc), "completed_at": datetime.now(timezone.utc),
+                "phase": "CACHED", "checkpoint": "cached-result", "cache_hit": True,
+                "cached_from_job_id": existing.id,
+            })
+            store.save_research_search_job(cached)
+            return cached
+        now = datetime.now(timezone.utc)
+        job = ResearchSearchJob(
+            id=str(uuid4()), status="QUEUED", created_at=now, updated_at=now,
+            progress=0, phase="QUEUED", project_id=project.id, request=body,
+            preview=preview, identity=identity, trials=trials,
+        )
+        updated = project.model_copy(update={
+            "revision": project.revision + 1, "updated_at": now, "resume_step": "results",
+            "references": project.references.model_copy(update={"search": identity.family}),
+        })
+        try:
+            store.bind_research_search_job_atomic(job, updated, expected_revision=body.expected_revision)
+        except ProjectRevisionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    threading.Thread(target=_execute_research_search_job, args=(job.id, store.database), daemon=True).start()
+    return job
+
+
+@app.get("/api/studio/research/projects/{project_id}/search/jobs", response_model=list[ResearchSearchJob])
+def list_research_search_jobs(project_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)) -> list[ResearchSearchJob]:
+    _project_or_404(project_id, store)
+    return [materialize_research_search_job(job) for job in store.list_research_search_jobs(project_id)]
+
+
+@app.get("/api/studio/research/projects/{project_id}/search/jobs/{job_id}", response_model=ResearchSearchJob)
+def get_research_search_job(project_id: str, job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)) -> ResearchSearchJob:
+    _project_or_404(project_id, store)
+    job = store.get_research_search_job(job_id)
+    if job is None or job.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Research search job not found")
+    return materialize_research_search_job(job)
+
+
+@app.post("/api/studio/research/projects/{project_id}/search/jobs/{job_id}/cancel", response_model=ResearchSearchJob)
+def cancel_research_search_job(project_id: str, job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)) -> ResearchSearchJob:
+    _project_or_404(project_id, store)
+    job = store.get_research_search_job(job_id)
+    if job is None or job.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Research search job not found")
+    if job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
+        return job
+    now = datetime.now(timezone.utc)
+    updated = job.model_copy(update={
+        "status": "CANCELLING" if job.status == "RUNNING" else "CANCELLED",
+        "phase": "CANCELLING" if job.status == "RUNNING" else "CANCELLED",
+        "checkpoint": "cancellation-requested", "updated_at": now,
+        "winner_eligible": False,
+    })
+    store.save_research_search_job(updated)
+    return updated
 
 
 def _symbol_state(entry: dict[str, Any]) -> str:

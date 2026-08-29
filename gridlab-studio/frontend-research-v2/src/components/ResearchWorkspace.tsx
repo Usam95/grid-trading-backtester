@@ -2,12 +2,15 @@ import { useEffect, useState } from "react";
 
 import { ResearchBenchmarks } from "./ResearchBenchmarks";
 import { ResearchConfiguration } from "./ResearchConfiguration";
+import { ResearchExecution } from "./ResearchExecution";
 import {
   isResearchBenchmarkPort,
   isResearchConfigurationPort,
+  isResearchSearchPort,
   type ResearchBenchmarkPort,
   type ResearchProject,
   type ResearchProjectPort,
+  type ResearchSearchPort,
 } from "../research/port";
 
 type ResearchStage = "strategy" | "benchmarks" | "search" | "review";
@@ -15,8 +18,8 @@ type ResearchStage = "strategy" | "benchmarks" | "search" | "review";
 const STAGES: Array<{ id: ResearchStage; label: string; description: string }> = [
   { id: "strategy", label: "Strategy", description: "Edit the regime-aware primary configuration." },
   { id: "benchmarks", label: "Benchmarks", description: "Select backend-owned comparison evidence." },
-  { id: "search", label: "Search", description: "Parameter search arrives in a later ticket." },
-  { id: "review", label: "Review / Run", description: "Execution review arrives in a later ticket." },
+  { id: "search", label: "Search", description: "Choose a selected run or a bounded parameter family." },
+  { id: "review", label: "Review / Run", description: "Review immutable inputs and start a durable research run." },
 ];
 
 export function ResearchWorkspace({
@@ -30,7 +33,8 @@ export function ResearchWorkspace({
 }) {
   const canConfigure = isResearchConfigurationPort(port);
   const canBenchmark = isResearchBenchmarkPort(port);
-  const [stage, setStage] = useState<ResearchStage>(project.references?.benchmark ? "benchmarks" : "strategy");
+  const canSearch = isResearchSearchPort(port);
+  const [stage, setStage] = useState<ResearchStage>(project.references?.search ? "search" : project.references?.benchmark ? "benchmarks" : "strategy");
 
   useEffect(() => {
     if (!project.references?.configuration) setStage("strategy");
@@ -74,7 +78,7 @@ export function ResearchWorkspace({
         <ol>
           {STAGES.map((item, index) => {
             const active = stage === item.id;
-            const complete = item.id === "strategy" ? strategySaved : item.id === "benchmarks" ? benchmarkSaved : false;
+            const complete = item.id === "strategy" ? strategySaved : item.id === "benchmarks" ? benchmarkSaved : item.id === "search" ? Boolean(project.references?.search) : false;
             const locked = (item.id === "benchmarks" && !strategySaved) ||
               ((item.id === "search" || item.id === "review") && !benchmarkSaved);
             return (
@@ -118,10 +122,16 @@ export function ResearchWorkspace({
         <UnavailableStage title="Strategy unavailable" body="The backend configuration port is not available in this session." />
       ) : stage === "benchmarks" ? (
         <UnavailableStage title="Benchmarks unavailable" body="The backend benchmark port is not available in this session." />
+      ) : (stage === "search" || stage === "review") && canSearch ? (
+        <ResearchExecution
+          port={port as ResearchProjectPort & ResearchSearchPort}
+          project={project}
+          onProjectChange={onProjectChange}
+        />
       ) : stage === "search" ? (
-        <UnavailableStage title="Search is not available yet" body="Parameter search will be added in a later ticket. No search family or trials are assumed here." />
+        <UnavailableStage title="Search unavailable" body="The backend search port is not available in this session." />
       ) : (
-        <UnavailableStage title="Review / Run is not available yet" body="Execution review and durable research runs will be added in a later ticket. No run has started." />
+        <UnavailableStage title="Review / Run unavailable" body="The backend search port is not available in this session." />
       )}
     </section>
   );

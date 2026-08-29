@@ -5932,8 +5932,90 @@
       },
       "GridLabRunSubmissionSpec": {
         "properties": {
+          "bootstrap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BootstrapSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "constraints": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConstraintsSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exchange_rules": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExchangeRulesSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fees": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FeesSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FillSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "grid": {
             "$ref": "#/components/schemas/GridSpec"
+          },
+          "initial_cash": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initial Cash"
+          },
+          "sizing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SizingSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slippage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlippageSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "title": "GridLabRunSubmissionSpec",
@@ -10643,6 +10725,597 @@
           "expected_revision"
         ],
         "title": "ResearchProjectUpdateRequest",
+        "type": "object"
+      },
+      "ResearchSearchDomain": {
+        "description": "A browser-declared domain that the backend normalises and validates.\n\n``values`` is used for discrete/enum domains. Numeric domains may use an\nexplicit ``start``/``stop``/``step`` (or ``resolution``) definition. The\nbrowser never expands a domain; expansion and legality are backend facts.",
+        "properties": {
+          "mapping": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mapping"
+          },
+          "path": {
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "maximum": 256.0,
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "scale": {
+            "default": "linear",
+            "enum": [
+              "linear",
+              "log"
+            ],
+            "title": "Scale",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start"
+          },
+          "step": {
+            "title": "Step"
+          },
+          "stop": {
+            "title": "Stop"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "values": {
+            "items": {},
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ResearchSearchDomain",
+        "type": "object"
+      },
+      "ResearchSearchIdentity": {
+        "properties": {
+          "benchmark": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmark"
+          },
+          "cache_key": {
+            "title": "Cache Key",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "configuration": {
+            "title": "Configuration",
+            "type": "string"
+          },
+          "dataset": {
+            "title": "Dataset",
+            "type": "string"
+          },
+          "family": {
+            "title": "Family",
+            "type": "string"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "range": {
+            "title": "Range",
+            "type": "string"
+          },
+          "request": {
+            "title": "Request",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "project",
+          "configuration",
+          "dataset",
+          "range",
+          "family",
+          "request",
+          "cache_key"
+        ],
+        "title": "ResearchSearchIdentity",
+        "type": "object"
+      },
+      "ResearchSearchJob": {
+        "properties": {
+          "attempted_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Attempted Trials",
+            "type": "integer"
+          },
+          "cache_hit": {
+            "default": false,
+            "title": "Cache Hit",
+            "type": "boolean"
+          },
+          "cached_from_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached From Job Id"
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "completed_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Completed Trials",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "elapsed_seconds": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Elapsed Seconds",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "failed_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Failed Trials",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/ResearchSearchIdentity"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/ResearchSearchPreview"
+          },
+          "progress": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "integer"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "request": {
+            "$ref": "#/components/schemas/ResearchSearchRequest"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "RESUMABLE",
+              "CANCELLING",
+              "COMPLETED",
+              "CANCELLED",
+              "FAILED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trials": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchSearchTrial"
+            },
+            "title": "Trials",
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "winner_eligible": {
+            "default": false,
+            "title": "Winner Eligible",
+            "type": "boolean"
+          },
+          "worker_history": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Worker History",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "created_at",
+          "updated_at",
+          "progress",
+          "phase",
+          "project_id",
+          "request",
+          "preview",
+          "identity"
+        ],
+        "title": "ResearchSearchJob",
+        "type": "object"
+      },
+      "ResearchSearchPreview": {
+        "description": "Immutable, backend-owned execution plan shown before submission.",
+        "properties": {
+          "benchmark_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmark Identity"
+          },
+          "configuration_identity": {
+            "title": "Configuration Identity",
+            "type": "string"
+          },
+          "dataset_identity": {
+            "title": "Dataset Identity",
+            "type": "string"
+          },
+          "effective": {
+            "additionalProperties": true,
+            "title": "Effective",
+            "type": "object"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "estimated_runtime_seconds": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Runtime Seconds"
+          },
+          "estimated_work": {
+            "default": "small",
+            "title": "Estimated Work",
+            "type": "string"
+          },
+          "evaluated_trial_budget": {
+            "minimum": 0.0,
+            "title": "Evaluated Trial Budget",
+            "type": "integer"
+          },
+          "execution_mode": {
+            "enum": [
+              "selected_configuration",
+              "parameter_search"
+            ],
+            "title": "Execution Mode",
+            "type": "string"
+          },
+          "family_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Family Identity"
+          },
+          "fixed_parameters": {
+            "additionalProperties": true,
+            "title": "Fixed Parameters",
+            "type": "object"
+          },
+          "generated_trial_count": {
+            "minimum": 0.0,
+            "title": "Generated Trial Count",
+            "type": "integer"
+          },
+          "normalized_domains": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchSearchDomain"
+            },
+            "title": "Normalized Domains",
+            "type": "array"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "project_revision": {
+            "minimum": 1.0,
+            "title": "Project Revision",
+            "type": "integer"
+          },
+          "range_identity": {
+            "title": "Range Identity",
+            "type": "string"
+          },
+          "raw_combination_count": {
+            "minimum": 0.0,
+            "title": "Raw Combination Count",
+            "type": "integer"
+          },
+          "search_parameters": {
+            "additionalProperties": true,
+            "title": "Search Parameters",
+            "type": "object"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "storage_estimate_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Estimate Bytes"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          },
+          "validation_plan": {
+            "additionalProperties": true,
+            "title": "Validation Plan",
+            "type": "object"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "valid",
+          "project_id",
+          "project_revision",
+          "execution_mode",
+          "dataset_identity",
+          "range_identity",
+          "configuration_identity",
+          "raw_combination_count",
+          "evaluated_trial_budget",
+          "generated_trial_count"
+        ],
+        "title": "ResearchSearchPreview",
+        "type": "object"
+      },
+      "ResearchSearchRequest": {
+        "properties": {
+          "domains": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchSearchDomain"
+            },
+            "title": "Domains",
+            "type": "array"
+          },
+          "execution_mode": {
+            "enum": [
+              "selected_configuration",
+              "parameter_search"
+            ],
+            "title": "Execution Mode",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "seed": {
+            "default": 18018,
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "trial_budget": {
+            "default": 32,
+            "maximum": 512.0,
+            "minimum": 1.0,
+            "title": "Trial Budget",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "execution_mode"
+        ],
+        "title": "ResearchSearchRequest",
+        "type": "object"
+      },
+      "ResearchSearchTrial": {
+        "properties": {
+          "configuration_identity": {
+            "title": "Configuration Identity",
+            "type": "string"
+          },
+          "engine_configuration_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Configuration Identity"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "ordinal": {
+            "minimum": 0.0,
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "title": "Parameters",
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "RUNNING",
+              "COMPLETED",
+              "FAILED",
+              "INVALID",
+              "DUPLICATE"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ordinal",
+          "configuration_identity",
+          "status"
+        ],
+        "title": "ResearchSearchTrial",
         "type": "object"
       },
       "RobustnessBody": {
@@ -15964,6 +16637,322 @@
           }
         },
         "summary": "Get Project Data Workspace"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/search/jobs": {
+      "get": {
+        "operationId": "list_research_search_jobs_api_studio_research_projects__project_id__search_jobs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ResearchSearchJob"
+                  },
+                  "title": "Response List Research Search Jobs Api Studio Research Projects  Project Id  Search Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Research Search Jobs"
+      },
+      "post": {
+        "operationId": "create_research_search_job_api_studio_research_projects__project_id__search_jobs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchSearchJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Research Search Job"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}": {
+      "get": {
+        "operationId": "get_research_search_job_api_studio_research_projects__project_id__search_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchSearchJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Search Job"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_research_search_job_api_studio_research_projects__project_id__search_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchSearchJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Research Search Job"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/search/preview": {
+      "post": {
+        "description": "Build a deterministic, bounded execution plan without starting work.",
+        "operationId": "preview_research_search_api_studio_research_projects__project_id__search_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchSearchPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Research Search"
       }
     },
     "/api/studio/safety-posture": {
