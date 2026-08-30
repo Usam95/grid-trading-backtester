@@ -260,6 +260,15 @@ class SqliteStudioRunStore:
                 )
                 """
             )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_results_catalogues (
+                project_id TEXT PRIMARY KEY,
+                source_token TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
         self._connection.commit()
 
     def save(self, run: StudioBacktestRun) -> None:
@@ -1142,6 +1151,48 @@ class SqliteStudioRunStore:
             "ORDER BY updated_at DESC"
         ).fetchall()
         return [(str(job_id), str(status)) for job_id, status in rows]
+
+    def research_results_catalogue_token(self, project_id: str) -> str:
+        """Return a cheap token that changes whenever project results change."""
+        search_rows = self._connection.execute(
+            "SELECT job_id, updated_at, status FROM studio_research_search_jobs "
+            "WHERE project_id = ? ORDER BY job_id",
+            (project_id,),
+        ).fetchall()
+        benchmark_rows = self._connection.execute(
+            "SELECT job_id, updated_at, status FROM studio_research_benchmark_jobs "
+            "ORDER BY job_id"
+        ).fetchall()
+        return json.dumps(
+            {
+                "project": project_id,
+                "search": search_rows,
+                "benchmarks": benchmark_rows,
+            },
+            separators=(",", ":"),
+        )
+
+    def get_research_results_catalogue_cache(
+        self, project_id: str, source_token: str
+    ) -> str | None:
+        row = self._connection.execute(
+            "SELECT source_token, payload_json FROM studio_research_results_catalogues "
+            "WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        if row is None or row[0] != source_token:
+            return None
+        return str(row[1])
+
+    def save_research_results_catalogue_cache(
+        self, project_id: str, source_token: str, payload_json: str
+    ) -> None:
+        self._connection.execute(
+            "INSERT OR REPLACE INTO studio_research_results_catalogues "
+            "(project_id, source_token, payload_json) VALUES (?, ?, ?)",
+            (project_id, source_token, payload_json),
+        )
+        self._connection.commit()
 
     def latest_research_search_job_by_cache_key(
         self, cache_key: str, project_id: str | None = None
