@@ -21,7 +21,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 from datetime import datetime
-from typing import Optional
+from time import monotonic
+from typing import Callable, Optional
 
 from gridlab.config.config import BacktestConfig
 from gridlab.accounting.allocation import AllocationProjection
@@ -103,10 +104,25 @@ class BacktestEngine:
         strategy: Strategy,
         *,
         accounting: GridProjectionAccounting | None = None,
+        progress_callback: Callable[[int, int], None] | None = None,
     ) -> EngineResult:
         cfg = self.config
         candles: list[Candle] = list(data.candles())
         n = len(candles)
+
+        progress_stride = max(1, n // 100) if n else 1
+        last_progress_report = monotonic()
+
+        def report_progress(completed: int, *, force: bool = False) -> None:
+            nonlocal last_progress_report
+            if progress_callback is None:
+                return
+            now = monotonic()
+            if force or completed == 0 or completed == n or completed % progress_stride == 0 or now - last_progress_report >= 2.0:
+                progress_callback(min(max(completed, 0), n), n)
+                last_progress_report = now
+
+        report_progress(0, force=True)
 
         prepare_run = getattr(strategy, "prepare_run", None)
         if callable(prepare_run):
@@ -573,6 +589,9 @@ class BacktestEngine:
                 check_liquidation(candle, idx)
 
             record_equity(candle)
+            report_progress(idx + 1)
+
+        report_progress(n, force=True)
 
         # -- on_finish (optional flatten) ----------------------------------
 

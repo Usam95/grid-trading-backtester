@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 from collections.abc import Iterator
@@ -620,6 +621,13 @@ class SqliteStudioRunStore:
         return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
     @staticmethod
+    def _elapsed_seconds(job: ResearchSearchJob, now: datetime) -> int:
+        if job.started_at is None:
+            return job.elapsed_seconds
+        end = job.completed_at if job.completed_at is not None else now
+        return max(int((end - job.started_at).total_seconds()), 0)
+
+    @staticmethod
     def _search_transition_allowed(previous: str, next_status: str) -> bool:
         if previous == next_status:
             return True
@@ -684,6 +692,8 @@ class SqliteStudioRunStore:
                 "status": "RUNNING",
                 "started_at": current.started_at or now,
                 "updated_at": now,
+                "last_activity_at": now,
+                "activity_state": "ACTIVE",
                 "worker_id": worker_id,
                 "claimed_at": now,
                 "phase": "ADMITTING",
@@ -730,8 +740,10 @@ class SqliteStudioRunStore:
             planned_count = max(1, current.preview.generated_trial_count or len(trials))
             claimed = current.model_copy(update={
                 "updated_at": now,
+                "last_activity_at": now,
+                "activity_state": "ACTIVE",
                 "checkpoint": f"trial-{ordinal}-started",
-                "phase": "EXECUTING",
+                "phase": "REPLAYING",
                 "progress": max(
                     current.progress,
                     min(99, 10 + int(80 * ordinal / planned_count)),
@@ -742,6 +754,78 @@ class SqliteStudioRunStore:
             self._write_search_job_in_transaction(claimed)
             self._connection.commit()
             return claimed
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def heartbeat_research_search_job(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        work_completed: int,
+        work_total: int,
+        phase: str,
+        checkpoint: str,
+        work_unit: str = "one_minute_bars",
+        now: datetime | None = None,
+    ) -> ResearchSearchJob | None:
+        """Persist truthful in-flight work and renew the owning worker lease."""
+        now = now or datetime.now(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current = self._read_search_job_in_transaction(job_id)
+            if current is None or current.worker_id != worker_id:
+                self._connection.commit()
+                return None
+            if current.status not in {"RUNNING", "CANCELLING"}:
+                self._connection.commit()
+                return current
+
+            total = max(current.work_total, work_total, 0)
+            completed = min(max(current.work_completed, work_completed, 0), total)
+            elapsed = self._elapsed_seconds(current, now)
+            rate = (
+                completed / elapsed
+                if completed > 0 and elapsed > 0
+                else current.work_rate_per_second
+            )
+            remaining = total - completed
+            eta = (
+                math.ceil(remaining / rate)
+                if rate is not None and rate > 0 and remaining > 0
+                else 0
+                if rate is not None and rate > 0
+                else None
+            )
+            derived_progress = (
+                10 + int(80 * completed / total)
+                if total > 0
+                else current.progress
+            )
+            activity_state = (
+                "SLOW"
+                if eta is not None and eta >= 300
+                else "ACTIVE"
+            )
+            updated = current.model_copy(update={
+                "updated_at": now,
+                "last_activity_at": now,
+                "activity_state": activity_state,
+                "elapsed_seconds": elapsed,
+                "checkpoint": checkpoint,
+                "phase": phase,
+                "progress": max(current.progress, min(99, derived_progress)),
+                "work_completed": completed,
+                "work_total": total,
+                "work_unit": work_unit,
+                "work_rate_per_second": rate,
+                "estimated_remaining_seconds": eta,
+                "claimed_at": now,
+            })
+            self._write_search_job_in_transaction(updated)
+            self._connection.commit()
+            return updated
         except Exception:
             self._connection.rollback()
             raise
@@ -786,6 +870,9 @@ class SqliteStudioRunStore:
                 **counts,
                 "trials": trials,
                 "updated_at": now,
+                "last_activity_at": now,
+                "activity_state": "TERMINAL" if cancelling else "ACTIVE",
+                "elapsed_seconds": self._elapsed_seconds(current, now),
                 "checkpoint": f"trial-{ordinal}-sealed",
                 "phase": "CANCELLED" if cancelling else "EXECUTING",
                 "status": "CANCELLED" if cancelling else "RUNNING",
@@ -797,6 +884,7 @@ class SqliteStudioRunStore:
                     min(99, 10 + int(80 * sealed_count / planned_count)),
                 ),
                 "completed_at": now if cancelling else current.completed_at,
+                "estimated_remaining_seconds": None if cancelling else current.estimated_remaining_seconds,
                 "winner_eligible": False,
                 "worker_id": None if cancelling else worker_id,
                 "claimed_at": None if cancelling else current.claimed_at,
@@ -834,6 +922,17 @@ class SqliteStudioRunStore:
                 "progress": min(current.progress, 99) if should_cancel else 100,
                 "completed_at": now,
                 "updated_at": now,
+                "last_activity_at": now,
+                "activity_state": "TERMINAL",
+                "elapsed_seconds": self._elapsed_seconds(current, now),
+                "work_completed": current.work_completed,
+                "estimated_remaining_seconds": (
+                    0
+                    if not should_cancel
+                    and current.work_total > 0
+                    and current.work_completed >= current.work_total
+                    else None
+                ),
                 "checkpoint": "cancelled" if should_cancel else "search-family-sealed",
                 "winner_eligible": False if should_cancel else (
                     counts["completed_trials"] == counts["planned_trials"]
@@ -867,6 +966,9 @@ class SqliteStudioRunStore:
                 "phase": "CANCELLED" if immediate else "CANCELLING",
                 "checkpoint": "cancelled" if immediate else "cancellation-requested",
                 "updated_at": now,
+                "last_activity_at": now,
+                "activity_state": "TERMINAL" if immediate else "ACTIVE",
+                "elapsed_seconds": self._elapsed_seconds(current, now),
                 "completed_at": now if immediate else current.completed_at,
                 "winner_eligible": False,
                 "worker_id": None if immediate else current.worker_id,
@@ -901,6 +1003,9 @@ class SqliteStudioRunStore:
                 "checkpoint": "cancelled",
                 "completed_at": current.completed_at or now,
                 "updated_at": now,
+                "last_activity_at": now,
+                "activity_state": "TERMINAL",
+                "elapsed_seconds": self._elapsed_seconds(current, now),
                 "winner_eligible": False,
                 "worker_id": None,
                 "claimed_at": None,
@@ -954,7 +1059,21 @@ class SqliteStudioRunStore:
             if not self._search_transition_allowed(current.status, status):
                 self._connection.commit()
                 raise ValueError(f"invalid research-search transition {current.status} -> {status}")
-            merged = current.model_copy(update={**(updates or {}), "status": status, "updated_at": now})
+            merged = current.model_copy(update={
+                **(updates or {}),
+                "status": status,
+                "updated_at": now,
+                "last_activity_at": now,
+                "activity_state": (
+                    "TERMINAL"
+                    if status in {"CANCELLED", "COMPLETED", "FAILED"}
+                    else "ACTIVE"
+                    if status == "RUNNING"
+                    else "RESUMABLE"
+                    if status == "RESUMABLE"
+                    else "QUEUED"
+                ),
+            })
             merged = merged.model_copy(update=self._search_counts(merged))
             self._write_search_job_in_transaction(merged)
             self._connection.commit()

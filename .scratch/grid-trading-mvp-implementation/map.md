@@ -2,6 +2,12 @@
 
 ## Decisions so far
 
+- Ticket 68 — resolved (2026-08-30). Long canonical replays now emit durable
+  heartbeat/progress facts, retain honest trial counters, use range-scaled
+  baseline estimates, and expose active/slow/stale/resumable/terminal states
+  in Research Studio V2; focused backend, engine, frontend, typecheck, build,
+  and Ruff verification passed.
+
 - Ticket 54A — resolved (2026-08-28). Added backend-owned activation rules and
   accessible conditional disclosure for range, spacing, and sizing controls.
   Guided hides inactive fields with an announced count; Advanced shows them
@@ -246,6 +252,7 @@ paths.
 - [Ticket 66 — Enforce search-domain and executed-identity semantics](issues/66-enforce-search-domain-and-execution-identity.md) — resolved and merged (`aec38e1`).
 - [Ticket 67 — Qualify Ticket 56 end to end](issues/67-qualify-ticket56-end-to-end.md) — `wontfix`; user declined a separate qualification effort.
 - [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — ready-for-agent; next frontier after Ticket 56 closure.
+- [Ticket 68 — Surface live research progress and runtime estimates](issues/68-live-research-progress-feedback.md) — resolved; durable replay heartbeats, range-scaled estimates, and truthful V2 activity states verified.
 - [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — future; blocked by 57.
 - [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — future; blocked by 55 and 57.
 - [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by 58 and 59.

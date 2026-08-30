@@ -64,6 +64,10 @@ class ResearchSearchIdentityMismatch(ResearchSearchServiceError):
     """The canonical engine did not execute the identity that was planned."""
 
 
+class ResearchSearchProgressError(ResearchSearchServiceError):
+    """The worker could not persist progress while it owned a replay."""
+
+
 TrialExecutor = Callable[
     [GridLabRunRequest, Any, Any, Path, Any],
     Any,
@@ -409,7 +413,7 @@ class ResearchSearchApplicationService:
                 panel = read_synchronized_production_archive(repository_root)
             browser = DatasetAnalysisService(repository_root).datasets()
             defaults = build_gridlab_studio_configuration()
-            executor = trial_executor or compute_gridlab_run_evidence
+            use_canonical_executor = trial_executor is None
 
             for ordinal, planned in enumerate(verified_trials):
                 with SqliteStudioRunStore(database) as store:
@@ -439,9 +443,69 @@ class ResearchSearchApplicationService:
                     continue
                 try:
                     request = _trial_request(project, selection, configuration, planned)
-                    evidence = executor(
-                        request, browser, panel, repository_root, defaults
-                    )
+
+                    def report_progress(completed: int, total: int) -> None:
+                        """Persist replay progress without changing sealed evidence."""
+                        try:
+                            with SqliteStudioRunStore(database) as progress_store:
+                                current_progress = progress_store.get_research_search_job(
+                                    job_id
+                                )
+                                if current_progress is None:
+                                    raise ResearchSearchProgressError(
+                                        "research job disappeared while replaying"
+                                    )
+                                replayable_ordinals = [
+                                    index
+                                    for index, item in enumerate(current_progress.trials)
+                                    if item.status not in {"INVALID", "DUPLICATE"}
+                                ]
+                                planned_work = len(replayable_ordinals) * max(total, 0)
+                                completed_before = sum(
+                                    current_progress.trials[index].status == "COMPLETED"
+                                    for index in replayable_ordinals
+                                    if index < ordinal
+                                )
+                                completed_work = min(
+                                    planned_work,
+                                    completed_before * max(total, 0)
+                                    + max(completed, 0),
+                                )
+                                updated_progress = progress_store.heartbeat_research_search_job(
+                                    job_id,
+                                    worker_id=worker_id,
+                                    work_completed=completed_work,
+                                    work_total=planned_work,
+                                    phase="REPLAYING",
+                                    checkpoint=(
+                                        f"trial-{ordinal}-bar-{completed}-of-{total}"
+                                    ),
+                                )
+                                if updated_progress is None:
+                                    raise ResearchSearchProgressError(
+                                        "worker lease lost while replaying"
+                                    )
+                        except ResearchSearchProgressError:
+                            raise
+                        except Exception as exc:  # noqa: BLE001
+                            raise ResearchSearchProgressError(
+                                f"progress heartbeat failed: {exc}"
+                            ) from exc
+
+                    if use_canonical_executor:
+                        evidence = compute_gridlab_run_evidence(
+                            request,
+                            browser,
+                            panel,
+                            repository_root,
+                            defaults,
+                            progress_callback=report_progress,
+                        )
+                    else:
+                        assert trial_executor is not None
+                        evidence = trial_executor(
+                            request, browser, panel, repository_root, defaults
+                        )
                     actual_engine_identity = (
                         evidence.submitted_configuration.effective_identity
                     )
@@ -485,6 +549,8 @@ class ResearchSearchApplicationService:
                         }
                     )
                 except ResearchSearchIdentityMismatch:
+                    raise
+                except ResearchSearchProgressError:
                     raise
                 except Exception as exc:  # preserve failures in the family ledger
                     sealed = planned.model_copy(

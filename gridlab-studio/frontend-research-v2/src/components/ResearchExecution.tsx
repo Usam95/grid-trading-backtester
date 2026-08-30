@@ -307,7 +307,7 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
         <div><dt>Benchmark selection</dt><dd className="tnum">{preview.benchmark_identity ?? "None bound"}</dd></div>
         <div><dt>Search family</dt><dd className="tnum">{preview.family_identity ?? "Not assigned"}</dd></div>
         <div><dt>Trials / budget / deterministic policy</dt><dd>{preview.generated_trial_count} / {preview.evaluated_trial_budget} / {preview.deterministic_policy}</dd></div>
-        <div><dt>Estimated work</dt><dd>{preview.estimated_work}{preview.estimated_runtime_seconds ? ` · ~${preview.estimated_runtime_seconds}s` : ""}</dd></div>
+        <div><dt>Estimated work</dt><dd>{preview.estimated_work}{preview.estimated_runtime_seconds ? ` · ~${preview.estimated_runtime_seconds}s baseline` : ""}</dd></div>
         <div><dt>Storage estimate</dt><dd>{preview.storage_estimate_bytes == null ? "—" : `${preview.storage_estimate_bytes.toLocaleString()} bytes`}</dd></div>
         <div><dt>Allocation / accounting</dt><dd>{formatReviewFact(preview.effective ?? {}, ["initial_cash", "sizing"])}</dd></div>
         <div><dt>Costs</dt><dd>{formatReviewFact(preview.effective ?? {}, ["fees", "slippage"])}</dd></div>
@@ -337,7 +337,129 @@ function formatNestedFact(effective: Record<string, unknown>, path: string[]): s
   return current === undefined ? "Backend defaults" : JSON.stringify(current);
 }
 
+const ACTIVE_JOB_STATUSES = ["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"];
+
+function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const remainder = total % 60;
+  if (hours) return `${hours}h ${minutes}m`;
+  if (minutes) return `${minutes}m ${remainder}s`;
+  return `${remainder}s`;
+}
+
+function phaseLabel(phase: string): string {
+  switch (phase) {
+    case "ADMITTING": return "Checking immutable inputs";
+    case "REPLAYING":
+    case "EXECUTING": return "Replaying admitted bars";
+    case "SEALED": return "Sealed";
+    case "CANCELLING": return "Finishing cancellation";
+    case "CANCELLED": return "Cancelled";
+    default: return phase || "Preparing";
+  }
+}
+
+type JobActivityState = "QUEUED" | "ACTIVE" | "SLOW" | "STALE" | "RESUMABLE" | "TERMINAL";
+
+function jobActivityState(job: ResearchSearchJob): JobActivityState {
+  if (job.activity_state) return job.activity_state;
+  if (job.status === "RUNNING" || job.status === "CANCELLING") return "ACTIVE";
+  if (job.status === "RESUMABLE") return "RESUMABLE";
+  if (job.status === "COMPLETED" || job.status === "CANCELLED" || job.status === "FAILED") return "TERMINAL";
+  return "QUEUED";
+}
+
+function activityLabel(job: ResearchSearchJob): string {
+  const state = jobActivityState(job);
+  switch (state) {
+    case "ACTIVE": return "Worker active";
+    case "SLOW": return "Worker active · replay is slow";
+    case "STALE": return "No recent worker heartbeat";
+    case "RESUMABLE": return "Worker stopped; safe to resume";
+    case "TERMINAL": return "Run finished";
+    default: return job.status === "QUEUED" ? "Queued" : "Waiting for worker";
+  }
+}
+
+function activityMessage(job: ResearchSearchJob): string | undefined {
+  const state = jobActivityState(job);
+  if (state === "STALE") {
+    return "No worker heartbeat recently; this run may be resumable.";
+  }
+  if (state === "SLOW") {
+    return "The worker is still sending heartbeats; this replay is expected to take several minutes.";
+  }
+  if (state === "RESUMABLE" || job.status === "RESUMABLE") {
+    return "The worker stopped before sealing the family. Refresh or start it again to resume.";
+  }
+  return undefined;
+}
+
+function formatActivityTime(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.valueOf()) ? undefined : parsed.toLocaleString();
+}
+
+function workUnitLabel(unit: string | null | undefined): string {
+  if (unit === "one_minute_bars") return "one-minute bars";
+  return unit || "work units";
+}
+
 function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job: ResearchSearchJob) => void }) {
   if (!jobs.length) return <p className="muted">No research runs started for this project yet.</p>;
-  return <div className="execution-jobs"><div className="section-heading section-heading--compact"><h4>Research runs</h4><span className="muted">Jobs remain reattachable after refresh.</span></div>{jobs.map((job) => <article className="execution-job" key={job.id}><div><strong>{job.request.execution_mode === "selected_configuration" ? "Selected configuration" : "Parameter search"}</strong><span className="muted tnum"> · {job.status} · {job.progress}% · {job.attempted_trials}/{job.planned_trials || job.preview.generated_trial_count} attempted · {job.completed_trials} completed · {job.failed_trials} failed · {job.invalid_trials} invalid · {job.duplicate_trials} duplicate</span></div>{["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"].includes(job.status) && <button type="button" className="button button--ghost" onClick={() => onCancel(job)}>Cancel</button>}{job.error && <p className="inline-error">{job.error}</p>}</article>)}</div>;
+  return (
+    <div className="execution-jobs">
+      <div className="section-heading section-heading--compact">
+        <h4>Research runs</h4>
+        <span className="muted">Jobs remain reattachable after refresh.</span>
+      </div>
+      {jobs.map((job) => {
+        const plannedTrials = job.planned_trials || job.preview.generated_trial_count;
+        const active = ACTIVE_JOB_STATUSES.includes(job.status);
+        const activityState = jobActivityState(job);
+        const stale = activityState === "STALE";
+        const lastActivity = formatActivityTime(job.last_activity_at ?? job.updated_at);
+        const hasWork = job.work_total > 0;
+        const durationLabel = job.status === "COMPLETED"
+          ? "Completed in"
+          : active && job.status !== "QUEUED"
+            ? "Running for"
+            : "Elapsed";
+        const eta = !stale && job.estimated_remaining_seconds != null
+          ? `ETA ~${formatDuration(job.estimated_remaining_seconds)}`
+          : stale
+            ? "ETA unavailable until the worker resumes"
+            : "ETA estimating";
+        return (
+          <article className={`execution-job${stale ? " is-stale" : ""}`} key={job.id}>
+            <div className="execution-job__body">
+              <div className="execution-job__heading">
+                <strong>{job.request.execution_mode === "selected_configuration" ? "Selected configuration" : "Parameter search"}</strong>
+                <span className="badge">{activityLabel(job)}</span>
+              </div>
+              <div className="execution-job__status muted tnum">
+                {job.status} · {job.progress}% · {job.attempted_trials}/{plannedTrials} attempted · {job.completed_trials} completed · {job.failed_trials} failed · {job.invalid_trials} invalid · {job.duplicate_trials} duplicate
+              </div>
+              <div className="execution-job__progress" role="progressbar" aria-label={`Research progress ${job.progress}%`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress}>
+                <span style={{ width: `${Math.max(0, Math.min(100, job.progress))}%` }} />
+              </div>
+              <dl className="execution-job__facts tnum">
+                <div><dt>Phase</dt><dd>{phaseLabel(job.phase)}</dd></div>
+                <div><dt>{durationLabel}</dt><dd>{formatDuration(job.elapsed_seconds)}</dd></div>
+                <div><dt>Replay work</dt><dd>{hasWork ? `${job.work_completed.toLocaleString()} / ${job.work_total.toLocaleString()} ${workUnitLabel(job.work_unit)}` : "Estimating admitted work"}</dd></div>
+                <div><dt>Runtime</dt><dd>{active ? eta : job.status === "COMPLETED" ? "Complete" : "Not available"}</dd></div>
+              </dl>
+              {lastActivity && <p className="execution-job__heartbeat muted">Last activity: {lastActivity}</p>}
+              {activityMessage(job) && <p className="execution-job__notice" role="status">{activityMessage(job)}</p>}
+              {job.error && <p className="inline-error">{job.error}</p>}
+            </div>
+            {active && <button type="button" className="button button--ghost" onClick={() => onCancel(job)}>Cancel</button>}
+          </article>
+        );
+      })}
+    </div>
+  );
 }

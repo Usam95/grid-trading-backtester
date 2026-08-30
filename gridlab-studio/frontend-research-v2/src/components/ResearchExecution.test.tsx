@@ -44,6 +44,20 @@ const runningJob = {
   request: { execution_mode: "selected_configuration" },
 } as unknown as ResearchSearchJob;
 
+const activeHeartbeatJob = {
+  ...runningJob,
+  elapsed_seconds: 42,
+  phase: "REPLAYING",
+  checkpoint: "trial-0-bar-46080-of-92160",
+  activity_state: "ACTIVE",
+  last_activity_at: "2026-08-30T18:10:00Z",
+  work_completed: 46080,
+  work_total: 92160,
+  work_unit: "one_minute_bars",
+  work_rate_per_second: 1024,
+  estimated_remaining_seconds: 45,
+} as unknown as ResearchSearchJob;
+
 const completedJob = {
   ...runningJob,
   status: "COMPLETED",
@@ -65,6 +79,42 @@ function makePort(listSearchJobs: ResearchSearchPort["listSearchJobs"], catalogu
 }
 
 describe("ResearchExecution", () => {
+  it("shows backend-owned replay work, elapsed time, and a qualified ETA", async () => {
+    const port = makePort(vi.fn(async () => [activeHeartbeatJob]));
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+    expect(await screen.findByText("Replaying admitted bars")).toBeTruthy();
+    expect(screen.getByText("Worker active")).toBeTruthy();
+    expect(screen.getByText(/46[,.]080 \/ 92[,.]160 one-minute bars/)).toBeTruthy();
+    expect(screen.getByText("ETA ~45s")).toBeTruthy();
+    expect(screen.getByText("42s")).toBeTruthy();
+  });
+
+  it("distinguishes a stale worker from a resumable job", async () => {
+    const stale = {
+      ...runningJob,
+      activity_state: "STALE",
+      last_activity_at: "2026-08-30T17:00:00Z",
+      phase: "REPLAYING",
+    } as unknown as ResearchSearchJob;
+    const port = makePort(vi.fn(async () => [stale]));
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+    expect(await screen.findByText("No recent worker heartbeat")).toBeTruthy();
+    expect(screen.getByText("No worker heartbeat recently; this run may be resumable.")).toBeTruthy();
+    expect(screen.getByText("ETA unavailable until the worker resumes")).toBeTruthy();
+  });
+
+  it("labels a fresh heartbeat with a long ETA as slow but alive", async () => {
+    const slow = {
+      ...activeHeartbeatJob,
+      activity_state: "SLOW",
+      estimated_remaining_seconds: 600,
+    } as unknown as ResearchSearchJob;
+    const port = makePort(vi.fn(async () => [slow]));
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+    expect(await screen.findByText("Worker active · replay is slow")).toBeTruthy();
+    expect(screen.getByText("The worker is still sending heartbeats; this replay is expected to take several minutes.")).toBeTruthy();
+  });
+
   it("invalidates a reviewed plan when an execution input changes", async () => {
     const port = makePort(vi.fn(async () => []));
     render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);

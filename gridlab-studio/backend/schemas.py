@@ -940,6 +940,13 @@ class ResearchSearchJob(_Block):
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     elapsed_seconds: int = Field(default=0, ge=0)
+    last_activity_at: Optional[datetime] = None
+    activity_state: Literal["QUEUED", "ACTIVE", "SLOW", "STALE", "RESUMABLE", "TERMINAL"] = "QUEUED"
+    work_completed: int = Field(default=0, ge=0)
+    work_total: int = Field(default=0, ge=0)
+    work_unit: Optional[str] = None
+    work_rate_per_second: Optional[float] = Field(default=None, ge=0)
+    estimated_remaining_seconds: Optional[int] = Field(default=None, ge=0)
     progress: int = Field(ge=0, le=100)
     phase: str
     checkpoint: Optional[str] = None

@@ -38,7 +38,7 @@ const job: ResearchBenchmarkJob = {
   progress: 42, phase: "REPLAYING", checkpoint: "benchmark-inputs-bound", elapsed_seconds: 12, cache_hit: false,
   request: {
     kind: "buy_and_hold", project_id: project.id, parameters: {}, data_selection_id: "data-1", dataset_identity: "dataset-1",
-    range_identity: "range-1", configuration_identity: "config-1", allocation: {}, starting_holdings: {}, costs: {}, execution: {}, venue: {},
+    range_identity: "range-1", configuration_identity: "config-1", allocation: { base: 0, quote: 1000, quote_asset: "EUR" }, starting_holdings: { base: 0, quote: 1000 }, costs: { maker: 0, taker: 0.0005 }, execution: {}, venue: {},
     engine_identity: "engine-1", build_identity: "build-1", schema_identity: "schema-1",
   }, identity: identity("buy_and_hold"), worker_history: [],
 };
