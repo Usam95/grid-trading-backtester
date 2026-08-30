@@ -114,6 +114,8 @@ from backend.schemas import (
     ResearchSearchJob,
     ResearchSearchPreview,
     ResearchSearchRequest,
+    ResearchResultsCatalogue,
+    ResearchSelectedResult,
 )
 from backend import benchmark_registry
 from backend.benchmark_registry import (
@@ -159,6 +161,13 @@ from backend.research_projects import (
     StaleProjectRevisionError,
     apply_update as apply_project_update,
     new_project,
+)
+from backend.research_results import (
+    ResultIdentityMismatchError,
+    StaleResultError,
+    build_benchmark_result,
+    build_results_catalogue,
+    build_search_trial_result,
 )
 from backend.research_data_selection import (
     bind_data_selection,
@@ -2846,6 +2855,73 @@ def cancel_research_search_job(
         return research_search_service.cancel(project_id, job_id, store)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/results/catalogue",
+    response_model=ResearchResultsCatalogue,
+)
+def get_research_results_catalogue(
+    project_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchResultsCatalogue:
+    try:
+        return build_results_catalogue(project_id, store)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/results/"
+    "search-jobs/{job_id}/trials/{ordinal}",
+    response_model=ResearchSelectedResult,
+)
+def get_research_selected_result(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    result_id: str | None = None,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchSelectedResult:
+    try:
+        return build_search_trial_result(
+            project_id,
+            job_id,
+            ordinal,
+            store,
+            expected_result_id=result_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ResultIdentityMismatchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StaleResultError as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/results/benchmark-jobs/{job_id}",
+    response_model=ResearchSelectedResult,
+)
+def get_research_benchmark_result(
+    project_id: str,
+    job_id: str,
+    artifact_id: str | None = None,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchSelectedResult:
+    try:
+        return build_benchmark_result(
+            project_id,
+            job_id,
+            store,
+            expected_artifact_id=artifact_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ResultIdentityMismatchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StaleResultError as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
 
 
 def _symbol_state(entry: dict[str, Any]) -> str:

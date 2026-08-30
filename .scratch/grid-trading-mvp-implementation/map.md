@@ -245,15 +245,16 @@ paths.
 - [Ticket 65 — Restore benchmark economic comparability and cache identity](issues/65-restore-benchmark-comparability.md) — resolved and merged (`d9764b2`).
 - [Ticket 66 — Enforce search-domain and executed-identity semantics](issues/66-enforce-search-domain-and-execution-identity.md) — resolved and merged (`aec38e1`).
 - [Ticket 67 — Qualify Ticket 56 end to end](issues/67-qualify-ticket56-end-to-end.md) — `wontfix`; user declined a separate qualification effort.
-- [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — ready-for-agent; next frontier after Ticket 56 closure.
+- [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — resolved on `codex/ticket-57-results-workspace`; merge into the integration branch is pending.
 - [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — future; blocked by 57.
 - [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — future; blocked by 55 and 57.
 - [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by 58 and 59.
 - [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — future; blocked by 53–60.
 
 Tickets 64–66 are resolved and merged. Ticket 67 is closed `wontfix` by user
-decision. Ticket 56's bounded closure cleanup is resolved, so Ticket 57 is the
-next frontier. Do not start Tickets 58–61 until their dependencies are ready;
+decision. Ticket 56's bounded closure cleanup is resolved, and Ticket 57 is
+resolved on its feature branch with integration merge pending. Do not start
+Tickets 58–61 until their dependencies are ready;
 then work the dependency frontier in order. Each agent must
 read `AGENTS.md`, this map, the complete ticket, `CONTEXT-MAP.md`, and the relevant
 domain documents plus `research-studio-v2-ui-contract.md`, claim only an

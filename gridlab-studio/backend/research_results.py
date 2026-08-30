@@ -1,0 +1,887 @@
+"""Backend-owned projections for the Research Studio V2 Results workspace.
+
+The projection reads the existing durable stores.  It does not create a job
+store, rank candidates, infer promotion eligibility, or recalculate canonical
+engine evidence.  Its only calculations are identified presentation facts such
+as a compatible benchmark difference over already-produced backend metrics.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Any
+from urllib.parse import quote
+
+from backend.benchmark_registry import compare_artifacts
+from backend.schemas import (
+    ResearchBenchmarkJob,
+    ResearchResultBenchmarkComparison,
+    ResearchResultBenchmarkDifference,
+    ResearchResultCandidateSummary,
+    ResearchResultCatalogueItem,
+    ResearchResultGateState,
+    ResearchResultIdentities,
+    ResearchResultInventoryContext,
+    ResearchResultLifecycle,
+    ResearchResultLinks,
+    ResearchResultOverview,
+    ResearchResultProvenance,
+    ResearchResultSectionState,
+    ResearchResultSearchSummary,
+    ResearchResultTerminalResult,
+    ResearchResultsCatalogue,
+    ResearchSearchJob,
+    ResearchSearchTrial,
+    ResearchSelectedResult,
+)
+from backend.studio_runs import SqliteStudioRunStore
+from gridlab.canonical._identity import content_identity
+
+
+RESULT_SECTIONS = [
+    "overview",
+    "grid_and_trades",
+    "performance",
+    "regimes_and_adaptation",
+    "robustness",
+    "evidence_and_audit",
+    "compare",
+]
+SUPPORTED_JOB_FAMILIES = [
+    "selected_configuration_run",
+    "parameter_search_family",
+    "benchmark",
+]
+UNSUPPORTED_JOB_FAMILIES = [
+    "legacy_adaptive_research_job",
+    "classic_experiments_job",
+    "classic_gridlab_run_job",
+    "panel_robustness_job",
+    "candidate_selection_artifact",
+]
+LIFECYCLE_VALUES = [
+    "running",
+    "completed",
+    "failed",
+    "cancelled",
+    "interrupted",
+    "partial",
+    "stale",
+]
+
+
+class ResultIdentityMismatchError(ValueError):
+    """A copied result URL no longer identifies the exact persisted result."""
+
+
+class StaleResultError(ValueError):
+    """The immutable job exists, but its declared result evidence is missing."""
+
+
+def _project_or_error(project_id: str, store: SqliteStudioRunStore):
+    project = store.get_project(project_id)
+    if project is None:
+        raise KeyError(f"research project not found: {project_id}")
+    return project
+
+
+def _decimal(value: Any) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return number if number.is_finite() else None
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _list_of_strings(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _job_type(job: ResearchSearchJob) -> str:
+    return (
+        "selected_configuration_run"
+        if job.request.execution_mode == "selected_configuration"
+        else "parameter_search_family"
+    )
+
+
+def _search_lifecycle(job: ResearchSearchJob) -> ResearchResultLifecycle:
+    completed_with_evidence = sum(
+        trial.status == "COMPLETED" and trial.result is not None for trial in job.trials
+    )
+    completed_without_evidence = any(
+        trial.status == "COMPLETED" and trial.result is None for trial in job.trials
+    )
+    if job.status in {"QUEUED", "RUNNING", "CANCELLING"}:
+        return "running"
+    if job.status == "RESUMABLE":
+        return "interrupted"
+    if job.status == "CANCELLED":
+        return "partial" if completed_with_evidence else "cancelled"
+    if job.status == "FAILED":
+        return "partial" if completed_with_evidence else "failed"
+    if completed_without_evidence or not completed_with_evidence:
+        return "stale"
+    if not job.winner_eligible or any(
+        trial.status != "COMPLETED" for trial in job.trials
+    ):
+        return "partial"
+    return "completed"
+
+
+def _benchmark_lifecycle(job: ResearchBenchmarkJob) -> ResearchResultLifecycle:
+    if job.status in {"QUEUED", "RUNNING", "CANCELLING"}:
+        return "running"
+    if job.status == "RESUMABLE":
+        return "interrupted"
+    if job.status == "CANCELLED":
+        return "cancelled"
+    if job.status == "FAILED":
+        return "failed"
+    if job.artifact is None:
+        return "stale"
+    return "completed"
+
+
+def _trial_result_id(job: ResearchSearchJob, trial: ResearchSearchTrial) -> str:
+    digest = content_identity(
+        "research-selected-result/v1",
+        {
+            "project_id": job.project_id,
+            "job_id": job.id,
+            "family_identity": job.identity.family,
+            "candidate_ordinal": trial.ordinal,
+            "configuration_identity": trial.configuration_identity,
+            "engine_configuration_identity": trial.engine_configuration_identity,
+            "result_schema": _mapping(trial.result).get("schema_version"),
+            "result": trial.result,
+        },
+    )
+    return f"research-result:{digest}"
+
+
+def _candidate_links(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    result_id: str | None,
+) -> ResearchResultLinks:
+    api = (
+        f"/api/studio/research/projects/{quote(project_id, safe='')}/results/"
+        f"search-jobs/{quote(job_id, safe='')}/trials/{ordinal}"
+    )
+    frontend = None
+    if result_id is not None:
+        frontend = (
+            f"#/projects/{quote(project_id, safe='')}/results/search/"
+            f"{quote(job_id, safe='')}/trials/{ordinal}"
+            f"?result={quote(result_id, safe='')}"
+        )
+    return ResearchResultLinks(
+        project=f"/api/studio/research/projects/{quote(project_id, safe='')}",
+        detail=api,
+        result=frontend,
+    )
+
+
+def _candidate_summary(
+    job: ResearchSearchJob, trial: ResearchSearchTrial
+) -> ResearchResultCandidateSummary:
+    result = _mapping(trial.result)
+    engine = _mapping(result.get("engine"))
+    metrics = _mapping(engine.get("metrics"))
+    result_id = (
+        _trial_result_id(job, trial)
+        if trial.status == "COMPLETED" and trial.result is not None
+        else None
+    )
+    if trial.status == "COMPLETED" and trial.result is not None:
+        lifecycle: ResearchResultLifecycle = "completed"
+    elif trial.status == "COMPLETED":
+        lifecycle = "stale"
+    elif trial.status in {"PENDING", "RUNNING"}:
+        lifecycle = "running"
+    else:
+        lifecycle = "failed"
+    eligibility_state = "INELIGIBLE" if trial.status in {"FAILED", "INVALID", "DUPLICATE"} else "NOT_EVALUATED"
+    eligibility_reason = (
+        trial.error or "This trial did not produce admissible result evidence."
+        if eligibility_state == "INELIGIBLE"
+        else "Candidate hard gates and ranking have not been evaluated in this workspace."
+    )
+    return ResearchResultCandidateSummary(
+        ordinal=trial.ordinal,
+        configuration_identity=trial.configuration_identity,
+        result_id=result_id,
+        lifecycle=lifecycle,
+        eligibility_state=eligibility_state,
+        eligibility_reason=eligibility_reason,
+        net_return=_decimal(metrics.get("total_return")),
+        max_drawdown=_decimal(metrics.get("max_drawdown")),
+        links=_candidate_links(job.project_id, job.id, trial.ordinal, result_id),
+    )
+
+
+def _search_provenance(job: ResearchSearchJob) -> ResearchResultProvenance:
+    completed_results = [
+        _mapping(trial.result)
+        for trial in job.trials
+        if trial.status == "COMPLETED" and trial.result is not None
+    ]
+    provenances = [_mapping(result.get("provenance")) for result in completed_results]
+    required_sections: list[str] = []
+    unverified_sections: list[str] = []
+    limitations: list[str] = []
+    for provenance, result in zip(provenances, completed_results):
+        for value in _list_of_strings(provenance.get("required_sections")):
+            if value not in required_sections:
+                required_sections.append(value)
+        for value in _list_of_strings(provenance.get("unverified_sections")):
+            if value not in unverified_sections:
+                unverified_sections.append(value)
+        for value in _list_of_strings(result.get("warnings")):
+            if value not in limitations:
+                limitations.append(value)
+    schema_identity = next(
+        (
+            result.get("schema_version")
+            for result in completed_results
+            if isinstance(result.get("schema_version"), str)
+        ),
+        None,
+    )
+    return ResearchResultProvenance(
+        computed=bool(provenances) and all(
+            bool(provenance.get("computed", False)) for provenance in provenances
+        ),
+        source="canonical_search_trial" if completed_results else "durable_search_job",
+        schema_identity=schema_identity,
+        required_sections=required_sections,
+        unverified_sections=unverified_sections,
+        limitations=limitations,
+    )
+
+
+def _search_catalogue_item(job: ResearchSearchJob) -> ResearchResultCatalogueItem:
+    candidates = [_candidate_summary(job, trial) for trial in job.trials]
+    has_openable_candidate = any(item.result_id is not None for item in candidates)
+    lifecycle = _search_lifecycle(job)
+    failure_reason = job.error
+    if lifecycle == "stale":
+        failure_reason = "Completed search evidence is missing from its immutable trial record."
+    elif job.status == "RESUMABLE" and not failure_reason:
+        failure_reason = (
+            "This search was interrupted at a durable checkpoint and can be resumed "
+            "without replacing its completed trial evidence."
+        )
+    elif job.status == "CANCELLED" and not failure_reason:
+        failure_reason = (
+            "This search was cancelled. Any completed trial evidence remains inspectable, "
+            "but the family is not a completed search."
+        )
+    elif lifecycle == "partial" and not failure_reason:
+        failure_reason = (
+            "This search family is partial: not every declared trial produced "
+            "admissible completed evidence. Review each trial before using it."
+        )
+    detail = f"/api/studio/research/projects/{quote(job.project_id, safe='')}/search/jobs/{quote(job.id, safe='')}"
+    return ResearchResultCatalogueItem(
+        job_id=job.id,
+        job_type=_job_type(job),
+        result_type="search_candidate" if has_openable_candidate else "search_family",
+        lifecycle=lifecycle,
+        source_status=job.status,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+        started_at=job.started_at,
+        completed_at=job.completed_at,
+        progress=job.progress,
+        phase=job.phase,
+        failure_reason=failure_reason,
+        identities=ResearchResultIdentities(
+            project=job.project_id,
+            job=job.id,
+            family=job.identity.family,
+            configuration=job.identity.configuration,
+            dataset=job.identity.dataset,
+            range=job.identity.range,
+            benchmark=job.identity.benchmark,
+            engine=job.identity.engine_identity,
+            build=job.identity.build_identity,
+        ),
+        provenance=_search_provenance(job),
+        search_summary=ResearchResultSearchSummary(
+            execution_mode=job.request.execution_mode,
+            fixed_assumptions=job.preview.fixed_parameters,
+            benchmark_identity=job.preview.benchmark_identity,
+            candidate_ordering="trial_ordinal_no_ranking",
+            planned_trials=job.planned_trials,
+            evaluated_trials=job.completed_trials + job.failed_trials,
+            completed_trials=job.completed_trials,
+            failed_trials=job.failed_trials,
+        ),
+        candidates=candidates,
+        links=ResearchResultLinks(
+            project=f"/api/studio/research/projects/{quote(job.project_id, safe='')}",
+            detail=detail,
+        ),
+    )
+
+
+def _benchmark_catalogue_item(job: ResearchBenchmarkJob) -> ResearchResultCatalogueItem:
+    artifact = job.artifact
+    lifecycle = _benchmark_lifecycle(job)
+    artifact_id = artifact.artifact_id if artifact else None
+    frontend = (
+        f"#/projects/{quote(job.request.project_id, safe='')}/results/benchmark/"
+        f"{quote(job.id, safe='')}?artifact={quote(artifact_id, safe='')}"
+        if artifact_id
+        else None
+    )
+    provenance = artifact.provenance if artifact else None
+    return ResearchResultCatalogueItem(
+        job_id=job.id,
+        job_type="benchmark",
+        result_type="benchmark_artifact" if artifact else "none",
+        lifecycle=lifecycle,
+        source_status=job.status,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+        started_at=job.started_at,
+        completed_at=job.completed_at,
+        progress=job.progress,
+        phase=job.phase,
+        failure_reason=(
+            "Completed benchmark artifact is missing from its immutable job record."
+            if lifecycle == "stale"
+            else job.error
+        ),
+        identities=ResearchResultIdentities(
+            project=job.request.project_id,
+            job=job.id,
+            result=artifact_id,
+            configuration=job.request.configuration_identity,
+            dataset=job.identity.dataset,
+            range=job.identity.range,
+            engine=job.identity.engine,
+            build=job.identity.build,
+            schema_identity=job.identity.schema_identity,
+        ),
+        provenance=ResearchResultProvenance(
+            computed=bool(provenance and provenance.computed),
+            source=provenance.source if provenance else "durable_benchmark_job",
+            schema_identity=job.identity.schema_identity,
+            unverified_sections=list(provenance.unverified_sections) if provenance else [],
+            limitations=list(provenance.limitations) if provenance else [],
+        ),
+        links=ResearchResultLinks(
+            project=f"/api/studio/research/projects/{quote(job.request.project_id, safe='')}",
+            detail=(
+                f"/api/studio/research/benchmarks/jobs/{quote(job.id, safe='')}"
+                f"?project_id={quote(job.request.project_id, safe='')}"
+            ),
+            result=frontend,
+        ),
+    )
+
+
+def build_results_catalogue(
+    project_id: str, store: SqliteStudioRunStore
+) -> ResearchResultsCatalogue:
+    """Aggregate project-owned immutable work without changing its family."""
+    project = _project_or_error(project_id, store)
+    items = [
+        _search_catalogue_item(job)
+        for job in store.list_research_search_jobs(project_id)
+    ]
+    items.extend(
+        _benchmark_catalogue_item(job)
+        for job in store.list_benchmark_jobs()
+        if job.request.project_id == project_id
+    )
+    items.sort(
+        key=lambda item: (
+            -item.updated_at.timestamp(),
+            item.job_type,
+            item.job_id,
+        )
+    )
+    return ResearchResultsCatalogue(
+        project_id=project.id,
+        project_revision=project.revision,
+        generated_at=datetime.now(timezone.utc),
+        items=items,
+        supported_job_families=SUPPORTED_JOB_FAMILIES,
+        unsupported_job_families=UNSUPPORTED_JOB_FAMILIES,
+        lifecycle_values=LIFECYCLE_VALUES,
+        sort_fields=["updated_at", "created_at", "job_type", "lifecycle"],
+    )
+
+
+def _benchmark_comparison(
+    job: ResearchSearchJob,
+    candidate_net_return: Decimal | None,
+    store: SqliteStudioRunStore,
+) -> ResearchResultBenchmarkComparison:
+    selection_id = job.preview.benchmark_identity
+    if not selection_id:
+        return ResearchResultBenchmarkComparison(
+            compatible=False,
+            mismatches={"availability": ["no_benchmark_selection"]},
+            reason="No benchmark selection was sealed into this search family.",
+        )
+    selection = store.get_benchmark_selection(selection_id)
+    if selection is None or selection.project_id != job.project_id:
+        return ResearchResultBenchmarkComparison(
+            compatible=False,
+            mismatches={"availability": [selection_id]},
+            reason="The exact benchmark selection sealed into this search is unavailable.",
+        )
+    all_artifacts = store.list_benchmark_artifacts()
+    artifact_by_reference = {
+        reference: artifact
+        for artifact in all_artifacts
+        for reference in (artifact.artifact_id, artifact.identity.cache_key)
+    }
+    selected = [
+        artifact_by_reference[reference]
+        for reference in selection.artifact_ids
+        if reference in artifact_by_reference
+    ]
+    related_jobs = [
+        item
+        for item in store.list_benchmark_jobs()
+        if item.request.project_id == job.project_id
+        and item.identity.cache_key in selection.artifact_ids
+    ]
+    comparison = compare_artifacts(
+        selected,
+        required_artifact_ids=selection.artifact_ids,
+        jobs=related_jobs,
+    )
+    if not comparison["comparable"]:
+        return ResearchResultBenchmarkComparison(
+            compatible=False,
+            mismatches=comparison["mismatches"],
+            reason="Benchmark differences are hidden because the backend found incompatible or incomplete evidence.",
+        )
+    differences: list[ResearchResultBenchmarkDifference] = []
+    if candidate_net_return is not None:
+        for artifact in selected:
+            benchmark_return = artifact.metrics.total_return
+            if benchmark_return is None:
+                continue
+            difference = candidate_net_return - benchmark_return
+            differences.append(
+                ResearchResultBenchmarkDifference(
+                    benchmark_artifact_id=artifact.artifact_id,
+                    benchmark_kind=artifact.benchmark_kind,
+                    benchmark_net_return=benchmark_return,
+                    candidate_net_return=candidate_net_return,
+                    net_return_difference=difference,
+                    display_difference=f"{difference * Decimal('100'):+.2f} percentage points",
+                )
+            )
+    return ResearchResultBenchmarkComparison(
+        compatible=True,
+        differences=differences,
+        reason=(
+            "Compatible benchmark differences are diagnostic only; candidate hard gates and ranking remain unevaluated."
+        ),
+    )
+
+
+def _terminal_result(value: Any) -> ResearchResultTerminalResult:
+    terminal = _mapping(value)
+    return ResearchResultTerminalResult(
+        status=str(terminal.get("terminal_disposal_status", "unavailable")),
+        final_base_holdings=_decimal(terminal.get("final_base_holdings")),
+        final_base_holdings_status=(
+            terminal.get("final_base_holdings_status")
+            if isinstance(terminal.get("final_base_holdings_status"), str)
+            else None
+        ),
+        terminal_disposal_wave_id=(
+            terminal.get("terminal_disposal_wave_id")
+            if isinstance(terminal.get("terminal_disposal_wave_id"), str)
+            else None
+        ),
+        disposed_base_quantity=_decimal(terminal.get("disposed_base_quantity")),
+        disposal_quote_proceeds=_decimal(terminal.get("disposal_quote_proceeds")),
+    )
+
+
+def _display_percent(value: Decimal | None) -> str:
+    return "Unavailable" if value is None else f"{value * Decimal('100'):.2f}%"
+
+
+def _display_number(value: Decimal | None) -> str:
+    return "Unavailable" if value is None else format(value, "f")
+
+
+def build_benchmark_result(
+    project_id: str,
+    job_id: str,
+    store: SqliteStudioRunStore,
+    *,
+    expected_artifact_id: str | None = None,
+) -> ResearchSelectedResult:
+    """Open one project-owned benchmark artifact without changing its family."""
+    project = _project_or_error(project_id, store)
+    job = store.get_benchmark_job(job_id)
+    if job is None or job.request.project_id != project.id:
+        raise KeyError("research benchmark job not found")
+    artifact = job.artifact
+    if artifact is None:
+        raise StaleResultError(
+            "the exact benchmark job exists, but its immutable artifact is unavailable"
+        )
+    if (
+        expected_artifact_id is not None
+        and expected_artifact_id != artifact.artifact_id
+    ):
+        raise ResultIdentityMismatchError(
+            "copied benchmark artifact identity does not match the persisted job"
+        )
+    metrics = artifact.metrics
+    terminal_disposal = metrics.terminal_disposal
+    terminal = ResearchResultTerminalResult(
+        status=terminal_disposal.status.lower() if terminal_disposal else "unavailable",
+        final_base_holdings=metrics.final_base_holdings,
+        final_base_holdings_status=(
+            "no_remaining_base_holdings"
+            if metrics.final_base_holdings == Decimal("0")
+            else "retained_base_holdings"
+            if metrics.final_base_holdings is not None
+            else None
+        ),
+        disposed_base_quantity=(
+            terminal_disposal.base_quantity if terminal_disposal else None
+        ),
+        disposal_quote_proceeds=(
+            terminal_disposal.net_quote_proceeds if terminal_disposal else None
+        ),
+    )
+    limitations = [
+        *artifact.provenance.limitations,
+        "This record is a benchmark artifact, not a regime-aware candidate or promotion decision.",
+        "Interactive grid/trade, robustness, and candidate handoff evidence are unavailable for this result family.",
+    ]
+    overview = ResearchResultOverview(
+        net_return=metrics.total_return,
+        final_equity=metrics.final_equity,
+        max_drawdown=metrics.max_drawdown,
+        fees_paid=metrics.fees_paid,
+        completed_paired_cycles=None,
+        terminal_result=terminal,
+        inventory=ResearchResultInventoryContext(
+            quote_asset=metrics.quote_asset or job.request.allocation.quote_asset,
+            base_asset=job.request.allocation.base_asset,
+            initial_quote_allocation=job.request.allocation.quote,
+            final_base_holdings=metrics.final_base_holdings,
+            final_quote_equity=metrics.final_equity,
+            accounting_basis=(
+                "Immutable benchmark accounting; this artifact is never merged with a primary run or another symbol."
+            ),
+        ),
+        hard_gate_state=ResearchResultGateState(
+            outcome="NOT_EVALUATED",
+            reason="Candidate hard gates do not apply to a standalone benchmark artifact.",
+            blocking=True,
+        ),
+        display={
+            "net_return": _display_percent(metrics.total_return),
+            "final_equity": _display_number(metrics.final_equity),
+            "max_drawdown": _display_percent(metrics.max_drawdown),
+            "fees_paid": _display_number(metrics.fees_paid),
+            "completed_paired_cycles": "Not applicable",
+        },
+        limitations=limitations,
+    )
+    comparison = ResearchResultBenchmarkComparison(
+        compatible=False,
+        mismatches={"result_family": ["benchmark_artifact"]},
+        reason="Open a compatible regime-aware result to view backend-approved benchmark differences.",
+    )
+    frontend = (
+        f"#/projects/{quote(project.id, safe='')}/results/benchmark/"
+        f"{quote(job.id, safe='')}?artifact={quote(artifact.artifact_id, safe='')}"
+    )
+    links = ResearchResultLinks(
+        project=f"/api/studio/research/projects/{quote(project.id, safe='')}",
+        detail=(
+            f"/api/studio/research/projects/{quote(project.id, safe='')}/results/"
+            f"benchmark-jobs/{quote(job.id, safe='')}"
+        ),
+        result=frontend,
+    )
+    section_states = [
+        ResearchResultSectionState(
+            key="overview", label="Overview", status="available",
+            reason="Backend-produced benchmark metrics and accounting are available.",
+        ),
+        ResearchResultSectionState(
+            key="grid_and_trades", label="Grid & trades", status="unavailable",
+            reason="This benchmark artifact has no Ticket 58 interactive candidate explorer.",
+        ),
+        ResearchResultSectionState(
+            key="performance", label="Performance", status="available",
+            reason="Immutable benchmark performance metrics are available.",
+        ),
+        ResearchResultSectionState(
+            key="regimes_and_adaptation", label="Regimes & adaptation", status="unavailable",
+            reason="Regime-aware adaptation evidence does not apply to this benchmark artifact.",
+        ),
+        ResearchResultSectionState(
+            key="robustness", label="Robustness", status="unavailable",
+            reason="No composed robustness artifact is bound to this benchmark result.",
+        ),
+        ResearchResultSectionState(
+            key="evidence_and_audit", label="Evidence & audit", status="available",
+            reason="Benchmark identity and provenance are available.",
+        ),
+        ResearchResultSectionState(
+            key="compare", label="Compare", status="unavailable",
+            reason=comparison.reason,
+        ),
+    ]
+    return ResearchSelectedResult(
+        result_id=artifact.artifact_id,
+        project_id=project.id,
+        job_id=job.id,
+        job_type="benchmark",
+        source_status=job.status,
+        lifecycle=_benchmark_lifecycle(job),
+        candidate_ordinal=None,
+        identities=ResearchResultIdentities(
+            project=project.id,
+            job=job.id,
+            result=artifact.artifact_id,
+            configuration=job.request.configuration_identity,
+            dataset=artifact.identity.dataset,
+            range=artifact.identity.range,
+            engine=artifact.identity.engine,
+            build=artifact.identity.build,
+            schema_identity=artifact.identity.schema_identity,
+        ),
+        search_parameters={},
+        fixed_assumptions={
+            "allocation": job.request.allocation.model_dump(mode="json"),
+            "costs": job.request.costs.model_dump(mode="json"),
+            "execution": job.request.execution.model_dump(mode="json"),
+            "venue": job.request.venue.model_dump(mode="json"),
+        },
+        configuration_summary={"Benchmark kind": artifact.benchmark_kind},
+        overview=overview,
+        benchmark_comparison=comparison,
+        provenance=ResearchResultProvenance(
+            computed=artifact.provenance.computed,
+            source=artifact.provenance.source,
+            schema_identity=artifact.identity.schema_identity,
+            unverified_sections=artifact.provenance.unverified_sections,
+            limitations=artifact.provenance.limitations,
+        ),
+        sections=RESULT_SECTIONS,
+        section_states=section_states,
+        limitations=limitations,
+        links=links,
+    )
+
+
+def build_search_trial_result(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    store: SqliteStudioRunStore,
+    *,
+    expected_result_id: str | None = None,
+) -> ResearchSelectedResult:
+    """Open one exact immutable search trial without latest-result fallback."""
+    project = _project_or_error(project_id, store)
+    job = store.get_research_search_job(job_id)
+    if job is None or job.project_id != project.id:
+        raise KeyError("research search job not found")
+    trial = next((item for item in job.trials if item.ordinal == ordinal), None)
+    if trial is None:
+        raise KeyError("research search trial not found")
+    result_id = _trial_result_id(job, trial)
+    if expected_result_id is not None and expected_result_id != result_id:
+        raise ResultIdentityMismatchError(
+            "copied result identity does not match the persisted search trial"
+        )
+    if trial.status != "COMPLETED" or trial.result is None:
+        raise StaleResultError(
+            "the exact search trial exists, but its immutable completed evidence is unavailable"
+        )
+
+    result = _mapping(trial.result)
+    engine = _mapping(result.get("engine"))
+    metrics = _mapping(engine.get("metrics"))
+    submitted = _mapping(result.get("submitted_configuration"))
+    provenance_value = _mapping(result.get("provenance"))
+    paired_cycles = _mapping(result.get("paired_cycles"))
+    terminal = _terminal_result(result.get("terminal_disposal"))
+    net_return = _decimal(metrics.get("total_return"))
+    final_equity = _decimal(engine.get("final_equity"))
+    max_drawdown = _decimal(metrics.get("max_drawdown"))
+    fees_paid = _decimal(engine.get("fees_paid"))
+    completed_cycles = paired_cycles.get("completed_cycle_count")
+    if not isinstance(completed_cycles, int) or completed_cycles < 0:
+        completed_cycles = None
+    hard_gate = ResearchResultGateState(
+        outcome="NOT_EVALUATED",
+        reason=(
+            "No backend candidate hard-gate artifact is bound to this result. "
+            "Return evidence cannot establish eligibility or ranking."
+        ),
+        blocking=True,
+    )
+    warnings = _list_of_strings(result.get("warnings"))
+    limitations = [
+        *warnings,
+        "Candidate eligibility and ranking are not evaluated by Ticket 57.",
+        "Interactive grid/trade exploration and composed robustness evidence are unavailable until later tickets.",
+    ]
+    comparison = _benchmark_comparison(job, net_return, store)
+    if not comparison.compatible:
+        limitations.append(comparison.reason)
+    dataset = _mapping(result.get("dataset"))
+    sealed_selection = _mapping(dataset.get("selection"))
+    sealed_dataset = _mapping(sealed_selection.get("dataset")) or sealed_selection
+    snapshot = _mapping(dataset.get("snapshot"))
+    quote_asset = next(
+        (
+            value
+            for value in (sealed_dataset.get("quote_asset"), snapshot.get("quote_asset"))
+            if isinstance(value, str) and value
+        ),
+        None,
+    )
+    base_asset = next(
+        (
+            value
+            for value in (
+                sealed_dataset.get("base_asset"),
+                _mapping(sealed_dataset.get("symbol_metadata")).get("base_asset"),
+                snapshot.get("base_asset"),
+                _mapping(snapshot.get("symbol_metadata")).get("base_asset"),
+            )
+            if isinstance(value, str) and value
+        ),
+        None,
+    )
+    overview = ResearchResultOverview(
+        net_return=net_return,
+        final_equity=final_equity,
+        max_drawdown=max_drawdown,
+        fees_paid=fees_paid,
+        completed_paired_cycles=completed_cycles,
+        terminal_result=terminal,
+        inventory=ResearchResultInventoryContext(
+            quote_asset=quote_asset,
+            base_asset=base_asset,
+            initial_quote_allocation=_decimal(engine.get("initial_cash")),
+            final_base_holdings=terminal.final_base_holdings,
+            final_quote_equity=final_equity,
+            accounting_basis=(
+                "Canonical engine evidence: final equity is quote-valued; retained base holdings remain explicit and are not merged with unrelated runs."
+            ),
+        ),
+        hard_gate_state=hard_gate,
+        display={
+            "net_return": _display_percent(net_return),
+            "final_equity": _display_number(final_equity),
+            "max_drawdown": _display_percent(max_drawdown),
+            "fees_paid": _display_number(fees_paid),
+            "completed_paired_cycles": (
+                str(completed_cycles) if completed_cycles is not None else "Unavailable"
+            ),
+        },
+        limitations=limitations,
+    )
+    section_states = [
+        ResearchResultSectionState(
+            key="overview", label="Overview", status="available",
+            reason="Backend-produced headline, accounting, gate, and limitation evidence.",
+        ),
+        ResearchResultSectionState(
+            key="grid_and_trades", label="Grid & trades", status="unavailable",
+            reason="The interactive evidence explorer is intentionally deferred to Ticket 58.",
+        ),
+        ResearchResultSectionState(
+            key="performance", label="Performance",
+            status="available" if metrics else "unavailable",
+            reason="Canonical engine metrics are available." if metrics else "No canonical performance metric block is present.",
+        ),
+        ResearchResultSectionState(
+            key="regimes_and_adaptation", label="Regimes & adaptation",
+            status="summary_only" if result.get("epochs") else "unavailable",
+            reason="Raw epoch evidence is preserved for later composed analysis." if result.get("epochs") else "No epoch evidence is present in this result.",
+        ),
+        ResearchResultSectionState(
+            key="robustness", label="Robustness", status="unavailable",
+            reason="Robustness composition is intentionally deferred to Ticket 59.",
+        ),
+        ResearchResultSectionState(
+            key="evidence_and_audit", label="Evidence & audit", status="available",
+            reason="Immutable identities and backend provenance are available.",
+        ),
+        ResearchResultSectionState(
+            key="compare", label="Compare",
+            status="available" if comparison.compatible else "unavailable",
+            reason=comparison.reason,
+        ),
+    ]
+    links = _candidate_links(project.id, job.id, trial.ordinal, result_id)
+    return ResearchSelectedResult(
+        result_id=result_id,
+        project_id=project.id,
+        job_id=job.id,
+        job_type=_job_type(job),
+        source_status=job.status,
+        lifecycle=_search_lifecycle(job),
+        candidate_ordinal=trial.ordinal,
+        identities=ResearchResultIdentities(
+            project=project.id,
+            job=job.id,
+            family=job.identity.family,
+            candidate=trial.configuration_identity,
+            result=result_id,
+            configuration=trial.configuration_identity,
+            dataset=job.identity.dataset,
+            range=job.identity.range,
+            benchmark=job.identity.benchmark,
+            engine=job.identity.engine_identity,
+            build=job.identity.build_identity,
+            schema_identity=result.get("schema_version") if isinstance(result.get("schema_version"), str) else None,
+        ),
+        search_parameters=trial.parameters,
+        fixed_assumptions=job.preview.fixed_parameters,
+        configuration_summary={
+            str(key): str(value)
+            for key, value in _mapping(submitted.get("summary")).items()
+        },
+        overview=overview,
+        benchmark_comparison=comparison,
+        provenance=ResearchResultProvenance(
+            computed=bool(provenance_value.get("computed", False)),
+            source="canonical_search_trial",
+            schema_identity=result.get("schema_version") if isinstance(result.get("schema_version"), str) else None,
+            required_sections=_list_of_strings(provenance_value.get("required_sections")),
+            unverified_sections=_list_of_strings(provenance_value.get("unverified_sections")),
+            limitations=warnings,
+        ),
+        sections=RESULT_SECTIONS,
+        section_states=section_states,
+        limitations=limitations,
+        links=links,
+    )

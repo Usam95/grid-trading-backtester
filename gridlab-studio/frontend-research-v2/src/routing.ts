@@ -10,17 +10,86 @@ import { WORKFLOW_DESTINATIONS, type WorkflowDestination } from "./research/port
  */
 export type Route =
   | { kind: "projects" }
-  | { kind: "project"; projectId: string; destination?: WorkflowDestination };
+  | {
+      kind: "project";
+      projectId: string;
+      destination?: WorkflowDestination;
+      result?: ResultSelectionRoute;
+    };
+
+export type ResultSelectionRoute =
+  | { kind: "search_candidate"; jobId: string; ordinal: number; resultId: string }
+  | { kind: "benchmark"; jobId: string; artifactId: string };
 
 export function parseRoute(hash: string): Route {
-  const clean = hash.replace(/^#\/?/, "").replace(/\/+$/, "");
-  const segments = clean.split("/").filter(Boolean);
+  const clean = hash.replace(/^#\/?/, "");
+  const [pathname, query = ""] = clean.split("?", 2);
+  const segments = pathname.replace(/\/+$/, "").split("/").filter(Boolean);
 
   if (segments[0] === "projects" && segments[1]) {
     const destination = isDestination(segments[2]) ? segments[2] : undefined;
-    return { kind: "project", projectId: decodeURIComponent(segments[1]), destination };
+    const projectId = decodeURIComponent(segments[1]);
+    const params = new URLSearchParams(query);
+    if (
+      destination === "results" &&
+      segments[3] === "search" &&
+      segments[4] &&
+      segments[5] === "trials" &&
+      segments[6] !== undefined
+    ) {
+      const ordinal = Number(segments[6]);
+      const resultId = params.get("result");
+      if (Number.isInteger(ordinal) && ordinal >= 0 && resultId) {
+        return {
+          kind: "project",
+          projectId,
+          destination,
+          result: {
+            kind: "search_candidate",
+            jobId: decodeURIComponent(segments[4]),
+            ordinal,
+            resultId,
+          },
+        };
+      }
+    }
+    if (destination === "results" && segments[3] === "benchmark" && segments[4]) {
+      const artifactId = params.get("artifact");
+      if (artifactId) {
+        return {
+          kind: "project",
+          projectId,
+          destination,
+          result: {
+            kind: "benchmark",
+            jobId: decodeURIComponent(segments[4]),
+            artifactId,
+          },
+        };
+      }
+    }
+    return { kind: "project", projectId, destination };
   }
   return { kind: "projects" };
+}
+
+export function searchResultHref(
+  projectId: string,
+  jobId: string,
+  ordinal: number,
+  resultId: string,
+): string {
+  return `${projectHref(projectId, "results")}/search/${encodeURIComponent(jobId)}` +
+    `/trials/${ordinal}?result=${encodeURIComponent(resultId)}`;
+}
+
+export function benchmarkResultHref(
+  projectId: string,
+  jobId: string,
+  artifactId: string,
+): string {
+  return `${projectHref(projectId, "results")}/benchmark/${encodeURIComponent(jobId)}` +
+    `?artifact=${encodeURIComponent(artifactId)}`;
 }
 
 export function projectsHref(): string {
