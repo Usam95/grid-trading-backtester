@@ -401,7 +401,7 @@ def build_results_catalogue(
     project = _project_or_error(project_id, store)
     items = [
         _search_catalogue_item(job)
-        for job in store.list_research_search_jobs(project_id)
+        for job in store.iter_research_search_jobs(project_id)
     ]
     items.extend(
         _benchmark_catalogue_item(job)
