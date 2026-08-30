@@ -2868,7 +2868,15 @@ def get_research_results_catalogue(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchResultsCatalogue:
     try:
-        return build_results_catalogue(project_id, store)
+        source_token = store.research_results_catalogue_token(project_id)
+        cached = store.get_research_results_catalogue_cache(project_id, source_token)
+        if cached is not None:
+            return ResearchResultsCatalogue.model_validate_json(cached)
+        catalogue = build_results_catalogue(project_id, store)
+        store.save_research_results_catalogue_cache(
+            project_id, source_token, catalogue.model_dump_json()
+        )
+        return catalogue
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
