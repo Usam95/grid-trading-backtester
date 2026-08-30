@@ -6,7 +6,7 @@ each executed trial is exactly the configuration that was planned.
 
 **Blocked by:** 65 — Restore benchmark economic comparability and cache identity.
 
-**Status:** COMPLETE
+**Status:** resolved (2026-08-29)
 
 ## Why this ticket exists
 
@@ -162,3 +162,10 @@ claim or promotion evidence.
 
 Ready for main-agent review and `--no-ff` merge. Ticket 67 remains next after
 integration.
+
+## Merge update — 2026-08-29
+
+Merged into `codex/regime-aware-research-studio-migration` by fast-forward at
+`aec38e148d5ba4d69a6823b87a37d393c1117274`. The user later declined Ticket 67
+as a separate qualification effort; the remaining narrow cross-ticket cleanup
+is recorded under reopened Ticket 56.

@@ -4,7 +4,7 @@
 that lists completed project work and opens a selected run or search candidate in
 an understandable dashboard without losing provenance or recalculating evidence.
 
-**Blocked by:** 56 — Configure and execute durable parameter search.
+**Blocked by:** 56 — resolved; closure consistency cleanup complete.
 
 **Status:** ready-for-agent
 

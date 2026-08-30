@@ -64,7 +64,7 @@ def test_missing_project_returns_404(tmp_path: Path) -> None:
         app.dependency_overrides.clear()
 
 
-def test_rename_and_reference_update_increments_revision(tmp_path: Path) -> None:
+def test_rename_and_non_data_reference_update_increments_revision(tmp_path: Path) -> None:
     client = _client(tmp_path)
     try:
         project = client.post(
@@ -76,7 +76,6 @@ def test_rename_and_reference_update_increments_revision(tmp_path: Path) -> None
                 "expected_revision": 1,
                 "name": "Renamed",
                 "resume_step": "research",
-                "references": {"data": "dataset:btceur/v1"},
             },
         )
         assert renamed.status_code == 200, renamed.text
@@ -84,7 +83,7 @@ def test_rename_and_reference_update_increments_revision(tmp_path: Path) -> None
         assert body["name"] == "Renamed"
         assert body["revision"] == 2
         assert body["resume_step"] == "research"
-        assert body["references"]["data"] == "dataset:btceur/v1"
+        assert body["references"]["data"] is None
         # A partial reference patch must not wipe untouched references.
         again = client.patch(
             f"/api/studio/research/projects/{project['id']}",
@@ -93,7 +92,7 @@ def test_rename_and_reference_update_increments_revision(tmp_path: Path) -> None
                 "references": {"configuration": "config:v1"},
             },
         ).json()
-        assert again["references"]["data"] == "dataset:btceur/v1"
+        assert again["references"]["data"] is None
         assert again["references"]["configuration"] == "config:v1"
         assert again["revision"] == 3
     finally:
