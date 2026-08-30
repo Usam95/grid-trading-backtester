@@ -1154,6 +1154,10 @@ class SqliteStudioRunStore:
 
     def research_results_catalogue_token(self, project_id: str) -> str:
         """Return a cheap token that changes whenever project results change."""
+        project_row = self._connection.execute(
+            "SELECT updated_at FROM studio_research_projects WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
         search_rows = self._connection.execute(
             "SELECT job_id, updated_at, status FROM studio_research_search_jobs "
             "WHERE project_id = ? ORDER BY job_id",
@@ -1166,6 +1170,7 @@ class SqliteStudioRunStore:
         return json.dumps(
             {
                 "project": project_id,
+                "project_updated_at": project_row[0] if project_row else None,
                 "search": search_rows,
                 "benchmarks": benchmark_rows,
             },
