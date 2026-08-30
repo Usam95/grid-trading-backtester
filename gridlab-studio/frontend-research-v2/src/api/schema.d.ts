@@ -1144,6 +1144,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/projects/{project_id}/results/benchmark-jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Benchmark Result */
+        get: operations["get_research_benchmark_result_api_studio_research_projects__project_id__results_benchmark_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/results/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Results Catalogue */
+        get: operations["get_research_results_catalogue_api_studio_research_projects__project_id__results_catalogue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Selected Result */
+        get: operations["get_research_selected_result_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/projects/{project_id}/search/jobs": {
         parameters: {
             query?: never;
@@ -4145,6 +4196,25 @@ export interface components {
             spacing_atr_multiplier?: number | null;
         };
         /**
+         * ResearchBenchmarkAllocation
+         * @description The common quote allocation used by the primary run and benchmarks.
+         */
+        ResearchBenchmarkAllocation: {
+            /**
+             * Base
+             * @default 0
+             */
+            base: number;
+            /** Base Asset */
+            base_asset?: string | null;
+            /** Quote */
+            quote: number;
+            /** Quote Asset */
+            quote_asset: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * ResearchBenchmarkArtifact
          * @description Immutable benchmark evidence, reusable only under exact identity.
          */
@@ -4179,14 +4249,9 @@ export interface components {
              */
             historical: boolean;
             identity: components["schemas"]["ResearchBenchmarkIdentity"];
-            /** Metrics */
-            metrics?: {
-                [key: string]: unknown;
-            };
-            /** Provenance */
-            provenance?: {
-                [key: string]: unknown;
-            };
+            metrics?: components["schemas"]["ResearchBenchmarkMetrics"];
+            provenance?: components["schemas"]["ResearchBenchmarkProvenance"];
+            request?: components["schemas"]["ResearchBenchmarkRequest"] | null;
             /**
              * Status
              * @enum {string}
@@ -4239,6 +4304,28 @@ export interface components {
             };
         };
         /**
+         * ResearchBenchmarkCosts
+         * @description Declared fee rates, including optional side-specific overrides.
+         */
+        ResearchBenchmarkCosts: {
+            /** Acquisition Fee Rate */
+            acquisition_fee_rate?: number | null;
+            /** Disposal Fee Rate */
+            disposal_fee_rate?: number | null;
+            /**
+             * Maker
+             * @default 0
+             */
+            maker: number;
+            /**
+             * Taker
+             * @default 0.0005
+             */
+            taker: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * ResearchBenchmarkDefinition
          * @description One backend-supported comparison benchmark.
          */
@@ -4259,6 +4346,43 @@ export interface components {
             limitations?: string[];
             /** Purpose */
             purpose: string;
+        };
+        /**
+         * ResearchBenchmarkExecution
+         * @description Fill and slippage assumptions applied by the benchmark worker.
+         */
+        ResearchBenchmarkExecution: {
+            /** Fill */
+            fill?: unknown;
+            slippage?: components["schemas"]["ResearchBenchmarkSlippage"];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ResearchBenchmarkHoldings
+         * @description Exact starting base/quote holdings and their bootstrap policy.
+         */
+        ResearchBenchmarkHoldings: {
+            /**
+             * Base
+             * @default 0
+             */
+            base: number;
+            /** Base Asset */
+            base_asset?: string | null;
+            /** Bootstrap */
+            bootstrap?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Quote
+             * @default 0
+             */
+            quote: number;
+            /** Quote Asset */
+            quote_asset?: string | null;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * ResearchBenchmarkIdentity
@@ -4354,32 +4478,100 @@ export interface components {
             }[];
         };
         /**
+         * ResearchBenchmarkMetrics
+         * @description Typed headline and terminal accounting metrics.
+         */
+        ResearchBenchmarkMetrics: {
+            /** Acquisition Fee Quote */
+            acquisition_fee_quote?: number | null;
+            /** Acquisition Fee Rate */
+            acquisition_fee_rate?: number | null;
+            /** Acquisition Market Price */
+            acquisition_market_price?: number | null;
+            /** Acquisition Price */
+            acquisition_price?: number | null;
+            /** Acquisition Slippage Frac */
+            acquisition_slippage_frac?: number | null;
+            /** Base Holdings */
+            base_holdings?: number | null;
+            /** Equity Curve */
+            equity_curve?: number[];
+            /** Fees Paid */
+            fees_paid?: number | null;
+            /** Final Base Holdings */
+            final_base_holdings?: number | null;
+            /** Final Equity */
+            final_equity?: number | null;
+            /** Final Quote Holdings */
+            final_quote_holdings?: number | null;
+            /** Max Drawdown */
+            max_drawdown?: number | null;
+            /** Quote Asset */
+            quote_asset?: string | null;
+            terminal_disposal?: components["schemas"]["ResearchBenchmarkTerminalDisposal"] | null;
+            /** Terminal Disposal Fee Quote */
+            terminal_disposal_fee_quote?: number | null;
+            /** Terminal Disposal Fee Rate */
+            terminal_disposal_fee_rate?: number | null;
+            /** Terminal Disposal Gross Quote Proceeds */
+            terminal_disposal_gross_quote_proceeds?: number | null;
+            /** Terminal Disposal Market Price */
+            terminal_disposal_market_price?: number | null;
+            /** Terminal Disposal Price */
+            terminal_disposal_price?: number | null;
+            /** Terminal Disposal Quote Proceeds */
+            terminal_disposal_quote_proceeds?: number | null;
+            /** Terminal Disposal Slippage Frac */
+            terminal_disposal_slippage_frac?: number | null;
+            /** Total Return */
+            total_return?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ResearchBenchmarkProvenance
+         * @description Evidence status needed before a benchmark can enter comparison.
+         */
+        ResearchBenchmarkProvenance: {
+            /**
+             * Computed
+             * @default false
+             */
+            computed: boolean;
+            /** Job Id */
+            job_id?: string | null;
+            /** Limitations */
+            limitations?: string[];
+            /**
+             * Source
+             * @default unknown
+             */
+            source: string;
+            /** Unverified Sections */
+            unverified_sections?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * ResearchBenchmarkRequest
          * @description Backend-resolved immutable request persisted with a benchmark job.
          */
         ResearchBenchmarkRequest: {
-            /** Allocation */
-            allocation?: {
-                [key: string]: unknown;
-            };
+            allocation: components["schemas"]["ResearchBenchmarkAllocation"];
             /** Build Identity */
             build_identity: string;
+            /** Configuration Economic Identity */
+            configuration_economic_identity?: string | null;
             /** Configuration Identity */
             configuration_identity: string;
-            /** Costs */
-            costs?: {
-                [key: string]: unknown;
-            };
+            costs?: components["schemas"]["ResearchBenchmarkCosts"];
             /** Data Selection Id */
             data_selection_id: string;
             /** Dataset Identity */
             dataset_identity: string;
             /** Engine Identity */
             engine_identity: string;
-            /** Execution */
-            execution?: {
-                [key: string]: unknown;
-            };
+            execution?: components["schemas"]["ResearchBenchmarkExecution"];
             /**
              * Kind
              * @enum {string}
@@ -4389,22 +4581,22 @@ export interface components {
             parameters?: {
                 [key: string]: unknown;
             };
+            /** Presentation */
+            presentation?: {
+                [key: string]: unknown;
+            };
             /** Project Id */
             project_id: string;
+            /** Project Revision */
+            project_revision?: number | null;
             /** Range Identity */
             range_identity: string;
             /** Schema Identity */
             schema_identity: string;
             /** Seed */
             seed?: number | null;
-            /** Starting Holdings */
-            starting_holdings?: {
-                [key: string]: unknown;
-            };
-            /** Venue */
-            venue?: {
-                [key: string]: unknown;
-            };
+            starting_holdings?: components["schemas"]["ResearchBenchmarkHoldings"];
+            venue?: components["schemas"]["ResearchBenchmarkVenue"];
         };
         /**
          * ResearchBenchmarkSelection
@@ -4424,6 +4616,79 @@ export interface components {
             project_revision: number;
             /** Selection Id */
             selection_id: string;
+        };
+        /**
+         * ResearchBenchmarkSlippage
+         * @description Execution-price adjustments for acquisition and terminal disposal.
+         */
+        ResearchBenchmarkSlippage: {
+            /** Acquisition Frac */
+            acquisition_frac?: number | null;
+            /** Acquisition Slippage Frac */
+            acquisition_slippage_frac?: number | null;
+            /** Disposal Frac */
+            disposal_frac?: number | null;
+            /** Disposal Slippage Frac */
+            disposal_slippage_frac?: number | null;
+            /** Impact Frac */
+            impact_frac?: number | null;
+            /** Spread Frac */
+            spread_frac?: number | null;
+            /** Terminal Disposal Slippage Frac */
+            terminal_disposal_slippage_frac?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ResearchBenchmarkTerminalDisposal
+         * @description Sealed terminal base-to-quote conversion for a benchmark result.
+         */
+        ResearchBenchmarkTerminalDisposal: {
+            /** Base Quantity */
+            base_quantity: number;
+            /** Execution Price */
+            execution_price: number;
+            /** Fee Quote */
+            fee_quote: number;
+            /** Gross Quote Proceeds */
+            gross_quote_proceeds: number;
+            /** Market Price */
+            market_price: number;
+            /** Net Quote Proceeds */
+            net_quote_proceeds: number;
+            /**
+             * Status
+             * @constant
+             */
+            status: "DISPOSED";
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ResearchBenchmarkVenue
+         * @description Venue/rule facts that can change admissible execution economics.
+         */
+        ResearchBenchmarkVenue: {
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Market */
+            market?: string | null;
+            /** Min Notional */
+            min_notional?: number | null;
+            /** Min Qty */
+            min_qty?: number | null;
+            /** Name */
+            name?: string | null;
+            /** Rules Identity */
+            rules_identity?: string | null;
+            /** Step Size */
+            step_size?: number | null;
+            /** Tick Size */
+            tick_size?: number | null;
+            /** Venue */
+            venue?: string | null;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * ResearchConfigurationActivationRule
@@ -4512,13 +4777,13 @@ export interface components {
             interactions?: string[];
             /** Legal Range */
             legal_range: string;
+            /** Name */
+            name: string;
             /**
              * Nullable
              * @default false
              */
             nullable: boolean;
-            /** Name */
-            name: string;
             /** Path */
             path: string;
             /** Purpose */
@@ -5143,6 +5408,305 @@ export interface components {
             /** Resume Step */
             resume_step?: ("data" | "research" | "results" | "candidates") | null;
         };
+        /** ResearchResultBenchmarkComparison */
+        ResearchResultBenchmarkComparison: {
+            /** Compatible */
+            compatible: boolean;
+            /** Differences */
+            differences?: components["schemas"]["ResearchResultBenchmarkDifference"][];
+            /** Mismatches */
+            mismatches?: {
+                [key: string]: string[];
+            };
+            /**
+             * Policy
+             * @default diagnostic_only_no_ranking
+             * @constant
+             */
+            policy: "diagnostic_only_no_ranking";
+            /** Reason */
+            reason: string;
+        };
+        /** ResearchResultBenchmarkDifference */
+        ResearchResultBenchmarkDifference: {
+            /** Benchmark Artifact Id */
+            benchmark_artifact_id: string;
+            /**
+             * Benchmark Kind
+             * @enum {string}
+             */
+            benchmark_kind: "buy_and_hold" | "fixed_grid" | "legacy_price_drift";
+            /** Benchmark Net Return */
+            benchmark_net_return: number;
+            /** Candidate Net Return */
+            candidate_net_return: number;
+            /** Display Difference */
+            display_difference: string;
+            /** Net Return Difference */
+            net_return_difference: number;
+        };
+        /** ResearchResultCandidateSummary */
+        ResearchResultCandidateSummary: {
+            /** Configuration Identity */
+            configuration_identity: string;
+            /** Eligibility Reason */
+            eligibility_reason: string;
+            /**
+             * Eligibility State
+             * @enum {string}
+             */
+            eligibility_state: "ELIGIBLE" | "INELIGIBLE" | "NOT_EVALUATED";
+            /**
+             * Lifecycle
+             * @enum {string}
+             */
+            lifecycle: "running" | "completed" | "failed" | "cancelled" | "interrupted" | "partial" | "stale";
+            links: components["schemas"]["ResearchResultLinks"];
+            /** Max Drawdown */
+            max_drawdown?: number | null;
+            /** Net Return */
+            net_return?: number | null;
+            /** Ordinal */
+            ordinal: number;
+            /** Result Id */
+            result_id?: string | null;
+        };
+        /** ResearchResultCatalogueItem */
+        ResearchResultCatalogueItem: {
+            /** Candidates */
+            candidates?: components["schemas"]["ResearchResultCandidateSummary"][];
+            /** Completed At */
+            completed_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Failure Reason */
+            failure_reason?: string | null;
+            identities: components["schemas"]["ResearchResultIdentities"];
+            /** Job Id */
+            job_id: string;
+            /**
+             * Job Type
+             * @enum {string}
+             */
+            job_type: "selected_configuration_run" | "parameter_search_family" | "benchmark";
+            /**
+             * Lifecycle
+             * @enum {string}
+             */
+            lifecycle: "running" | "completed" | "failed" | "cancelled" | "interrupted" | "partial" | "stale";
+            links: components["schemas"]["ResearchResultLinks"];
+            /** Phase */
+            phase: string;
+            /** Progress */
+            progress: number;
+            provenance: components["schemas"]["ResearchResultProvenance"];
+            /**
+             * Result Type
+             * @enum {string}
+             */
+            result_type: "search_candidate" | "search_family" | "benchmark_artifact" | "none";
+            search_summary?: components["schemas"]["ResearchResultSearchSummary"] | null;
+            /** Source Status */
+            source_status: string;
+            /** Started At */
+            started_at?: string | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** ResearchResultGateState */
+        ResearchResultGateState: {
+            /** Blocking */
+            blocking: boolean;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "PASSED" | "FAILED" | "NOT_EVALUATED";
+            /** Reason */
+            reason: string;
+        };
+        /** ResearchResultIdentities */
+        ResearchResultIdentities: {
+            /** Benchmark */
+            benchmark?: string | null;
+            /** Build */
+            build?: string | null;
+            /** Candidate */
+            candidate?: string | null;
+            /** Configuration */
+            configuration?: string | null;
+            /** Dataset */
+            dataset?: string | null;
+            /** Engine */
+            engine?: string | null;
+            /** Family */
+            family?: string | null;
+            /** Job */
+            job: string;
+            /** Project */
+            project: string;
+            /** Range */
+            range?: string | null;
+            /** Result */
+            result?: string | null;
+            /** Schema Identity */
+            schema_identity?: string | null;
+        };
+        /** ResearchResultInventoryContext */
+        ResearchResultInventoryContext: {
+            /** Accounting Basis */
+            accounting_basis: string;
+            /** Base Asset */
+            base_asset?: string | null;
+            /** Final Base Holdings */
+            final_base_holdings?: number | null;
+            /** Final Quote Equity */
+            final_quote_equity?: number | null;
+            /** Initial Quote Allocation */
+            initial_quote_allocation?: number | null;
+            /** Quote Asset */
+            quote_asset?: string | null;
+        };
+        /** ResearchResultLinks */
+        ResearchResultLinks: {
+            /** Detail */
+            detail: string;
+            /** Project */
+            project: string;
+            /** Result */
+            result?: string | null;
+        };
+        /** ResearchResultOverview */
+        ResearchResultOverview: {
+            /** Completed Paired Cycles */
+            completed_paired_cycles?: number | null;
+            /** Display */
+            display?: {
+                [key: string]: string;
+            };
+            /** Fees Paid */
+            fees_paid?: number | null;
+            /** Final Equity */
+            final_equity?: number | null;
+            hard_gate_state: components["schemas"]["ResearchResultGateState"];
+            inventory: components["schemas"]["ResearchResultInventoryContext"];
+            /** Limitations */
+            limitations?: string[];
+            /** Max Drawdown */
+            max_drawdown?: number | null;
+            /** Net Return */
+            net_return?: number | null;
+            terminal_result: components["schemas"]["ResearchResultTerminalResult"];
+        };
+        /** ResearchResultProvenance */
+        ResearchResultProvenance: {
+            /**
+             * Computed
+             * @default false
+             */
+            computed: boolean;
+            /** Limitations */
+            limitations?: string[];
+            /** Required Sections */
+            required_sections?: string[];
+            /** Schema Identity */
+            schema_identity?: string | null;
+            /**
+             * Source
+             * @default unknown
+             */
+            source: string;
+            /** Unverified Sections */
+            unverified_sections?: string[];
+        };
+        /** ResearchResultSearchSummary */
+        ResearchResultSearchSummary: {
+            /** Benchmark Identity */
+            benchmark_identity?: string | null;
+            /**
+             * Candidate Ordering
+             * @default trial_ordinal_no_ranking
+             * @constant
+             */
+            candidate_ordering: "trial_ordinal_no_ranking";
+            /** Completed Trials */
+            completed_trials: number;
+            /** Evaluated Trials */
+            evaluated_trials: number;
+            /**
+             * Execution Mode
+             * @enum {string}
+             */
+            execution_mode: "selected_configuration" | "parameter_search";
+            /** Failed Trials */
+            failed_trials: number;
+            /** Fixed Assumptions */
+            fixed_assumptions: {
+                [key: string]: unknown;
+            };
+            /** Planned Trials */
+            planned_trials: number;
+        };
+        /** ResearchResultSectionState */
+        ResearchResultSectionState: {
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "overview" | "grid_and_trades" | "performance" | "regimes_and_adaptation" | "robustness" | "evidence_and_audit" | "compare";
+            /** Label */
+            label: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "available" | "summary_only" | "unavailable";
+        };
+        /** ResearchResultTerminalResult */
+        ResearchResultTerminalResult: {
+            /** Disposal Quote Proceeds */
+            disposal_quote_proceeds?: number | null;
+            /** Disposed Base Quantity */
+            disposed_base_quantity?: number | null;
+            /** Final Base Holdings */
+            final_base_holdings?: number | null;
+            /** Final Base Holdings Status */
+            final_base_holdings_status?: string | null;
+            /** Status */
+            status: string;
+            /** Terminal Disposal Wave Id */
+            terminal_disposal_wave_id?: string | null;
+        };
+        /** ResearchResultsCatalogue */
+        ResearchResultsCatalogue: {
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /** Items */
+            items?: components["schemas"]["ResearchResultCatalogueItem"][];
+            /** Lifecycle Values */
+            lifecycle_values?: ("running" | "completed" | "failed" | "cancelled" | "interrupted" | "partial" | "stale")[];
+            /** Project Id */
+            project_id: string;
+            /** Project Revision */
+            project_revision: number;
+            /** Sort Fields */
+            sort_fields?: ("updated_at" | "created_at" | "job_type" | "lifecycle")[];
+            /** Supported Job Families */
+            supported_job_families?: ("selected_configuration_run" | "parameter_search_family" | "benchmark")[];
+            /** Unsupported Job Families */
+            unsupported_job_families?: string[];
+        };
         /**
          * ResearchSearchDomain
          * @description A browser-declared domain that the backend normalises and validates.
@@ -5307,6 +5871,12 @@ export interface components {
             configuration_identity: string;
             /** Dataset Identity */
             dataset_identity: string;
+            /**
+             * Deterministic Policy
+             * @default lexicographic_bounded_enumeration/v1
+             * @constant
+             */
+            deterministic_policy: "lexicographic_bounded_enumeration/v1";
             /** Effective */
             effective?: {
                 [key: string]: unknown;
@@ -5337,12 +5907,6 @@ export interface components {
             };
             /** Generated Trial Count */
             generated_trial_count: number;
-            /**
-             * Deterministic Policy
-             * @default lexicographic_bounded_enumeration/v1
-             * @constant
-             */
-            deterministic_policy: "lexicographic_bounded_enumeration/v1";
             /** Normalized Domains */
             normalized_domains?: components["schemas"]["ResearchSearchDomain"][];
             /** Project Id */
@@ -5395,8 +5959,6 @@ export interface components {
         ResearchSearchTrial: {
             /** Configuration Identity */
             configuration_identity: string;
-            /** Planned Engine Configuration Identity */
-            planned_engine_configuration_identity?: string | null;
             /** Engine Configuration Identity */
             engine_configuration_identity?: string | null;
             /** Error */
@@ -5407,6 +5969,8 @@ export interface components {
             parameters?: {
                 [key: string]: unknown;
             };
+            /** Planned Engine Configuration Identity */
+            planned_engine_configuration_identity?: string | null;
             /** Result */
             result?: {
                 [key: string]: unknown;
@@ -5416,6 +5980,52 @@ export interface components {
              * @enum {string}
              */
             status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "INVALID" | "DUPLICATE";
+        };
+        /** ResearchSelectedResult */
+        ResearchSelectedResult: {
+            benchmark_comparison: components["schemas"]["ResearchResultBenchmarkComparison"];
+            /** Candidate Ordinal */
+            candidate_ordinal?: number | null;
+            /** Configuration Summary */
+            configuration_summary?: {
+                [key: string]: string;
+            };
+            /** Fixed Assumptions */
+            fixed_assumptions?: {
+                [key: string]: unknown;
+            };
+            identities: components["schemas"]["ResearchResultIdentities"];
+            /** Job Id */
+            job_id: string;
+            /**
+             * Job Type
+             * @enum {string}
+             */
+            job_type: "selected_configuration_run" | "parameter_search_family" | "benchmark";
+            /**
+             * Lifecycle
+             * @enum {string}
+             */
+            lifecycle: "running" | "completed" | "failed" | "cancelled" | "interrupted" | "partial" | "stale";
+            /** Limitations */
+            limitations?: string[];
+            links: components["schemas"]["ResearchResultLinks"];
+            overview: components["schemas"]["ResearchResultOverview"];
+            /** Project Id */
+            project_id: string;
+            provenance: components["schemas"]["ResearchResultProvenance"];
+            /** Result Id */
+            result_id: string;
+            /** Search Parameters */
+            search_parameters?: {
+                [key: string]: unknown;
+            };
+            /** Section States */
+            section_states: components["schemas"]["ResearchResultSectionState"][];
+            /** Sections */
+            sections: ("overview" | "grid_and_trades" | "performance" | "regimes_and_adaptation" | "robustness" | "evidence_and_audit" | "compare")[];
+            /** Source Status */
+            source_status: string;
         };
         /** RobustnessBody */
         RobustnessBody: {
@@ -8302,6 +8912,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchDataWorkspace"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_benchmark_result_api_studio_research_projects__project_id__results_benchmark_jobs__job_id__get: {
+        parameters: {
+            query?: {
+                artifact_id?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchSelectedResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_results_catalogue_api_studio_research_projects__project_id__results_catalogue_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchResultsCatalogue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_selected_result_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__get: {
+        parameters: {
+            query?: {
+                result_id?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+                ordinal: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchSelectedResult"];
                 };
             };
             /** @description Validation Error */

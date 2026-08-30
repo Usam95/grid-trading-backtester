@@ -4,8 +4,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(HERE, "..", "..", "..");
 const CLASSIC_DIR = resolve(HERE, "..", "..", "frontend-typed");
 const CLASSIC_DIST = resolve(HERE, "..", "..", "frontend-typed-dist", "index.html");
+const TICKET57_SEED = resolve(HERE, "seed-ticket57-results.py");
 
 /**
  * The V2 browser flow probes that both `/research-v2/` and the unchanged
@@ -15,13 +17,15 @@ const CLASSIC_DIST = resolve(HERE, "..", "..", "frontend-typed-dist", "index.htm
  * and self-contained without coupling V2 source to Classic source.
  */
 export default function globalSetup(): void {
-  if (existsSync(CLASSIC_DIST)) return;
-  const vite = resolve(CLASSIC_DIR, "node_modules", "vite", "bin", "vite.js");
-  if (!existsSync(vite)) {
-    throw new Error(
-      `Classic Studio dist is missing and its toolchain was not found at ${vite}. ` +
-        "Build the Classic frontend (pnpm --dir gridlab-studio/frontend-typed build) first.",
-    );
+  if (!existsSync(CLASSIC_DIST)) {
+    const vite = resolve(CLASSIC_DIR, "node_modules", "vite", "bin", "vite.js");
+    if (!existsSync(vite)) {
+      throw new Error(
+        `Classic Studio dist is missing and its toolchain was not found at ${vite}. ` +
+          "Build the Classic frontend (pnpm --dir gridlab-studio/frontend-typed build) first.",
+      );
+    }
+    execSync(`node "${vite}" build`, { cwd: CLASSIC_DIR, stdio: "inherit" });
   }
-  execSync(`node "${vite}" build`, { cwd: CLASSIC_DIR, stdio: "inherit" });
+  execSync(`python "${TICKET57_SEED}"`, { cwd: ROOT, stdio: "inherit" });
 }

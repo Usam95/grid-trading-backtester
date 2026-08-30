@@ -59,6 +59,14 @@ export type ResearchSearchPreview = components["schemas"]["ResearchSearchPreview
 export type ResearchSearchTrial = components["schemas"]["ResearchSearchTrial"];
 export type ResearchSearchJob = components["schemas"]["ResearchSearchJob"];
 
+/** Ticket 57 backend-owned catalogue and immutable selected-result projection. */
+export type ResearchResultsCatalogue = components["schemas"]["ResearchResultsCatalogue"];
+export type ResearchResultCatalogueItem = components["schemas"]["ResearchResultCatalogueItem"];
+export type ResearchResultCandidateSummary = components["schemas"]["ResearchResultCandidateSummary"];
+export type ResearchResultProvenance = components["schemas"]["ResearchResultProvenance"];
+export type ResearchSelectedResult = components["schemas"]["ResearchSelectedResult"];
+export type ResearchResultSectionState = components["schemas"]["ResearchResultSectionState"];
+
 export type LifecycleState = ResearchProject["lifecycle_state"];
 export type ResumeStep = ResearchProject["resume_step"];
 
@@ -147,6 +155,21 @@ export interface ResearchSearchPort {
   cancelSearchJob(projectId: string, jobId: string): Promise<ResearchSearchJob>;
 }
 
+export interface ResearchResultsPort {
+  loadResultsCatalogue(projectId: string): Promise<ResearchResultsCatalogue>;
+  getSelectedSearchResult(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<ResearchSelectedResult>;
+  getBenchmarkResult(
+    projectId: string,
+    jobId: string,
+    artifactId: string,
+  ): Promise<ResearchSelectedResult>;
+}
+
 export function isResearchDataPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchDataPort {
   const candidate = port as Partial<ResearchDataPort>;
   return (
@@ -184,6 +207,13 @@ export function isResearchSearchPort(port: ResearchProjectPort): port is Researc
     typeof candidate.listSearchJobs === "function" &&
     typeof candidate.getSearchJob === "function" &&
     typeof candidate.cancelSearchJob === "function";
+}
+
+export function isResearchResultsPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchResultsPort {
+  const candidate = port as Partial<ResearchResultsPort>;
+  return typeof candidate.loadResultsCatalogue === "function" &&
+    typeof candidate.getSelectedSearchResult === "function" &&
+    typeof candidate.getBenchmarkResult === "function";
 }
 
 /** Distinguishable failure kinds so the shell can explain, not just fail. */

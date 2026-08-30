@@ -1260,6 +1260,196 @@ class ResearchBenchmarkBindResponse(_Block):
     artifacts: list[ResearchBenchmarkArtifact] = Field(default_factory=list)
 
 
+# --- Unified Research results workspace (Ticket 57) ------------------------
+
+ResearchResultLifecycle = Literal[
+    "running", "completed", "failed", "cancelled", "interrupted", "partial", "stale"
+]
+ResearchResultJobType = Literal[
+    "selected_configuration_run", "parameter_search_family", "benchmark"
+]
+ResearchResultType = Literal[
+    "search_candidate", "search_family", "benchmark_artifact", "none"
+]
+ResearchResultSectionKey = Literal[
+    "overview",
+    "grid_and_trades",
+    "performance",
+    "regimes_and_adaptation",
+    "robustness",
+    "evidence_and_audit",
+    "compare",
+]
+
+
+class ResearchResultLinks(_Block):
+    project: str
+    detail: str
+    result: Optional[str] = None
+
+
+class ResearchResultIdentities(_Block):
+    project: str
+    job: str
+    family: Optional[str] = None
+    candidate: Optional[str] = None
+    result: Optional[str] = None
+    configuration: Optional[str] = None
+    dataset: Optional[str] = None
+    range: Optional[str] = None
+    benchmark: Optional[str] = None
+    engine: Optional[str] = None
+    build: Optional[str] = None
+    schema_identity: Optional[str] = None
+
+
+class ResearchResultProvenance(_Block):
+    computed: bool = False
+    source: str = "unknown"
+    schema_identity: Optional[str] = None
+    required_sections: list[str] = Field(default_factory=list)
+    unverified_sections: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
+class ResearchResultGateState(_Block):
+    outcome: Literal["PASSED", "FAILED", "NOT_EVALUATED"]
+    reason: str
+    blocking: bool
+
+
+class ResearchResultCandidateSummary(_Block):
+    ordinal: int = Field(ge=0)
+    configuration_identity: str
+    result_id: Optional[str] = None
+    lifecycle: ResearchResultLifecycle
+    eligibility_state: Literal["ELIGIBLE", "INELIGIBLE", "NOT_EVALUATED"]
+    eligibility_reason: str
+    net_return: Optional[ApiDecimal] = None
+    max_drawdown: Optional[ApiDecimal] = None
+    links: ResearchResultLinks
+
+
+class ResearchResultSearchSummary(_Block):
+    execution_mode: Literal["selected_configuration", "parameter_search"]
+    fixed_assumptions: dict[str, Any]
+    benchmark_identity: Optional[str] = None
+    candidate_ordering: Literal["trial_ordinal_no_ranking"] = "trial_ordinal_no_ranking"
+    planned_trials: int = Field(ge=0)
+    evaluated_trials: int = Field(ge=0)
+    completed_trials: int = Field(ge=0)
+    failed_trials: int = Field(ge=0)
+
+
+class ResearchResultCatalogueItem(_Block):
+    job_id: str
+    job_type: ResearchResultJobType
+    result_type: ResearchResultType
+    lifecycle: ResearchResultLifecycle
+    source_status: str
+    created_at: datetime
+    updated_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    progress: int = Field(ge=0, le=100)
+    phase: str
+    failure_reason: Optional[str] = None
+    identities: ResearchResultIdentities
+    provenance: ResearchResultProvenance
+    search_summary: Optional[ResearchResultSearchSummary] = None
+    candidates: list[ResearchResultCandidateSummary] = Field(default_factory=list)
+    links: ResearchResultLinks
+
+
+class ResearchResultsCatalogue(_Block):
+    project_id: str
+    project_revision: int = Field(ge=1)
+    generated_at: datetime
+    items: list[ResearchResultCatalogueItem] = Field(default_factory=list)
+    supported_job_families: list[ResearchResultJobType] = Field(default_factory=list)
+    unsupported_job_families: list[str] = Field(default_factory=list)
+    lifecycle_values: list[ResearchResultLifecycle] = Field(default_factory=list)
+    sort_fields: list[Literal["updated_at", "created_at", "job_type", "lifecycle"]] = (
+        Field(default_factory=list)
+    )
+
+
+class ResearchResultTerminalResult(_Block):
+    status: str
+    final_base_holdings: Optional[ApiDecimal] = None
+    final_base_holdings_status: Optional[str] = None
+    terminal_disposal_wave_id: Optional[str] = None
+    disposed_base_quantity: Optional[ApiDecimal] = None
+    disposal_quote_proceeds: Optional[ApiDecimal] = None
+
+
+class ResearchResultInventoryContext(_Block):
+    quote_asset: Optional[str] = None
+    base_asset: Optional[str] = None
+    initial_quote_allocation: Optional[ApiDecimal] = None
+    final_base_holdings: Optional[ApiDecimal] = None
+    final_quote_equity: Optional[ApiDecimal] = None
+    accounting_basis: str
+
+
+class ResearchResultOverview(_Block):
+    net_return: Optional[ApiDecimal] = None
+    final_equity: Optional[ApiDecimal] = None
+    max_drawdown: Optional[ApiDecimal] = None
+    fees_paid: Optional[ApiDecimal] = None
+    completed_paired_cycles: Optional[int] = Field(default=None, ge=0)
+    terminal_result: ResearchResultTerminalResult
+    inventory: ResearchResultInventoryContext
+    hard_gate_state: ResearchResultGateState
+    display: dict[str, str] = Field(default_factory=dict)
+    limitations: list[str] = Field(default_factory=list)
+
+
+class ResearchResultBenchmarkDifference(_Block):
+    benchmark_artifact_id: str
+    benchmark_kind: ResearchBenchmarkKind
+    benchmark_net_return: ApiDecimal
+    candidate_net_return: ApiDecimal
+    net_return_difference: ApiDecimal
+    display_difference: str
+
+
+class ResearchResultBenchmarkComparison(_Block):
+    compatible: bool
+    policy: Literal["diagnostic_only_no_ranking"] = "diagnostic_only_no_ranking"
+    mismatches: dict[str, list[str]] = Field(default_factory=dict)
+    differences: list[ResearchResultBenchmarkDifference] = Field(default_factory=list)
+    reason: str
+
+
+class ResearchResultSectionState(_Block):
+    key: ResearchResultSectionKey
+    label: str
+    status: Literal["available", "summary_only", "unavailable"]
+    reason: str
+
+
+class ResearchSelectedResult(_Block):
+    result_id: str
+    project_id: str
+    job_id: str
+    job_type: ResearchResultJobType
+    source_status: str
+    lifecycle: ResearchResultLifecycle
+    candidate_ordinal: Optional[int] = Field(default=None, ge=0)
+    identities: ResearchResultIdentities
+    search_parameters: dict[str, Any] = Field(default_factory=dict)
+    fixed_assumptions: dict[str, Any] = Field(default_factory=dict)
+    configuration_summary: dict[str, str] = Field(default_factory=dict)
+    overview: ResearchResultOverview
+    benchmark_comparison: ResearchResultBenchmarkComparison
+    provenance: ResearchResultProvenance
+    sections: list[ResearchResultSectionKey]
+    section_states: list[ResearchResultSectionState]
+    limitations: list[str] = Field(default_factory=list)
+    links: ResearchResultLinks
+
+
 class ExperimentsJobRequest(_Block):
     """A durable local Experiments run command owned by the backend."""
 

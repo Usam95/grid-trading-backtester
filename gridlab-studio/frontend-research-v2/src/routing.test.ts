@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { parseRoute, projectHref, projectsHref } from "./routing";
+import {
+  benchmarkResultHref,
+  parseRoute,
+  projectHref,
+  projectsHref,
+  searchResultHref,
+} from "./routing";
 
 describe("hash route parsing", () => {
   it("defaults to the projects landing", () => {
@@ -41,6 +47,35 @@ describe("hash route parsing", () => {
       kind: "project",
       projectId: "id 1",
       destination: "data",
+    });
+  });
+
+  it("restores an exact search candidate identity from a copied result link", () => {
+    const href = searchResultHref("project 57", "search/57", 2, "research-result:exact 57");
+    expect(parseRoute(href)).toEqual({
+      kind: "project",
+      projectId: "project 57",
+      destination: "results",
+      result: {
+        kind: "search_candidate",
+        jobId: "search/57",
+        ordinal: 2,
+        resultId: "research-result:exact 57",
+      },
+    });
+  });
+
+  it("restores an exact benchmark artifact identity", () => {
+    const href = benchmarkResultHref("project-57", "benchmark-57", "artifact:57");
+    expect(parseRoute(href)).toEqual({
+      kind: "project",
+      projectId: "project-57",
+      destination: "results",
+      result: {
+        kind: "benchmark",
+        jobId: "benchmark-57",
+        artifactId: "artifact:57",
+      },
     });
   });
 });

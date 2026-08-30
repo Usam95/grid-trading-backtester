@@ -8360,6 +8360,43 @@
         "title": "RegimeSpec",
         "type": "object"
       },
+      "ResearchBenchmarkAllocation": {
+        "additionalProperties": true,
+        "description": "The common quote allocation used by the primary run and benchmarks.",
+        "properties": {
+          "base": {
+            "default": 0.0,
+            "title": "Base",
+            "type": "number"
+          },
+          "base_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Asset"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "number"
+          },
+          "quote_asset": {
+            "minLength": 1,
+            "title": "Quote Asset",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quote",
+          "quote_asset"
+        ],
+        "title": "ResearchBenchmarkAllocation",
+        "type": "object"
+      },
       "ResearchBenchmarkArtifact": {
         "description": "Immutable benchmark evidence, reusable only under exact identity.",
         "properties": {
@@ -8411,14 +8448,20 @@
             "$ref": "#/components/schemas/ResearchBenchmarkIdentity"
           },
           "metrics": {
-            "additionalProperties": true,
-            "title": "Metrics",
-            "type": "object"
+            "$ref": "#/components/schemas/ResearchBenchmarkMetrics"
           },
           "provenance": {
-            "additionalProperties": true,
-            "title": "Provenance",
-            "type": "object"
+            "$ref": "#/components/schemas/ResearchBenchmarkProvenance"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchBenchmarkRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "enum": [
@@ -8564,6 +8607,46 @@
         "title": "ResearchBenchmarkChoice",
         "type": "object"
       },
+      "ResearchBenchmarkCosts": {
+        "additionalProperties": true,
+        "description": "Declared fee rates, including optional side-specific overrides.",
+        "properties": {
+          "acquisition_fee_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Fee Rate"
+          },
+          "disposal_fee_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposal Fee Rate"
+          },
+          "maker": {
+            "default": 0.0,
+            "title": "Maker",
+            "type": "number"
+          },
+          "taker": {
+            "default": 0.0005,
+            "title": "Taker",
+            "type": "number"
+          }
+        },
+        "title": "ResearchBenchmarkCosts",
+        "type": "object"
+      },
       "ResearchBenchmarkDefinition": {
         "description": "One backend-supported comparison benchmark.",
         "properties": {
@@ -8603,6 +8686,65 @@
           "purpose"
         ],
         "title": "ResearchBenchmarkDefinition",
+        "type": "object"
+      },
+      "ResearchBenchmarkExecution": {
+        "additionalProperties": true,
+        "description": "Fill and slippage assumptions applied by the benchmark worker.",
+        "properties": {
+          "fill": {
+            "title": "Fill"
+          },
+          "slippage": {
+            "$ref": "#/components/schemas/ResearchBenchmarkSlippage"
+          }
+        },
+        "title": "ResearchBenchmarkExecution",
+        "type": "object"
+      },
+      "ResearchBenchmarkHoldings": {
+        "additionalProperties": true,
+        "description": "Exact starting base/quote holdings and their bootstrap policy.",
+        "properties": {
+          "base": {
+            "default": 0.0,
+            "title": "Base",
+            "type": "number"
+          },
+          "base_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Asset"
+          },
+          "bootstrap": {
+            "additionalProperties": true,
+            "title": "Bootstrap",
+            "type": "object"
+          },
+          "quote": {
+            "default": 0.0,
+            "title": "Quote",
+            "type": "number"
+          },
+          "quote_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Asset"
+          }
+        },
+        "title": "ResearchBenchmarkHoldings",
         "type": "object"
       },
       "ResearchBenchmarkIdentity": {
@@ -8846,27 +8988,322 @@
         "title": "ResearchBenchmarkJob",
         "type": "object"
       },
+      "ResearchBenchmarkMetrics": {
+        "additionalProperties": true,
+        "description": "Typed headline and terminal accounting metrics.",
+        "properties": {
+          "acquisition_fee_quote": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Fee Quote"
+          },
+          "acquisition_fee_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Fee Rate"
+          },
+          "acquisition_market_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Market Price"
+          },
+          "acquisition_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Price"
+          },
+          "acquisition_slippage_frac": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Slippage Frac"
+          },
+          "base_holdings": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Holdings"
+          },
+          "equity_curve": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Equity Curve",
+            "type": "array"
+          },
+          "fees_paid": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fees Paid"
+          },
+          "final_base_holdings": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Base Holdings"
+          },
+          "final_equity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Equity"
+          },
+          "final_quote_holdings": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Quote Holdings"
+          },
+          "max_drawdown": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Drawdown"
+          },
+          "quote_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Asset"
+          },
+          "terminal_disposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchBenchmarkTerminalDisposal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "terminal_disposal_fee_quote": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Disposal Fee Quote"
+          },
+          "terminal_disposal_fee_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Disposal Fee Rate"
+          },
+          "terminal_disposal_gross_quote_proceeds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Disposal Gross Quote Proceeds"
+          },
+          "terminal_disposal_market_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Disposal Market Price"
+          },
+          "terminal_disposal_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Disposal Price"
+          },
+          "terminal_disposal_quote_proceeds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Disposal Quote Proceeds"
+          },
+          "terminal_disposal_slippage_frac": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Disposal Slippage Frac"
+          },
+          "total_return": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Return"
+          }
+        },
+        "title": "ResearchBenchmarkMetrics",
+        "type": "object"
+      },
+      "ResearchBenchmarkProvenance": {
+        "additionalProperties": true,
+        "description": "Evidence status needed before a benchmark can enter comparison.",
+        "properties": {
+          "computed": {
+            "default": false,
+            "title": "Computed",
+            "type": "boolean"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "source": {
+            "default": "unknown",
+            "title": "Source",
+            "type": "string"
+          },
+          "unverified_sections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unverified Sections",
+            "type": "array"
+          }
+        },
+        "title": "ResearchBenchmarkProvenance",
+        "type": "object"
+      },
       "ResearchBenchmarkRequest": {
         "additionalProperties": false,
         "description": "Backend-resolved immutable request persisted with a benchmark job.",
         "properties": {
           "allocation": {
-            "additionalProperties": true,
-            "title": "Allocation",
-            "type": "object"
+            "$ref": "#/components/schemas/ResearchBenchmarkAllocation"
           },
           "build_identity": {
             "title": "Build Identity",
             "type": "string"
+          },
+          "configuration_economic_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configuration Economic Identity"
           },
           "configuration_identity": {
             "title": "Configuration Identity",
             "type": "string"
           },
           "costs": {
-            "additionalProperties": true,
-            "title": "Costs",
-            "type": "object"
+            "$ref": "#/components/schemas/ResearchBenchmarkCosts"
           },
           "data_selection_id": {
             "title": "Data Selection Id",
@@ -8881,9 +9318,7 @@
             "type": "string"
           },
           "execution": {
-            "additionalProperties": true,
-            "title": "Execution",
-            "type": "object"
+            "$ref": "#/components/schemas/ResearchBenchmarkExecution"
           },
           "kind": {
             "enum": [
@@ -8899,9 +9334,26 @@
             "title": "Parameters",
             "type": "object"
           },
+          "presentation": {
+            "additionalProperties": true,
+            "title": "Presentation",
+            "type": "object"
+          },
           "project_id": {
             "title": "Project Id",
             "type": "string"
+          },
+          "project_revision": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Revision"
           },
           "range_identity": {
             "title": "Range Identity",
@@ -8923,14 +9375,10 @@
             "title": "Seed"
           },
           "starting_holdings": {
-            "additionalProperties": true,
-            "title": "Starting Holdings",
-            "type": "object"
+            "$ref": "#/components/schemas/ResearchBenchmarkHoldings"
           },
           "venue": {
-            "additionalProperties": true,
-            "title": "Venue",
-            "type": "object"
+            "$ref": "#/components/schemas/ResearchBenchmarkVenue"
           }
         },
         "required": [
@@ -8939,6 +9387,7 @@
           "dataset_identity",
           "range_identity",
           "configuration_identity",
+          "allocation",
           "engine_identity",
           "build_identity",
           "schema_identity",
@@ -8985,6 +9434,248 @@
           "created_at"
         ],
         "title": "ResearchBenchmarkSelection",
+        "type": "object"
+      },
+      "ResearchBenchmarkSlippage": {
+        "additionalProperties": true,
+        "description": "Execution-price adjustments for acquisition and terminal disposal.",
+        "properties": {
+          "acquisition_frac": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Frac"
+          },
+          "acquisition_slippage_frac": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Slippage Frac"
+          },
+          "disposal_frac": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposal Frac"
+          },
+          "disposal_slippage_frac": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposal Slippage Frac"
+          },
+          "impact_frac": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Impact Frac"
+          },
+          "spread_frac": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spread Frac"
+          },
+          "terminal_disposal_slippage_frac": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Disposal Slippage Frac"
+          }
+        },
+        "title": "ResearchBenchmarkSlippage",
+        "type": "object"
+      },
+      "ResearchBenchmarkTerminalDisposal": {
+        "additionalProperties": true,
+        "description": "Sealed terminal base-to-quote conversion for a benchmark result.",
+        "properties": {
+          "base_quantity": {
+            "title": "Base Quantity",
+            "type": "number"
+          },
+          "execution_price": {
+            "title": "Execution Price",
+            "type": "number"
+          },
+          "fee_quote": {
+            "title": "Fee Quote",
+            "type": "number"
+          },
+          "gross_quote_proceeds": {
+            "title": "Gross Quote Proceeds",
+            "type": "number"
+          },
+          "market_price": {
+            "title": "Market Price",
+            "type": "number"
+          },
+          "net_quote_proceeds": {
+            "title": "Net Quote Proceeds",
+            "type": "number"
+          },
+          "status": {
+            "const": "DISPOSED",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "base_quantity",
+          "market_price",
+          "execution_price",
+          "gross_quote_proceeds",
+          "fee_quote",
+          "net_quote_proceeds"
+        ],
+        "title": "ResearchBenchmarkTerminalDisposal",
+        "type": "object"
+      },
+      "ResearchBenchmarkVenue": {
+        "additionalProperties": true,
+        "description": "Venue/rule facts that can change admissible execution economics.",
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "market": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market"
+          },
+          "min_notional": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Notional"
+          },
+          "min_qty": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Qty"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "rules_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rules Identity"
+          },
+          "step_size": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Size"
+          },
+          "tick_size": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tick Size"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue"
+          }
+        },
+        "title": "ResearchBenchmarkVenue",
         "type": "object"
       },
       "ResearchConfigurationActivationRule": {
@@ -9198,6 +9889,11 @@
             "title": "Name",
             "type": "string"
           },
+          "nullable": {
+            "default": false,
+            "title": "Nullable",
+            "type": "boolean"
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -9211,8 +9907,57 @@
             "title": "Search Eligible",
             "type": "boolean"
           },
+          "supported_mappings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Supported Mappings",
+            "type": "array"
+          },
+          "supported_resolutions": {
+            "items": {
+              "enum": [
+                "values",
+                "step",
+                "count"
+              ],
+              "type": "string"
+            },
+            "title": "Supported Resolutions",
+            "type": "array"
+          },
+          "supported_scales": {
+            "items": {
+              "enum": [
+                "linear",
+                "log"
+              ],
+              "type": "string"
+            },
+            "title": "Supported Scales",
+            "type": "array"
+          },
+          "supported_units": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Supported Units",
+            "type": "array"
+          },
           "unit": {
             "title": "Unit",
+            "type": "string"
+          },
+          "value_type": {
+            "default": "number",
+            "enum": [
+              "integer",
+              "number",
+              "boolean",
+              "enum",
+              "action_set"
+            ],
+            "title": "Value Type",
             "type": "string"
           }
         },
@@ -10751,6 +11496,961 @@
         "title": "ResearchProjectUpdateRequest",
         "type": "object"
       },
+      "ResearchResultBenchmarkComparison": {
+        "properties": {
+          "compatible": {
+            "title": "Compatible",
+            "type": "boolean"
+          },
+          "differences": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchResultBenchmarkDifference"
+            },
+            "title": "Differences",
+            "type": "array"
+          },
+          "mismatches": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Mismatches",
+            "type": "object"
+          },
+          "policy": {
+            "const": "diagnostic_only_no_ranking",
+            "default": "diagnostic_only_no_ranking",
+            "title": "Policy",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "compatible",
+          "reason"
+        ],
+        "title": "ResearchResultBenchmarkComparison",
+        "type": "object"
+      },
+      "ResearchResultBenchmarkDifference": {
+        "properties": {
+          "benchmark_artifact_id": {
+            "title": "Benchmark Artifact Id",
+            "type": "string"
+          },
+          "benchmark_kind": {
+            "enum": [
+              "buy_and_hold",
+              "fixed_grid",
+              "legacy_price_drift"
+            ],
+            "title": "Benchmark Kind",
+            "type": "string"
+          },
+          "benchmark_net_return": {
+            "title": "Benchmark Net Return",
+            "type": "number"
+          },
+          "candidate_net_return": {
+            "title": "Candidate Net Return",
+            "type": "number"
+          },
+          "display_difference": {
+            "title": "Display Difference",
+            "type": "string"
+          },
+          "net_return_difference": {
+            "title": "Net Return Difference",
+            "type": "number"
+          }
+        },
+        "required": [
+          "benchmark_artifact_id",
+          "benchmark_kind",
+          "benchmark_net_return",
+          "candidate_net_return",
+          "net_return_difference",
+          "display_difference"
+        ],
+        "title": "ResearchResultBenchmarkDifference",
+        "type": "object"
+      },
+      "ResearchResultCandidateSummary": {
+        "properties": {
+          "configuration_identity": {
+            "title": "Configuration Identity",
+            "type": "string"
+          },
+          "eligibility_reason": {
+            "title": "Eligibility Reason",
+            "type": "string"
+          },
+          "eligibility_state": {
+            "enum": [
+              "ELIGIBLE",
+              "INELIGIBLE",
+              "NOT_EVALUATED"
+            ],
+            "title": "Eligibility State",
+            "type": "string"
+          },
+          "lifecycle": {
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "cancelled",
+              "interrupted",
+              "partial",
+              "stale"
+            ],
+            "title": "Lifecycle",
+            "type": "string"
+          },
+          "links": {
+            "$ref": "#/components/schemas/ResearchResultLinks"
+          },
+          "max_drawdown": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Drawdown"
+          },
+          "net_return": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Return"
+          },
+          "ordinal": {
+            "minimum": 0.0,
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "result_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Id"
+          }
+        },
+        "required": [
+          "ordinal",
+          "configuration_identity",
+          "lifecycle",
+          "eligibility_state",
+          "eligibility_reason",
+          "links"
+        ],
+        "title": "ResearchResultCandidateSummary",
+        "type": "object"
+      },
+      "ResearchResultCatalogueItem": {
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchResultCandidateSummary"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "identities": {
+            "$ref": "#/components/schemas/ResearchResultIdentities"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "job_type": {
+            "enum": [
+              "selected_configuration_run",
+              "parameter_search_family",
+              "benchmark"
+            ],
+            "title": "Job Type",
+            "type": "string"
+          },
+          "lifecycle": {
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "cancelled",
+              "interrupted",
+              "partial",
+              "stale"
+            ],
+            "title": "Lifecycle",
+            "type": "string"
+          },
+          "links": {
+            "$ref": "#/components/schemas/ResearchResultLinks"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "progress": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "integer"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/ResearchResultProvenance"
+          },
+          "result_type": {
+            "enum": [
+              "search_candidate",
+              "search_family",
+              "benchmark_artifact",
+              "none"
+            ],
+            "title": "Result Type",
+            "type": "string"
+          },
+          "search_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchResultSearchSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_status": {
+            "title": "Source Status",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "job_type",
+          "result_type",
+          "lifecycle",
+          "source_status",
+          "created_at",
+          "updated_at",
+          "progress",
+          "phase",
+          "identities",
+          "provenance",
+          "links"
+        ],
+        "title": "ResearchResultCatalogueItem",
+        "type": "object"
+      },
+      "ResearchResultGateState": {
+        "properties": {
+          "blocking": {
+            "title": "Blocking",
+            "type": "boolean"
+          },
+          "outcome": {
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "NOT_EVALUATED"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "reason",
+          "blocking"
+        ],
+        "title": "ResearchResultGateState",
+        "type": "object"
+      },
+      "ResearchResultIdentities": {
+        "properties": {
+          "benchmark": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmark"
+          },
+          "build": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build"
+          },
+          "candidate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate"
+          },
+          "configuration": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configuration"
+          },
+          "dataset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine"
+          },
+          "family": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Family"
+          },
+          "job": {
+            "title": "Job",
+            "type": "string"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "range": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "schema_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Identity"
+          }
+        },
+        "required": [
+          "project",
+          "job"
+        ],
+        "title": "ResearchResultIdentities",
+        "type": "object"
+      },
+      "ResearchResultInventoryContext": {
+        "properties": {
+          "accounting_basis": {
+            "title": "Accounting Basis",
+            "type": "string"
+          },
+          "base_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Asset"
+          },
+          "final_base_holdings": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Base Holdings"
+          },
+          "final_quote_equity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Quote Equity"
+          },
+          "initial_quote_allocation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initial Quote Allocation"
+          },
+          "quote_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Asset"
+          }
+        },
+        "required": [
+          "accounting_basis"
+        ],
+        "title": "ResearchResultInventoryContext",
+        "type": "object"
+      },
+      "ResearchResultLinks": {
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          }
+        },
+        "required": [
+          "project",
+          "detail"
+        ],
+        "title": "ResearchResultLinks",
+        "type": "object"
+      },
+      "ResearchResultOverview": {
+        "properties": {
+          "completed_paired_cycles": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed Paired Cycles"
+          },
+          "display": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Display",
+            "type": "object"
+          },
+          "fees_paid": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fees Paid"
+          },
+          "final_equity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Equity"
+          },
+          "hard_gate_state": {
+            "$ref": "#/components/schemas/ResearchResultGateState"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/ResearchResultInventoryContext"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "max_drawdown": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Drawdown"
+          },
+          "net_return": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Return"
+          },
+          "terminal_result": {
+            "$ref": "#/components/schemas/ResearchResultTerminalResult"
+          }
+        },
+        "required": [
+          "terminal_result",
+          "inventory",
+          "hard_gate_state"
+        ],
+        "title": "ResearchResultOverview",
+        "type": "object"
+      },
+      "ResearchResultProvenance": {
+        "properties": {
+          "computed": {
+            "default": false,
+            "title": "Computed",
+            "type": "boolean"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "required_sections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Sections",
+            "type": "array"
+          },
+          "schema_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Identity"
+          },
+          "source": {
+            "default": "unknown",
+            "title": "Source",
+            "type": "string"
+          },
+          "unverified_sections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unverified Sections",
+            "type": "array"
+          }
+        },
+        "title": "ResearchResultProvenance",
+        "type": "object"
+      },
+      "ResearchResultSearchSummary": {
+        "properties": {
+          "benchmark_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmark Identity"
+          },
+          "candidate_ordering": {
+            "const": "trial_ordinal_no_ranking",
+            "default": "trial_ordinal_no_ranking",
+            "title": "Candidate Ordering",
+            "type": "string"
+          },
+          "completed_trials": {
+            "minimum": 0.0,
+            "title": "Completed Trials",
+            "type": "integer"
+          },
+          "evaluated_trials": {
+            "minimum": 0.0,
+            "title": "Evaluated Trials",
+            "type": "integer"
+          },
+          "execution_mode": {
+            "enum": [
+              "selected_configuration",
+              "parameter_search"
+            ],
+            "title": "Execution Mode",
+            "type": "string"
+          },
+          "failed_trials": {
+            "minimum": 0.0,
+            "title": "Failed Trials",
+            "type": "integer"
+          },
+          "fixed_assumptions": {
+            "additionalProperties": true,
+            "title": "Fixed Assumptions",
+            "type": "object"
+          },
+          "planned_trials": {
+            "minimum": 0.0,
+            "title": "Planned Trials",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "execution_mode",
+          "fixed_assumptions",
+          "planned_trials",
+          "evaluated_trials",
+          "completed_trials",
+          "failed_trials"
+        ],
+        "title": "ResearchResultSearchSummary",
+        "type": "object"
+      },
+      "ResearchResultSectionState": {
+        "properties": {
+          "key": {
+            "enum": [
+              "overview",
+              "grid_and_trades",
+              "performance",
+              "regimes_and_adaptation",
+              "robustness",
+              "evidence_and_audit",
+              "compare"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "summary_only",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "status",
+          "reason"
+        ],
+        "title": "ResearchResultSectionState",
+        "type": "object"
+      },
+      "ResearchResultTerminalResult": {
+        "properties": {
+          "disposal_quote_proceeds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposal Quote Proceeds"
+          },
+          "disposed_base_quantity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposed Base Quantity"
+          },
+          "final_base_holdings": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Base Holdings"
+          },
+          "final_base_holdings_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Base Holdings Status"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "terminal_disposal_wave_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Disposal Wave Id"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ResearchResultTerminalResult",
+        "type": "object"
+      },
+      "ResearchResultsCatalogue": {
+        "properties": {
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchResultCatalogueItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "lifecycle_values": {
+            "items": {
+              "enum": [
+                "running",
+                "completed",
+                "failed",
+                "cancelled",
+                "interrupted",
+                "partial",
+                "stale"
+              ],
+              "type": "string"
+            },
+            "title": "Lifecycle Values",
+            "type": "array"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "project_revision": {
+            "minimum": 1.0,
+            "title": "Project Revision",
+            "type": "integer"
+          },
+          "sort_fields": {
+            "items": {
+              "enum": [
+                "updated_at",
+                "created_at",
+                "job_type",
+                "lifecycle"
+              ],
+              "type": "string"
+            },
+            "title": "Sort Fields",
+            "type": "array"
+          },
+          "supported_job_families": {
+            "items": {
+              "enum": [
+                "selected_configuration_run",
+                "parameter_search_family",
+                "benchmark"
+              ],
+              "type": "string"
+            },
+            "title": "Supported Job Families",
+            "type": "array"
+          },
+          "unsupported_job_families": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unsupported Job Families",
+            "type": "array"
+          }
+        },
+        "required": [
+          "project_id",
+          "project_revision",
+          "generated_at"
+        ],
+        "title": "ResearchResultsCatalogue",
+        "type": "object"
+      },
       "ResearchSearchDomain": {
         "description": "A browser-declared domain that the backend normalises and validates.\n\n``values`` is used for discrete/enum domains. Numeric domains may use an\nexplicit ``start``/``stop``/``step`` (or ``resolution``) definition. The\nbrowser never expands a domain; expansion and legality are backend facts.",
         "properties": {
@@ -11134,6 +12834,12 @@
             "title": "Dataset Identity",
             "type": "string"
           },
+          "deterministic_policy": {
+            "const": "lexicographic_bounded_enumeration/v1",
+            "default": "lexicographic_bounded_enumeration/v1",
+            "title": "Deterministic Policy",
+            "type": "string"
+          },
           "effective": {
             "additionalProperties": true,
             "title": "Effective",
@@ -11323,11 +13029,17 @@
             "title": "Reviewed Plan Identity"
           },
           "seed": {
-            "default": 18018,
-            "maximum": 2147483647.0,
-            "minimum": 0.0,
-            "title": "Seed",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
           },
           "trial_budget": {
             "default": 32,
@@ -11382,6 +13094,17 @@
             "title": "Parameters",
             "type": "object"
           },
+          "planned_engine_configuration_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned Engine Configuration Identity"
+          },
           "result": {
             "anyOf": [
               {
@@ -11413,6 +13136,139 @@
           "status"
         ],
         "title": "ResearchSearchTrial",
+        "type": "object"
+      },
+      "ResearchSelectedResult": {
+        "properties": {
+          "benchmark_comparison": {
+            "$ref": "#/components/schemas/ResearchResultBenchmarkComparison"
+          },
+          "candidate_ordinal": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Ordinal"
+          },
+          "configuration_summary": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Configuration Summary",
+            "type": "object"
+          },
+          "fixed_assumptions": {
+            "additionalProperties": true,
+            "title": "Fixed Assumptions",
+            "type": "object"
+          },
+          "identities": {
+            "$ref": "#/components/schemas/ResearchResultIdentities"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "job_type": {
+            "enum": [
+              "selected_configuration_run",
+              "parameter_search_family",
+              "benchmark"
+            ],
+            "title": "Job Type",
+            "type": "string"
+          },
+          "lifecycle": {
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "cancelled",
+              "interrupted",
+              "partial",
+              "stale"
+            ],
+            "title": "Lifecycle",
+            "type": "string"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "links": {
+            "$ref": "#/components/schemas/ResearchResultLinks"
+          },
+          "overview": {
+            "$ref": "#/components/schemas/ResearchResultOverview"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/ResearchResultProvenance"
+          },
+          "result_id": {
+            "title": "Result Id",
+            "type": "string"
+          },
+          "search_parameters": {
+            "additionalProperties": true,
+            "title": "Search Parameters",
+            "type": "object"
+          },
+          "section_states": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchResultSectionState"
+            },
+            "title": "Section States",
+            "type": "array"
+          },
+          "sections": {
+            "items": {
+              "enum": [
+                "overview",
+                "grid_and_trades",
+                "performance",
+                "regimes_and_adaptation",
+                "robustness",
+                "evidence_and_audit",
+                "compare"
+              ],
+              "type": "string"
+            },
+            "title": "Sections",
+            "type": "array"
+          },
+          "source_status": {
+            "title": "Source Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result_id",
+          "project_id",
+          "job_id",
+          "job_type",
+          "source_status",
+          "lifecycle",
+          "identities",
+          "overview",
+          "benchmark_comparison",
+          "provenance",
+          "sections",
+          "section_states",
+          "links"
+        ],
+        "title": "ResearchSelectedResult",
         "type": "object"
       },
       "RobustnessBody": {
@@ -16734,6 +18590,230 @@
           }
         },
         "summary": "Get Project Data Workspace"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/results/benchmark-jobs/{job_id}": {
+      "get": {
+        "operationId": "get_research_benchmark_result_api_studio_research_projects__project_id__results_benchmark_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "artifact_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Artifact Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchSelectedResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Benchmark Result"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/results/catalogue": {
+      "get": {
+        "operationId": "get_research_results_catalogue_api_studio_research_projects__project_id__results_catalogue_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchResultsCatalogue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Results Catalogue"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}": {
+      "get": {
+        "operationId": "get_research_selected_result_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "result_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchSelectedResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Selected Result"
       }
     },
     "/api/studio/research/projects/{project_id}/search/jobs": {

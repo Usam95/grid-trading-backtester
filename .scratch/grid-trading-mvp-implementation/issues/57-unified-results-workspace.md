@@ -6,7 +6,7 @@ an understandable dashboard without losing provenance or recalculating evidence.
 
 **Blocked by:** 56 — resolved; closure consistency cleanup complete.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Frontend target (Research Studio V2)
 
@@ -45,17 +45,17 @@ surface while preserving the true identity and job family of every record.
 
 ## Acceptance criteria
 
-- [ ] One project Results page can find and open records from the migrated
+- [x] One project Results page can find and open records from the migrated
   workflow after refresh, without relying on the latest browser-memory result.
-- [ ] Job types and terminal states remain accurate and their immutable inputs
+- [x] Job types and terminal states remain accurate and their immutable inputs
   and provenance are inspectable.
-- [ ] The candidate dashboard renders backend metrics and gate states with no
+- [x] The candidate dashboard renders backend metrics and gate states with no
   browser-side financial calculation or invented eligibility.
-- [ ] Benchmark comparisons are shown only when the backend declares them
+- [x] Benchmark comparisons are shown only when the backend declares them
   compatible.
-- [ ] Empty, partial, failed, cancelled, and stale states explain what happened
+- [x] Empty, partial, failed, cancelled, and stale states explain what happened
   and what can safely be done next.
-- [ ] Contract tests, result-view model tests, affected frontend tests, and browser
+- [x] Contract tests, result-view model tests, affected frontend tests, and browser
   deep-link/refresh tests cover the slice.
 
 ## Non-goals
@@ -103,3 +103,37 @@ git status --short
 Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
 warnings, and risks. If complete and merged, Tickets 58 and 59 are the next
 frontier and may start in parallel on separate worktrees.
+
+## Answer — 2026-08-30
+
+COMPLETE. Implemented on `codex/ticket-57-results-workspace` with the required
+commit message `feat(studio): consolidate research results workspace`.
+
+The Results placeholder is now connected to a backend-owned project catalogue
+and immutable result routes. It lists supported search, selected-configuration,
+and benchmark job families with lifecycle, timestamps, progress, identities,
+provenance, failure/partial state, and exact result links. Search candidates
+open through their own persisted result identity; the family card does not
+invent a ranking or point at an arbitrary first candidate. The selected-result
+dashboard renders backend metrics, hard-gate state, accounting context,
+limitations, and compatible benchmark comparisons, while later-ticket
+sections remain honest placeholders. Missing, mismatched, and stale identities
+fail visibly and copied URLs restore the exact project/result context.
+
+Verification:
+
+- `gridlab-studio/tests/test_ticket57_results_workspace.py`: 10 passed.
+- Research Studio V2 `pnpm run typecheck`: passed.
+- Research Studio V2 `pnpm run test`: 11 files, 62 tests passed.
+- Research Studio V2 `pnpm run build`: passed.
+- `tests/browser/ticket-57-results.spec.ts`: 2 real-backend Playwright tests
+  passed, including refresh and exact-identity failure coverage.
+- Both V2 and Classic OpenAPI contracts were regenerated; Classic typecheck
+  passed. The existing Classic suite had 96 passed and one unrelated
+  `GridLabPanel` divergence-note failure.
+
+Known warnings are existing FastAPI/Pydantic deprecations and the isolated
+Classic test failure above. The full historical baseline gate was not run.
+The feature branch is clean after this commit; integration into
+`codex/regime-aware-research-studio-migration` remains pending. Tickets 58 and
+59 remain the next work only after that merge and are not included here.
