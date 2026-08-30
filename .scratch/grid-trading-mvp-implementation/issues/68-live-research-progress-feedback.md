@@ -107,3 +107,21 @@ indexed status-only restart decisions. Existing legacy rows are backfilled
 once; subsequent startup and status-list requests do not deserialize the
 multi-hundred-megabyte evidence blobs. Full job loading remains reserved for
 execution and exact result retrieval.
+
+## Answer — 2026-08-31 project-load repair
+
+The live Studio diagnosis found a second performance failure at the same
+boundary. `SqliteStudioRunStore` rebuilt and committed the full idempotent
+schema on every request. When a Results catalogue rebuild was also in flight,
+project navigation waited on SQLite and could return `database is locked`.
+The catalogue cache was additionally invalidated by unrelated project edits,
+which needlessly triggered that expensive rebuild.
+
+Store construction now uses a read-only schema marker after bootstrap and a
+bounded SQLite busy timeout. Results cache tokens now depend only on search and
+benchmark result rows; cached responses refresh the displayed project revision
+without rebuilding immutable evidence.
+
+Live verification against the preserved project database: project load 200 in
+about 20 ms, research jobs 200 in about 30 ms, and Results catalogue 200 in
+about 40 ms. No project, job, or evidence data was deleted.

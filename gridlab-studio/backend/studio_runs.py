@@ -77,7 +77,19 @@ class SqliteStudioRunStore:
         database.parent.mkdir(parents=True, exist_ok=True)
         # FastAPI may enter and exit a sync generator dependency on different
         # worker threads; this connection is still request-scoped.
-        self._connection = sqlite3.connect(database, check_same_thread=False)
+        self._connection = sqlite3.connect(
+            database, timeout=30.0, check_same_thread=False
+        )
+        self._connection.execute("PRAGMA busy_timeout = 30000")
+        # The store is request-scoped, but the schema is database-scoped.  A
+        # CREATE/COMMIT cycle on every request makes readers contend with one
+        # another (and with durable workers), especially when two local Studio
+        # ports attach to the same SQLite file.  The catalogue table is the
+        # newest schema marker; an older database falls through to the complete
+        # idempotent bootstrap below exactly once, then takes this read-only
+        # fast path thereafter.
+        if self._schema_is_initialized():
+            return
         self._connection.execute(
             """
             CREATE TABLE IF NOT EXISTS studio_backtest_runs (
@@ -270,6 +282,13 @@ class SqliteStudioRunStore:
             """
         )
         self._connection.commit()
+
+    def _schema_is_initialized(self) -> bool:
+        row = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_results_catalogues'"
+        ).fetchone()
+        return row is not None
 
     def save(self, run: StudioBacktestRun) -> None:
         self._connection.execute(
@@ -1154,10 +1173,6 @@ class SqliteStudioRunStore:
 
     def research_results_catalogue_token(self, project_id: str) -> str:
         """Return a cheap token that changes whenever project results change."""
-        project_row = self._connection.execute(
-            "SELECT updated_at FROM studio_research_projects WHERE project_id = ?",
-            (project_id,),
-        ).fetchone()
         search_rows = self._connection.execute(
             "SELECT job_id, updated_at, status FROM studio_research_search_jobs "
             "WHERE project_id = ? ORDER BY job_id",
@@ -1170,7 +1185,6 @@ class SqliteStudioRunStore:
         return json.dumps(
             {
                 "project": project_id,
-                "project_updated_at": project_row[0] if project_row else None,
                 "search": search_rows,
                 "benchmarks": benchmark_rows,
             },

@@ -2868,10 +2868,14 @@ def get_research_results_catalogue(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchResultsCatalogue:
     try:
+        project = _project_or_404(project_id, store)
         source_token = store.research_results_catalogue_token(project_id)
         cached = store.get_research_results_catalogue_cache(project_id, source_token)
         if cached is not None:
-            return ResearchResultsCatalogue.model_validate_json(cached)
+            catalogue = ResearchResultsCatalogue.model_validate_json(cached)
+            if catalogue.project_revision != project.revision:
+                return catalogue.model_copy(update={"project_revision": project.revision})
+            return catalogue
         catalogue = build_results_catalogue(project_id, store)
         store.save_research_results_catalogue_cache(
             project_id, source_token, catalogue.model_dump_json()

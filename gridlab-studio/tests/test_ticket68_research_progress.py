@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 from backend.app import app
 from backend.research_search import materialize_job
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
+import backend.studio_runs as studio_runs_module
 import backend.research_search_service as service_module
 from gridlab.config.config import BacktestConfig
 from gridlab.config.models import FeeConfig, SlippageConfig
@@ -24,6 +26,38 @@ from test_ticket64_research_job_lifecycle import _job
 class NoopStrategy(Strategy):
     def on_bar(self, ctx):
         return []
+
+
+def test_store_does_not_rebuild_schema_on_every_request(tmp_path, monkeypatch) -> None:
+    database = tmp_path / "studio.sqlite3"
+    real_connect = sqlite3.connect
+    schema_writes = 0
+
+    class RecordingConnection:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def execute(self, sql, *args):
+            nonlocal schema_writes
+            if sql.lstrip().upper().startswith(("CREATE TABLE", "CREATE INDEX")):
+                schema_writes += 1
+            return self._connection.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
+    def connect(*args, **kwargs):
+        return RecordingConnection(real_connect(*args, **kwargs))
+
+    monkeypatch.setattr(studio_runs_module.sqlite3, "connect", connect)
+    with SqliteStudioRunStore(database):
+        pass
+    schema_writes = 0
+
+    with SqliteStudioRunStore(database):
+        pass
+
+    assert schema_writes == 0
 
 
 def _candles(count: int) -> list[Candle]:
@@ -169,6 +203,11 @@ def test_search_status_api_omits_immutable_trial_evidence(tmp_path) -> None:
         token = store.research_results_catalogue_token(project.id)
         store.save_research_results_catalogue_cache(project.id, token, '{"items":[]}')
         assert store.get_research_results_catalogue_cache(project.id, token) == '{"items":[]}'
+        project_revision_update = project.model_copy(
+            update={"updated_at": project.updated_at + timedelta(seconds=1)}
+        )
+        store.save_project(project_revision_update)
+        assert store.research_results_catalogue_token(project.id) == token
         changed = completed_job.model_copy(
             update={"updated_at": completed_job.updated_at + timedelta(seconds=1)}
         )
