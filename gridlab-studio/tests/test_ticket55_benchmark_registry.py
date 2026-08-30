@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -88,7 +90,10 @@ def test_artifact_cache_is_exact_and_store_is_durable(tmp_path):
         store.save_benchmark_artifact(artifact)
         assert store.latest_benchmark_artifact_by_cache_key(artifact.identity.cache_key).artifact_id == artifact.artifact_id
     with SqliteStudioRunStore(tmp_path / "studio.sqlite") as store:
-        assert store.get_benchmark_artifact(artifact.artifact_id).metrics["total_return"] == 0.1
+        assert (
+            store.get_benchmark_artifact(artifact.artifact_id).metrics["total_return"]
+            == Decimal("0.1")
+        )
 
 
 def test_durable_worker_completes_and_reuses_artifact(tmp_path, monkeypatch):
@@ -282,7 +287,7 @@ def test_fixed_and_legacy_benchmarks_use_canonical_engine():
     for index in range(180):
         close = 100 + (index % 12) * 1.5
         records.append({
-            "timestamp": (datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=index)).isoformat(),
+            "timestamp": (datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(days=index)).isoformat(),
             "open": close, "high": close + 1, "low": close - 1,
             "close": close, "volume": 1,
         })
@@ -293,14 +298,42 @@ def test_fixed_and_legacy_benchmarks_use_canonical_engine():
         "fees": {"maker": 0.001, "taker": 0.001},
         "fill": {"mode": "conservative"},
     }
-    fixed = request(kind="fixed_grid", parameters=normalize_parameters("fixed_grid", {}))
-    legacy = request(kind="legacy_price_drift", parameters=normalize_parameters("legacy_price_drift", {}))
+    costs = {"maker": Decimal("0.001"), "taker": Decimal("0.001")}
+    fixed = request(
+        kind="fixed_grid",
+        parameters=normalize_parameters("fixed_grid", {}),
+        costs=costs,
+    )
+    legacy = request(
+        kind="legacy_price_drift",
+        parameters=normalize_parameters("legacy_price_drift", {}),
+        costs=costs,
+    )
+    fixed_before = fixed.model_dump()
+    legacy_before = legacy.model_dump()
     fixed_result = run_benchmark(fixed, records=records, base_spec=base_spec)
     legacy_result = run_benchmark(legacy, records=records, base_spec=base_spec)
     assert fixed_result["label"] == "fixed_grid"
     assert legacy_result["label"] == "legacy_price_drift"
     assert "total_return" in fixed_result and "total_return" in legacy_result
     assert fixed_result["policy"] == "static-bounds/past-only-calibration-window/v1"
+    for result in (fixed_result, legacy_result):
+        assert result["fees_paid"] > 0
+        assert all(
+            math.isfinite(float(result[key]))
+            for key in ("total_return", "final_equity", "max_drawdown", "fees_paid")
+        )
+    assert fixed.model_dump() == fixed_before
+    assert legacy.model_dump() == legacy_before
+
+    no_cost = request(
+        kind="fixed_grid",
+        parameters=normalize_parameters("fixed_grid", {}),
+        costs={"maker": Decimal("0"), "taker": Decimal("0")},
+    )
+    no_cost_result = run_benchmark(no_cost, records=records, base_spec=base_spec)
+    assert fixed_result["fees_paid"] > no_cost_result["fees_paid"]
+    assert fixed_result["final_equity"] != no_cost_result["final_equity"]
 
 
 def test_fixed_grid_calibration_is_past_only(monkeypatch):

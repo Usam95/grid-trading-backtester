@@ -192,7 +192,7 @@
 
 - Ticket 26 -- resolved (all 9 criteria now met, coordinator-verified after reverting one broken intermediate agent attempt): completed the remaining scope on top of the prior partial state -- a real base/quote balance ledger debited/credited per fill under the project's existing Binance-shaped fee-asset convention (BUY fee in base, SELL fee in quote), a typed ReconciliationCase wired to Ticket 24's exact pattern (paper is self-consistent by construction), all five grid adaptation states fixtured (confirmed-downtrend, confirmed-uptrend, ranging/neutral, insufficient-evidence fail-closed, recovery/re-arm), rate-limit refusal past a configured open-order threshold, ambiguous wildcard-cancel-pattern rejection, and a PaperModeAdapter implementing the same ModeAdapter Protocol as Ticket 21's fake-venue adapter so Paper is now selectable through the identical runtime entry point. 17/17 Ticket 26 tests pass; full Ticket 20-29 sweep has no regressions.
 
-## Research Studio consolidation continuation — Tickets 52–62
+## Research Studio consolidation continuation — Tickets 52–67
 
 These tickets do **not** introduce a second product specification or replace the
 resolved implementation history above. They implement the already accepted
@@ -240,22 +240,27 @@ paths.
 - [Ticket 54A — Add conditional configuration disclosure](issues/54a-conditional-configuration-disclosure.md) — resolved; backend-owned activation rules and accessible Guided/Advanced progressive disclosure.
 - [Ticket 55 — Store and reuse identified benchmark results](issues/55-stored-benchmark-registry.md) — resolved; exact backend cache identity, durable execution, V2 benchmark UI, and historical/unverified drift evidence.
 - [Ticket 55A — Harden benchmark project isolation and identity semantics](issues/55a-benchmark-integrity-cleanup.md) — resolved; cleanup before durable parameter search.
-- [Ticket 56 — Configure and execute durable parameter search](issues/56-durable-parameter-search.md) — resolved; selected runs and bounded deterministic search use the durable project-scoped execution path.
-- [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — future; blocked by 56.
+- [Ticket 56 — Configure and execute durable parameter search](issues/56-durable-parameter-search.md) — resolved; bounded Decimal/engine-boundary consistency cleanup verified.
+- [Ticket 64 — Repair durable research-job lifecycle and reviewed-plan execution](issues/64-repair-research-job-lifecycle.md) — resolved and merged (`0bc1eab`).
+- [Ticket 65 — Restore benchmark economic comparability and cache identity](issues/65-restore-benchmark-comparability.md) — resolved and merged (`d9764b2`).
+- [Ticket 66 — Enforce search-domain and executed-identity semantics](issues/66-enforce-search-domain-and-execution-identity.md) — resolved and merged (`aec38e1`).
+- [Ticket 67 — Qualify Ticket 56 end to end](issues/67-qualify-ticket56-end-to-end.md) — `wontfix`; user declined a separate qualification effort.
+- [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — ready-for-agent; next frontier after Ticket 56 closure.
 - [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — future; blocked by 57.
 - [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — future; blocked by 55 and 57.
 - [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by 58 and 59.
 - [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — future; blocked by 53–60.
 
-Ticket 56 is resolved. Ticket 57 is the next migration frontier. Do not start Tickets
-57–61 until their declared blockers are resolved; then work the dependency
-frontier in order. Each agent must
+Tickets 64–66 are resolved and merged. Ticket 67 is closed `wontfix` by user
+decision. Ticket 56's bounded closure cleanup is resolved, so Ticket 57 is the
+next frontier. Do not start Tickets 58–61 until their dependencies are ready;
+then work the dependency frontier in order. Each agent must
 read `AGENTS.md`, this map, the complete ticket, `CONTEXT-MAP.md`, and the relevant
 domain documents plus `research-studio-v2-ui-contract.md`, claim only an
 unblocked ticket, preserve unrelated work, run focused verification, and append
 an evidence-backed `Answer` before resolving it.
 
-### Branch and merge policy for Tickets 52–63
+### Branch and merge policy for Tickets 52–67
 
 `codex/regime-aware-research-studio-migration` is the integration branch. No
 ticket is implemented directly on it. Each ticket declares one exact

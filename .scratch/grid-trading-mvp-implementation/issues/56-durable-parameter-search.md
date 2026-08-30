@@ -8,7 +8,7 @@ job whose evidence is preserved for later analysis and candidate selection.
 **Blocked by:** 55 — Store and reuse identified benchmark results; 55A — Harden
 benchmark project isolation and identity semantics.
 
-**Status:** resolved
+**Status:** resolved (2026-08-30) — closure consistency cleanup complete.
 
 ## Frontend target (Research Studio V2)
 
@@ -73,27 +73,27 @@ parameter search.
 
 ## Acceptance criteria
 
-- [ ] The operator can choose **Run selected configuration** or **Run parameter
+- [x] The operator can choose **Run selected configuration** or **Run parameter
   search** after saving and binding a valid configuration.
-- [ ] Selected-configuration mode runs exactly one trial using the bound
+- [x] Selected-configuration mode runs exactly one trial using the bound
   effective configuration identity and the same durable lifecycle and evidence
   path as search.
-- [ ] The immutable review clearly identifies the execution mode and all data,
+- [x] The immutable review clearly identifies the execution mode and all data,
   configuration, benchmark, accounting, cost, execution, venue, evaluation,
   budget, and identity inputs before **Start research run** is enabled.
-- [ ] Every backend-declared search-eligible parameter can be configured; fixed
+- [x] Every backend-declared search-eligible parameter can be configured; fixed
   and prohibited dimensions are visibly distinguished.
-- [ ] Invalid domains, excessive budgets, inadequate data/warm-up, and unsafe
+- [x] Invalid domains, excessive budgets, inadequate data/warm-up, and unsafe
   combinations fail before expensive execution with exact backend reasons.
-- [ ] Review exposes the immutable search-family identity and all fixed
+- [x] Review exposes the immutable search-family identity and all fixed
   assumptions before start.
-- [ ] Refresh or browser closure reconnects to the same job without duplicate
+- [x] Refresh or browser closure reconnects to the same job without duplicate
   execution.
-- [ ] Same identities and seed reproduce the same generated trial family; changed
+- [x] Same identities and seed reproduce the same generated trial family; changed
   domains, fixed assumptions, data, or engine produce a different identity.
-- [ ] Results retain every attempted trial and failure needed for
+- [x] Results retain every attempted trial and failure needed for
   multiple-testing treatment; the browser cannot delete losing trials.
-- [ ] Tests prove domain normalization, budget bounding, determinism, materially
+- [x] Tests prove domain normalization, budget bounding, determinism, materially
   different configuration evidence, cancellation, restart/reattach, and
   fail-closed partial completion.
 
@@ -202,3 +202,123 @@ tests (2), Ruff, typecheck/build, and the Research V2 Playwright shell smoke
 test passed. A full archive test can still fail on untouched symbols when the
 workstation denies their partitions; cancellation remains cooperative between
 trials, and long ranges now produce a conservative work/runtime warning.
+
+## Reopened — 2026-08-30 closure cleanup
+
+Tickets 64–66 are implemented and merged. Their focused evidence closes the
+durable-lifecycle, benchmark-comparability, parameter-domain, cache, repository,
+and executed-identity defects found after the original Ticket 56 implementation.
+Ticket 67 will not be implemented as a separate qualification project by user
+decision. Before Ticket 57 starts, Ticket 56 needs one bounded consistency pass
+over the already-implemented workflow.
+
+The accumulated Tickets 52–66 backend run collected 134 tests and exposed four
+failures:
+
+1. `test_ticket52_research_projects.py` still expects the generic project PATCH
+   route to write `references.data`, which Ticket 53 intentionally forbids in
+   favor of the verified data-selection binding endpoint. Update the old test;
+   do not weaken the Ticket 53 guard.
+2. `test_ticket55_benchmark_registry.py` compares an exact persisted `Decimal`
+   metric with a float. Assert the exact internal decimal contract or serialize
+   through the API boundary; do not convert durable accounting evidence to
+   binary float merely to satisfy the old assertion.
+3. The fixed-grid and legacy-price-drift benchmark producer forwards Pydantic
+   `Decimal` fee rates into Grid Lab's float-valued `FeeConfig`, causing
+   `float * Decimal` in `FeeModel.fee`. Normalize numeric benchmark inputs once
+   at the Studio-to-canonical-engine adapter boundary, preserving Decimal use in
+   identities, persistence, and accounting evidence.
+4. The buy-and-hold accounting test compares Decimal output through a float
+   `pytest.approx`. Assert with Decimal-compatible expectations while retaining
+   the independent acquisition and terminal-disposal hand calculation.
+
+### Luna implementation boundary
+
+- Touch only the narrow benchmark adapter, the four stale/failing tests, and
+  Ticket 56 evidence/bookkeeping. Do not build Results, ranking, candidate
+  handoff, archive repair, or any Ticket 67 matrix.
+- Add a regression proving both `fixed_grid` and `legacy_price_drift` execute
+  through the real canonical engine with schema-validated Decimal costs and
+  return finite economic evidence.
+- Keep exact Decimal values in backend models, identities, SQLite payloads, and
+  benchmark accounting. Convert only fields consumed by Grid Lab dataclasses
+  whose declared contract is float.
+- Read canonical engine accounting from its nested `metrics` result at the
+  adapter boundary so `final_equity` and `fees_paid` are not lost while
+  preserving the Studio benchmark result contract.
+- Preserve the Ticket 53 verified data-binding authority and all Ticket 64–66
+  fail-closed semantics.
+- Run the four previously failing tests first, then the complete focused
+  Tickets 52–66 backend set once. Run Ruff on touched Python files and Research
+  Studio V2 typecheck, unit tests, and production build. The prior live Ticket
+  56 selected/search job evidence remains valid; do not repeat archive download,
+  full-scale research, or the abandoned Ticket 67 qualification matrix.
+- After all checks pass, mark every Ticket 56 acceptance criterion complete,
+  restore `Status: resolved`, and append exact commands/results plus remaining
+  environmental warnings. Only then is Ticket 57 unblocked.
+
+### Closure branch and handoff
+
+- Integration base: `codex/regime-aware-research-studio-migration`, containing
+  merged Tickets 64–66.
+- Feature branch: `codex/ticket-56-closure-cleanup`.
+- Commit message: `fix(research): close ticket 56 consistency gaps`.
+- Luna may perform the bounded adapter/test cleanup. The main agent must review
+  the Decimal-to-float engine boundary, economic assertions, final diff, and
+  Ticket 57 readiness decision before merge.
+
+## Answer — 2026-08-30 closure cleanup
+
+COMPLETE. Ticket 56 is resolved on `codex/ticket-56-closure-cleanup`. Tickets
+64–66 remain implemented and merged into
+`codex/regime-aware-research-studio-migration`; Ticket 67 remains `wontfix` by
+user decision. No Ticket 57 implementation was started.
+
+The cleanup repaired the stale Ticket 52 project test, kept the Ticket 53
+verified data-binding guard unchanged, and normalized the Studio-to-Grid-Lab
+benchmark adapter. Decimal values remain authoritative in request models,
+identities, cache keys, SQLite payloads, and accounting evidence. Only the
+float-contract engine fields are converted at one adapter helper boundary, with
+non-finite values rejected before conversion. The adapter also now reads
+canonical `final_equity` and `fees_paid` from the engine's nested `metrics`
+object. FeeModel itself was not changed.
+
+Acceptance evidence:
+
+- The four pinned regressions failed before the cleanup for the documented
+  reasons and passed afterward: `4 passed`.
+- The complete requested Tickets 52–66 backend command passed: `134 passed`.
+- Ruff on all four touched Python files passed: `All checks passed!`.
+- Research Studio V2 typecheck passed; V2 unit tests passed `47` tests across
+  `9` files.
+- The isolated V2 production build passed with Vite and emitted `3` files into
+  a temporary output directory. The configured repository distribution was
+  restored after an initial output-directory forwarding mistake; the unrelated
+  generated CSS change remains unstaged.
+- `git diff --check` passed.
+
+The real canonical-engine regression used bounded daily synthetic candles and
+schema-validated Decimal maker/taker costs of `0.001`. The independent economic
+outputs were:
+
+| benchmark | total_return | final_equity | max_drawdown | fees_paid |
+| --- | ---: | ---: | ---: | ---: |
+| `fixed_grid` | `0.14422403121248495` | `286.05600780312125` | `-0.007813963548075264` | `1.2135000000000002` |
+| `legacy_price_drift` | `0.16522861178160664` | `291.30715294540164` | `-0.015542658946768035` | `2.391518627769777` |
+
+For the same fixed-grid replay, removing costs changed final equity from
+`286.05600780312125` with `1.2135000000000002` fees to
+`287.2695078031212` with `0.0` fees. This is material economic sensitivity,
+not an identity-field echo. Both request models remained unchanged after
+execution and all returned economic values were finite.
+
+Warnings are limited to existing Pydantic schema-shadowing and
+FastAPI/Starlette deprecation warnings, plus the workstation's known
+permission-denied temporary-directory and missing-Conda-profile warnings.
+Archive data, temporary directories, the unrelated generated CSS change, and
+unstaged user work were preserved. The complete historical baseline gate,
+archive acquisition, full-scale research runs, and Ticket 67 restart/browser
+matrix were intentionally not run.
+
+Ticket 57 is now `ready-for-agent` and is the next frontier. Ready for
+main-agent review and merge; this branch does not merge the integration branch.

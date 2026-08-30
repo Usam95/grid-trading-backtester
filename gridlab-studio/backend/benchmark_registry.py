@@ -72,6 +72,28 @@ def _rate(value: Any, *, field: str, default: Decimal) -> Decimal:
     return rate
 
 
+def _engine_float_mapping(
+    values: Mapping[str, Any],
+    keys: tuple[str, ...],
+    *,
+    field_prefix: str,
+) -> dict[str, Any]:
+    """Adapt validated Studio numerics to Grid Lab's float config contract.
+
+    Studio keeps exact Decimal values for request identity, persistence, and
+    benchmark accounting. Grid Lab's frozen execution configuration is a
+    float-valued boundary, so conversion belongs here and nowhere in the
+    canonical fee/accounting models.
+    """
+    normalized = dict(values)
+    for key in keys:
+        if key in normalized and normalized[key] is not None:
+            normalized[key] = float(
+                _decimal(normalized[key], field=f"{field_prefix}.{key}")
+            )
+    return normalized
+
+
 def _side_fee_rate(costs: Mapping[str, Any], side: str) -> Decimal:
     direct_keys = (
         f"{side}_fee_rate",
@@ -550,6 +572,11 @@ def run_benchmark(
     fees = {
         key: value for key, value in request.costs.items() if key in {"maker", "taker"}
     }
+    fees = _engine_float_mapping(
+        fees or dict(base_spec.get("fees", {})),
+        ("maker", "taker"),
+        field_prefix="costs",
+    )
     raw_slippage = execution.get("slippage", base_spec.get("slippage", {}))
     slippage = (
         {
@@ -559,6 +586,11 @@ def run_benchmark(
         }
         if isinstance(raw_slippage, dict)
         else dict(base_spec.get("slippage", {}))
+    )
+    slippage = _engine_float_mapping(
+        slippage,
+        ("spread_frac", "impact_frac"),
+        field_prefix="execution.slippage",
     )
     raw_fill = execution.get("fill", base_spec.get("fill", {}))
     fill = (
@@ -570,6 +602,11 @@ def run_benchmark(
         if isinstance(raw_fill, dict)
         else dict(base_spec.get("fill", {}))
     )
+    fill = _engine_float_mapping(
+        fill,
+        ("participation",),
+        field_prefix="execution.fill",
+    )
     raw_venue = _economic_payload(request.venue) or base_spec.get("exchange_rules", {})
     venue = (
         {
@@ -580,10 +617,15 @@ def run_benchmark(
         if isinstance(raw_venue, dict)
         else dict(base_spec.get("exchange_rules", {}))
     )
+    venue = _engine_float_mapping(
+        venue,
+        ("tick_size", "step_size", "min_qty", "min_notional"),
+        field_prefix="venue",
+    )
     spec = {
         **base_spec,
         "initial_cash": float(quote),
-        "fees": fees or dict(base_spec.get("fees", {})),
+        "fees": fees,
         "slippage": slippage,
         "fill": fill,
         "exchange_rules": venue,
@@ -634,12 +676,15 @@ def run_benchmark(
         raise ValueError(f"unsupported benchmark kind: {request.kind}")
     spec["grid"] = grid
     result = run_backtest(spec, include_trades=True)
+    engine_metrics = result["metrics"]
     return {
         "label": request.kind,
-        "total_return": result["metrics"].get("total_return", 0.0),
-        "final_equity": result.get("final_equity"),
-        "max_drawdown": result["metrics"].get("max_drawdown", 0.0),
-        "fees_paid": result.get("fees_paid", 0.0),
+        "total_return": engine_metrics.get("total_return", 0.0),
+        "final_equity": engine_metrics.get(
+            "final_equity", result.get("final_equity")
+        ),
+        "max_drawdown": engine_metrics.get("max_drawdown", 0.0),
+        "fees_paid": engine_metrics.get("fees_paid", result.get("fees_paid", 0.0)),
         "equity_curve": result.get("equity_curve", []),
         "trades": result.get("trades", []),
         "policy": (

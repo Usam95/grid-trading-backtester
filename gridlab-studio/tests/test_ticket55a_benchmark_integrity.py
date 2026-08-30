@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -182,17 +183,18 @@ def test_buy_and_hold_applies_declared_taker_fee_and_acquisition_slippage():
 
     result = run_benchmark(request, records=records, base_spec={"initial_cash": 1_000})
 
-    expected_quantity = 1_000 * (1 - 0.01) / (100.0 * 1.03)
-    assert result["acquisition_price"] == pytest.approx(103.0)
-    expected_terminal_price = 110.0 * (1 - 0.03)
-    expected_gross_proceeds = expected_quantity * expected_terminal_price
-    expected_terminal_fee = expected_gross_proceeds * 0.01
-    assert result["terminal_disposal_price"] == pytest.approx(expected_terminal_price)
-    assert result["terminal_disposal_fee_quote"] == pytest.approx(expected_terminal_fee)
-    assert result["final_equity"] == pytest.approx(
-        expected_gross_proceeds - expected_terminal_fee
+    expected_quantity = (
+        Decimal("1000") * (Decimal("1") - Decimal("0.01"))
+        / (Decimal("100") * (Decimal("1") + Decimal("0.03")))
     )
-    assert result["fees_paid"] == pytest.approx(10.0 + expected_terminal_fee)
+    assert result["acquisition_price"] == Decimal("103.00")
+    expected_terminal_price = Decimal("110") * (Decimal("1") - Decimal("0.03"))
+    expected_gross_proceeds = expected_quantity * expected_terminal_price
+    expected_terminal_fee = expected_gross_proceeds * Decimal("0.01")
+    assert result["terminal_disposal_price"] == expected_terminal_price
+    assert result["terminal_disposal_fee_quote"] == expected_terminal_fee
+    assert result["final_equity"] == expected_gross_proceeds - expected_terminal_fee
+    assert result["fees_paid"] == Decimal("10") + expected_terminal_fee
 
 
 def test_legacy_benchmark_passes_past_only_calibration_to_indicator_warmup(monkeypatch):
