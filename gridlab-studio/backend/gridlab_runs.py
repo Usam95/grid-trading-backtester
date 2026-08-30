@@ -7,7 +7,7 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Callable, Literal, cast
 
 from fastapi import HTTPException
 
@@ -889,6 +889,8 @@ def _run_engine(
     selection: GridLabDatasetSelectionResponse,
     repository_root: Path,
     configuration: StudioConfiguration,
+    *,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> GridLabRunEvidence:
     snapshot, data = _load_snapshot(selection, repository_root)
     dataset = (
@@ -930,7 +932,12 @@ def _run_engine(
         request_identity=submitted_identity,
         dataset_identity=selection.dataset_identity,
     )
-    result = engine.run(data, strategy, accounting=accounting)
+    result = engine.run(
+        data,
+        strategy,
+        accounting=accounting,
+        progress_callback=progress_callback,
+    )
     ticket48 = build_gridlab_engine_evidence(
         result,
         quote_asset=cast(str, dataset["quote_asset"]),
@@ -1072,10 +1079,18 @@ def compute_gridlab_run_evidence(
     panel: dict[str, Any],
     repository_root: Path,
     configuration: StudioConfiguration | None = None,
+    *,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> GridLabRunEvidence:
     configuration = configuration or build_gridlab_studio_configuration()
     selection = resolve_gridlab_submission_selection(request, browser, panel)
-    return _run_engine(request, selection, repository_root, configuration)
+    return _run_engine(
+        request,
+        selection,
+        repository_root,
+        configuration,
+        progress_callback=progress_callback,
+    )
 
 
 def _job_identity(

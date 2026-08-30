@@ -2809,7 +2809,7 @@ def create_research_search_job(
     threading.Thread(
         target=_execute_research_search_job, args=(job.id, store.database), daemon=True
     ).start()
-    return job
+    return materialize_research_search_job(job)
 
 
 @app.get(
@@ -2852,7 +2852,9 @@ def cancel_research_search_job(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchSearchJob:
     try:
-        return research_search_service.cancel(project_id, job_id, store)
+        return materialize_research_search_job(
+            research_search_service.cancel(project_id, job_id, store)
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

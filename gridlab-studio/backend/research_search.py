@@ -42,10 +42,12 @@ from backend.schemas import (
     ResearchSearchRequest,
     ResearchSearchTrial,
 )
+
 from gridlab.canonical._identity import content_identity
 from gridlab._version import __version__ as GRIDLAB_VERSION
 
 
+SEARCH_HEARTBEAT_STALE_AFTER_SECONDS = 60
 MAX_RAW_COMBINATIONS = 10_000
 MAX_DOMAIN_VALUES = 256
 DEFAULT_SEED = 18_018
@@ -649,6 +651,10 @@ def build_search_plan(
             "strict_replay": True,
             "warmup_bars": configuration.review.warmup_bars,
             "fold_design": "single admitted range; no future holdout opened",
+            "runtime_estimate_policy": (
+                "conservative generated-trials x max(10 seconds, "
+                "ceil(admitted one-minute bars / 100)) baseline"
+            ),
         },
         seed=None,
         estimated_work=estimated_work,
@@ -705,11 +711,55 @@ def build_search_identity(
     )
 
 
-def materialize_job(job: ResearchSearchJob) -> ResearchSearchJob:
-    if job.started_at is None or job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
-        return job
+def _status_job(job: ResearchSearchJob) -> ResearchSearchJob:
+    """Return the durable job without embedding immutable replay evidence.
+
+    Search results can be hundreds of megabytes per trial.  Status/list
+    endpoints only need lifecycle facts and trial counters; the exact result
+    routes load the persisted evidence by job and trial identity when it is
+    requested.  Keep the stored model untouched so those routes retain the
+    complete evidence payload.
+    """
     return job.model_copy(update={
-        "elapsed_seconds": max(
-            int((datetime.now(timezone.utc) - job.started_at).total_seconds()), 0
+        "trials": [trial.model_copy(update={"result": None}) for trial in job.trials]
+    })
+
+
+def materialize_job(job: ResearchSearchJob) -> ResearchSearchJob:
+    job = _status_job(job)
+    now = datetime.now(timezone.utc)
+    if job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
+        elapsed_end = job.completed_at or job.updated_at
+        elapsed = (
+            max(int((elapsed_end - job.started_at).total_seconds()), 0)
+            if job.started_at is not None
+            else job.elapsed_seconds
         )
+        return job.model_copy(update={
+            "elapsed_seconds": elapsed,
+            "activity_state": "TERMINAL",
+        })
+    if job.status == "QUEUED":
+        return job.model_copy(update={"activity_state": "QUEUED"})
+    if job.status == "RESUMABLE":
+        return job.model_copy(update={"activity_state": "RESUMABLE"})
+
+    activity_at = job.last_activity_at or job.updated_at
+    elapsed = (
+        max(int((now - job.started_at).total_seconds()), 0)
+        if job.started_at is not None
+        else job.elapsed_seconds
+    )
+    activity_state = (
+        "STALE"
+        if (now - activity_at).total_seconds() > SEARCH_HEARTBEAT_STALE_AFTER_SECONDS
+        else "SLOW"
+        if job.estimated_remaining_seconds is not None
+        and job.estimated_remaining_seconds >= 300
+        else "ACTIVE"
+    )
+    return job.model_copy(update={
+        "elapsed_seconds": elapsed,
+        "last_activity_at": activity_at,
+        "activity_state": activity_state,
     })

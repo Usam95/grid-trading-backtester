@@ -1498,10 +1498,23 @@ select:focus {
 .execution-facts dt { color: var(--muted, #64748b); font-size: .8rem; }
 .execution-facts dd { margin: 0; overflow-wrap: anywhere; }
 .execution-plan pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; font-size: .8rem; }
-.execution-job { display: flex; justify-content: space-between; gap: 1rem; align-items: center; padding: .75rem 0; border-top: 1px solid var(--border, #e2e8f0); }
+.execution-job { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; padding: 1rem 0; border-top: 1px solid var(--border, #e2e8f0); }
+.execution-job__body { display: grid; gap: .55rem; min-width: 0; flex: 1; }
+.execution-job__heading { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+.execution-job__status { overflow-wrap: anywhere; }
+.execution-job__progress { height: .45rem; overflow: hidden; border-radius: 999px; background: var(--surface-muted, #e2e8f0); }
+.execution-job__progress span { display: block; height: 100%; border-radius: inherit; background: #2563eb; transition: width .25s ease; }
+.execution-job__facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem 1rem; margin: 0; }
+.execution-job__facts div { display: grid; gap: .2rem; min-width: 0; }
+.execution-job__facts dt { color: var(--muted, #64748b); font-size: .78rem; }
+.execution-job__facts dd { margin: 0; overflow-wrap: anywhere; }
+.execution-job__heartbeat, .execution-job__notice { margin: 0; font-size: .82rem; }
+.execution-job__notice { color: #9a3412; }
+.execution-job.is-stale { border-left: 3px solid #f97316; padding-left: .75rem; }
 .execution-job p { width: 100%; }
 @media (max-width: 900px) { .search-domain-fields { grid-template-columns: repeat(2, minmax(8rem, 1fr)); } }
-@media (max-width: 720px) { .execution-modes, .execution-facts, .search-domain-fields { grid-template-columns: 1fr; } .search-domain-row__header { grid-template-columns: 1fr; } .execution-job { align-items: flex-start; flex-direction: column; } }
+@media (max-width: 900px) { .execution-job__facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) { .execution-modes, .execution-facts, .search-domain-fields, .execution-job__facts { grid-template-columns: 1fr; } .search-domain-row__header { grid-template-columns: 1fr; } .execution-job { align-items: flex-start; flex-direction: column; } }
 
 .research-stage-unavailable h3 {
   margin: 0 0 8px;

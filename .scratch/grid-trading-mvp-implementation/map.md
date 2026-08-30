@@ -2,6 +2,12 @@
 
 ## Decisions so far
 
+- Ticket 68 — resolved (2026-08-30). Long canonical replays now emit durable
+  heartbeat/progress facts, retain honest trial counters, use range-scaled
+  baseline estimates, and expose active/slow/stale/resumable/terminal states
+  in Research Studio V2; focused backend, engine, frontend, typecheck, build,
+  and Ruff verification passed.
+
 - Ticket 54A — resolved (2026-08-28). Added backend-owned activation rules and
   accessible conditional disclosure for range, spacing, and sizing controls.
   Guided hides inactive fields with an announced count; Advanced shows them
@@ -245,7 +251,8 @@ paths.
 - [Ticket 65 — Restore benchmark economic comparability and cache identity](issues/65-restore-benchmark-comparability.md) — resolved and merged (`d9764b2`).
 - [Ticket 66 — Enforce search-domain and executed-identity semantics](issues/66-enforce-search-domain-and-execution-identity.md) — resolved and merged (`aec38e1`).
 - [Ticket 67 — Qualify Ticket 56 end to end](issues/67-qualify-ticket56-end-to-end.md) — `wontfix`; user declined a separate qualification effort.
-- [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — resolved on `codex/ticket-57-results-workspace`; merge into the integration branch is pending.
+- [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — resolved on `codex/ticket-57-results-workspace` and merged into the Ticket 68 integration branch.
+- [Ticket 68 — Surface live research progress and runtime estimates](issues/68-live-research-progress-feedback.md) — resolved; durable replay heartbeats, range-scaled estimates, and truthful V2 activity states verified.
 - [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — future; blocked by 57.
 - [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — future; blocked by 55 and 57.
 - [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by 58 and 59.
@@ -253,7 +260,7 @@ paths.
 
 Tickets 64–66 are resolved and merged. Ticket 67 is closed `wontfix` by user
 decision. Ticket 56's bounded closure cleanup is resolved, and Ticket 57 is
-resolved on its feature branch with integration merge pending. Do not start
+resolved and merged into the Ticket 68 integration branch. Do not start
 Tickets 58–61 until their dependencies are ready;
 then work the dependency frontier in order. Each agent must
 read `AGENTS.md`, this map, the complete ticket, `CONTEXT-MAP.md`, and the relevant

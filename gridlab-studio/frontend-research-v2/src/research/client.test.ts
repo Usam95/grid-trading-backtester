@@ -6,6 +6,18 @@ import { ProjectError } from "./port";
 describe("FastApiResearchProjectClient search capability errors", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("turns an empty successful response into an actionable project error", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 202 })));
+
+    const error = await new FastApiResearchProjectClient()
+      .listSearchJobs("project-68")
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(ProjectError);
+    expect((error as ProjectError).message).toContain("empty JSON response");
+    expect((error as ProjectError).message).toContain("Refresh jobs");
+  });
+
   it("explains when an older backend is missing the Ticket 56 search routes", async () => {
     vi.stubGlobal(
       "fetch",

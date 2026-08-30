@@ -111,7 +111,21 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
     );
   }
   if (!response.ok) throw await readError(response, input);
-  return (await response.json()) as T;
+  const body = await response.text();
+  if (!body.trim()) {
+    throw new ProjectError(
+      "unknown",
+      "Research backend returned an empty JSON response. Refresh jobs to reattach to durable work.",
+    );
+  }
+  try {
+    return JSON.parse(body) as T;
+  } catch {
+    throw new ProjectError(
+      "unknown",
+      "Research backend returned invalid JSON. Refresh jobs to reattach to durable work.",
+    );
+  }
 }
 
 /**

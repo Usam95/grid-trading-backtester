@@ -12595,6 +12595,19 @@
       },
       "ResearchSearchJob": {
         "properties": {
+          "activity_state": {
+            "default": "QUEUED",
+            "enum": [
+              "QUEUED",
+              "ACTIVE",
+              "SLOW",
+              "STALE",
+              "RESUMABLE",
+              "TERMINAL"
+            ],
+            "title": "Activity State",
+            "type": "string"
+          },
           "attempted_trials": {
             "default": 0,
             "minimum": 0.0,
@@ -12686,6 +12699,18 @@
             ],
             "title": "Error"
           },
+          "estimated_remaining_seconds": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Remaining Seconds"
+          },
           "failed_trials": {
             "default": 0,
             "minimum": 0.0,
@@ -12704,6 +12729,18 @@
             "minimum": 0.0,
             "title": "Invalid Trials",
             "type": "integer"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Activity At"
           },
           "phase": {
             "title": "Phase",
@@ -12772,6 +12809,41 @@
             "default": false,
             "title": "Winner Eligible",
             "type": "boolean"
+          },
+          "work_completed": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Work Completed",
+            "type": "integer"
+          },
+          "work_rate_per_second": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Rate Per Second"
+          },
+          "work_total": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Work Total",
+            "type": "integer"
+          },
+          "work_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Unit"
           },
           "worker_history": {
             "items": {

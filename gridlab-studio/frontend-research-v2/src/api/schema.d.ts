@@ -5767,6 +5767,12 @@ export interface components {
         /** ResearchSearchJob */
         ResearchSearchJob: {
             /**
+             * Activity State
+             * @default QUEUED
+             * @enum {string}
+             */
+            activity_state: "QUEUED" | "ACTIVE" | "SLOW" | "STALE" | "RESUMABLE" | "TERMINAL";
+            /**
              * Attempted Trials
              * @default 0
              */
@@ -5806,6 +5812,8 @@ export interface components {
             elapsed_seconds: number;
             /** Error */
             error?: string | null;
+            /** Estimated Remaining Seconds */
+            estimated_remaining_seconds?: number | null;
             /**
              * Failed Trials
              * @default 0
@@ -5819,6 +5827,8 @@ export interface components {
              * @default 0
              */
             invalid_trials: number;
+            /** Last Activity At */
+            last_activity_at?: string | null;
             /** Phase */
             phase: string;
             /**
@@ -5851,6 +5861,20 @@ export interface components {
              * @default false
              */
             winner_eligible: boolean;
+            /**
+             * Work Completed
+             * @default 0
+             */
+            work_completed: number;
+            /** Work Rate Per Second */
+            work_rate_per_second?: number | null;
+            /**
+             * Work Total
+             * @default 0
+             */
+            work_total: number;
+            /** Work Unit */
+            work_unit?: string | null;
             /** Worker History */
             worker_history?: {
                 [key: string]: unknown;
