@@ -164,6 +164,8 @@ def test_search_status_api_omits_immutable_trial_evidence(tmp_path) -> None:
         assert store.list_research_search_job_statuses() == [(completed_job.id, "COMPLETED")]
         summary = store.list_research_search_job_summaries(project.id)
         assert summary[0].trials[0].result is None
+        streamed = list(store.iter_research_search_jobs(project.id))
+        assert streamed[0].trials[0].result == evidence
 
     def override_store():
         with SqliteStudioRunStore(database) as store:

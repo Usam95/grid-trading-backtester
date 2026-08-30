@@ -1105,6 +1105,24 @@ class SqliteStudioRunStore:
             ).fetchall()
         return [ResearchSearchJob.model_validate_json(row[0]) for row in rows]
 
+    def iter_research_search_jobs(
+        self, project_id: str | None = None
+    ) -> Iterator[ResearchSearchJob]:
+        """Yield full search jobs one at a time for evidence projections."""
+        if project_id is None:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_search_jobs "
+                "ORDER BY updated_at DESC"
+            )
+        else:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_search_jobs "
+                "WHERE project_id = ? ORDER BY updated_at DESC",
+                (project_id,),
+            )
+        for (payload,) in rows:
+            yield ResearchSearchJob.model_validate_json(payload)
+
     def list_research_search_job_summaries(
         self, project_id: str | None = None
     ) -> list[ResearchSearchJob]:
