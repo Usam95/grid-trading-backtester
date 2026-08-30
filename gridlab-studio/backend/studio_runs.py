@@ -249,6 +249,7 @@ class SqliteStudioRunStore:
         for table in (
             "studio_experiments_job_summaries",
             "studio_gridlab_run_job_summaries",
+            "studio_research_search_job_summaries",
         ):
             self._connection.execute(
                 f"""
@@ -599,6 +600,7 @@ class SqliteStudioRunStore:
             (job.id, job.project_id, job.updated_at.isoformat(), job.status,
              job.identity.cache_key, job.model_dump_json()),
         )
+        self._upsert_summary("studio_research_search_job_summaries", job)
         self._connection.commit()
 
     @staticmethod
@@ -657,6 +659,7 @@ class SqliteStudioRunStore:
             (job.id, job.project_id, job.updated_at.isoformat(), job.status,
              job.identity.cache_key, job.model_dump_json()),
         )
+        self._upsert_summary("studio_research_search_job_summaries", job)
 
     def claim_research_search_job(
         self,
@@ -1102,6 +1105,26 @@ class SqliteStudioRunStore:
             ).fetchall()
         return [ResearchSearchJob.model_validate_json(row[0]) for row in rows]
 
+    def list_research_search_job_summaries(
+        self, project_id: str | None = None
+    ) -> list[ResearchSearchJob]:
+        """List search jobs without embedding their immutable replay evidence."""
+        return self._list_summaries(
+            "studio_research_search_jobs",
+            "studio_research_search_job_summaries",
+            ResearchSearchJob,
+            project_id=project_id,
+            migrate=_strip_research_search_trial_results,
+        )
+
+    def list_research_search_job_statuses(self) -> list[tuple[str, str]]:
+        """Read restart decisions from indexed lifecycle columns only."""
+        rows = self._connection.execute(
+            "SELECT job_id, status FROM studio_research_search_jobs "
+            "ORDER BY updated_at DESC"
+        ).fetchall()
+        return [(str(job_id), str(status)) for job_id, status in rows]
+
     def latest_research_search_job_by_cache_key(
         self, cache_key: str, project_id: str | None = None
     ) -> ResearchSearchJob | None:
@@ -1147,6 +1170,7 @@ class SqliteStudioRunStore:
                 (job.id, job.project_id, job.updated_at.isoformat(), job.status,
                  job.identity.cache_key, job.model_dump_json()),
             )
+            self._upsert_summary("studio_research_search_job_summaries", job)
             self._connection.execute(
                 "UPDATE studio_research_projects SET updated_at = ?, payload_json = ? "
                 "WHERE project_id = ?",
@@ -1214,11 +1238,15 @@ class SqliteStudioRunStore:
         model: Any,
         *,
         migrate: Any | None = None,
+        project_id: str | None = None,
     ) -> list[Any]:
+        scope = " AND m.project_id = ?" if project_id is not None else ""
+        scope_params = (project_id,) if project_id is not None else ()
         missing = self._connection.execute(
             f"SELECT m.job_id FROM {table} m "
             f"LEFT JOIN {summary_table} s ON m.job_id = s.job_id "
-            "WHERE s.job_id IS NULL"
+            f"WHERE s.job_id IS NULL{scope}",
+            scope_params,
         ).fetchall()
         for (job_id,) in missing:
             payload_row = self._connection.execute(
@@ -1233,8 +1261,12 @@ class SqliteStudioRunStore:
             )
         if missing:
             self._connection.commit()
+        join = f" JOIN {table} m ON m.job_id = s.job_id" if project_id is not None else ""
+        scope = " WHERE m.project_id = ?" if project_id is not None else ""
         rows = self._connection.execute(
-            f"SELECT summary_json FROM {summary_table} ORDER BY updated_at DESC"
+            f"SELECT s.summary_json FROM {summary_table} s{join}{scope} "
+            "ORDER BY s.updated_at DESC",
+            scope_params,
         ).fetchall()
         return [model.model_validate_json(row[0]) for row in rows]
 
@@ -1602,7 +1634,20 @@ def _migrate_gridlab_run_job_payload(payload: Any) -> Any:
 
 def _summary_json(job: Any) -> str:
     """Serialize a job with its heavy ``result`` dropped, for the list view."""
+    if isinstance(job, ResearchSearchJob):
+        return job.model_copy(update={
+            "trials": [trial.model_copy(update={"result": None}) for trial in job.trials]
+        }).model_dump_json()
     return job.model_copy(update={"result": None}).model_dump_json()
+
+
+def _strip_research_search_trial_results(data: Any) -> Any:
+    """Drop nested search evidence while backfilling legacy summary rows."""
+    if isinstance(data, dict):
+        for trial in data.get("trials", []):
+            if isinstance(trial, dict):
+                trial["result"] = None
+    return data
 
 
 def _load_job_summary(model: Any, payload: str, *, migrate: Any | None = None) -> Any:

@@ -101,3 +101,9 @@ of leaking a raw parser exception.
 
 Verification: the focused Ticket 57 and Ticket 68 backend suites passed; V2
 unit tests passed 66/66; V2 typecheck, production build, and Ruff passed.
+
+The follow-up also adds a separate lightweight search-job summary table and
+indexed status-only restart decisions. Existing legacy rows are backfilled
+once; subsequent startup and status-list requests do not deserialize the
+multi-hundred-megabyte evidence blobs. Full job loading remains reserved for
+execution and exact result retrieval.

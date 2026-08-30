@@ -378,24 +378,24 @@ def resume_local_research_jobs() -> None:
             daemon=True,
         ).start()
     with SqliteStudioRunStore(database) as store:
-        all_search_jobs = store.list_research_search_jobs()
+        search_job_statuses = store.list_research_search_job_statuses()
         # A cancellation is a durable one-way transition. Startup finalises
         # persisted CANCELLING rows directly; it never feeds them back into a
         # worker that could revive them as RUNNING.
-        for search_job in all_search_jobs:
-            if search_job.status == "CANCELLING":
-                store.finalize_cancelling_research_search_job(search_job.id)
-        search_jobs = [
-            job
-            for job in store.list_research_search_jobs()
-            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["research_search"]
+        for job_id, status in search_job_statuses:
+            if status == "CANCELLING":
+                store.finalize_cancelling_research_search_job(job_id)
+        search_job_ids = [
+            job_id
+            for job_id, status in search_job_statuses
+            if status in _JOB_RESUME_ELIGIBLE_STATUSES["research_search"]
         ]
     search_repository = studio_production_panel_repository()
     search_root = getattr(search_repository, "root", DEFAULT_ARCHIVE)
-    for search_job in search_jobs:
+    for search_job_id in search_job_ids:
         threading.Thread(
             target=_execute_research_search_job,
-            args=(search_job.id, database, search_root),
+            args=(search_job_id, database, search_root),
             daemon=True,
         ).start()
 
@@ -2822,7 +2822,7 @@ def list_research_search_jobs(
     _project_or_404(project_id, store)
     return [
         materialize_research_search_job(job)
-        for job in store.list_research_search_jobs(project_id)
+        for job in store.list_research_search_job_summaries(project_id)
     ]
 
 
