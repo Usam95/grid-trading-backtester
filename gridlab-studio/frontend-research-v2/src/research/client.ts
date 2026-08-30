@@ -29,6 +29,9 @@ import {
   type ResearchSearchRequest,
   type ResearchSearchPreview,
   type ResearchSearchJob,
+  type ResearchResultsPort,
+  type ResearchResultsCatalogue,
+  type ResearchSelectedResult,
 } from "./port";
 
 const PROJECTS_PATH = "/api/studio/research/projects";
@@ -80,6 +83,13 @@ async function readError(response: Response, input: string): Promise<ProjectErro
       "Research Studio V2 search execution is unavailable on the connected backend. Restart the backend from the current integration branch, then refresh this page.",
     );
   }
+  const missingResultsRoute = response.status === 404 && path.endsWith("/results/catalogue");
+  if (missingResultsRoute) {
+    return new ProjectError(
+      "outdated",
+      "Research Studio V2 Results is unavailable on the connected backend. Restart the backend from the Ticket 57 branch, then refresh this page.",
+    );
+  }
   if (response.status === 404) return new ProjectError("not_found", message);
   if (response.status === 409) {
     return new ProjectError(message.toLowerCase().includes("stale project revision") ? "stale" : "conflict", message);
@@ -101,7 +111,21 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
     );
   }
   if (!response.ok) throw await readError(response, input);
-  return (await response.json()) as T;
+  const body = await response.text();
+  if (!body.trim()) {
+    throw new ProjectError(
+      "unknown",
+      "Research backend returned an empty JSON response. Refresh jobs to reattach to durable work.",
+    );
+  }
+  try {
+    return JSON.parse(body) as T;
+  } catch {
+    throw new ProjectError(
+      "unknown",
+      "Research backend returned invalid JSON. Refresh jobs to reattach to durable work.",
+    );
+  }
 }
 
 /**
@@ -109,7 +133,7 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
  * project endpoints on the Shared Studio backend. It introduces no V2-only
  * record, store, or policy — every durable fact lives in the backend.
  */
-export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort, ResearchConfigurationPort, ResearchBenchmarkPort, ResearchSearchPort {
+export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort, ResearchConfigurationPort, ResearchBenchmarkPort, ResearchSearchPort, ResearchResultsPort {
   async checkConnection(): Promise<boolean> {
     try {
       const response = await fetch("/api/health");
@@ -283,6 +307,37 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
     return requestJson<ResearchSearchJob>(
       `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/search/jobs/${encodeURIComponent(jobId)}/cancel`,
       { method: "POST" },
+    );
+  }
+
+  loadResultsCatalogue(projectId: string): Promise<ResearchResultsCatalogue> {
+    return requestJson<ResearchResultsCatalogue>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/catalogue`,
+    );
+  }
+
+  getSelectedSearchResult(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<ResearchSelectedResult> {
+    const query = `?result_id=${encodeURIComponent(resultId)}`;
+    return requestJson<ResearchSelectedResult>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/search-jobs/` +
+      `${encodeURIComponent(jobId)}/trials/${ordinal}${query}`,
+    );
+  }
+
+  getBenchmarkResult(
+    projectId: string,
+    jobId: string,
+    artifactId: string,
+  ): Promise<ResearchSelectedResult> {
+    const query = `?artifact_id=${encodeURIComponent(artifactId)}`;
+    return requestJson<ResearchSelectedResult>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/benchmark-jobs/` +
+      `${encodeURIComponent(jobId)}${query}`,
     );
   }
 }

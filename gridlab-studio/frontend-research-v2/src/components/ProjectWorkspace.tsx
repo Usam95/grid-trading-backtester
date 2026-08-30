@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { DestinationPanel } from "./DestinationPanel";
 import { DataWorkspace } from "./DataWorkspace";
 import { ResearchWorkspace } from "./ResearchWorkspace";
+import { ResultsWorkspace } from "./ResultsWorkspace";
 import { ManageProjectDialog } from "./ManageProjectDialog";
 import { WorkflowNav } from "./WorkflowNav";
 import { lifecycleLabel } from "../research/destinations";
@@ -15,10 +16,11 @@ import {
   type WorkflowDestination,
   isResearchDataPort,
   isResearchConfigurationPort,
+  isResearchResultsPort,
 } from "../research/port";
 import { rememberLastProject } from "../research/storage";
 import { workflowState } from "../research/workflow";
-import { navigate, projectHref, projectsHref } from "../routing";
+import { navigate, projectHref, projectsHref, type ResultSelectionRoute } from "../routing";
 
 type LoadStatus = "loading" | "ready" | "not_found" | "offline" | "error";
 
@@ -33,10 +35,12 @@ export function ProjectWorkspace({
   port,
   projectId,
   destination,
+  result,
 }: {
   port: ResearchProjectPort;
   projectId: string;
   destination?: WorkflowDestination;
+  result?: ResultSelectionRoute;
 }) {
   const [project, setProject] = useState<ResearchProject>();
   const [status, setStatus] = useState<LoadStatus>("loading");
@@ -213,6 +217,8 @@ export function ProjectWorkspace({
           <DataWorkspace port={port} project={project} onProjectChange={applyLoaded} />
         ) : activeDestination === "research" && isResearchConfigurationPort(port) && project.references?.data ? (
           <ResearchWorkspace port={port} project={project} onProjectChange={applyLoaded} />
+        ) : activeDestination === "results" && isResearchResultsPort(port) ? (
+          <ResultsWorkspace port={port} project={project} selection={result} />
         ) : (
           <DestinationPanel
             destination={activeDestination}

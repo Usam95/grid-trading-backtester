@@ -4,8 +4,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+from fastapi.testclient import TestClient
+
+from backend.app import app
 from backend.research_search import materialize_job
-from backend.studio_runs import SqliteStudioRunStore
+from backend.studio_runs import SqliteStudioRunStore, studio_run_store
 import backend.research_search_service as service_module
 from gridlab.config.config import BacktestConfig
 from gridlab.config.models import FeeConfig, SlippageConfig
@@ -135,6 +138,50 @@ def test_materialize_job_marks_old_running_work_stale(tmp_path) -> None:
     materialized = materialize_job(persisted)
     assert materialized.activity_state == "STALE"
     assert materialized.elapsed_seconds >= 300
+
+
+def test_search_status_api_omits_immutable_trial_evidence(tmp_path) -> None:
+    database, job = _job(tmp_path)
+    project, _selection, _configuration, _benchmark = _inputs()
+    evidence = {"large": "immutable evidence"}
+    completed_trial = job.trials[0].model_copy(
+        update={"status": "COMPLETED", "result": evidence}
+    )
+    completed_job = job.model_copy(
+        update={
+            "status": "COMPLETED",
+            "phase": "SEALED",
+            "progress": 100,
+            "completed_at": datetime.now(timezone.utc),
+            "trials": [completed_trial],
+            "completed_trials": 1,
+            "attempted_trials": 1,
+        }
+    )
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_research_search_job(completed_job)
+
+    def override_store():
+        with SqliteStudioRunStore(database) as store:
+            yield store
+
+    app.dependency_overrides[studio_run_store] = override_store
+    try:
+        with TestClient(app) as client:
+            response = client.get(
+                f"/api/studio/research/projects/{project.id}/search/jobs"
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload[0]["trials"][0]["result"] is None
+    with SqliteStudioRunStore(database) as store:
+        persisted = store.get_research_search_job(completed_job.id)
+    assert persisted is not None
+    assert persisted.trials[0].result == evidence
 
 
 def test_planner_does_not_present_a_ten_second_estimate_for_a_long_range(tmp_path: Path) -> None:

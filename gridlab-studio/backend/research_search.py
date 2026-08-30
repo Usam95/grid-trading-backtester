@@ -711,7 +711,22 @@ def build_search_identity(
     )
 
 
+def _status_job(job: ResearchSearchJob) -> ResearchSearchJob:
+    """Return the durable job without embedding immutable replay evidence.
+
+    Search results can be hundreds of megabytes per trial.  Status/list
+    endpoints only need lifecycle facts and trial counters; the exact result
+    routes load the persisted evidence by job and trial identity when it is
+    requested.  Keep the stored model untouched so those routes retain the
+    complete evidence payload.
+    """
+    return job.model_copy(update={
+        "trials": [trial.model_copy(update={"result": None}) for trial in job.trials]
+    })
+
+
 def materialize_job(job: ResearchSearchJob) -> ResearchSearchJob:
+    job = _status_job(job)
     now = datetime.now(timezone.utc)
     if job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
         elapsed_end = job.completed_at or job.updated_at

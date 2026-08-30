@@ -84,3 +84,20 @@ Verification:
   failure was identified.
 - Selected mypy still reports eight pre-existing errors in unrelated legacy
   locations; no new Ticket 68 callback error remains.
+
+## Answer — 2026-08-31 status-response repair
+
+The live follow-up exposed a response-size defect at the same lifecycle seam:
+the durable job list and create/cancel responses serialized each completed
+trial's full immutable replay evidence. The affected SOLEUR run was roughly
+344 MB, so the browser could fail with `Unexpected end of JSON input` and show
+no prior runs even though the jobs had been accepted and completed.
+
+Status responses now omit only the embedded trial `result` payload. The durable
+SQLite record and exact Ticket 57 Results endpoints still retain and retrieve
+the full immutable evidence by job and trial identity. Empty successful JSON
+responses in the V2 client also produce an actionable reattach message instead
+of leaking a raw parser exception.
+
+Verification: the focused Ticket 57 and Ticket 68 backend suites passed; V2
+unit tests passed 66/66; V2 typecheck, production build, and Ruff passed.

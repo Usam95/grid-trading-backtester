@@ -6,6 +6,18 @@ import { ProjectError } from "./port";
 describe("FastApiResearchProjectClient search capability errors", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("turns an empty successful response into an actionable project error", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 202 })));
+
+    const error = await new FastApiResearchProjectClient()
+      .listSearchJobs("project-68")
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(ProjectError);
+    expect((error as ProjectError).message).toContain("empty JSON response");
+    expect((error as ProjectError).message).toContain("Refresh jobs");
+  });
+
   it("explains when an older backend is missing the Ticket 56 search routes", async () => {
     vi.stubGlobal(
       "fetch",
@@ -33,5 +45,54 @@ describe("FastApiResearchProjectClient search capability errors", () => {
 
     expect(error).toBeInstanceOf(ProjectError);
     expect((error as ProjectError).kind).toBe("not_found");
+  });
+});
+
+describe("FastApiResearchProjectClient results workspace", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("loads only the project-scoped catalogue", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ items: [] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await new FastApiResearchProjectClient().loadResultsCatalogue("project 57");
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/studio/research/projects/project%2057/results/catalogue",
+      undefined,
+    );
+  });
+
+  it("loads an exact search result identity instead of browser memory", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await new FastApiResearchProjectClient().getSelectedSearchResult(
+      "project-57",
+      "search-57",
+      3,
+      "research-result:57",
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/studio/research/projects/project-57/results/search-jobs/search-57/trials/3?result_id=research-result%3A57",
+      undefined,
+    );
+  });
+
+  it("loads an exact benchmark artifact identity", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await new FastApiResearchProjectClient().getBenchmarkResult(
+      "project-57",
+      "benchmark-57",
+      "artifact:57",
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/studio/research/projects/project-57/results/benchmark-jobs/benchmark-57?artifact_id=artifact%3A57",
+      undefined,
+    );
   });
 });
