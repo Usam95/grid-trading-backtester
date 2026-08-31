@@ -216,7 +216,7 @@ def test_gridlab_run_provenance_marks_missing_transition_sections(
     )
 
     assert artifact.provenance.computed is False
-    assert artifact.provenance.unverified_sections == ["transition_evidence"]
+    assert artifact.provenance.unverified_sections == ["transition_evidence", "transition_posture_evidence"]
     assert artifact.transition_evidence is None
     assert artifact.epochs == []
 
@@ -368,7 +368,8 @@ def test_gridlab_run_provenance_treats_blocked_transitions_as_computed(
     assert artifact.provenance.computed is True
     assert artifact.provenance.unverified_sections == []
     assert artifact.transition_evidence is not None
-    assert any(epoch.status == "blocked" for epoch in artifact.epochs)
+    assert artifact.posture_evidence is not None
+    assert artifact.posture_evidence.blocked_postures
     assert not any(epoch.status == "activated" for epoch in artifact.epochs)
 
 

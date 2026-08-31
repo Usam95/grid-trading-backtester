@@ -132,6 +132,51 @@ function evidence(overrides: Partial<GridLabRunEvidence> = {}): GridLabRunEviden
 }
 
 describe("GridLabAnalysis", () => {
+  it("distinguishes compact posture intervals from plan epochs and transition outcomes", () => {
+    const compacted = evidence({
+      schema_version: "gridlab-run-evidence/v3",
+      epochs: [
+        { grid_plan_epoch_id: "epoch-0", epoch_index: 0, bar_index: 0, status: null, reason: "initial" },
+      ] as GridLabRunEvidence["epochs"],
+      transition_evidence: [
+        { epoch_index: 1, bar_index: 3, status: "failed", decision_outcome: "REQUEST_TRANSITION", reason: "regime_transition", failure_reason: "validation failed" },
+        { epoch_index: 2, bar_index: 4, status: "activated", decision_outcome: "REQUEST_TRANSITION", reason: "regime_transition", confirmed_state: "RANGE_NORMAL" },
+      ],
+      posture_evidence: {
+        schema_version: "gridlab-transition-posture-evidence/v1",
+        evidence_id: "p".repeat(64),
+        source_record_count: 5,
+        compacted_record_count: 2,
+        blocked_postures: [
+          {
+            posture: "BLOCK_EXPOSURE",
+            first_record_index: 0,
+            last_record_index: 0,
+            first_bar_index: 1,
+            last_bar_index: 2,
+            first_timestamp: "2025-01-01T00:01:00Z",
+            last_timestamp: "2025-01-01T00:02:00Z",
+            duration_bars: 2,
+            occurrence_count: 2,
+            effective_reason: "permission denied",
+            entry_record: { epoch_index: 0, bar_index: 1, status: "blocked", decision_outcome: "BLOCK_EXPOSURE", reason: "permission denied", confirmed_state: "TREND_DOWN" },
+            material_reason_changes: [],
+            exit: { kind: "transition_record", source_record_index: 2, bar_index: 3, status: "failed", reason: "regime_transition" },
+          },
+        ],
+      },
+    });
+
+    render(<GridLabAnalysis evidence={compacted} />);
+
+    expect(screen.getByRole("heading", { name: "Transition posture evidence" })).toBeTruthy();
+    expect(screen.getByText("Grid plan epochs")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Blocked posture intervals", level: 4 })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Failed transitions" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Successful transitions" })).toBeTruthy();
+    expect(screen.getByText("permission denied")).toBeTruthy();
+  });
+
   it("renders a populated regime timeline and gate evidence", () => {
     render(<GridLabAnalysis evidence={evidence()} />);
 

@@ -31,6 +31,7 @@ from backend.schemas import (
     GridLabRunRequest,
     GridLabPairedCycleEvidence,
     GridLabTerminalDispositionEvidence,
+    GridLabTransitionPostureEvidence,
     GridLabTurnoverEvidence,
     RegimeConfigurationPresentation,
     StudioConfiguration,
@@ -55,6 +56,13 @@ from gridlab.engine.projection_accounting import (
 )
 from gridlab.results.benchmarks import buy_and_hold, dca_benchmark
 from gridlab.results.metrics import compute_metrics
+from gridlab.research.transition_posture import (
+    COMPACTION_SCHEMA_VERSION,
+    compact_transition_posture_evidence,
+)
+
+
+GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION = "gridlab-run-evidence/v3"
 
 
 @dataclass(frozen=True, slots=True)
@@ -997,11 +1005,17 @@ def _run_engine(
         trades=result_dict["trades"],
         liquidated=result_dict["liquidated"],
     )
-    epochs = [
+    raw_epoch_records = list(getattr(strategy, "epochs", []))
+    all_epochs = [
         GridLabEpochEvidence.model_validate(record)
-        for record in getattr(strategy, "epochs", [])
+        for record in raw_epoch_records
     ]
-    transition_evidence = [record for record in epochs if record.status is not None]
+    epochs = [record for record in all_epochs if record.grid_plan_epoch_id is not None]
+    transition_evidence = [
+        record
+        for record in all_epochs
+        if record.status is not None and record.grid_plan_epoch_id is None
+    ]
     # ``computed`` tracks whether the run reached the evidence-producing end of
     # replay, not whether any transitions happened. A completed run can have
     # zero transitions and still produce trustworthy evidence; an incomplete
@@ -1025,11 +1039,22 @@ def _run_engine(
             f"paired_cycles_unavailable:{ticket48.paired_cycles.unavailable_reason}"
         )
     warnings.extend(_economic_spacing_warnings(config, strategy))
-    unverified_sections = [] if run_completed else ["transition_evidence"]
+    posture_evidence = (
+        GridLabTransitionPostureEvidence.model_validate(
+            compact_transition_posture_evidence(raw_epoch_records).to_payload()
+        )
+        if run_completed
+        else None
+    )
+    unverified_sections = (
+        []
+        if run_completed
+        else ["transition_evidence", "transition_posture_evidence"]
+    )
     if not ticket48.paired_cycles.available:
         unverified_sections.append("paired_cycles")
     evidence = GridLabRunEvidence(
-        schema_version="gridlab-run-evidence/v2",
+        schema_version=GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
         provenance=GridLabEvidenceProvenance(
             computed=run_completed,
             unverified_sections=unverified_sections,
@@ -1039,6 +1064,7 @@ def _run_engine(
                 "engine",
                 "epochs",
                 "transition_evidence",
+                "transition_posture_evidence",
                 "turnover",
                 *(
                     ["paired_cycles"]
@@ -1065,6 +1091,7 @@ def _run_engine(
         engine=engine_evidence,
         epochs=epochs,
         transition_evidence=transition_evidence if run_completed else None,
+        posture_evidence=posture_evidence,
         turnover=ticket48.turnover,
         paired_cycles=ticket48.paired_cycles,
         terminal_disposal=ticket48.terminal_disposal,
@@ -1108,6 +1135,8 @@ def _job_identity(
                 "selection": evidence.dataset.selection.dataset_identity,
                 "range_identity": request.range_identity,
                 "effective_identity": evidence.submitted_configuration.effective_identity,
+                "result_schema_version": GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
+                "transition_posture_schema_version": COMPACTION_SCHEMA_VERSION,
             },
         ),
     )
@@ -1136,6 +1165,8 @@ def build_gridlab_run_job_identity(
                 "effective_identity": _canonical_identity(
                     "gridlab-effective/v1", effective
                 ),
+                "result_schema_version": GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
+                "transition_posture_schema_version": COMPACTION_SCHEMA_VERSION,
             },
         ),
     )

@@ -4370,6 +4370,106 @@
         "title": "GridLabAttributedFeeEvidence",
         "type": "object"
       },
+      "GridLabBlockedPostureInterval": {
+        "properties": {
+          "duration_bars": {
+            "title": "Duration Bars",
+            "type": "integer"
+          },
+          "effective_reason": {
+            "title": "Effective Reason",
+            "type": "string"
+          },
+          "entry_record": {
+            "$ref": "#/components/schemas/GridLabEpochEvidence"
+          },
+          "exit": {
+            "$ref": "#/components/schemas/GridLabPostureExit"
+          },
+          "first_bar_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Bar Index"
+          },
+          "first_record_index": {
+            "title": "First Record Index",
+            "type": "integer"
+          },
+          "first_timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Timestamp"
+          },
+          "last_bar_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Bar Index"
+          },
+          "last_record_index": {
+            "title": "Last Record Index",
+            "type": "integer"
+          },
+          "last_timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Timestamp"
+          },
+          "material_reason_changes": {
+            "items": {
+              "$ref": "#/components/schemas/GridLabPostureReasonChange"
+            },
+            "title": "Material Reason Changes",
+            "type": "array"
+          },
+          "occurrence_count": {
+            "title": "Occurrence Count",
+            "type": "integer"
+          },
+          "posture": {
+            "const": "BLOCK_EXPOSURE",
+            "title": "Posture",
+            "type": "string"
+          }
+        },
+        "required": [
+          "posture",
+          "first_record_index",
+          "last_record_index",
+          "duration_bars",
+          "occurrence_count",
+          "effective_reason",
+          "entry_record",
+          "exit"
+        ],
+        "title": "GridLabBlockedPostureInterval",
+        "type": "object"
+      },
       "GridLabCompletedPairedCycleEvidence": {
         "description": "A verbatim presentation of one Ticket-08 completed paired rung cycle.",
         "properties": {
@@ -4678,6 +4778,17 @@
             "title": "Cancelled Order Tags",
             "type": "array"
           },
+          "candidate_persistence_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Persistence Count"
+          },
           "candidate_signature": {
             "anyOf": [
               {
@@ -4689,6 +4800,24 @@
               }
             ],
             "title": "Candidate Signature"
+          },
+          "candidate_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "RANGE_NORMAL",
+                  "RANGE_HIGH_VOLATILITY",
+                  "TREND_UP",
+                  "TREND_DOWN",
+                  "UNCERTAIN"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate State"
           },
           "confirmed_state": {
             "anyOf": [
@@ -4778,6 +4907,17 @@
             },
             "title": "Gates",
             "type": "array"
+          },
+          "grid_plan_epoch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Plan Epoch Id"
           },
           "had_late_fill_during_cancellation": {
             "anyOf": [
@@ -5454,6 +5594,120 @@
         "title": "GridLabPairedCycleEvidence",
         "type": "object"
       },
+      "GridLabPostureExit": {
+        "properties": {
+          "bar_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bar Index"
+          },
+          "kind": {
+            "enum": [
+              "transition_record",
+              "grid_plan_epoch",
+              "replay_end"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "source_record_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Record Index"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "GridLabPostureExit",
+        "type": "object"
+      },
+      "GridLabPostureReasonChange": {
+        "properties": {
+          "bar_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bar Index"
+          },
+          "record": {
+            "$ref": "#/components/schemas/GridLabEpochEvidence"
+          },
+          "source_record_index": {
+            "title": "Source Record Index",
+            "type": "integer"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          }
+        },
+        "required": [
+          "source_record_index",
+          "record"
+        ],
+        "title": "GridLabPostureReasonChange",
+        "type": "object"
+      },
       "GridLabRunConfigurationEvidence": {
         "properties": {
           "active_fields": {
@@ -5656,6 +5910,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/GridLabPairedCycleEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "posture_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GridLabTransitionPostureEvidence"
               },
               {
                 "type": "null"
@@ -6111,6 +6375,42 @@
           "final_base_holdings_status"
         ],
         "title": "GridLabTerminalDispositionEvidence",
+        "type": "object"
+      },
+      "GridLabTransitionPostureEvidence": {
+        "properties": {
+          "blocked_postures": {
+            "items": {
+              "$ref": "#/components/schemas/GridLabBlockedPostureInterval"
+            },
+            "title": "Blocked Postures",
+            "type": "array"
+          },
+          "compacted_record_count": {
+            "title": "Compacted Record Count",
+            "type": "integer"
+          },
+          "evidence_id": {
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "gridlab-transition-posture-evidence/v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_record_count": {
+            "title": "Source Record Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema_version",
+          "evidence_id",
+          "source_record_count",
+          "compacted_record_count"
+        ],
+        "title": "GridLabTransitionPostureEvidence",
         "type": "object"
       },
       "GridLabTurnoverEvidence": {
