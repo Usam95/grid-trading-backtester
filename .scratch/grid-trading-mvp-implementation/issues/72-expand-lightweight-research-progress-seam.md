@@ -7,7 +7,7 @@ the migration.
 
 **Blocked by:** None — can start immediately.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Why this ticket exists
 
@@ -34,17 +34,17 @@ This ticket is the expand phase of an expand–migrate–contract persistence ch
 
 ## Acceptance criteria
 
-- [ ] Heartbeat time and bytes written are independent of detailed-result size
+- [x] Heartbeat time and bytes written are independent of detailed-result size
       and completed-trial count.
-- [ ] Active, stale, resumable, cancelling, cancelled, failed, and completed
+- [x] Active, stale, resumable, cancelling, cancelled, failed, and completed
       transitions remain durable and deterministic.
-- [ ] Refresh and backend restart reattach to the same job and expose truthful
+- [x] Refresh and backend restart reattach to the same job and expose truthful
       current progress.
-- [ ] A large legacy payload remains readable while new heartbeats avoid loading
+- [x] A large legacy payload remains readable while new heartbeats avoid loading
       its result bodies.
-- [ ] Concurrent claim/heartbeat/cancel tests prove one worker cannot overwrite
+- [x] Concurrent claim/heartbeat/cancel tests prove one worker cannot overwrite
       another worker's lease or terminal state.
-- [ ] Existing job APIs remain compatible during the migration.
+- [x] Existing job APIs remain compatible during the migration.
 
 ## Required verification
 
@@ -72,3 +72,45 @@ must review transaction, lease, migration, and restart safety.
 Use the required personal Git identity. Append an evidence-backed `## Answer`
 with migration behaviour, timings, race/restart tests, commit SHA, merge state,
 warnings, and remaining risks.
+
+## Answer
+
+Implemented the additive lightweight research-progress seam. The existing
+`studio_research_search_jobs` payload remains intact and readable; the new
+`studio_research_search_job_lifecycle` table stores compact status, phase,
+checkpoint, lease, timestamp, progress, trial counts, cancellation, worker
+history, and terminal-summary facts. Existing writes dual-write the compact
+row and result-free summary, while legacy rows are backfilled with SQLite JSON
+field extraction. No detailed trial artifact was migrated or deleted.
+
+Heartbeats now use a single owner-checked transactional `UPDATE` against the
+compact row. The canonical search service calculates the family work position
+from its local verified plan and no longer reloads the job or scans completed
+evidence per callback. Claim, seal, finalize, cancellation, transition,
+startup status discovery, and API status reads preserve the existing lease and
+terminal-state rules; exact result retrieval still uses the detailed loader.
+Stale is deterministically materialized from the durable last-heartbeat time,
+while resumable and terminal states are persisted directly.
+
+Verification:
+
+- `test_ticket72_lightweight_progress.py`: 4 passed. Its deliberately large
+  five-trial fixture uses four completed trials plus one pending trial and
+  1,000,000-character result bodies. Latest five-sample timing was small
+  median/worst `11.392/15.781 ms`, large median/worst `26.730/473.886 ms`;
+  all five expanded lifecycle `UPDATE`s were exactly 716 bytes for both sizes,
+  with no legacy payload or summary SQL and unchanged detailed payload bytes.
+- Ticket 64 lifecycle plus Ticket 68 progress regressions: 16 passed; Ticket
+  56 parameter-search and Ticket 57 results/API regressions: 20 passed; Studio
+  contract suite passed.
+- Research Studio V2 `ResearchExecution.test.tsx`: 3 passed. Python
+  `py_compile` and Ruff checks passed; `git diff --check` passed.
+- Standards and spec review found no hard standards violations or material
+  scope creep. Existing Pydantic shadowing, FastAPI/httpx deprecation warnings,
+  and the repository's lease-preserving fresh-`RUNNING` restart behavior remain
+  known warnings; expired leases are reclaimable and cancellation/terminal
+  state cannot be revived. Detailed artifact migration remains Ticket 73/74
+  scope.
+
+The required feature commit and no-ff integration merge are reported in the
+final handoff.

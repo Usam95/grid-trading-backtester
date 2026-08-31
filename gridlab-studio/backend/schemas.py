@@ -1006,6 +1006,53 @@ class ResearchSearchJob(_Block):
     claimed_at: Optional[datetime] = None
 
 
+class ResearchSearchJobLifecycle(_Block):
+    """Compact durable lifecycle state for one search job.
+
+    This is an internal persistence/read-model contract.  It intentionally
+    contains no request, preview, identity, trial parameters, or immutable
+    result bodies; those remain in the legacy job representation until the
+    later artifact migration ticket.
+    """
+
+    id: str
+    project_id: str
+    status: Literal[
+        "QUEUED", "RUNNING", "RESUMABLE", "CANCELLING", "COMPLETED", "CANCELLED", "FAILED"
+    ]
+    created_at: datetime
+    updated_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    elapsed_seconds: int = Field(default=0, ge=0)
+    last_activity_at: Optional[datetime] = None
+    activity_state: Literal["QUEUED", "ACTIVE", "SLOW", "STALE", "RESUMABLE", "TERMINAL"] = "QUEUED"
+    work_completed: int = Field(default=0, ge=0)
+    work_total: int = Field(default=0, ge=0)
+    work_unit: Optional[str] = None
+    work_rate_per_second: Optional[float] = Field(default=None, ge=0)
+    estimated_remaining_seconds: Optional[int] = Field(default=None, ge=0)
+    progress: int = Field(default=0, ge=0, le=100)
+    phase: str
+    checkpoint: Optional[str] = None
+    worker_history: list[dict[str, Any]] = Field(default_factory=list)
+    error: Optional[str] = None
+    attempted_trials: int = Field(default=0, ge=0)
+    completed_trials: int = Field(default=0, ge=0)
+    failed_trials: int = Field(default=0, ge=0)
+    planned_trials: int = Field(default=0, ge=0)
+    invalid_trials: int = Field(default=0, ge=0)
+    duplicate_trials: int = Field(default=0, ge=0)
+    rejected_trials: int = Field(default=0, ge=0)
+    cancellation_requested: bool = False
+    cache_hit: bool = False
+    cached_from_job_id: Optional[str] = None
+    winner_eligible: bool = False
+    worker_id: Optional[str] = None
+    claimed_at: Optional[datetime] = None
+    terminal_summary: dict[str, Any] = Field(default_factory=dict)
+
+
 # --- Research benchmark registry (Ticket 55) -------------------------------
 
 ResearchBenchmarkKind = Literal["buy_and_hold", "fixed_grid", "legacy_price_drift"]

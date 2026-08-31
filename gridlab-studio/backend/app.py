@@ -2848,7 +2848,7 @@ def get_research_search_job(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchSearchJob:
     _project_or_404(project_id, store)
-    job = store.get_research_search_job(job_id)
+    job = store.get_research_search_job_status(job_id)
     if job is None or job.project_id != project_id:
         raise HTTPException(status_code=404, detail="Research search job not found")
     return materialize_research_search_job(job)

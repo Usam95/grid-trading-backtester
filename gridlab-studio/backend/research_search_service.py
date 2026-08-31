@@ -334,7 +334,7 @@ class ResearchSearchApplicationService:
         self, project_id: str, job_id: str, store: SqliteStudioRunStore
     ) -> ResearchSearchJob:
         _project_or_error(project_id, store)
-        job = store.get_research_search_job(job_id)
+        job = store.get_research_search_job_status(job_id)
         if job is None or job.project_id != project_id:
             raise KeyError("research search job not found")
         updated = store.cancel_research_search_job(job_id)
@@ -361,7 +361,7 @@ class ResearchSearchApplicationService:
                 project, selection, configuration, benchmark = _dependencies(
                     claimed.project_id, store
                 )
-                current = store.get_research_search_job(job_id)
+                current = store.get_research_search_job_status(job_id)
                 if current is None or current.status == "CANCELLING":
                     store.finalize_research_search_job(
                         job_id, worker_id=worker_id, cancelled=True
@@ -429,7 +429,7 @@ class ResearchSearchApplicationService:
 
             for ordinal, planned in enumerate(verified_trials):
                 with SqliteStudioRunStore(database) as store:
-                    current = store.get_research_search_job(job_id)
+                    current = store.get_research_search_job_status(job_id)
                     if current is None:
                         return
                     if current.status in {"CANCELLING", "CANCELLED"}:
@@ -454,36 +454,24 @@ class ResearchSearchApplicationService:
                     )
                 if claimed_trial is None:
                     continue
+                completed_before = sum(
+                    item.status == "COMPLETED"
+                    for item in claimed_trial.trials
+                    if item.ordinal < ordinal
+                )
                 try:
                     request = _trial_request(project, selection, configuration, planned)
 
                     def report_progress(completed: int, total: int) -> None:
                         """Persist replay progress without changing sealed evidence."""
                         try:
+                            planned_work = len(replayable_trials) * max(total, 0)
+                            completed_work = min(
+                                planned_work,
+                                completed_before * max(total, 0)
+                                + max(completed, 0),
+                            )
                             with SqliteStudioRunStore(database) as progress_store:
-                                current_progress = progress_store.get_research_search_job(
-                                    job_id
-                                )
-                                if current_progress is None:
-                                    raise ResearchSearchProgressError(
-                                        "research job disappeared while replaying"
-                                    )
-                                replayable_ordinals = [
-                                    index
-                                    for index, item in enumerate(current_progress.trials)
-                                    if item.status not in {"INVALID", "DUPLICATE", "REJECTED"}
-                                ]
-                                planned_work = len(replayable_ordinals) * max(total, 0)
-                                completed_before = sum(
-                                    current_progress.trials[index].status == "COMPLETED"
-                                    for index in replayable_ordinals
-                                    if index < ordinal
-                                )
-                                completed_work = min(
-                                    planned_work,
-                                    completed_before * max(total, 0)
-                                    + max(completed, 0),
-                                )
                                 updated_progress = progress_store.heartbeat_research_search_job(
                                     job_id,
                                     worker_id=worker_id,
@@ -583,7 +571,7 @@ class ResearchSearchApplicationService:
                 store.finalize_research_search_job(job_id, worker_id=worker_id)
         except Exception as exc:  # noqa: BLE001
             with SqliteStudioRunStore(database) as store:
-                current = store.get_research_search_job(job_id)
+                current = store.get_research_search_job_status(job_id)
                 if current is None or current.status in TERMINAL_SEARCH_STATUSES:
                     return
                 if current.status == "CANCELLING":
