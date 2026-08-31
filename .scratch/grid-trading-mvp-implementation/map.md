@@ -246,6 +246,7 @@ paths.
 - [Ticket 66 — Enforce search-domain and executed-identity semantics](issues/66-enforce-search-domain-and-execution-identity.md) — resolved and merged (`aec38e1`).
 - [Ticket 67 — Qualify Ticket 56 end to end](issues/67-qualify-ticket56-end-to-end.md) — `wontfix`; user declined a separate qualification effort.
 - [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — ready-for-agent; next frontier after Ticket 56 closure.
+- [Ticket 68 — Surface live research progress and runtime estimates](issues/68-live-research-progress-feedback.md) — ready-for-agent; unblocked corrective UX/lifecycle slice for long-running research jobs.
 - [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — future; blocked by 57.
 - [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — future; blocked by 55 and 57.
 - [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by 58 and 59.
@@ -259,6 +260,46 @@ read `AGENTS.md`, this map, the complete ticket, `CONTEXT-MAP.md`, and the relev
 domain documents plus `research-studio-v2-ui-contract.md`, claim only an
 unblocked ticket, preserve unrelated work, run focused verification, and append
 an evidence-backed `Answer` before resolving it.
+
+## Research throughput and scale continuation — Tickets 69–79
+
+Tickets 69–79 implement the measured performance program for regime-aware
+replay, durable evidence, and parameter search. They do not weaken canonical
+accounting, strict replay, provenance, candidate hard gates, or holdout
+isolation. A compact early-stage outcome is still immutable evidence; complete
+high-fidelity evidence remains mandatory for finalists.
+
+The diagnosis motivating this continuation found quadratic regime-transition
+history scans, roughly 344 MB of embedded JSON for one 93,000-bar trial, tens of
+thousands of repeated blocked-posture records, full-payload heartbeat rewrites,
+serial trial execution, and lexicographic prefix enumeration. Optimize those
+causes in dependency order; do not begin by adding parallel workers around the
+pathological workload.
+
+### Ticket sequence and blocking frontier
+
+- [Ticket 69 — Evaluate regime transitions in linear time](issues/69-evaluate-regime-transitions-in-linear-time.md) — ready-for-agent; can start immediately.
+- [Ticket 70 — Compact repeated transition-posture evidence](issues/70-compact-transition-posture-evidence.md) — blocked by 69.
+- [Ticket 71 — Reject statically infeasible trials before replay](issues/71-reject-statically-infeasible-trials.md) — ready-for-agent; independent frontier after 69 if working one-by-one.
+- [Ticket 72 — Expand a lightweight durable research-progress seam](issues/72-expand-lightweight-research-progress-seam.md) — ready-for-agent; independent frontier after 71 if working one-by-one.
+- [Ticket 73 — Migrate trials to immutable result artifacts](issues/73-migrate-trials-to-immutable-result-artifacts.md) — blocked by 70 and 72.
+- [Ticket 74 — Contract embedded research-result payloads](issues/74-contract-embedded-research-result-payloads.md) — blocked by 73.
+- [Ticket 75 — Reuse preprocessing and exact trial results](issues/75-reuse-preprocessing-and-exact-trial-results.md) — blocked by 73.
+- [Ticket 76 — Run bounded process-parallel research search](issues/76-run-bounded-process-parallel-search.md) — blocked by 72 and 75.
+- [Ticket 77 — Add a parity-proven compiled GridLab kernel](issues/77-add-parity-proven-compiled-gridlab-kernel.md) — blocked by 69 and 70.
+- [Ticket 78 — Stage deterministic parameter search](issues/78-stage-deterministic-parameter-search.md) — blocked by 71, 75, 76, and 77.
+- [Ticket 79 — Qualify multi-year research capacity](issues/79-qualify-multi-year-research-capacity.md) — blocked by 74, 76, 77, and 78.
+
+For one-by-one Luna execution, use this safe serial order:
+
+`69 -> 70 -> 71 -> 72 -> 73 -> 74 -> 75 -> 76 -> 77 -> 78 -> 79`
+
+The dependency graph permits Tickets 69, 71, and 72 to begin independently, but
+serial execution avoids integration conflicts and keeps the main agent's
+semantic review focused. Each ticket declares its feature branch, required
+commit, acceptance criteria, focused verification, non-goals, and completion
+report. Start a fresh task/context for each ticket and invoke the `implement`
+workflow with the complete ticket path.
 
 ### Branch and merge policy for Tickets 52–67
 
