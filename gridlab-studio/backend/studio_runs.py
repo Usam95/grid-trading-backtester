@@ -27,7 +27,47 @@ from backend.schemas import (
     ResearchBenchmarkJob,
     ResearchBenchmarkSelection,
     ResearchSearchJob,
+    ResearchSearchJobLifecycle,
     StudioBacktestRun,
+)
+
+
+_SEARCH_LIFECYCLE_TABLE = "studio_research_search_job_lifecycle"
+_SEARCH_LIFECYCLE_COLUMNS = (
+    "job_id",
+    "project_id",
+    "created_at",
+    "updated_at",
+    "status",
+    "phase",
+    "checkpoint",
+    "worker_id",
+    "claimed_at",
+    "started_at",
+    "completed_at",
+    "last_activity_at",
+    "elapsed_seconds",
+    "activity_state",
+    "work_completed",
+    "work_total",
+    "work_unit",
+    "work_rate_per_second",
+    "estimated_remaining_seconds",
+    "progress",
+    "attempted_trials",
+    "completed_trials",
+    "failed_trials",
+    "planned_trials",
+    "invalid_trials",
+    "duplicate_trials",
+    "rejected_trials",
+    "error",
+    "cancellation_requested",
+    "cache_hit",
+    "cached_from_job_id",
+    "winner_eligible",
+    "worker_history_json",
+    "terminal_summary_json",
 )
 
 
@@ -195,6 +235,56 @@ class SqliteStudioRunStore:
             ON studio_research_search_jobs (cache_key, updated_at DESC)
             """
         )
+        # Ticket 72 expand phase: lifecycle/lease/progress state lives in a
+        # narrow row beside the immutable legacy payload.  Heartbeats update
+        # this table only, so SQLite never has to traverse or rewrite trial
+        # result overflow pages.
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_search_job_lifecycle (
+                job_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                checkpoint TEXT,
+                worker_id TEXT,
+                claimed_at TEXT,
+                started_at TEXT,
+                completed_at TEXT,
+                last_activity_at TEXT,
+                elapsed_seconds INTEGER NOT NULL,
+                activity_state TEXT NOT NULL,
+                work_completed INTEGER NOT NULL,
+                work_total INTEGER NOT NULL,
+                work_unit TEXT,
+                work_rate_per_second REAL,
+                estimated_remaining_seconds INTEGER,
+                progress INTEGER NOT NULL,
+                attempted_trials INTEGER NOT NULL,
+                completed_trials INTEGER NOT NULL,
+                failed_trials INTEGER NOT NULL,
+                planned_trials INTEGER NOT NULL,
+                invalid_trials INTEGER NOT NULL,
+                duplicate_trials INTEGER NOT NULL,
+                rejected_trials INTEGER NOT NULL,
+                error TEXT,
+                cancellation_requested INTEGER NOT NULL,
+                cache_hit INTEGER NOT NULL,
+                cached_from_job_id TEXT,
+                winner_eligible INTEGER NOT NULL,
+                worker_history_json TEXT NOT NULL,
+                terminal_summary_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_search_job_lifecycle_scope_idx
+            ON studio_research_search_job_lifecycle (project_id, updated_at DESC)
+            """
+        )
         self._connection.execute(
             """
             CREATE INDEX IF NOT EXISTS studio_research_benchmark_jobs_cache_idx
@@ -298,6 +388,7 @@ class SqliteStudioRunStore:
             ON studio_research_selected_result_projections (project_id, job_id)
             """
         )
+        self._backfill_search_lifecycle_rows()
         self._connection.commit()
 
     def _schema_is_initialized(self) -> bool:
@@ -305,7 +396,368 @@ class SqliteStudioRunStore:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'studio_research_selected_result_projections'"
         ).fetchone()
-        return row is not None
+        lifecycle = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = ?",
+            (_SEARCH_LIFECYCLE_TABLE,),
+        ).fetchone()
+        return row is not None and lifecycle is not None
+
+    def _backfill_search_lifecycle_rows(self, job_id: str | None = None) -> None:
+        """Backfill compact rows from legacy JSON without loading result bodies.
+
+        This is deliberately an additive compatibility read.  SQLite's JSON
+        extractor selects only lifecycle fields from an old payload; Python
+        never validates or reserializes the embedded trial evidence here.
+        """
+        where = " WHERE job_id = ?" if job_id is not None else ""
+        parameters: tuple[str, ...] = (job_id,) if job_id is not None else ()
+        self._connection.execute(
+            f"""
+            INSERT OR IGNORE INTO {_SEARCH_LIFECYCLE_TABLE} (
+                job_id, project_id, created_at, updated_at, status, phase,
+                checkpoint, worker_id, claimed_at, started_at, completed_at,
+                last_activity_at, elapsed_seconds, activity_state,
+                work_completed, work_total, work_unit, work_rate_per_second,
+                estimated_remaining_seconds, progress, attempted_trials,
+                completed_trials, failed_trials, planned_trials, invalid_trials,
+                duplicate_trials, rejected_trials, error,
+                cancellation_requested, cache_hit, cached_from_job_id,
+                winner_eligible, worker_history_json, terminal_summary_json
+            )
+            SELECT
+                job_id,
+                project_id,
+                COALESCE(json_extract(payload_json, '$.created_at'), updated_at),
+                updated_at,
+                status,
+                COALESCE(json_extract(payload_json, '$.phase'), status),
+                json_extract(payload_json, '$.checkpoint'),
+                json_extract(payload_json, '$.worker_id'),
+                json_extract(payload_json, '$.claimed_at'),
+                json_extract(payload_json, '$.started_at'),
+                json_extract(payload_json, '$.completed_at'),
+                COALESCE(json_extract(payload_json, '$.last_activity_at'), updated_at),
+                CAST(COALESCE(json_extract(payload_json, '$.elapsed_seconds'), 0) AS INTEGER),
+                CASE
+                    WHEN status IN ('COMPLETED', 'CANCELLED', 'FAILED') THEN 'TERMINAL'
+                    WHEN status = 'RESUMABLE' THEN 'RESUMABLE'
+                    WHEN status = 'QUEUED' THEN 'QUEUED'
+                    ELSE COALESCE(json_extract(payload_json, '$.activity_state'), 'ACTIVE')
+                END,
+                CAST(COALESCE(json_extract(payload_json, '$.work_completed'), 0) AS INTEGER),
+                CAST(COALESCE(json_extract(payload_json, '$.work_total'), 0) AS INTEGER),
+                json_extract(payload_json, '$.work_unit'),
+                json_extract(payload_json, '$.work_rate_per_second'),
+                CAST(json_extract(payload_json, '$.estimated_remaining_seconds') AS INTEGER),
+                CAST(COALESCE(json_extract(payload_json, '$.progress'), 0) AS INTEGER),
+                CAST(COALESCE(json_extract(payload_json, '$.attempted_trials'), 0) AS INTEGER),
+                CAST(COALESCE(json_extract(payload_json, '$.completed_trials'), 0) AS INTEGER),
+                CAST(COALESCE(json_extract(payload_json, '$.failed_trials'), 0) AS INTEGER),
+                CAST(COALESCE(json_extract(payload_json, '$.planned_trials'), 0) AS INTEGER),
+                CAST(COALESCE(json_extract(payload_json, '$.invalid_trials'), 0) AS INTEGER),
+                CAST(COALESCE(json_extract(payload_json, '$.duplicate_trials'), 0) AS INTEGER),
+                CAST(COALESCE(json_extract(payload_json, '$.rejected_trials'), 0) AS INTEGER),
+                json_extract(payload_json, '$.error'),
+                CASE WHEN status IN ('CANCELLING', 'CANCELLED') THEN 1 ELSE 0 END,
+                CAST(COALESCE(json_extract(payload_json, '$.cache_hit'), 0) AS INTEGER),
+                json_extract(payload_json, '$.cached_from_job_id'),
+                CAST(COALESCE(json_extract(payload_json, '$.winner_eligible'), 0) AS INTEGER),
+                COALESCE(json_extract(payload_json, '$.worker_history'), '[]'),
+                CASE
+                    WHEN status IN ('COMPLETED', 'CANCELLED', 'FAILED') THEN
+                        json_object(
+                            'status', status,
+                            'phase', COALESCE(json_extract(payload_json, '$.phase'), status),
+                            'checkpoint', json_extract(payload_json, '$.checkpoint'),
+                            'completed_trials', CAST(COALESCE(json_extract(payload_json, '$.completed_trials'), 0) AS INTEGER),
+                            'failed_trials', CAST(COALESCE(json_extract(payload_json, '$.failed_trials'), 0) AS INTEGER),
+                            'winner_eligible', CAST(COALESCE(json_extract(payload_json, '$.winner_eligible'), 0) AS INTEGER)
+                        )
+                    ELSE '{{}}'
+                END
+            FROM studio_research_search_jobs{where}
+            """,
+            parameters,
+        )
+
+    @staticmethod
+    def _lifecycle_datetime(value: Any) -> datetime | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+    @staticmethod
+    def _lifecycle_from_job(job: ResearchSearchJob) -> ResearchSearchJobLifecycle:
+        terminal = job.status in {"COMPLETED", "CANCELLED", "FAILED"}
+        terminal_summary = (
+            {
+                "status": job.status,
+                "phase": job.phase,
+                "checkpoint": job.checkpoint,
+                "completed_trials": job.completed_trials,
+                "failed_trials": job.failed_trials,
+                "winner_eligible": job.winner_eligible,
+            }
+            if terminal
+            else {}
+        )
+        return ResearchSearchJobLifecycle(
+            id=job.id,
+            project_id=job.project_id,
+            status=job.status,
+            created_at=job.created_at,
+            updated_at=job.updated_at,
+            started_at=job.started_at,
+            completed_at=job.completed_at,
+            elapsed_seconds=job.elapsed_seconds,
+            last_activity_at=job.last_activity_at,
+            activity_state=job.activity_state,
+            work_completed=job.work_completed,
+            work_total=job.work_total,
+            work_unit=job.work_unit,
+            work_rate_per_second=job.work_rate_per_second,
+            estimated_remaining_seconds=job.estimated_remaining_seconds,
+            progress=job.progress,
+            phase=job.phase,
+            checkpoint=job.checkpoint,
+            worker_history=job.worker_history,
+            error=job.error,
+            attempted_trials=job.attempted_trials,
+            completed_trials=job.completed_trials,
+            failed_trials=job.failed_trials,
+            planned_trials=job.planned_trials,
+            invalid_trials=job.invalid_trials,
+            duplicate_trials=job.duplicate_trials,
+            rejected_trials=job.rejected_trials,
+            cancellation_requested=job.status in {"CANCELLING", "CANCELLED"},
+            cache_hit=job.cache_hit,
+            cached_from_job_id=job.cached_from_job_id,
+            winner_eligible=job.winner_eligible,
+            worker_id=job.worker_id,
+            claimed_at=job.claimed_at,
+            terminal_summary=terminal_summary,
+        )
+
+    @classmethod
+    def _lifecycle_from_row(cls, row: tuple[Any, ...]) -> ResearchSearchJobLifecycle:
+        values = dict(zip(_SEARCH_LIFECYCLE_COLUMNS, row, strict=True))
+        worker_history = json.loads(values["worker_history_json"] or "[]")
+        terminal_summary = json.loads(values["terminal_summary_json"] or "{}")
+        return ResearchSearchJobLifecycle(
+            id=str(values["job_id"]),
+            project_id=str(values["project_id"]),
+            status=values["status"],
+            created_at=cls._lifecycle_datetime(values["created_at"]),
+            updated_at=cls._lifecycle_datetime(values["updated_at"]),
+            started_at=cls._lifecycle_datetime(values["started_at"]),
+            completed_at=cls._lifecycle_datetime(values["completed_at"]),
+            elapsed_seconds=int(values["elapsed_seconds"] or 0),
+            last_activity_at=cls._lifecycle_datetime(values["last_activity_at"]),
+            activity_state=values["activity_state"],
+            work_completed=int(values["work_completed"] or 0),
+            work_total=int(values["work_total"] or 0),
+            work_unit=values["work_unit"],
+            work_rate_per_second=(
+                float(values["work_rate_per_second"])
+                if values["work_rate_per_second"] is not None
+                else None
+            ),
+            estimated_remaining_seconds=(
+                int(values["estimated_remaining_seconds"])
+                if values["estimated_remaining_seconds"] is not None
+                else None
+            ),
+            progress=int(values["progress"] or 0),
+            phase=str(values["phase"]),
+            checkpoint=values["checkpoint"],
+            worker_history=worker_history,
+            error=values["error"],
+            attempted_trials=int(values["attempted_trials"] or 0),
+            completed_trials=int(values["completed_trials"] or 0),
+            failed_trials=int(values["failed_trials"] or 0),
+            planned_trials=int(values["planned_trials"] or 0),
+            invalid_trials=int(values["invalid_trials"] or 0),
+            duplicate_trials=int(values["duplicate_trials"] or 0),
+            rejected_trials=int(values["rejected_trials"] or 0),
+            cancellation_requested=bool(values["cancellation_requested"]),
+            cache_hit=bool(values["cache_hit"]),
+            cached_from_job_id=values["cached_from_job_id"],
+            winner_eligible=bool(values["winner_eligible"]),
+            worker_id=values["worker_id"],
+            claimed_at=cls._lifecycle_datetime(values["claimed_at"]),
+            terminal_summary=terminal_summary,
+        )
+
+    def _read_search_lifecycle_in_transaction(
+        self, job_id: str
+    ) -> ResearchSearchJobLifecycle | None:
+        row = self._connection.execute(
+            f"SELECT {', '.join(_SEARCH_LIFECYCLE_COLUMNS)} "
+            f"FROM {_SEARCH_LIFECYCLE_TABLE} WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            self._backfill_search_lifecycle_rows(job_id)
+            row = self._connection.execute(
+                f"SELECT {', '.join(_SEARCH_LIFECYCLE_COLUMNS)} "
+                f"FROM {_SEARCH_LIFECYCLE_TABLE} WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+        return None if row is None else self._lifecycle_from_row(row)
+
+    def _write_search_lifecycle_in_transaction(
+        self, lifecycle: ResearchSearchJobLifecycle
+    ) -> None:
+        values = {
+            "job_id": lifecycle.id,
+            "project_id": lifecycle.project_id,
+            "created_at": lifecycle.created_at.isoformat(),
+            "updated_at": lifecycle.updated_at.isoformat(),
+            "status": lifecycle.status,
+            "phase": lifecycle.phase,
+            "checkpoint": lifecycle.checkpoint,
+            "worker_id": lifecycle.worker_id,
+            "claimed_at": lifecycle.claimed_at.isoformat() if lifecycle.claimed_at else None,
+            "started_at": lifecycle.started_at.isoformat() if lifecycle.started_at else None,
+            "completed_at": lifecycle.completed_at.isoformat() if lifecycle.completed_at else None,
+            "last_activity_at": lifecycle.last_activity_at.isoformat() if lifecycle.last_activity_at else None,
+            "elapsed_seconds": lifecycle.elapsed_seconds,
+            "activity_state": lifecycle.activity_state,
+            "work_completed": lifecycle.work_completed,
+            "work_total": lifecycle.work_total,
+            "work_unit": lifecycle.work_unit,
+            "work_rate_per_second": lifecycle.work_rate_per_second,
+            "estimated_remaining_seconds": lifecycle.estimated_remaining_seconds,
+            "progress": lifecycle.progress,
+            "attempted_trials": lifecycle.attempted_trials,
+            "completed_trials": lifecycle.completed_trials,
+            "failed_trials": lifecycle.failed_trials,
+            "planned_trials": lifecycle.planned_trials,
+            "invalid_trials": lifecycle.invalid_trials,
+            "duplicate_trials": lifecycle.duplicate_trials,
+            "rejected_trials": lifecycle.rejected_trials,
+            "error": lifecycle.error,
+            "cancellation_requested": int(lifecycle.cancellation_requested),
+            "cache_hit": int(lifecycle.cache_hit),
+            "cached_from_job_id": lifecycle.cached_from_job_id,
+            "winner_eligible": int(lifecycle.winner_eligible),
+            "worker_history_json": json.dumps(
+                lifecycle.worker_history,
+                default=_exact_json_default,
+                separators=(",", ":"),
+            ),
+            "terminal_summary_json": json.dumps(
+                lifecycle.terminal_summary,
+                default=_exact_json_default,
+                separators=(",", ":"),
+            ),
+        }
+        columns = ", ".join(_SEARCH_LIFECYCLE_COLUMNS)
+        placeholders = ", ".join(f":{column}" for column in _SEARCH_LIFECYCLE_COLUMNS)
+        self._connection.execute(
+            f"INSERT OR REPLACE INTO {_SEARCH_LIFECYCLE_TABLE} ({columns}) "
+            f"VALUES ({placeholders})",
+            values,
+        )
+
+    @staticmethod
+    def _merge_search_lifecycle(
+        job: ResearchSearchJob, lifecycle: ResearchSearchJobLifecycle
+    ) -> ResearchSearchJob:
+        return job.model_copy(
+            update={
+                "status": lifecycle.status,
+                "created_at": lifecycle.created_at,
+                "updated_at": lifecycle.updated_at,
+                "started_at": lifecycle.started_at,
+                "completed_at": lifecycle.completed_at,
+                "elapsed_seconds": lifecycle.elapsed_seconds,
+                "last_activity_at": lifecycle.last_activity_at,
+                "activity_state": lifecycle.activity_state,
+                "work_completed": lifecycle.work_completed,
+                "work_total": lifecycle.work_total,
+                "work_unit": lifecycle.work_unit,
+                "work_rate_per_second": lifecycle.work_rate_per_second,
+                "estimated_remaining_seconds": lifecycle.estimated_remaining_seconds,
+                "progress": lifecycle.progress,
+                "phase": lifecycle.phase,
+                "checkpoint": lifecycle.checkpoint,
+                "worker_history": lifecycle.worker_history,
+                "error": lifecycle.error,
+                "attempted_trials": lifecycle.attempted_trials,
+                "completed_trials": lifecycle.completed_trials,
+                "failed_trials": lifecycle.failed_trials,
+                "planned_trials": lifecycle.planned_trials,
+                "invalid_trials": lifecycle.invalid_trials,
+                "duplicate_trials": lifecycle.duplicate_trials,
+                "rejected_trials": lifecycle.rejected_trials,
+                "cache_hit": lifecycle.cache_hit,
+                "cached_from_job_id": lifecycle.cached_from_job_id,
+                "winner_eligible": lifecycle.winner_eligible,
+                "worker_id": lifecycle.worker_id,
+                "claimed_at": lifecycle.claimed_at,
+            }
+        )
+
+    @staticmethod
+    def _merge_search_trial_ledger(
+        job: ResearchSearchJob, summary: ResearchSearchJob
+    ) -> ResearchSearchJob:
+        summary_by_ordinal = {trial.ordinal: trial for trial in summary.trials}
+        trials = []
+        for trial in job.trials:
+            compact = summary_by_ordinal.get(trial.ordinal)
+            if compact is None:
+                trials.append(trial)
+                continue
+            trials.append(
+                trial.model_copy(
+                    update={
+                        "parameters": compact.parameters,
+                        "configuration_identity": compact.configuration_identity,
+                        "planned_engine_configuration_identity": compact.planned_engine_configuration_identity,
+                        "engine_configuration_identity": compact.engine_configuration_identity,
+                        "status": compact.status,
+                        "static_feasibility": compact.static_feasibility,
+                        "rejection_reasons": compact.rejection_reasons,
+                        "error": compact.error,
+                    }
+                )
+            )
+        return job.model_copy(update={"trials": trials})
+
+    def _read_search_summary_in_transaction(
+        self, job_id: str
+    ) -> ResearchSearchJob | None:
+        row = self._connection.execute(
+            "SELECT summary_json FROM studio_research_search_job_summaries "
+            "WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is not None:
+            return ResearchSearchJob.model_validate_json(row[0])
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        summary = _load_job_summary(
+            ResearchSearchJob,
+            row[0],
+            migrate=_strip_research_search_trial_results,
+        )
+        self._upsert_summary("studio_research_search_job_summaries", summary)
+        return summary
+
+    def _write_search_summary_in_transaction(
+        self, job: ResearchSearchJob
+    ) -> None:
+        self._upsert_summary("studio_research_search_job_summaries", job)
 
     def save(self, run: StudioBacktestRun) -> None:
         self._connection.execute(
@@ -646,6 +1098,7 @@ class SqliteStudioRunStore:
              job.identity.cache_key, job.model_dump_json()),
         )
         self._upsert_summary("studio_research_search_job_summaries", job)
+        self._write_search_lifecycle_in_transaction(self._lifecycle_from_job(job))
         self._connection.commit()
 
     @staticmethod
@@ -697,6 +1150,17 @@ class SqliteStudioRunStore:
         ).fetchone()
         return None if row is None else ResearchSearchJob.model_validate_json(row[0])
 
+    def _read_search_job_status_in_transaction(
+        self, job_id: str
+    ) -> ResearchSearchJob | None:
+        lifecycle = self._read_search_lifecycle_in_transaction(job_id)
+        if lifecycle is None:
+            return None
+        summary = self._read_search_summary_in_transaction(job_id)
+        if summary is None:
+            return None
+        return self._merge_search_lifecycle(summary, lifecycle)
+
     def _write_search_job_in_transaction(self, job: ResearchSearchJob) -> None:
         self._connection.execute(
             "INSERT OR REPLACE INTO studio_research_search_jobs "
@@ -724,7 +1188,7 @@ class SqliteStudioRunStore:
         now = now or datetime.now(timezone.utc)
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            current = self._read_search_job_in_transaction(job_id)
+            current = self._read_search_lifecycle_in_transaction(job_id)
             if current is None:
                 self._connection.commit()
                 return None
@@ -750,10 +1214,14 @@ class SqliteStudioRunStore:
                 "error": None,
                 "checkpoint": "dependencies-verified",
             })
-            claimed = claimed.model_copy(update=self._search_counts(claimed))
-            self._write_search_job_in_transaction(claimed)
+            self._write_search_lifecycle_in_transaction(claimed)
+            summary = self._read_search_summary_in_transaction(job_id)
+            if summary is not None:
+                self._write_search_summary_in_transaction(
+                    self._merge_search_lifecycle(summary, claimed)
+                )
             self._connection.commit()
-            return claimed
+            return self.get_research_search_job_status(job_id)
         except Exception:
             self._connection.rollback()
             raise
@@ -770,11 +1238,13 @@ class SqliteStudioRunStore:
         now = now or datetime.now(timezone.utc)
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            current = self._read_search_job_in_transaction(job_id)
+            lifecycle = self._read_search_lifecycle_in_transaction(job_id)
+            current = self._read_search_job_status_in_transaction(job_id)
             if (
-                current is None
-                or current.status != "RUNNING"
-                or current.worker_id != worker_id
+                lifecycle is None
+                or current is None
+                or lifecycle.status != "RUNNING"
+                or lifecycle.worker_id != worker_id
                 or ordinal < 0
                 or ordinal >= len(current.trials)
             ):
@@ -800,7 +1270,10 @@ class SqliteStudioRunStore:
                 "trials": trials,
             })
             claimed = claimed.model_copy(update=self._search_counts(claimed))
-            self._write_search_job_in_transaction(claimed)
+            self._write_search_summary_in_transaction(claimed)
+            self._write_search_lifecycle_in_transaction(
+                self._lifecycle_from_job(claimed)
+            )
             self._connection.commit()
             return claimed
         except Exception:
@@ -818,12 +1291,17 @@ class SqliteStudioRunStore:
         checkpoint: str,
         work_unit: str = "one_minute_bars",
         now: datetime | None = None,
-    ) -> ResearchSearchJob | None:
-        """Persist truthful in-flight work and renew the owning worker lease."""
+    ) -> ResearchSearchJobLifecycle | None:
+        """Persist truthful in-flight work and renew the owning worker lease.
+
+        This is intentionally a narrow SQL update.  It does not read the
+        summary or legacy payload, serialize worker history, or rewrite any
+        completed trial result.
+        """
         now = now or datetime.now(timezone.utc)
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            current = self._read_search_job_in_transaction(job_id)
+            current = self._read_search_lifecycle_in_transaction(job_id)
             if current is None or current.worker_id != worker_id:
                 self._connection.commit()
                 return None
@@ -857,22 +1335,36 @@ class SqliteStudioRunStore:
                 if eta is not None and eta >= 300
                 else "ACTIVE"
             )
-            updated = current.model_copy(update={
-                "updated_at": now,
-                "last_activity_at": now,
-                "activity_state": activity_state,
-                "elapsed_seconds": elapsed,
-                "checkpoint": checkpoint,
-                "phase": phase,
-                "progress": max(current.progress, min(99, derived_progress)),
-                "work_completed": completed,
-                "work_total": total,
-                "work_unit": work_unit,
-                "work_rate_per_second": rate,
-                "estimated_remaining_seconds": eta,
-                "claimed_at": now,
-            })
-            self._write_search_job_in_transaction(updated)
+            self._connection.execute(
+                f"""
+                UPDATE {_SEARCH_LIFECYCLE_TABLE}
+                SET updated_at = ?, last_activity_at = ?, activity_state = ?,
+                    elapsed_seconds = ?, checkpoint = ?, phase = ?,
+                    progress = ?, work_completed = ?, work_total = ?,
+                    work_unit = ?, work_rate_per_second = ?,
+                    estimated_remaining_seconds = ?, claimed_at = ?
+                WHERE job_id = ? AND worker_id = ?
+                  AND status IN ('RUNNING', 'CANCELLING')
+                """,
+                (
+                    now.isoformat(),
+                    now.isoformat(),
+                    activity_state,
+                    elapsed,
+                    checkpoint,
+                    phase,
+                    max(current.progress, min(99, derived_progress)),
+                    completed,
+                    total,
+                    work_unit,
+                    rate,
+                    eta,
+                    now.isoformat(),
+                    job_id,
+                    worker_id,
+                ),
+            )
+            updated = self._read_search_lifecycle_in_transaction(job_id)
             self._connection.commit()
             return updated
         except Exception:
@@ -892,10 +1384,12 @@ class SqliteStudioRunStore:
         now = now or datetime.now(timezone.utc)
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            current = self._read_search_job_in_transaction(job_id)
+            lifecycle = self._read_search_lifecycle_in_transaction(job_id)
+            current = self._read_search_job_status_in_transaction(job_id)
             if (
-                current is None
-                or current.worker_id != worker_id
+                lifecycle is None
+                or current is None
+                or lifecycle.worker_id != worker_id
                 or ordinal < 0
                 or ordinal >= len(current.trials)
             ):
@@ -909,15 +1403,14 @@ class SqliteStudioRunStore:
                 return current
             trials[ordinal] = trial
             counts = self._search_counts(current.model_copy(update={"trials": trials}))
-            cancelling = current.status == "CANCELLING"
+            cancelling = lifecycle.status == "CANCELLING"
             planned_count = max(1, counts["planned_trials"])
             sealed_count = sum(
                 item.status in {"COMPLETED", "FAILED", "INVALID", "DUPLICATE"}
                 for item in trials
             )
-            updated = current.model_copy(update={
+            lifecycle_updated = lifecycle.model_copy(update={
                 **counts,
-                "trials": trials,
                 "updated_at": now,
                 "last_activity_at": now,
                 "activity_state": "TERMINAL" if cancelling else "ACTIVE",
@@ -937,10 +1430,44 @@ class SqliteStudioRunStore:
                 "winner_eligible": False,
                 "worker_id": None if cancelling else worker_id,
                 "claimed_at": None if cancelling else current.claimed_at,
+                "cancellation_requested": cancelling,
+                "terminal_summary": (
+                    {
+                        "status": "CANCELLED",
+                        "phase": "CANCELLED",
+                        "checkpoint": f"trial-{ordinal}-sealed",
+                        **counts,
+                        "winner_eligible": False,
+                    }
+                    if cancelling
+                    else {}
+                ),
             })
-            self._write_search_job_in_transaction(updated)
+            summary_updated = self._merge_search_lifecycle(
+                current.model_copy(update={"trials": trials}), lifecycle_updated
+            )
+            payload_row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if payload_row is None:
+                self._connection.commit()
+                return None
+            detailed = ResearchSearchJob.model_validate_json(payload_row[0])
+            detailed_trials = list(detailed.trials)
+            if ordinal >= len(detailed_trials):
+                self._connection.commit()
+                return None
+            detailed_trials[ordinal] = trial
+            detailed_updated = self._merge_search_lifecycle(
+                detailed.model_copy(update={"trials": detailed_trials}),
+                lifecycle_updated,
+            )
+            self._write_search_job_in_transaction(detailed_updated)
+            self._write_search_summary_in_transaction(summary_updated)
+            self._write_search_lifecycle_in_transaction(lifecycle_updated)
             self._connection.commit()
-            return updated
+            return detailed_updated
         except Exception:
             self._connection.rollback()
             raise
@@ -957,11 +1484,15 @@ class SqliteStudioRunStore:
         now = now or datetime.now(timezone.utc)
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            current = self._read_search_job_in_transaction(job_id)
+            current = self._read_search_lifecycle_in_transaction(job_id)
             if current is None or current.worker_id != worker_id:
                 self._connection.commit()
-                return current
-            counts = self._search_counts(current)
+                return self.get_research_search_job_status(job_id)
+            summary = self._read_search_summary_in_transaction(job_id)
+            if summary is None:
+                self._connection.commit()
+                return None
+            counts = self._search_counts(summary)
             should_cancel = cancelled or current.status == "CANCELLING"
             status = "CANCELLED" if should_cancel else "COMPLETED"
             updated = current.model_copy(update={
@@ -973,7 +1504,7 @@ class SqliteStudioRunStore:
                 "updated_at": now,
                 "last_activity_at": now,
                 "activity_state": "TERMINAL",
-                "elapsed_seconds": self._elapsed_seconds(current, now),
+                "elapsed_seconds": self._elapsed_seconds(summary, now),
                 "work_completed": current.work_completed,
                 "estimated_remaining_seconds": (
                     0
@@ -989,10 +1520,24 @@ class SqliteStudioRunStore:
                 ),
                 "worker_id": None,
                 "claimed_at": None,
+                "cancellation_requested": should_cancel,
+                "terminal_summary": {
+                    "status": status,
+                    "phase": "CANCELLED" if should_cancel else "SEALED",
+                    "checkpoint": "cancelled" if should_cancel else "search-family-sealed",
+                    **counts,
+                    "winner_eligible": False if should_cancel else (
+                        counts["completed_trials"] == counts["planned_trials"]
+                        and counts["failed_trials"] == counts["invalid_trials"] == counts["duplicate_trials"] == counts["rejected_trials"] == 0
+                    ),
+                },
             })
-            self._write_search_job_in_transaction(updated)
+            self._write_search_lifecycle_in_transaction(updated)
+            self._write_search_summary_in_transaction(
+                self._merge_search_lifecycle(summary, updated)
+            )
             self._connection.commit()
-            return updated
+            return self.get_research_search_job_status(job_id)
         except Exception:
             self._connection.rollback()
             raise
@@ -1002,13 +1547,15 @@ class SqliteStudioRunStore:
         now = now or datetime.now(timezone.utc)
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            current = self._read_search_job_in_transaction(job_id)
+            current = self._read_search_lifecycle_in_transaction(job_id)
             if current is None:
                 self._connection.commit()
                 return None
             if current.status in {"COMPLETED", "CANCELLED", "FAILED", "CANCELLING"}:
                 self._connection.commit()
-                return current
+                # Preserve the legacy detailed return shape for idempotent
+                # cancellation calls; status polling has its own compact API.
+                return self.get_research_search_job(job_id)
             immediate = current.status in {"QUEUED", "RESUMABLE"}
             updated = current.model_copy(update={
                 "status": "CANCELLED" if immediate else "CANCELLING",
@@ -1022,11 +1569,26 @@ class SqliteStudioRunStore:
                 "winner_eligible": False,
                 "worker_id": None if immediate else current.worker_id,
                 "claimed_at": None if immediate else current.claimed_at,
+                "cancellation_requested": True,
+                "terminal_summary": (
+                    {
+                        "status": "CANCELLED",
+                        "phase": "CANCELLED",
+                        "checkpoint": "cancelled",
+                    }
+                    if immediate
+                    else {}
+                ),
             })
-            updated = updated.model_copy(update=self._search_counts(updated))
-            self._write_search_job_in_transaction(updated)
+            summary = self._read_search_summary_in_transaction(job_id)
+            if summary is not None:
+                updated = updated.model_copy(update=self._search_counts(summary))
+                self._write_search_summary_in_transaction(
+                    self._merge_search_lifecycle(summary, updated)
+                )
+            self._write_search_lifecycle_in_transaction(updated)
             self._connection.commit()
-            return updated
+            return self.get_research_search_job_status(job_id)
         except Exception:
             self._connection.rollback()
             raise
@@ -1038,15 +1600,19 @@ class SqliteStudioRunStore:
         now = now or datetime.now(timezone.utc)
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            current = self._read_search_job_in_transaction(job_id)
+            current = self._read_search_lifecycle_in_transaction(job_id)
             if current is None:
                 self._connection.commit()
                 return None
             if current.status != "CANCELLING":
                 self._connection.commit()
-                return current
+                return self.get_research_search_job_status(job_id)
+            summary = self._read_search_summary_in_transaction(job_id)
+            if summary is None:
+                self._connection.commit()
+                return None
             updated = current.model_copy(update={
-                **self._search_counts(current),
+                **self._search_counts(summary),
                 "status": "CANCELLED",
                 "phase": "CANCELLED",
                 "checkpoint": "cancelled",
@@ -1058,10 +1624,21 @@ class SqliteStudioRunStore:
                 "winner_eligible": False,
                 "worker_id": None,
                 "claimed_at": None,
+                "cancellation_requested": True,
+                "terminal_summary": {
+                    "status": "CANCELLED",
+                    "phase": "CANCELLED",
+                    "checkpoint": "cancelled",
+                    **self._search_counts(summary),
+                    "winner_eligible": False,
+                },
             })
-            self._write_search_job_in_transaction(updated)
+            self._write_search_lifecycle_in_transaction(updated)
+            self._write_search_summary_in_transaction(
+                self._merge_search_lifecycle(summary, updated)
+            )
             self._connection.commit()
-            return updated
+            return self.get_research_search_job_status(job_id)
         except Exception:
             self._connection.rollback()
             raise
@@ -1073,17 +1650,19 @@ class SqliteStudioRunStore:
         now = now or datetime.now(timezone.utc)
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            current = self._read_search_job_in_transaction(job_id)
-            if current is None:
+            lifecycle = self._read_search_lifecycle_in_transaction(job_id)
+            current = self._read_search_job_status_in_transaction(job_id)
+            if lifecycle is None or current is None:
                 self._connection.commit()
                 return None
-            updated = current.model_copy(update={
-                **self._search_counts(current),
-                "updated_at": now,
-            })
-            self._write_search_job_in_transaction(updated)
+            counts = self._search_counts(current)
+            updated = lifecycle.model_copy(update={**counts, "updated_at": now})
+            self._write_search_lifecycle_in_transaction(updated)
+            self._write_search_summary_in_transaction(
+                self._merge_search_lifecycle(current, updated)
+            )
             self._connection.commit()
-            return updated
+            return self.get_research_search_job_status(job_id)
         except Exception:
             self._connection.rollback()
             raise
@@ -1101,15 +1680,25 @@ class SqliteStudioRunStore:
         now = now or datetime.now(timezone.utc)
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            current = self._read_search_job_in_transaction(job_id)
+            current = self._read_search_lifecycle_in_transaction(job_id)
             if current is None or (worker_id is not None and current.worker_id != worker_id):
                 self._connection.commit()
-                return None
+                return self.get_research_search_job_status(job_id)
             if not self._search_transition_allowed(current.status, status):
                 self._connection.commit()
                 raise ValueError(f"invalid research-search transition {current.status} -> {status}")
+            summary = self._read_search_summary_in_transaction(job_id)
+            if summary is None:
+                self._connection.commit()
+                return None
+            lifecycle_fields = set(ResearchSearchJobLifecycle.model_fields)
+            lifecycle_updates = {
+                key: value
+                for key, value in (updates or {}).items()
+                if key in lifecycle_fields and key not in {"id", "project_id", "status"}
+            }
             merged = current.model_copy(update={
-                **(updates or {}),
+                **lifecycle_updates,
                 "status": status,
                 "updated_at": now,
                 "last_activity_at": now,
@@ -1122,11 +1711,27 @@ class SqliteStudioRunStore:
                     if status == "RESUMABLE"
                     else "QUEUED"
                 ),
+                "cancellation_requested": status in {"CANCELLING", "CANCELLED"},
+                "terminal_summary": (
+                    {
+                        "status": status,
+                        "phase": lifecycle_updates.get("phase", current.phase),
+                        "checkpoint": lifecycle_updates.get("checkpoint", current.checkpoint),
+                        "attempted_trials": current.attempted_trials,
+                        "completed_trials": current.completed_trials,
+                        "winner_eligible": current.winner_eligible,
+                    }
+                    if status in {"COMPLETED", "CANCELLED", "FAILED"}
+                    else {}
+                ),
             })
-            merged = merged.model_copy(update=self._search_counts(merged))
-            self._write_search_job_in_transaction(merged)
+            merged = merged.model_copy(update=self._search_counts(summary))
+            self._write_search_lifecycle_in_transaction(merged)
+            self._write_search_summary_in_transaction(
+                self._merge_search_lifecycle(summary, merged)
+            )
             self._connection.commit()
-            return merged
+            return self.get_research_search_job_status(job_id)
         except Exception:
             self._connection.rollback()
             raise
@@ -1136,7 +1741,32 @@ class SqliteStudioRunStore:
             "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
             (job_id,),
         ).fetchone()
-        return None if row is None else ResearchSearchJob.model_validate_json(row[0])
+        if row is None:
+            return None
+        detailed = ResearchSearchJob.model_validate_json(row[0])
+        lifecycle = self._read_search_lifecycle_in_transaction(job_id)
+        summary = self._read_search_summary_in_transaction(job_id)
+        if summary is not None:
+            detailed = self._merge_search_trial_ledger(detailed, summary)
+        return (
+            self._merge_search_lifecycle(detailed, lifecycle)
+            if lifecycle is not None
+            else detailed
+        )
+
+    def get_research_search_job_status(self, job_id: str) -> ResearchSearchJob | None:
+        """Read one job from compact lifecycle plus result-free summary state."""
+        lifecycle = self._read_search_lifecycle_in_transaction(job_id)
+        if lifecycle is None:
+            self._connection.commit()
+            return None
+        summary = self._read_search_summary_in_transaction(job_id)
+        self._connection.commit()
+        return (
+            None
+            if summary is None
+            else self._merge_search_lifecycle(summary, lifecycle)
+        )
 
     def list_research_search_jobs(self, project_id: str | None = None) -> list[ResearchSearchJob]:
         if project_id is None:
@@ -1167,24 +1797,42 @@ class SqliteStudioRunStore:
                 (project_id,),
             )
         for (payload,) in rows:
-            yield ResearchSearchJob.model_validate_json(payload)
+            detailed = ResearchSearchJob.model_validate_json(payload)
+            summary = self._read_search_summary_in_transaction(detailed.id)
+            if summary is not None:
+                detailed = self._merge_search_trial_ledger(detailed, summary)
+            lifecycle = self._read_search_lifecycle_in_transaction(detailed.id)
+            yield (
+                self._merge_search_lifecycle(detailed, lifecycle)
+                if lifecycle is not None
+                else detailed
+            )
 
     def list_research_search_job_summaries(
         self, project_id: str | None = None
     ) -> list[ResearchSearchJob]:
         """List search jobs without embedding their immutable replay evidence."""
-        return self._list_summaries(
+        summaries = self._list_summaries(
             "studio_research_search_jobs",
             "studio_research_search_job_summaries",
             ResearchSearchJob,
             project_id=project_id,
             migrate=_strip_research_search_trial_results,
         )
+        return [
+            self._merge_search_lifecycle(summary, lifecycle)
+            if (lifecycle := self._read_search_lifecycle_in_transaction(summary.id))
+            is not None
+            else summary
+            for summary in summaries
+        ]
 
     def list_research_search_job_statuses(self) -> list[tuple[str, str]]:
         """Read restart decisions from indexed lifecycle columns only."""
+        self._backfill_search_lifecycle_rows()
+        self._connection.commit()
         rows = self._connection.execute(
-            "SELECT job_id, status FROM studio_research_search_jobs "
+            f"SELECT job_id, status FROM {_SEARCH_LIFECYCLE_TABLE} "
             "ORDER BY updated_at DESC"
         ).fetchall()
         return [(str(job_id), str(status)) for job_id, status in rows]
@@ -1305,6 +1953,7 @@ class SqliteStudioRunStore:
                  job.identity.cache_key, job.model_dump_json()),
             )
             self._upsert_summary("studio_research_search_job_summaries", job)
+            self._write_search_lifecycle_in_transaction(self._lifecycle_from_job(job))
             self._connection.execute(
                 "UPDATE studio_research_projects SET updated_at = ?, payload_json = ? "
                 "WHERE project_id = ?",
