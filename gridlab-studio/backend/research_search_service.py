@@ -172,6 +172,7 @@ def _counts(job: ResearchSearchJob) -> dict[str, int]:
         "failed_trials": sum(status == "FAILED" for status in statuses),
         "invalid_trials": sum(status == "INVALID" for status in statuses),
         "duplicate_trials": sum(status == "DUPLICATE" for status in statuses),
+        "rejected_trials": sum(status == "REJECTED" for status in statuses),
     }
 
 
@@ -312,6 +313,7 @@ class ResearchSearchApplicationService:
                 planned_trials=preview.generated_trial_count,
                 invalid_trials=sum(trial.status == "INVALID" for trial in trials),
                 duplicate_trials=sum(trial.status == "DUPLICATE" for trial in trials),
+                rejected_trials=sum(trial.status == "REJECTED" for trial in trials),
             )
             updated = project.model_copy(
                 update={
@@ -398,11 +400,21 @@ class ResearchSearchApplicationService:
                 or left.planned_engine_configuration_identity
                 != right.planned_engine_configuration_identity
                 or left.parameters != right.parameters
+                or left.static_feasibility != right.static_feasibility
+                or left.rejection_reasons != right.rejection_reasons
                 for left, right in zip(verified_trials, claimed.trials)
             ):
                 raise ResearchSearchServiceError(
                     "persisted trial checkpoints no longer match the immutable reviewed plan"
                 )
+
+            replayable_trials = [
+                trial for trial in verified_trials if trial.status == "PENDING"
+            ]
+            if not replayable_trials:
+                with SqliteStudioRunStore(database) as store:
+                    store.finalize_research_search_job(job_id, worker_id=worker_id)
+                return
 
             if repository_root is None:
                 repository = studio_production_panel_repository()
@@ -434,6 +446,7 @@ class ResearchSearchApplicationService:
                         "FAILED",
                         "INVALID",
                         "DUPLICATE",
+                        "REJECTED",
                     }:
                         continue
                     claimed_trial = store.claim_research_search_trial(
@@ -458,7 +471,7 @@ class ResearchSearchApplicationService:
                                 replayable_ordinals = [
                                     index
                                     for index, item in enumerate(current_progress.trials)
-                                    if item.status not in {"INVALID", "DUPLICATE"}
+                                    if item.status not in {"INVALID", "DUPLICATE", "REJECTED"}
                                 ]
                                 planned_work = len(replayable_ordinals) * max(total, 0)
                                 completed_before = sum(

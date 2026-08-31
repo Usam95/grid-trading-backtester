@@ -2624,7 +2624,8 @@ def _legacy_execute_research_search_job(
                     return
                 if (
                     index < len(current.trials)
-                    and current.trials[index].status == "COMPLETED"
+                    and current.trials[index].status
+                    in {"COMPLETED", "REJECTED", "INVALID", "DUPLICATE"}
                 ):
                     continue
                 running = planned.model_copy(update={"status": "RUNNING"})
@@ -2675,6 +2676,7 @@ def _legacy_execute_research_search_job(
                 failed_count = sum(
                     item.status in {"FAILED", "INVALID", "DUPLICATE"} for item in trials
                 )
+                rejected_count = sum(item.status == "REJECTED" for item in trials)
                 store.save_research_search_job(
                     current.model_copy(
                         update={
@@ -2684,9 +2686,13 @@ def _legacy_execute_research_search_job(
                             + int((index + 1) * 80 / max(1, len(verified_trials))),
                             "checkpoint": f"trial-{index}-sealed",
                             "trials": trials,
-                            "attempted_trials": len(trials),
+                            "attempted_trials": sum(
+                                item.status in {"RUNNING", "COMPLETED", "FAILED"}
+                                for item in trials
+                            ),
                             "completed_trials": completed_count,
                             "failed_trials": failed_count,
+                            "rejected_trials": rejected_count,
                             "worker_history": [
                                 *current.worker_history,
                                 {
@@ -2726,6 +2732,7 @@ def _legacy_execute_research_search_job(
                 item.status in {"FAILED", "INVALID", "DUPLICATE"}
                 for item in current.trials
             )
+            rejected_count = sum(item.status == "REJECTED" for item in current.trials)
             now = datetime.now(timezone.utc)
             store.save_research_search_job(
                 current.model_copy(
@@ -2736,11 +2743,16 @@ def _legacy_execute_research_search_job(
                         "completed_at": now,
                         "updated_at": now,
                         "checkpoint": "search-family-sealed",
-                        "attempted_trials": len(current.trials),
+                        "attempted_trials": sum(
+                            item.status in {"RUNNING", "COMPLETED", "FAILED"}
+                            for item in current.trials
+                        ),
                         "completed_trials": completed_count,
                         "failed_trials": failed_count,
+                        "rejected_trials": rejected_count,
                         "winner_eligible": completed_count == len(current.trials)
-                        and failed_count == 0,
+                        and failed_count == 0
+                        and rejected_count == 0,
                         "worker_history": [
                             *current.worker_history,
                             {"phase": "SEALED", "checkpoint": "search-family-sealed"},

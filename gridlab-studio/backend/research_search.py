@@ -41,7 +41,9 @@ from backend.schemas import (
     ResearchSearchPreview,
     ResearchSearchRequest,
     ResearchSearchTrial,
+    ResearchStaticFeasibility,
 )
+from backend.research_static_feasibility import review_static_grid_feasibility
 
 from gridlab.canonical._identity import content_identity
 from gridlab._version import __version__ as GRIDLAB_VERSION
@@ -545,6 +547,24 @@ def build_search_plan(
             configuration_identity=identity,
             status=status,
         )
+        static_feasibility = review_static_grid_feasibility(review.effective)
+        static_evidence = (
+            ResearchStaticFeasibility.model_validate(static_feasibility.as_payload())
+            if static_feasibility.checked
+            else None
+        )
+        if status == "PENDING" and static_feasibility.checked and not static_feasibility.feasible:
+            trial = trial.model_copy(
+                update={
+                    "status": "REJECTED",
+                    "static_feasibility": static_evidence,
+                    "rejection_reasons": list(static_feasibility.reasons),
+                }
+            )
+        elif static_feasibility.checked:
+            trial = trial.model_copy(
+                update={"static_feasibility": static_evidence}
+            )
         try:
             planned_engine_identity = build_gridlab_run_configuration_preview(
                 _trial_request_for_identity(
@@ -573,14 +593,20 @@ def build_search_plan(
         errors.append(
             "one or more generated combinations resolve to a duplicate configuration identity"
         )
+    rejected_trials = [trial for trial in trials if trial.status == "REJECTED"]
+    if rejected_trials and not any(trial.status == "PENDING" for trial in trials):
+        errors.append(
+            "all generated trials are statically infeasible; adjust the declared "
+            "allocation, grid, sizing, venue, or fee assumptions"
+        )
     available_bars = 0
     if selection.requested_end <= selection.requested_start:
-        errors.append("selected data range is empty")
+        errors.append("unavailable_range: selected data range is empty")
     else:
         available_bars = int((selection.requested_end - selection.requested_start).total_seconds() // 60)
         if available_bars <= configuration.review.warmup_bars:
             errors.append(
-                f"selected range has {available_bars} one-minute bars but requires more than "
+                f"unavailable_range: selected range has {available_bars} one-minute bars but requires more than "
                 f"the {configuration.review.warmup_bars}-bar warm-up"
             )
     if request.execution_mode == "selected_configuration" and trials:
@@ -610,7 +636,8 @@ def build_search_plan(
     search_parameters = {
         domain.path: domain.values for domain in normalized
     }
-    total_work = generated_count * max(available_bars, 1)
+    replayable_count = sum(trial.status == "PENDING" for trial in trials)
+    total_work = replayable_count * max(available_bars, 1)
     if total_work <= 100_000:
         estimated_work = "small"
     elif total_work <= 5_000_000:
@@ -627,8 +654,13 @@ def build_search_plan(
             "Long replay range may require substantial memory; use a shorter "
             "bounded range for discovery when practical."
         )
+    if rejected_trials:
+        planner_warnings.append(
+            "Statically infeasible trial points are preserved in the family but "
+            "consume no replay work."
+        )
     preview = ResearchSearchPreview(
-        valid=not errors and all(trial.status == "PENDING" for trial in trials),
+        valid=not errors and any(trial.status == "PENDING" for trial in trials),
         project_id=project.id,
         project_revision=project.revision,
         execution_mode=request.execution_mode,
@@ -647,12 +679,24 @@ def build_search_plan(
         raw_combination_count=raw_count,
         evaluated_trial_budget=generated_count,
         generated_trial_count=len(trials),
+        rejected_trials=len(rejected_trials),
+        rejected_trial_reasons={
+            reason: sum(reason in trial.rejection_reasons for trial in rejected_trials)
+            for reason in sorted(
+                {
+                    reason
+                    for trial in rejected_trials
+                    for reason in trial.rejection_reasons
+                }
+            )
+        },
         validation_plan={
             "strict_replay": True,
+            "replayable_trial_count": sum(trial.status == "PENDING" for trial in trials),
             "warmup_bars": configuration.review.warmup_bars,
             "fold_design": "single admitted range; no future holdout opened",
             "runtime_estimate_policy": (
-                "conservative generated-trials x max(10 seconds, "
+                "conservative replayable-trials x max(10 seconds, "
                 "ceil(admitted one-minute bars / 100)) baseline"
             ),
         },
@@ -661,8 +705,12 @@ def build_search_plan(
         # The canonical engine processes each admitted one-minute bar.  This
         # deliberately conservative estimate scales with the selected range
         # instead of presenting every job as a ten-second run.
-        estimated_runtime_seconds=max(10, generated_count * max(10, math.ceil(available_bars / 100))),
-        storage_estimate_bytes=generated_count * max(20_000, available_bars * 256),
+        estimated_runtime_seconds=(
+            max(10, replayable_count * max(10, math.ceil(available_bars / 100)))
+            if replayable_count
+            else 0
+        ),
+        storage_estimate_bytes=replayable_count * max(20_000, available_bars * 256),
         warnings=planner_warnings,
         errors=errors,
     )

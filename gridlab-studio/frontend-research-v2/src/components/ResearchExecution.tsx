@@ -297,9 +297,16 @@ export function ResearchExecution({
 }
 
 function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
+  const rejectionReasons = Object.entries(preview.rejected_trial_reasons ?? {});
+  const rejectedLabel = `${preview.rejected_trials} ${preview.rejected_trials === 1 ? "trial" : "trials"} rejected before replay`;
   return (
     <div className={`execution-plan${preview.valid ? " is-valid" : " is-invalid"}`} aria-live="polite">
       <div className="section-heading section-heading--compact"><div><h4>{preview.valid ? "Plan ready" : "Plan needs attention"}</h4><p>{preview.errors?.length ? preview.errors.join(" ") : "All inputs are backend-validated before execution."}</p></div><span className="badge">{preview.execution_mode === "selected_configuration" ? "1 selected trial" : `${preview.evaluated_trial_budget} trials`}</span></div>
+      {preview.rejected_trials > 0 && <div className="execution-plan__rejections" role="status">
+        <strong>{rejectedLabel}</strong>
+        {rejectionReasons.length > 0 && <ul>{rejectionReasons.map(([reason, count]) => <li key={reason}>{count}× {reason}</li>)}</ul>}
+        <p className="muted">Rejected points remain in the deterministic family and do not consume replay work.</p>
+      </div>}
       <dl className="execution-facts">
         <div><dt>Execution mode</dt><dd>{preview.execution_mode === "selected_configuration" ? "Run selected configuration" : "Run parameter search"}</dd></div>
         <div><dt>Dataset / range</dt><dd className="tnum">{preview.dataset_identity.slice(0, 18)}… / {preview.range_identity.slice(0, 18)}…</dd></div>
@@ -441,7 +448,7 @@ function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job
                 <span className="badge">{activityLabel(job)}</span>
               </div>
               <div className="execution-job__status muted tnum">
-                {job.status} · {job.progress}% · {job.attempted_trials}/{plannedTrials} attempted · {job.completed_trials} completed · {job.failed_trials} failed · {job.invalid_trials} invalid · {job.duplicate_trials} duplicate
+                {job.status} · {job.progress}% · {job.attempted_trials}/{plannedTrials} attempted · {job.completed_trials} completed · {job.failed_trials} failed · {job.invalid_trials} invalid · {job.duplicate_trials} duplicate · {job.rejected_trials ?? 0} rejected before replay
               </div>
               <div className="execution-job__progress" role="progressbar" aria-label={`Research progress ${job.progress}%`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress}>
                 <span style={{ width: `${Math.max(0, Math.min(100, job.progress))}%` }} />
