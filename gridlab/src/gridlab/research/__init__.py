@@ -16,6 +16,13 @@ from gridlab.research.holdout_package import (
 )
 from gridlab.research.walk_forward import walk_forward
 from gridlab.research.monte_carlo import monte_carlo
+from gridlab.research.transition_posture import (
+    COMPACTION_SCHEMA_VERSION,
+    CompactedTransitionPostureEvidence,
+    compact_transition_posture_evidence,
+    posture_at_bar,
+    reference_posture_at_bar,
+)
 
 __all__ = [
     "HoldoutBundle",
@@ -34,4 +41,9 @@ __all__ = [
     "seal_package",
     "transfer_package",
     "walk_forward",
+    "COMPACTION_SCHEMA_VERSION",
+    "CompactedTransitionPostureEvidence",
+    "compact_transition_posture_evidence",
+    "posture_at_bar",
+    "reference_posture_at_bar",
 ]

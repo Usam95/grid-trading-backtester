@@ -40,6 +40,8 @@ class GateEvidence:
 class RegimeTransitionDecision:
     outcome: RegimeDecisionOutcome
     confirmed_state: RegimeState
+    candidate_state: RegimeState
+    candidate_persistence_count: int
     previous_confirmed_state: RegimeState
     raw_state: RegimeState
     raw_state_streak: int
@@ -168,13 +170,18 @@ def decide_regime_transition_reference(
             if len(raw_states) > 1
             else confirmed_state
         )
+        candidate_state, candidate_persistence_count = _resolve_candidate_state(
+            raw_states, gates.persistence_bars
+        )
     else:
         confirmed_state = "UNCERTAIN"
         previous_confirmed_state = "UNCERTAIN"
+        candidate_state = "UNCERTAIN"
+        candidate_persistence_count = 0
     state = RegimeTransitionState(
         confirmed_state=confirmed_state,
-        candidate_state=confirmed_state,
-        candidate_persistence_count=1 if raw_states else 0,
+        candidate_state=candidate_state,
+        candidate_persistence_count=candidate_persistence_count,
         previous_confirmed_state=previous_confirmed_state,
         raw_state=raw_state,
         raw_state_streak=raw_state_streak,
@@ -436,6 +443,8 @@ def _build_transition_decision(
     return RegimeTransitionDecision(
         outcome=outcome,
         confirmed_state=state.confirmed_state,
+        candidate_state=state.candidate_state,
+        candidate_persistence_count=state.candidate_persistence_count,
         previous_confirmed_state=state.previous_confirmed_state,
         raw_state=state.raw_state,
         raw_state_streak=state.raw_state_streak,
@@ -524,6 +533,35 @@ def _resolve_confirmed_state(
             candidate = confirmed
             candidate_streak = 1
     return confirmed
+
+
+def _resolve_candidate_state(
+    states: Sequence[RegimeState],
+    persistence_bars: int,
+) -> tuple[RegimeState, int]:
+    if not states:
+        return "UNCERTAIN", 0
+    if persistence_bars < 1:
+        raise ValueError("persistence_bars must be >= 1")
+
+    confirmed = states[0]
+    candidate = confirmed
+    candidate_streak = 1
+    for raw in states[1:]:
+        if raw == confirmed:
+            candidate = confirmed
+            candidate_streak = 1
+            continue
+        if raw == candidate:
+            candidate_streak += 1
+        else:
+            candidate = raw
+            candidate_streak = 1
+        if candidate_streak >= persistence_bars:
+            confirmed = candidate
+            candidate = confirmed
+            candidate_streak = 1
+    return candidate, candidate_streak
 
 
 def _permission_gate(

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 
 import type {
+  GridLabBlockedPostureInterval,
   GridLabEpochEvidence,
   GridLabIndicatorSnapshotEvidence,
   GridLabRunEvidence,
@@ -139,11 +140,16 @@ function transitionLabel(epoch: GridLabEpochEvidence): string {
   return `${epoch.status ?? "unlabelled"} · bar ${barIndex}`;
 }
 
-function summarizeEpochs(evidence: GridLabRunEvidence) {
-  const epochs = evidence.epochs;
-  const activated = epochs.filter((epoch) => epoch.status === "activated" && epoch.activation_bar_index !== null);
-  const blocked = epochs.filter((epoch) => epoch.status === "blocked");
-  const failed = epochs.filter((epoch) => epoch.status === "failed");
+function summarizeEpochs(
+  evidence: GridLabRunEvidence,
+  transitionRecords: GridLabEpochEvidence[],
+  blockedPostures: GridLabBlockedPostureInterval[],
+) {
+  const activated = transitionRecords.filter((epoch) => epoch.status === "activated" && epoch.activation_bar_index !== null);
+  const blocked = blockedPostures.length > 0
+    ? blockedPostures
+    : evidence.epochs.filter((epoch) => epoch.status === "blocked");
+  const failed = transitionRecords.filter((epoch) => epoch.status === "failed");
   const activationBars = activated
     .map((epoch) => epoch.activation_bar_index)
     .filter((value): value is number => value !== null)
@@ -317,11 +323,14 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
 
   const snapshots = buildTrendPoints(evidence);
   const transitionRecords = useMemo(
-    () => (evidence?.epochs ?? []).filter(hasTransitionStatus),
+    () => evidence?.posture_evidence
+      ? evidence.transition_evidence ?? []
+      : (evidence?.epochs ?? []).filter(hasTransitionStatus),
     [evidence],
   );
+  const blockedPostures = evidence?.posture_evidence?.blocked_postures ?? [];
   const selectedTransition = transitionRecords[selectedTransitionIndex] ?? transitionRecords[0];
-  const summary = evidence ? summarizeEpochs(evidence) : null;
+  const summary = evidence ? summarizeEpochs(evidence, transitionRecords, blockedPostures) : null;
   const incompleteMessage = evidence ? incompleteEvidenceMessage(evidence) : null;
   const timelineSegments = evidence ? regimeTimelineSegments(evidence) : [];
   const quoteAsset = evidence?.dataset.selection.dataset?.quote_asset ?? "USDT";
@@ -332,9 +341,11 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
   const unverifiedSections = evidence?.provenance.unverified_sections ?? [];
   const warnings = evidence?.warnings ?? [];
   const warningSummary = summarizeWarnings(warnings);
-  const exposureBlockedPeriods = (evidence?.epochs ?? []).filter(
-    (epoch) => epoch.status === "blocked" || epoch.decision_outcome === "BLOCK_EXPOSURE",
-  );
+  const exposureBlockedPeriods = evidence?.posture_evidence
+    ? []
+    : (evidence?.epochs ?? []).filter(
+      (epoch) => epoch.status === "blocked" || epoch.decision_outcome === "BLOCK_EXPOSURE",
+    );
   const exposurePreview = exposureBlockedPeriods.slice(0, 12);
   const blockedPageSize = 50;
   const blockedPageCount = Math.max(1, Math.ceil(exposureBlockedPeriods.length / blockedPageSize));
@@ -495,7 +506,7 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
         <h3>Regime timeline</h3>
         <div className="production-provenance">
           <div><strong>Confirmed states</strong><span>{stateLegend.length > 0 ? stateLegend.join(" · ") : "No regime snapshots returned"}</span></div>
-          <div><strong>Timeline source</strong><span>{snapshots.length.toLocaleString("en-US")} backend snapshots and {evidence.epochs.length.toLocaleString("en-US")} epoch records</span></div>
+          <div><strong>Timeline source</strong><span>{snapshots.length.toLocaleString("en-US")} backend snapshots, {evidence.epochs.length.toLocaleString("en-US")} grid plan epochs, and {transitionRecords.length.toLocaleString("en-US")} transition records</span></div>
         </div>
         <div style={{ position: "relative", marginTop: 12 }}>
           <div
@@ -528,7 +539,7 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
             )}
           </div>
           <div style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
-            {evidence.epochs.filter(hasTransitionStatus).map((epoch, index) => {
+            {transitionRecords.map((epoch, index) => {
               const barIndex = epoch.activation_bar_index ?? epoch.bar_index ?? 0;
               const percent = evidence.engine.bars > 1 ? (barIndex / (evidence.engine.bars - 1)) * 100 : 50;
               const color = epoch.status === "failed" ? "#ff8190" : epoch.status === "blocked" ? "#f0b90b" : "#5ee6b2";
@@ -654,6 +665,44 @@ export function GridLabAnalysis({ evidence }: { evidence?: GridLabRunEvidence })
         )}
       </section>
 
+      {evidence.posture_evidence && (
+        <section>
+          <h3>Transition posture evidence</h3>
+          <p className="section-copy">
+            Compact schema {evidence.posture_evidence.schema_version}; {evidence.posture_evidence.source_record_count} raw records represented by {evidence.posture_evidence.compacted_record_count} retained posture records and material changes.
+          </p>
+          <div className="summary-grid">
+            <article><span>Grid plan epochs</span><strong>{evidence.epochs.length}</strong></article>
+            <article><span>Blocked posture intervals</span><strong>{blockedPostures.length}</strong></article>
+            <article><span>Failed transitions</span><strong>{transitionRecords.filter((record) => record.status === "failed").length}</strong></article>
+            <article><span>Successful transitions</span><strong>{transitionRecords.filter((record) => record.status === "activated").length}</strong></article>
+          </div>
+          <details className="disclosure-section">
+            <summary>Grid plan epochs ({evidence.epochs.length})</summary>
+            <div className="chart-table-wrap">
+              <table className="chart-table">
+                <caption className="visually-hidden">Grid plan epoch events</caption>
+                <thead><tr><th>Epoch</th><th>Bar</th><th>Status</th><th>Reason</th></tr></thead>
+                <tbody>{evidence.epochs.map((epoch) => (
+                  <tr key={`plan-${epoch.epoch_index}`}>
+                    <th>{epoch.epoch_index}</th>
+                    <td>{epoch.bar_index ?? "—"}</td>
+                    <td>{epoch.status ?? "created"}</td>
+                    <td>{epoch.reason ?? "—"}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          </details>
+          <h4>Blocked posture intervals</h4>
+          {blockedPostures.length === 0 ? <p className="note">No blocked posture intervals were recorded.</p> : <BlockedPostureIntervalsTable intervals={blockedPostures} />}
+          <h4>Failed transitions</h4>
+          {transitionRecords.filter((record) => record.status === "failed").length === 0 ? <p className="note">No failed transitions were recorded.</p> : <TransitionOutcomeTable records={transitionRecords.filter((record) => record.status === "failed")} caption="Failed transitions" />}
+          <h4>Successful transitions</h4>
+          {transitionRecords.filter((record) => record.status === "activated").length === 0 ? <p className="note">No successful transitions were recorded.</p> : <TransitionOutcomeTable records={transitionRecords.filter((record) => record.status === "activated")} caption="Successful transitions" />}
+        </section>
+      )}
+
       <section>
         <h3>Exposure-blocked periods</h3>
         {exposureBlockedPeriods.length === 0 ? (
@@ -713,5 +762,44 @@ function BlockedPeriodsTable({ periods, caption }: { periods: GridLabEpochEviden
             </tbody>
           </table>
         </div>
+  );
+}
+
+function BlockedPostureIntervalsTable({ intervals }: { intervals: GridLabBlockedPostureInterval[] }) {
+  return (
+    <div className="chart-table-wrap">
+      <table className="chart-table">
+        <caption className="visually-hidden">Blocked posture intervals</caption>
+        <thead><tr><th>Bars</th><th>Duration</th><th>Occurrences</th><th>Effective reason</th><th>Exit</th></tr></thead>
+        <tbody>{intervals.map((interval) => (
+          <tr key={`posture-${interval.first_record_index}`}>
+            <th>{interval.first_bar_index ?? "—"}–{interval.last_bar_index ?? "—"}</th>
+            <td>{interval.duration_bars}</td>
+            <td>{interval.occurrence_count}</td>
+            <td>{interval.effective_reason}</td>
+            <td>{interval.exit.kind}{interval.exit.bar_index === null || interval.exit.bar_index === undefined ? "" : ` · bar ${interval.exit.bar_index}`}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </div>
+  );
+}
+
+function TransitionOutcomeTable({ records, caption }: { records: GridLabEpochEvidence[]; caption: string }) {
+  return (
+    <div className="chart-table-wrap">
+      <table className="chart-table">
+        <caption className="visually-hidden">{caption}</caption>
+        <thead><tr><th>Bar</th><th>State</th><th>Action</th><th>Reason</th></tr></thead>
+        <tbody>{records.map((record) => (
+          <tr key={`outcome-${record.epoch_index}`}>
+            <th>{record.activation_bar_index ?? record.bar_index ?? "—"}</th>
+            <td>{record.confirmed_state ?? "—"}</td>
+            <td>{record.requested_action ?? "—"}</td>
+            <td>{record.failure_reason ?? record.reason ?? "—"}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </div>
   );
 }

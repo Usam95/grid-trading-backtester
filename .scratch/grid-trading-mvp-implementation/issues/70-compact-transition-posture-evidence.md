@@ -7,7 +7,7 @@ why it remained active, whether its reasons changed, and when it ended.
 
 **Blocked by:** 69 — Evaluate regime transitions in linear time.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Why this ticket exists
 
@@ -32,18 +32,18 @@ duplicated the same evidence.
 
 ## Acceptance criteria
 
-- [ ] Repeated identical blocks are represented by one bounded interval with an
+- [x] Repeated identical blocks are represented by one bounded interval with an
       exact count and duration.
-- [ ] A changed gate or decision closes or updates the interval deterministically
+- [x] A changed gate or decision closes or updates the interval deterministically
       and cannot be hidden by compaction.
-- [ ] Reconstructed posture-at-bar queries match the uncompacted reference
+- [x] Reconstructed posture-at-bar queries match the uncompacted reference
       sequence for characterization fixtures.
-- [ ] The selected result UI distinguishes grid plan epochs, blocked posture
+- [x] The selected result UI distinguishes grid plan epochs, blocked posture
       intervals, failed transitions, and successful transitions.
-- [ ] For the representative long replay, the combined epoch/transition payload
+- [x] For the representative long replay, the combined epoch/transition payload
       is at least 80% smaller while economic metrics and transition outcomes are
       unchanged.
-- [ ] Evidence identities include the compaction schema and remain stable for
+- [x] Evidence identities include the compaction schema and remain stable for
       identical inputs.
 
 ## Required verification

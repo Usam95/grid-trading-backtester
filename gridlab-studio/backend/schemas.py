@@ -2853,6 +2853,7 @@ class GridLabGateEvidence(_Block):
 
 
 class GridLabEpochEvidence(_Block):
+    grid_plan_epoch_id: Optional[str] = None
     epoch_index: int
     previous_epoch_index: Optional[int] = None
     bar_index: Optional[int] = None
@@ -2878,6 +2879,16 @@ class GridLabEpochEvidence(_Block):
             "UNCERTAIN",
         ]
     ] = None
+    candidate_state: Optional[
+        Literal[
+            "RANGE_NORMAL",
+            "RANGE_HIGH_VOLATILITY",
+            "TREND_UP",
+            "TREND_DOWN",
+            "UNCERTAIN",
+        ]
+    ] = None
+    candidate_persistence_count: Optional[int] = None
     previous_confirmed_state: Optional[
         Literal[
             "RANGE_NORMAL",
@@ -2944,6 +2955,46 @@ class GridLabEpochEvidence(_Block):
     failure_reason: Optional[str] = None
 
 
+class GridLabPostureExit(_Block):
+    kind: Literal["transition_record", "grid_plan_epoch", "replay_end"]
+    source_record_index: Optional[int] = None
+    bar_index: Optional[int] = None
+    timestamp: Optional[datetime] = None
+    status: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class GridLabPostureReasonChange(_Block):
+    source_record_index: int
+    bar_index: Optional[int] = None
+    timestamp: Optional[datetime] = None
+    record: GridLabEpochEvidence
+
+
+class GridLabBlockedPostureInterval(_Block):
+    posture: Literal["BLOCK_EXPOSURE"]
+    first_record_index: int
+    last_record_index: int
+    first_bar_index: Optional[int] = None
+    last_bar_index: Optional[int] = None
+    first_timestamp: Optional[datetime] = None
+    last_timestamp: Optional[datetime] = None
+    duration_bars: int
+    occurrence_count: int
+    effective_reason: str
+    entry_record: GridLabEpochEvidence
+    material_reason_changes: list[GridLabPostureReasonChange] = Field(default_factory=list)
+    exit: GridLabPostureExit
+
+
+class GridLabTransitionPostureEvidence(_Block):
+    schema_version: Literal["gridlab-transition-posture-evidence/v1"]
+    evidence_id: str
+    source_record_count: int
+    compacted_record_count: int
+    blocked_postures: list[GridLabBlockedPostureInterval] = Field(default_factory=list)
+
+
 class GridLabRunEvidence(_Block):
     schema_version: str
     provenance: GridLabEvidenceProvenance
@@ -2952,6 +3003,7 @@ class GridLabRunEvidence(_Block):
     engine: GridLabRunEngineEvidence
     epochs: list[GridLabEpochEvidence]
     transition_evidence: Optional[list[GridLabEpochEvidence]] = None
+    posture_evidence: Optional[GridLabTransitionPostureEvidence] = None
     # Optional for cached evidence serialized before Ticket 48.  A present
     # paired_cycles block distinguishes unavailable accounting from a computed
     # zero-cycle result.

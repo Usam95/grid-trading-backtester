@@ -27,9 +27,11 @@ def test_ticket48_evidence_sections_are_optional_for_cached_v1_evidence() -> Non
     assert fields["turnover"].is_required() is False
     assert fields["paired_cycles"].is_required() is False
     assert fields["terminal_disposal"].is_required() is False
+    assert fields["posture_evidence"].is_required() is False
     assert fields["turnover"].default is None
     assert fields["paired_cycles"].default is None
     assert fields["terminal_disposal"].default is None
+    assert fields["posture_evidence"].default is None
 
 
 def test_ticket48_computed_zero_cycles_are_not_unavailable() -> None:

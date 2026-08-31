@@ -117,8 +117,19 @@ def test_real_evidence_changes_with_real_inputs() -> None:
     artifact_blocked = _full_artifact(37)
     artifact_activated = _full_artifact(100)
 
-    blocked_epoch = artifact_blocked.epochs[71]
-    activated_epoch = artifact_activated.epochs[71]
+    blocked_intervals = artifact_blocked.posture_evidence.blocked_postures
+    blocked_epoch = next(
+        record
+        for interval in blocked_intervals
+        for record in [
+            interval.entry_record,
+            *(change.record for change in interval.material_reason_changes),
+        ]
+        if record.raw_state == "TREND_DOWN"
+    )
+    activated_epoch = next(
+        epoch for epoch in artifact_activated.transition_evidence or [] if epoch.status == "activated"
+    )
 
     assert blocked_epoch.status == "blocked"
     assert blocked_epoch.decision_outcome == "BLOCK_EXPOSURE"
@@ -153,7 +164,7 @@ def test_missing_transition_sections_are_explicitly_marked_unverified() -> None:
     )
 
     assert artifact.provenance.computed is False
-    assert artifact.provenance.unverified_sections == ["transition_evidence"]
+    assert artifact.provenance.unverified_sections == ["transition_evidence", "transition_posture_evidence"]
     assert artifact.transition_evidence is None
     assert artifact.epochs == []
 
@@ -173,7 +184,9 @@ def test_schema_contract_rejects_or_coerces_nested_evidence_fields() -> None:
     with pytest.raises(ValidationError):
         type(validated_snapshot).model_validate(bad_snapshot_payload)
 
-    bad_epoch_payload = artifact.epochs[71].model_dump(mode="json")
+    bad_epoch_payload = next(
+        epoch for epoch in artifact.transition_evidence or [] if epoch.status == "activated"
+    ).model_dump(mode="json")
     bad_epoch_payload["decision_outcome"] = "NOT_REAL"
     with pytest.raises(ValidationError):
         GridLabEpochEvidence.model_validate(bad_epoch_payload)

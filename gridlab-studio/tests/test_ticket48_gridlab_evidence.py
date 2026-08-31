@@ -207,7 +207,7 @@ def test_gridlab_execution_serializes_ticket48_evidence_from_real_archive() -> N
 
     evidence = compute_gridlab_run_evidence(request, browser, panel, archive)
 
-    assert evidence.schema_version == "gridlab-run-evidence/v2"
+    assert evidence.schema_version == "gridlab-run-evidence/v3"
     assert evidence.turnover is not None
     assert evidence.turnover.executed_quote_notional > 0
     assert evidence.paired_cycles is not None

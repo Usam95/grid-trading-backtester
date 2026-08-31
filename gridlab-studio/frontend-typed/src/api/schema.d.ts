@@ -2951,6 +2951,36 @@ export interface components {
             /** Quantity */
             quantity: string;
         };
+        /** GridLabBlockedPostureInterval */
+        GridLabBlockedPostureInterval: {
+            /** Duration Bars */
+            duration_bars: number;
+            /** Effective Reason */
+            effective_reason: string;
+            entry_record: components["schemas"]["GridLabEpochEvidence"];
+            exit: components["schemas"]["GridLabPostureExit"];
+            /** First Bar Index */
+            first_bar_index?: number | null;
+            /** First Record Index */
+            first_record_index: number;
+            /** First Timestamp */
+            first_timestamp?: string | null;
+            /** Last Bar Index */
+            last_bar_index?: number | null;
+            /** Last Record Index */
+            last_record_index: number;
+            /** Last Timestamp */
+            last_timestamp?: string | null;
+            /** Material Reason Changes */
+            material_reason_changes?: components["schemas"]["GridLabPostureReasonChange"][];
+            /** Occurrence Count */
+            occurrence_count: number;
+            /**
+             * Posture
+             * @constant
+             */
+            posture: "BLOCK_EXPOSURE";
+        };
         /**
          * GridLabCompletedPairedCycleEvidence
          * @description A verbatim presentation of one Ticket-08 completed paired rung cycle.
@@ -3053,8 +3083,12 @@ export interface components {
             bar_index?: number | null;
             /** Cancelled Order Tags */
             cancelled_order_tags?: string[];
+            /** Candidate Persistence Count */
+            candidate_persistence_count?: number | null;
             /** Candidate Signature */
             candidate_signature?: unknown[] | null;
+            /** Candidate State */
+            candidate_state?: ("RANGE_NORMAL" | "RANGE_HIGH_VOLATILITY" | "TREND_UP" | "TREND_DOWN" | "UNCERTAIN") | null;
             /** Confirmed State */
             confirmed_state?: ("RANGE_NORMAL" | "RANGE_HIGH_VOLATILITY" | "TREND_UP" | "TREND_DOWN" | "UNCERTAIN") | null;
             /** Current Center */
@@ -3071,6 +3105,8 @@ export interface components {
             failure_reason?: string | null;
             /** Gates */
             gates?: components["schemas"]["GridLabGateEvidence"][];
+            /** Grid Plan Epoch Id */
+            grid_plan_epoch_id?: string | null;
             /** Had Late Fill During Cancellation */
             had_late_fill_during_cancellation?: boolean | null;
             /** Late Fill Client Tags */
@@ -3223,6 +3259,34 @@ export interface components {
             /** Unavailable Reason */
             unavailable_reason?: string | null;
         };
+        /** GridLabPostureExit */
+        GridLabPostureExit: {
+            /** Bar Index */
+            bar_index?: number | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "transition_record" | "grid_plan_epoch" | "replay_end";
+            /** Reason */
+            reason?: string | null;
+            /** Source Record Index */
+            source_record_index?: number | null;
+            /** Status */
+            status?: string | null;
+            /** Timestamp */
+            timestamp?: string | null;
+        };
+        /** GridLabPostureReasonChange */
+        GridLabPostureReasonChange: {
+            /** Bar Index */
+            bar_index?: number | null;
+            record: components["schemas"]["GridLabEpochEvidence"];
+            /** Source Record Index */
+            source_record_index: number;
+            /** Timestamp */
+            timestamp?: string | null;
+        };
         /** GridLabRunConfigurationEvidence */
         GridLabRunConfigurationEvidence: {
             /** Active Fields */
@@ -3302,6 +3366,7 @@ export interface components {
             /** Epochs */
             epochs: components["schemas"]["GridLabEpochEvidence"][];
             paired_cycles?: components["schemas"]["GridLabPairedCycleEvidence"] | null;
+            posture_evidence?: components["schemas"]["GridLabTransitionPostureEvidence"] | null;
             provenance: components["schemas"]["GridLabEvidenceProvenance"];
             /** Schema Version */
             schema_version: string;
@@ -3430,6 +3495,22 @@ export interface components {
             terminal_disposal_status: "not_triggered" | "not_applicable" | "disposed" | "partially_disposed" | "unavailable";
             /** Terminal Disposal Wave Id */
             terminal_disposal_wave_id?: string | null;
+        };
+        /** GridLabTransitionPostureEvidence */
+        GridLabTransitionPostureEvidence: {
+            /** Blocked Postures */
+            blocked_postures?: components["schemas"]["GridLabBlockedPostureInterval"][];
+            /** Compacted Record Count */
+            compacted_record_count: number;
+            /** Evidence Id */
+            evidence_id: string;
+            /**
+             * Schema Version
+             * @constant
+             */
+            schema_version: "gridlab-transition-posture-evidence/v1";
+            /** Source Record Count */
+            source_record_count: number;
         };
         /**
          * GridLabTurnoverEvidence
