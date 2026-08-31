@@ -20,7 +20,13 @@ import {
 } from "../research/port";
 import { rememberLastProject } from "../research/storage";
 import { workflowState } from "../research/workflow";
-import { navigate, projectHref, projectsHref, type ResultSelectionRoute } from "../routing";
+import {
+  navigate,
+  projectHref,
+  projectsHref,
+  type ResultSectionKey,
+  type ResultSelectionRoute,
+} from "../routing";
 
 type LoadStatus = "loading" | "ready" | "not_found" | "offline" | "error";
 
@@ -36,11 +42,13 @@ export function ProjectWorkspace({
   projectId,
   destination,
   result,
+  section,
 }: {
   port: ResearchProjectPort;
   projectId: string;
   destination?: WorkflowDestination;
   result?: ResultSelectionRoute;
+  section?: ResultSectionKey;
 }) {
   const [project, setProject] = useState<ResearchProject>();
   const [status, setStatus] = useState<LoadStatus>("loading");
@@ -50,6 +58,8 @@ export function ProjectWorkspace({
   const [pendingState, setPendingState] = useState<LifecycleState | "">("");
   const [busy, setBusy] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
+  const [resultsAvailable, setResultsAvailable] = useState(false);
+  const markResultsAvailable = useCallback(() => setResultsAvailable(true), []);
 
   const applyLoaded = useCallback((value: ResearchProject) => {
     setProject(value);
@@ -61,6 +71,7 @@ export function ProjectWorkspace({
   const load = useCallback(() => {
     setStatus("loading");
     setLoadError(undefined);
+    setResultsAvailable(false);
     port
       .getProject(projectId)
       .then(applyLoaded)
@@ -180,7 +191,20 @@ export function ProjectWorkspace({
     );
   }
 
-  const states = workflowState(project);
+  const baseStates = workflowState(project);
+  const states = resultsAvailable
+    ? {
+        ...baseStates,
+        results: {
+          ...baseStates.results,
+          label: "Results available",
+          detail: "Backend result records are available for this project.",
+          tone: "done" as const,
+          action: "Review results",
+          prerequisite: undefined,
+        },
+      }
+    : baseStates;
   const activeDestination: WorkflowDestination = destination ?? project.resume_step;
 
   return (
@@ -218,7 +242,13 @@ export function ProjectWorkspace({
         ) : activeDestination === "research" && isResearchConfigurationPort(port) && project.references?.data ? (
           <ResearchWorkspace port={port} project={project} onProjectChange={applyLoaded} />
         ) : activeDestination === "results" && isResearchResultsPort(port) ? (
-          <ResultsWorkspace port={port} project={project} selection={result} />
+          <ResultsWorkspace
+            port={port}
+            project={project}
+            selection={result}
+            section={section}
+            onResultsAvailable={markResultsAvailable}
+          />
         ) : (
           <DestinationPanel
             destination={activeDestination}

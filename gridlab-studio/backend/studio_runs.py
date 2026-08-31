@@ -281,12 +281,29 @@ class SqliteStudioRunStore:
             )
             """
         )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_selected_result_projections (
+                projection_key TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                result_id TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_selected_result_projections_scope_idx
+            ON studio_research_selected_result_projections (project_id, job_id)
+            """
+        )
         self._connection.commit()
 
     def _schema_is_initialized(self) -> bool:
         row = self._connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-            "AND name = 'studio_research_results_catalogues'"
+            "AND name = 'studio_research_selected_result_projections'"
         ).fetchone()
         return row is not None
 
@@ -1210,6 +1227,34 @@ class SqliteStudioRunStore:
             "INSERT OR REPLACE INTO studio_research_results_catalogues "
             "(project_id, source_token, payload_json) VALUES (?, ?, ?)",
             (project_id, source_token, payload_json),
+        )
+        self._connection.commit()
+
+    def get_research_selected_result_projection(
+        self, project_id: str, projection_key: str
+    ) -> str | None:
+        """Read one compact immutable result projection without its source blob."""
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_selected_result_projections "
+            "WHERE project_id = ? AND projection_key = ?",
+            (project_id, projection_key),
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+    def save_research_selected_result_projection(
+        self,
+        project_id: str,
+        job_id: str,
+        result_id: str,
+        projection_key: str,
+        payload_json: str,
+    ) -> None:
+        """Persist a compact view of an already-sealed immutable result."""
+        self._connection.execute(
+            "INSERT OR REPLACE INTO studio_research_selected_result_projections "
+            "(projection_key, project_id, job_id, result_id, payload_json) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (projection_key, project_id, job_id, result_id, payload_json),
         )
         self._connection.commit()
 

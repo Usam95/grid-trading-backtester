@@ -370,6 +370,33 @@ def test_selected_candidate_overview_preserves_fixture_metrics_and_gate_state(tm
     ]
 
 
+def test_selected_result_projection_is_reused_without_reloading_heavy_job(
+    tmp_path: Path, monkeypatch
+):
+    database = tmp_path / "studio.sqlite3"
+    project = _project()
+    search = _search_job(project.id, job_id="search-cached", trials=[_completed_trial()])
+
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_research_search_job(search)
+        first = build_search_trial_result(project.id, search.id, 0, store)
+
+        def fail_if_reloaded(*_args, **_kwargs):
+            raise AssertionError("the heavy search job should not be reloaded on a cache hit")
+
+        monkeypatch.setattr(store, "get_research_search_job", fail_if_reloaded)
+        second = build_search_trial_result(
+            project.id,
+            search.id,
+            0,
+            store,
+            expected_result_id=first.result_id,
+        )
+
+    assert second == first
+
+
 def test_result_identity_binds_the_persisted_evidence_payload(tmp_path: Path):
     database = tmp_path / "studio.sqlite3"
     project = _project()

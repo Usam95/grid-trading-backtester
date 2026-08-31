@@ -2046,9 +2046,16 @@ select:focus {
   overflow-wrap: anywhere;
 }
 
+.result-detail__view-note {
+  margin: -8px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
 .result-section-nav ol {
   display: grid;
-  grid-template-columns: repeat(7, minmax(120px, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(140px, 1fr);
   gap: 8px;
   margin: 0;
   padding: 0;
@@ -2060,6 +2067,13 @@ select:focus {
   height: 100%;
   justify-content: flex-start;
   background: var(--surface);
+}
+
+.result-section-nav a[aria-current="page"] {
+  border-color: var(--primary);
+  background: #f5f8ff;
+  box-shadow: inset 0 -3px 0 var(--primary);
+  font-weight: 700;
 }
 
 .result-section {
@@ -2074,6 +2088,7 @@ select:focus {
 }
 
 .metric {
+  min-width: 0;
   padding: 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -2084,8 +2099,13 @@ select:focus {
 }
 
 .metric dd {
-  font-size: 18px;
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: clamp(16px, 1.7vw, 18px);
   font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .result-gate {
@@ -2126,6 +2146,49 @@ select:focus {
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+}
+
+.result-limitations details,
+.result-limitations-disclosure {
+  min-width: 0;
+}
+
+.result-limitations summary,
+.result-limitations-disclosure summary {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: 700;
+}
+
+.result-limitations p {
+  max-width: 72ch;
+  margin: 10px 0;
+  line-height: 1.5;
+}
+
+.result-limitations ul,
+.result-limitations__list {
+  max-height: 360px;
+  margin: 10px 0 0;
+  padding-inline-start: 22px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.result-limitations-disclosure {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.result-limitations-disclosure ul {
+  max-height: 300px;
+  margin: 10px 0 0;
+  padding-inline-start: 22px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
 }
 
 /* Responsive -------------------------------------------------------------- */

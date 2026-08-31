@@ -61,6 +61,7 @@ export function App({ port }: { port: ResearchProjectPort }) {
           projectId={route.projectId}
           destination={route.destination}
           result={route.result}
+          section={route.section}
         />
       ) : (
         <ProjectsLanding port={port} />

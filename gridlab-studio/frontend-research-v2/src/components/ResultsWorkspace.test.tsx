@@ -286,7 +286,7 @@ describe("ResultsWorkspace", () => {
     expect(screen.getByText("-4.00%")).toBeTruthy();
     expect(screen.getByText("2.5 EUR")).toBeTruthy();
     expect(screen.getByText("NOT EVALUATED")).toBeTruthy();
-    expect(screen.getAllByText("+2.00 percentage points")).toHaveLength(2);
+    expect(screen.getAllByText("+2.00 percentage points")).toHaveLength(1);
 
     const navigation = screen.getByRole("navigation", { name: "Result sections" });
     expect(within(navigation).getAllByRole("link").map((link) => link.textContent)).toEqual([
@@ -302,7 +302,7 @@ describe("ResultsWorkspace", () => {
 
   it("does not render return differences when backend compatibility fails", async () => {
     const port = resultsPort({ getSelectedSearchResult: async () => selectedResult(false) });
-    render(<ResultsWorkspace port={port} project={PROJECT} selection={{
+    render(<ResultsWorkspace port={port} project={PROJECT} section="compare" selection={{
       kind: "search_candidate",
       jobId: "search-57",
       ordinal: 0,
@@ -311,6 +311,26 @@ describe("ResultsWorkspace", () => {
 
     expect(await screen.findByText(/differences are hidden because evidence is incompatible/i)).toBeTruthy();
     expect(screen.queryByText("+2.00 percentage points")).toBeNull();
+  });
+
+  it("changes result sections without requesting the same immutable result again", async () => {
+    const port = resultsPort();
+    const selection: ResultSelectionRoute = {
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    };
+    const { rerender } = render(
+      <ResultsWorkspace port={port} project={PROJECT} selection={selection} section="overview" />,
+    );
+
+    await screen.findByRole("heading", { name: "Selected result" });
+    rerender(<ResultsWorkspace port={port} project={PROJECT} selection={{ ...selection }} section="compare" />);
+
+    expect(await screen.findByRole("heading", { name: "Compare" })).toBeTruthy();
+    expect(port.getSelectedSearchResult).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("link", { name: "Compare" }).getAttribute("aria-current")).toBe("page");
   });
 
   it("shows an exact-result failure and never falls back to the latest catalogue item", async () => {

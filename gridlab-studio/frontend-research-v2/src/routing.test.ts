@@ -65,6 +65,22 @@ describe("hash route parsing", () => {
     });
   });
 
+  it("restores a result section without changing the immutable selection", () => {
+    const href = `${searchResultHref("project-57", "search-57", 0, "result-57")}&section=compare`;
+    expect(parseRoute(href)).toEqual({
+      kind: "project",
+      projectId: "project-57",
+      destination: "results",
+      section: "compare",
+      result: {
+        kind: "search_candidate",
+        jobId: "search-57",
+        ordinal: 0,
+        resultId: "result-57",
+      },
+    });
+  });
+
   it("restores an exact benchmark artifact identity", () => {
     const href = benchmarkResultHref("project-57", "benchmark-57", "artifact:57");
     expect(parseRoute(href)).toEqual({

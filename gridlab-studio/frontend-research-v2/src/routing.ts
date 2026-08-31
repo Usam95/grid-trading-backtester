@@ -15,11 +15,33 @@ export type Route =
       projectId: string;
       destination?: WorkflowDestination;
       result?: ResultSelectionRoute;
+      section?: ResultSectionKey;
     };
 
 export type ResultSelectionRoute =
   | { kind: "search_candidate"; jobId: string; ordinal: number; resultId: string }
   | { kind: "benchmark"; jobId: string; artifactId: string };
+
+export type ResultSectionKey =
+  | "overview"
+  | "grid_and_trades"
+  | "performance"
+  | "regimes_and_adaptation"
+  | "robustness"
+  | "evidence_and_audit"
+  | "compare";
+
+export function isResultSection(value: string | null): value is ResultSectionKey {
+  return (
+    value === "overview" ||
+    value === "grid_and_trades" ||
+    value === "performance" ||
+    value === "regimes_and_adaptation" ||
+    value === "robustness" ||
+    value === "evidence_and_audit" ||
+    value === "compare"
+  );
+}
 
 export function parseRoute(hash: string): Route {
   const clean = hash.replace(/^#\/?/, "");
@@ -30,6 +52,10 @@ export function parseRoute(hash: string): Route {
     const destination = isDestination(segments[2]) ? segments[2] : undefined;
     const projectId = decodeURIComponent(segments[1]);
     const params = new URLSearchParams(query);
+    const rawSection = params.get("section");
+    const section = isResultSection(rawSection)
+      ? rawSection
+      : undefined;
     if (
       destination === "results" &&
       segments[3] === "search" &&
@@ -44,6 +70,7 @@ export function parseRoute(hash: string): Route {
           kind: "project",
           projectId,
           destination,
+          ...(section ? { section } : {}),
           result: {
             kind: "search_candidate",
             jobId: decodeURIComponent(segments[4]),
@@ -60,6 +87,7 @@ export function parseRoute(hash: string): Route {
           kind: "project",
           projectId,
           destination,
+          ...(section ? { section } : {}),
           result: {
             kind: "benchmark",
             jobId: decodeURIComponent(segments[4]),
@@ -68,7 +96,12 @@ export function parseRoute(hash: string): Route {
         };
       }
     }
-    return { kind: "project", projectId, destination };
+    return {
+      kind: "project",
+      projectId,
+      destination,
+      ...(section ? { section } : {}),
+    };
   }
   return { kind: "projects" };
 }

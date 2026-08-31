@@ -13,7 +13,11 @@ import {
   filterAndSortResults,
   type ResultsQuery,
 } from "../research/results";
-import { projectHref, type ResultSelectionRoute } from "../routing";
+import {
+  projectHref,
+  type ResultSectionKey,
+  type ResultSelectionRoute,
+} from "../routing";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -49,10 +53,14 @@ export function ResultsWorkspace({
   port,
   project,
   selection,
+  section,
+  onResultsAvailable,
 }: {
   port: ResearchResultsPort;
   project: ResearchProject;
   selection?: ResultSelectionRoute;
+  section?: ResultSectionKey;
+  onResultsAvailable?: () => void;
 }) {
   const [catalogue, setCatalogue] = useState<ResearchResultsCatalogue>();
   const [selected, setSelected] = useState<ResearchSelectedResult>();
@@ -60,6 +68,14 @@ export function ResultsWorkspace({
   const [error, setError] = useState<string>();
   const [query, setQuery] = useState<ResultsQuery>(DEFAULT_RESULTS_QUERY);
   const requestGeneration = useRef(0);
+  // Section navigation is presentation-only. Keep the request key limited to
+  // the immutable result identity so changing Overview/Grid trades/etc. never
+  // refetches the same backend result.
+  const selectionKey = selection
+    ? selection.kind === "search_candidate"
+      ? `search:${selection.jobId}:${selection.ordinal}:${selection.resultId}`
+      : `benchmark:${selection.jobId}:${selection.artifactId}`
+    : undefined;
 
   const loadCatalogue = useCallback(async () => {
     const generation = ++requestGeneration.current;
@@ -70,13 +86,14 @@ export function ResultsWorkspace({
       if (generation !== requestGeneration.current) return;
       setCatalogue(value);
       setSelected(undefined);
+      if (value.items?.length) onResultsAvailable?.();
       setState("ready");
     } catch (reason) {
       if (generation !== requestGeneration.current) return;
       setError(errorMessage(reason, "Unable to load this project's Results catalogue."));
       setState("error");
     }
-  }, [port, project.id]);
+  }, [onResultsAvailable, port, project.id]);
 
   const loadExactResult = useCallback(async () => {
     if (!selection) return;
@@ -99,6 +116,7 @@ export function ResultsWorkspace({
           );
       if (generation !== requestGeneration.current) return;
       setSelected(value);
+      onResultsAvailable?.();
       setState("ready");
     } catch (reason) {
       if (generation !== requestGeneration.current) return;
@@ -106,12 +124,22 @@ export function ResultsWorkspace({
       setError(errorMessage(reason, "The exact result is unavailable."));
       setState("error");
     }
-  }, [port, project.id, selection]);
+  }, [
+    port,
+    project.id,
+    selectionKey,
+    selection?.kind,
+    selection?.jobId,
+    selection?.kind === "search_candidate" ? selection.ordinal : undefined,
+    selection?.kind === "search_candidate" ? selection.resultId : undefined,
+    selection?.kind === "benchmark" ? selection.artifactId : undefined,
+    onResultsAvailable,
+  ]);
 
   useEffect(() => {
     if (selection) void loadExactResult();
     else void loadCatalogue();
-  }, [selection, loadExactResult, loadCatalogue]);
+  }, [selectionKey, loadExactResult, loadCatalogue]);
 
   if (state === "loading") {
     return (
@@ -150,7 +178,7 @@ export function ResultsWorkspace({
   }
 
   if (selected) {
-    return <SelectedResultView project={project} result={selected} />;
+    return <SelectedResultView project={project} result={selected} section={section} />;
   }
 
   return (
@@ -372,15 +400,19 @@ function ResultCatalogueCard({ item }: { item: ResearchResultCatalogueItem }) {
 function SelectedResultView({
   project,
   result,
+  section,
 }: {
   project: ResearchProject;
   result: ResearchSelectedResult;
+  section?: ResultSectionKey;
 }) {
-  const sectionHref = (key: string) => {
+  const sectionHref = (key: ResultSectionKey) => {
     const base = result.links.result ?? projectHref(project.id, "results");
     return `${base}${base.includes("?") ? "&" : "?"}section=${encodeURIComponent(key)}`;
   };
   const stateByKey = new Map(result.section_states.map((state) => [state.key, state]));
+  const activeKey = section && stateByKey.has(section) ? section : "overview";
+  const activeState = stateByKey.get(activeKey);
   const display = result.overview.display ?? {};
   return (
     <article className="result-detail" aria-labelledby="selected-result-heading">
@@ -389,7 +421,9 @@ function SelectedResultView({
           <p className="eyebrow">{result.job_type === "benchmark" ? "Benchmark artifact" : "Immutable search result"}</p>
           <h2 id="selected-result-heading">Selected result</h2>
           <p className="tnum result-detail__id">{result.result_id}</p>
-          <p className="muted">{result.source_status} · {LIFECYCLE_LABELS[result.lifecycle]}</p>
+          <p className="muted">
+            {result.source_status} · {LIFECYCLE_LABELS[result.lifecycle]} · Viewing {activeState?.label ?? "Overview"}
+          </p>
         </div>
         <a className="button button--ghost" href={projectHref(project.id, "results")}>Back to Results</a>
       </header>
@@ -398,7 +432,10 @@ function SelectedResultView({
         <ol>
           {result.section_states.map((section) => (
             <li key={section.key}>
-              <a href={sectionHref(section.key)}>
+              <a
+                href={sectionHref(section.key as ResultSectionKey)}
+                aria-current={activeKey === section.key ? "page" : undefined}
+              >
                 {section.label}
               </a>
             </li>
@@ -406,72 +443,90 @@ function SelectedResultView({
         </ol>
       </nav>
 
-      <section id="result-section-overview" className="result-section card" aria-labelledby="result-overview-heading">
-        <p className="eyebrow">Backend headline evidence</p>
-        <h3 id="result-overview-heading">Overview</h3>
-        <dl className="metric-grid">
-          <Metric label="Net result" value={display.net_return ?? "Unavailable"} primary />
-          <Metric label="Maximum drawdown" value={display.max_drawdown ?? "Unavailable"} />
-          <Metric label="Fees paid" value={display.fees_paid ?? "Unavailable"} />
-          <Metric label="Final equity" value={display.final_equity ?? "Unavailable"} />
-          <Metric label="Completed paired cycles" value={display.completed_paired_cycles ?? "Unavailable"} />
-          <Metric label="Terminal result" value={result.overview.terminal_result.status.replaceAll("_", " ")} />
-        </dl>
-        <div className="result-gate" role="note">
-          <strong>{result.overview.hard_gate_state.outcome.replaceAll("_", " ")}</strong>
-          <span>Hard-gate state</span>
-          <p>{result.overview.hard_gate_state.reason}</p>
-        </div>
-        <dl className="result-accounting">
-          <div><dt>Assets</dt><dd>{[result.overview.inventory.base_asset, result.overview.inventory.quote_asset].filter(Boolean).join(" / ") || "Unavailable"}</dd></div>
-          <div><dt>Initial quote allocation</dt><dd>{result.overview.inventory.initial_quote_allocation ?? "Unavailable"}</dd></div>
-          <div><dt>Final base holdings</dt><dd>{result.overview.inventory.final_base_holdings ?? "Unavailable"}</dd></div>
-          <div><dt>Accounting context</dt><dd>{result.overview.inventory.accounting_basis}</dd></div>
-        </dl>
-        {result.benchmark_comparison.compatible && (
-          <BenchmarkDifferences comparison={result.benchmark_comparison} />
-        )}
-        <Limitations values={result.overview.limitations ?? []} />
-      </section>
+      <p className="result-detail__view-note" role="status">
+        Each section is a view of the same immutable result. Changing sections does not reload the result.
+      </p>
 
-      <ResultAvailabilitySection state={stateByKey.get("grid_and_trades")} />
+      {activeKey === "overview" && (
+        <section id="result-section-overview" className="result-section card" aria-labelledby="result-overview-heading">
+          <p className="eyebrow">Backend headline evidence</p>
+          <h3 id="result-overview-heading">Overview</h3>
+          <dl className="metric-grid">
+            <Metric label="Net result" value={display.net_return ?? "Unavailable"} primary />
+            <Metric label="Maximum drawdown" value={display.max_drawdown ?? "Unavailable"} />
+            <Metric label="Fees paid" value={display.fees_paid ?? "Unavailable"} />
+            <Metric label="Final equity" value={display.final_equity ?? "Unavailable"} />
+            <Metric label="Completed paired cycles" value={display.completed_paired_cycles ?? "Unavailable"} />
+            <Metric label="Terminal result" value={result.overview.terminal_result.status.replaceAll("_", " ")} />
+          </dl>
+          <div className="result-gate" role="note">
+            <strong>{result.overview.hard_gate_state.outcome.replaceAll("_", " ")}</strong>
+            <span>Hard-gate state</span>
+            <p>{result.overview.hard_gate_state.reason}</p>
+          </div>
+          <dl className="result-accounting">
+            <div><dt>Assets</dt><dd>{[result.overview.inventory.base_asset, result.overview.inventory.quote_asset].filter(Boolean).join(" / ") || "Unavailable"}</dd></div>
+            <div><dt>Initial quote allocation</dt><dd>{result.overview.inventory.initial_quote_allocation ?? "Unavailable"}</dd></div>
+            <div><dt>Final base holdings</dt><dd>{result.overview.inventory.final_base_holdings ?? "Unavailable"}</dd></div>
+            <div><dt>Accounting context</dt><dd>{result.overview.inventory.accounting_basis}</dd></div>
+          </dl>
+          {result.benchmark_comparison.compatible && (
+            <BenchmarkDifferences comparison={result.benchmark_comparison} />
+          )}
+          <Limitations values={result.overview.limitations ?? []} />
+        </section>
+      )}
 
-      <section id="result-section-performance" className="result-section card" aria-labelledby="result-performance-heading">
-        <h3 id="result-performance-heading">Performance</h3>
-        <p>{stateByKey.get("performance")?.reason}</p>
-        <p className="muted">Values above are rendered from the backend display contract; this browser does not recalculate them.</p>
-      </section>
+      {activeKey === "grid_and_trades" && (
+        <ResultAvailabilitySection state={stateByKey.get("grid_and_trades")} />
+      )}
 
-      <ResultAvailabilitySection state={stateByKey.get("regimes_and_adaptation")} />
-      <ResultAvailabilitySection state={stateByKey.get("robustness")} />
+      {activeKey === "performance" && (
+        <section id="result-section-performance" className="result-section card" aria-labelledby="result-performance-heading">
+          <h3 id="result-performance-heading">Performance</h3>
+          <p>{stateByKey.get("performance")?.reason}</p>
+          <p className="muted">Values above are rendered from the backend display contract; this browser does not recalculate them.</p>
+        </section>
+      )}
 
-      <section id="result-section-evidence_and_audit" className="result-section card" aria-labelledby="result-audit-heading">
-        <h3 id="result-audit-heading">Evidence & audit</h3>
-        <ProvenanceDetails provenance={result.provenance} />
-        <dl className="identity-grid">
-          {Object.entries(result.identities).map(([key, value]) => value ? (
-            <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd className="tnum">{value}</dd></div>
-          ) : null)}
-        </dl>
-        <details>
-          <summary>Review immutable inputs</summary>
-          <pre>{JSON.stringify({
-            search_parameters: result.search_parameters,
-            fixed_assumptions: result.fixed_assumptions,
-            configuration_summary: result.configuration_summary,
-          }, null, 2)}</pre>
-        </details>
-      </section>
+      {activeKey === "regimes_and_adaptation" && (
+        <ResultAvailabilitySection state={stateByKey.get("regimes_and_adaptation")} />
+      )}
+      {activeKey === "robustness" && (
+        <ResultAvailabilitySection state={stateByKey.get("robustness")} />
+      )}
 
-      <section id="result-section-compare" className="result-section card" aria-labelledby="result-compare-heading">
-        <h3 id="result-compare-heading">Compare</h3>
-        <p>{result.benchmark_comparison.reason}</p>
-        {result.benchmark_comparison.compatible ? (
-          <BenchmarkDifferences comparison={result.benchmark_comparison} />
-        ) : (
-          <p className="blocker">No benchmark difference is shown. Resolve the backend-reported compatibility dimensions before comparison.</p>
-        )}
-      </section>
+      {activeKey === "evidence_and_audit" && (
+        <section id="result-section-evidence_and_audit" className="result-section card" aria-labelledby="result-audit-heading">
+          <h3 id="result-audit-heading">Evidence & audit</h3>
+          <ProvenanceDetails provenance={result.provenance} />
+          <dl className="identity-grid">
+            {Object.entries(result.identities).map(([key, value]) => value ? (
+              <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd className="tnum">{value}</dd></div>
+            ) : null)}
+          </dl>
+          <details>
+            <summary>Review immutable inputs</summary>
+            <pre>{JSON.stringify({
+              search_parameters: result.search_parameters,
+              fixed_assumptions: result.fixed_assumptions,
+              configuration_summary: result.configuration_summary,
+            }, null, 2)}</pre>
+          </details>
+        </section>
+      )}
+
+      {activeKey === "compare" && (
+        <section id="result-section-compare" className="result-section card" aria-labelledby="result-compare-heading">
+          <h3 id="result-compare-heading">Compare</h3>
+          <p>{result.benchmark_comparison.reason}</p>
+          {result.benchmark_comparison.compatible ? (
+            <BenchmarkDifferences comparison={result.benchmark_comparison} />
+          ) : (
+            <p className="blocker">No benchmark difference is shown. Resolve the backend-reported compatibility dimensions before comparison.</p>
+          )}
+        </section>
+      )}
     </article>
   );
 }
@@ -488,9 +543,12 @@ function ProvenanceDetails({ provenance }: { provenance: ResearchResultProvenanc
         <div><dt>Schema identity</dt><dd className="tnum">{provenance.schema_identity ?? "Unavailable"}</dd></div>
       </dl>
       {(provenance.limitations ?? []).length > 0 && (
-        <ul className="result-limitations__list">
-          {(provenance.limitations ?? []).map((value) => <li key={value}>{value}</li>)}
-        </ul>
+        <details className="result-limitations-disclosure">
+          <summary>Recorded limitations · {(provenance.limitations ?? []).length}</summary>
+          <ul className="result-limitations__list">
+            {(provenance.limitations ?? []).map((value, index) => <li key={`${index}-${value}`}>{value}</li>)}
+          </ul>
+        </details>
       )}
     </details>
   );
@@ -526,8 +584,11 @@ function Limitations({ values }: { values: string[] }) {
   if (values.length === 0) return null;
   return (
     <div className="result-limitations" role="note">
-      <h4>Limitations</h4>
-      <ul>{values.map((value) => <li key={value}>{value}</li>)}</ul>
+      <details>
+        <summary>Limitations · {values.length} recorded</summary>
+        <p className="muted">Raw backend limitation evidence is preserved below and is collapsed to keep the result scannable.</p>
+        <ul>{values.map((value, index) => <li key={`${index}-${value}`}>{value}</li>)}</ul>
+      </details>
     </div>
   );
 }

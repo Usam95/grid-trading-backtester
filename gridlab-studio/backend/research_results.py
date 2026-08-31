@@ -193,6 +193,46 @@ def _candidate_links(
     )
 
 
+def _selected_result_projection_key(
+    selection_kind: str,
+    job_id: str,
+    result_id: str,
+    ordinal: int | None = None,
+) -> str:
+    """Build a stable cache key without changing the immutable result id."""
+    ordinal_part = "" if ordinal is None else f":{ordinal}"
+    return f"{selection_kind}:{job_id}{ordinal_part}:{result_id}"
+
+
+def _cached_selected_result(
+    project_id: str,
+    projection_key: str,
+    store: SqliteStudioRunStore,
+    *,
+    job_id: str,
+    result_id: str,
+    candidate_ordinal: int | None,
+) -> ResearchSelectedResult | None:
+    """Return a validated compact projection, never a latest-result fallback."""
+    payload = store.get_research_selected_result_projection(project_id, projection_key)
+    if payload is None:
+        return None
+    try:
+        selected = ResearchSelectedResult.model_validate_json(payload)
+    except ValueError:
+        # A partial/corrupt cache entry must never hide the durable source of
+        # truth. The caller will rebuild it from the immutable job instead.
+        return None
+    if (
+        selected.project_id != project_id
+        or selected.job_id != job_id
+        or selected.result_id != result_id
+        or selected.candidate_ordinal != candidate_ordinal
+    ):
+        return None
+    return selected
+
+
 def _candidate_summary(
     job: ResearchSearchJob, trial: ResearchSearchTrial
 ) -> ResearchResultCandidateSummary:
@@ -537,6 +577,19 @@ def build_benchmark_result(
 ) -> ResearchSelectedResult:
     """Open one project-owned benchmark artifact without changing its family."""
     project = _project_or_error(project_id, store)
+    if expected_artifact_id is not None:
+        cached = _cached_selected_result(
+            project_id,
+            _selected_result_projection_key(
+                "benchmark", job_id, expected_artifact_id
+            ),
+            store,
+            job_id=job_id,
+            result_id=expected_artifact_id,
+            candidate_ordinal=None,
+        )
+        if cached is not None:
+            return cached
     job = store.get_benchmark_job(job_id)
     if job is None or job.request.project_id != project.id:
         raise KeyError("research benchmark job not found")
@@ -654,7 +707,7 @@ def build_benchmark_result(
             reason=comparison.reason,
         ),
     ]
-    return ResearchSelectedResult(
+    selected = ResearchSelectedResult(
         result_id=artifact.artifact_id,
         project_id=project.id,
         job_id=job.id,
@@ -695,6 +748,14 @@ def build_benchmark_result(
         limitations=limitations,
         links=links,
     )
+    store.save_research_selected_result_projection(
+        project.id,
+        job.id,
+        artifact.artifact_id,
+        _selected_result_projection_key("benchmark", job.id, artifact.artifact_id),
+        selected.model_dump_json(),
+    )
+    return selected
 
 
 def build_search_trial_result(
@@ -707,6 +768,19 @@ def build_search_trial_result(
 ) -> ResearchSelectedResult:
     """Open one exact immutable search trial without latest-result fallback."""
     project = _project_or_error(project_id, store)
+    if expected_result_id is not None:
+        cached = _cached_selected_result(
+            project_id,
+            _selected_result_projection_key(
+                "search", job_id, expected_result_id, ordinal
+            ),
+            store,
+            job_id=job_id,
+            result_id=expected_result_id,
+            candidate_ordinal=ordinal,
+        )
+        if cached is not None:
+            return cached
     job = store.get_research_search_job(job_id)
     if job is None or job.project_id != project.id:
         raise KeyError("research search job not found")
@@ -842,7 +916,7 @@ def build_search_trial_result(
         ),
     ]
     links = _candidate_links(project.id, job.id, trial.ordinal, result_id)
-    return ResearchSelectedResult(
+    selected = ResearchSelectedResult(
         result_id=result_id,
         project_id=project.id,
         job_id=job.id,
@@ -885,3 +959,11 @@ def build_search_trial_result(
         limitations=limitations,
         links=links,
     )
+    store.save_research_selected_result_projection(
+        project.id,
+        job.id,
+        result_id,
+        _selected_result_projection_key("search", job.id, result_id, trial.ordinal),
+        selected.model_dump_json(),
+    )
+    return selected
