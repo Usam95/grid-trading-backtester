@@ -121,9 +121,9 @@ Verification:
   Ticket 47 adaptive grid, canonical engine, strategy, and canonical adaptive
   regressions all passed.
 - Ruff checks passed for every changed Python file.
-- The implementation commit SHA and the `--no-ff` merge SHA are reported in
-  the final handoff. The merge is performed only after this reviewed commit is
-  created; a commit cannot contain its own final SHA without changing it.
+- Implementation commit SHA: `925f595f3f5186345ecf9b0357b1e6e80b24aacd`.
+- Merge commit SHA: `495d47984604c3663d7b5c94e95776094296b393`, created with
+  `--no-ff` on `codex/regime-aware-research-studio-migration`.
 
 Known warnings and risks: benchmark wall-clock values are diagnostic and may
 vary by host; pytest emitted pre-existing cache-directory permission warnings
