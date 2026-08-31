@@ -111,9 +111,9 @@ Evidence:
   the single-threaded V2 Vitest run passed.
 - Implementation commit SHA:
   `3c1e33d45f6647ce8b3ba8af581e06067cd88622`.
-- Merge state: ready for the required `--no-ff` merge into
-  `codex/regime-aware-research-studio-migration`; the merge SHA will be recorded
-  in the final handoff.
+- Merge state: merged with `--no-ff` into
+  `codex/regime-aware-research-studio-migration`; merge commit SHA:
+  `fbb1c5646a9932a6e2f64c3222536544dfdbfb99`.
 
 Known warnings and risks: focused backend tests emitted existing Pydantic,
 FastAPI, and Starlette/httpx deprecation warnings; the shell profile reports a
