@@ -659,6 +659,7 @@ class SqliteStudioRunStore:
             "failed_trials": sum(status == "FAILED" for status in statuses),
             "invalid_trials": sum(status == "INVALID" for status in statuses),
             "duplicate_trials": sum(status == "DUPLICATE" for status in statuses),
+            "rejected_trials": sum(status == "REJECTED" for status in statuses),
         }
 
     @staticmethod
@@ -984,7 +985,7 @@ class SqliteStudioRunStore:
                 "checkpoint": "cancelled" if should_cancel else "search-family-sealed",
                 "winner_eligible": False if should_cancel else (
                     counts["completed_trials"] == counts["planned_trials"]
-                    and counts["failed_trials"] == counts["invalid_trials"] == counts["duplicate_trials"] == 0
+                    and counts["failed_trials"] == counts["invalid_trials"] == counts["duplicate_trials"] == counts["rejected_trials"] == 0
                 ),
                 "worker_id": None,
                 "claimed_at": None,

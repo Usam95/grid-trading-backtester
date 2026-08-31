@@ -893,6 +893,8 @@ class ResearchSearchPreview(_Block):
     raw_combination_count: int = Field(ge=0)
     evaluated_trial_budget: int = Field(ge=0)
     generated_trial_count: int = Field(ge=0)
+    rejected_trials: int = Field(default=0, ge=0)
+    rejected_trial_reasons: dict[str, int] = Field(default_factory=dict)
     deterministic_policy: Literal["lexicographic_bounded_enumeration/v1"] = (
         "lexicographic_bounded_enumeration/v1"
     )
@@ -905,13 +907,42 @@ class ResearchSearchPreview(_Block):
     errors: list[str] = Field(default_factory=list)
 
 
+class ResearchStaticFeasibility(_Block):
+    """Replay-free admission evidence for one selected/search trial."""
+
+    checked: bool
+    feasible: bool
+    category: Optional[
+        Literal[
+            "invalid_input",
+            "insufficient_declared_principal",
+            "venue_invalid_plan",
+            "economically_non_positive_adjacent_cycle",
+            "unavailable_range",
+            "unsupported_execution_combination",
+        ]
+    ] = None
+    reasons: list[str] = Field(default_factory=list)
+    required_quote: str = "0"
+    available_quote: str = "0"
+    required_base: str = "0"
+    available_base: str = "0"
+    planned_order_count: int = Field(default=0, ge=0)
+    available_order_capacity: Optional[int] = Field(default=None, ge=0)
+    deferred_reason: Optional[str] = None
+
+
 class ResearchSearchTrial(_Block):
     ordinal: int = Field(ge=0)
     parameters: dict[str, Any] = Field(default_factory=dict)
     configuration_identity: str
     planned_engine_configuration_identity: Optional[str] = None
     engine_configuration_identity: Optional[str] = None
-    status: Literal["PENDING", "RUNNING", "COMPLETED", "FAILED", "INVALID", "DUPLICATE"]
+    status: Literal[
+        "PENDING", "RUNNING", "COMPLETED", "FAILED", "INVALID", "DUPLICATE", "REJECTED"
+    ]
+    static_feasibility: Optional[ResearchStaticFeasibility] = None
+    rejection_reasons: list[str] = Field(default_factory=list)
     result: Optional[dict[str, Any]] = None
     error: Optional[str] = None
 
@@ -963,6 +994,7 @@ class ResearchSearchJob(_Block):
     planned_trials: int = Field(default=0, ge=0)
     invalid_trials: int = Field(default=0, ge=0)
     duplicate_trials: int = Field(default=0, ge=0)
+    rejected_trials: int = Field(default=0, ge=0)
     cache_hit: bool = False
     cached_from_job_id: Optional[str] = None
     winner_eligible: bool = False

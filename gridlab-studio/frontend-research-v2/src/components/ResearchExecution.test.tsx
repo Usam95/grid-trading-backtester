@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { ResearchExecution } from "./ResearchExecution";
-import type { ResearchConfigurationCatalogue, ResearchProject, ResearchProjectPort, ResearchSearchJob, ResearchSearchPort } from "../research/port";
+import type { ResearchConfigurationCatalogue, ResearchProject, ResearchProjectPort, ResearchSearchJob, ResearchSearchPort, ResearchSearchPreview } from "../research/port";
 
 const project = {
   id: "project-64",
@@ -66,10 +66,10 @@ const completedJob = {
   completed_trials: 1,
 } as ResearchSearchJob;
 
-function makePort(listSearchJobs: ResearchSearchPort["listSearchJobs"], catalogue: ResearchConfigurationCatalogue = { fields: [] } as unknown as ResearchConfigurationCatalogue): ResearchProjectPort & ResearchSearchPort {
+function makePort(listSearchJobs: ResearchSearchPort["listSearchJobs"], catalogue: ResearchConfigurationCatalogue = { fields: [] } as unknown as ResearchConfigurationCatalogue, preview: ResearchSearchPreview = validPreview as unknown as ResearchSearchPreview): ResearchProjectPort & ResearchSearchPort {
   return {
     listSearchJobs,
-    previewSearch: vi.fn(async () => validPreview),
+    previewSearch: vi.fn(async () => preview),
     startSearch: vi.fn(async () => runningJob),
     getSearchJob: vi.fn(async () => runningJob),
     cancelSearchJob: vi.fn(async () => runningJob),
@@ -123,6 +123,28 @@ describe("ResearchExecution", () => {
     await screen.findByText("Plan ready");
     expect((screen.getByRole("button", { name: "Start research run" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.change(screen.getByLabelText("Trial budget"), { target: { value: "9" } });
+    expect(screen.queryByRole("button", { name: "Start research run" })).toBeNull();
+  });
+
+  it("shows static rejection counts and reasons before replay", async () => {
+    const reason = "insufficient_declared_principal: initial grid requires quote 20.02 but available quote allocation is 20";
+    const rejectedPreview = {
+      ...validPreview,
+      valid: false,
+      execution_mode: "parameter_search",
+      evaluated_trial_budget: 2,
+      generated_trial_count: 2,
+      rejected_trials: 1,
+      rejected_trial_reasons: { [reason]: 1 },
+      errors: ["all generated trials are statically infeasible; adjust the declared allocation"],
+    } as unknown as ResearchSearchPreview;
+    const port = makePort(vi.fn(async () => []), undefined, rejectedPreview);
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole("radio", { name: /Run parameter search/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Review execution plan" }));
+    expect(await screen.findByText("Plan needs attention")).toBeTruthy();
+    expect(screen.getByText("1 trial rejected before replay")).toBeTruthy();
+    expect(screen.getByText(new RegExp("insufficient_declared_principal"))).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Start research run" })).toBeNull();
   });
 

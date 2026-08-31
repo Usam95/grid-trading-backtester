@@ -5922,6 +5922,11 @@ export interface components {
             progress: number;
             /** Project Id */
             project_id: string;
+            /**
+             * Rejected Trials
+             * @default 0
+             */
+            rejected_trials: number;
             request: components["schemas"]["ResearchSearchRequest"];
             /** Started At */
             started_at?: string | null;
@@ -6022,6 +6027,15 @@ export interface components {
             range_identity: string;
             /** Raw Combination Count */
             raw_combination_count: number;
+            /** Rejected Trial Reasons */
+            rejected_trial_reasons?: {
+                [key: string]: number;
+            };
+            /**
+             * Rejected Trials
+             * @default 0
+             */
+            rejected_trials: number;
             /** Search Parameters */
             search_parameters?: {
                 [key: string]: unknown;
@@ -6076,15 +6090,18 @@ export interface components {
             };
             /** Planned Engine Configuration Identity */
             planned_engine_configuration_identity?: string | null;
+            /** Rejection Reasons */
+            rejection_reasons?: string[];
             /** Result */
             result?: {
                 [key: string]: unknown;
             } | null;
+            static_feasibility?: components["schemas"]["ResearchStaticFeasibility"] | null;
             /**
              * Status
              * @enum {string}
              */
-            status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "INVALID" | "DUPLICATE";
+            status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "INVALID" | "DUPLICATE" | "REJECTED";
         };
         /** ResearchSelectedResult */
         ResearchSelectedResult: {
@@ -6131,6 +6148,49 @@ export interface components {
             sections: ("overview" | "grid_and_trades" | "performance" | "regimes_and_adaptation" | "robustness" | "evidence_and_audit" | "compare")[];
             /** Source Status */
             source_status: string;
+        };
+        /**
+         * ResearchStaticFeasibility
+         * @description Replay-free admission evidence for one selected/search trial.
+         */
+        ResearchStaticFeasibility: {
+            /**
+             * Available Base
+             * @default 0
+             */
+            available_base: string;
+            /** Available Order Capacity */
+            available_order_capacity?: number | null;
+            /**
+             * Available Quote
+             * @default 0
+             */
+            available_quote: string;
+            /** Category */
+            category?: ("invalid_input" | "insufficient_declared_principal" | "venue_invalid_plan" | "economically_non_positive_adjacent_cycle" | "unavailable_range" | "unsupported_execution_combination") | null;
+            /** Checked */
+            checked: boolean;
+            /** Deferred Reason */
+            deferred_reason?: string | null;
+            /** Feasible */
+            feasible: boolean;
+            /**
+             * Planned Order Count
+             * @default 0
+             */
+            planned_order_count: number;
+            /** Reasons */
+            reasons?: string[];
+            /**
+             * Required Base
+             * @default 0
+             */
+            required_base: string;
+            /**
+             * Required Quote
+             * @default 0
+             */
+            required_quote: string;
         };
         /** RobustnessBody */
         RobustnessBody: {

@@ -13065,6 +13065,12 @@
             "title": "Project Id",
             "type": "string"
           },
+          "rejected_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Rejected Trials",
+            "type": "integer"
+          },
           "request": {
             "$ref": "#/components/schemas/ResearchSearchRequest"
           },
@@ -13304,6 +13310,19 @@
             "title": "Raw Combination Count",
             "type": "integer"
           },
+          "rejected_trial_reasons": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Rejected Trial Reasons",
+            "type": "object"
+          },
+          "rejected_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Rejected Trials",
+            "type": "integer"
+          },
           "search_parameters": {
             "additionalProperties": true,
             "title": "Search Parameters",
@@ -13477,6 +13496,13 @@
             ],
             "title": "Planned Engine Configuration Identity"
           },
+          "rejection_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Rejection Reasons",
+            "type": "array"
+          },
           "result": {
             "anyOf": [
               {
@@ -13489,6 +13515,16 @@
             ],
             "title": "Result"
           },
+          "static_feasibility": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchStaticFeasibility"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "enum": [
               "PENDING",
@@ -13496,7 +13532,8 @@
               "COMPLETED",
               "FAILED",
               "INVALID",
-              "DUPLICATE"
+              "DUPLICATE",
+              "REJECTED"
             ],
             "title": "Status",
             "type": "string"
@@ -13641,6 +13678,100 @@
           "links"
         ],
         "title": "ResearchSelectedResult",
+        "type": "object"
+      },
+      "ResearchStaticFeasibility": {
+        "description": "Replay-free admission evidence for one selected/search trial.",
+        "properties": {
+          "available_base": {
+            "default": "0",
+            "title": "Available Base",
+            "type": "string"
+          },
+          "available_order_capacity": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Order Capacity"
+          },
+          "available_quote": {
+            "default": "0",
+            "title": "Available Quote",
+            "type": "string"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "enum": [
+                  "invalid_input",
+                  "insufficient_declared_principal",
+                  "venue_invalid_plan",
+                  "economically_non_positive_adjacent_cycle",
+                  "unavailable_range",
+                  "unsupported_execution_combination"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "checked": {
+            "title": "Checked",
+            "type": "boolean"
+          },
+          "deferred_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deferred Reason"
+          },
+          "feasible": {
+            "title": "Feasible",
+            "type": "boolean"
+          },
+          "planned_order_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Planned Order Count",
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "required_base": {
+            "default": "0",
+            "title": "Required Base",
+            "type": "string"
+          },
+          "required_quote": {
+            "default": "0",
+            "title": "Required Quote",
+            "type": "string"
+          }
+        },
+        "required": [
+          "checked",
+          "feasible"
+        ],
+        "title": "ResearchStaticFeasibility",
         "type": "object"
       },
       "RobustnessBody": {
