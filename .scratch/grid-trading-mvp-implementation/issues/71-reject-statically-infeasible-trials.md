@@ -7,7 +7,7 @@ operator receives exact backend-owned rejection reasons before starting work.
 
 **Blocked by:** None — can start immediately.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Why this ticket exists
 
@@ -34,17 +34,17 @@ funding and venue admission can be determined without replaying market history.
 
 ## Acceptance criteria
 
-- [ ] A provably unfunded initial grid is rejected before worker execution with
+- [x] A provably unfunded initial grid is rejected before worker execution with
       exact base/quote requirements and available allocation.
-- [ ] Venue step size, tick size, minimum notional, order-capacity, and fee/edge
+- [x] Venue step size, tick size, minimum notional, order-capacity, and fee/edge
       failures reuse canonical admission rules rather than browser calculations.
-- [ ] Valid boundary configurations remain admitted and produce the same engine
+- [x] Valid boundary configurations remain admitted and produce the same engine
       identity as the reviewed plan.
-- [ ] Parameter-search preview identifies rejected points without consuming the
+- [x] Parameter-search preview identifies rejected points without consuming the
       replay budget or changing the deterministic legal family.
-- [ ] No performance-derived, future-aware, or candidate-ranking pruning is
+- [x] No performance-derived, future-aware, or candidate-ranking pruning is
       introduced.
-- [ ] The Research Studio presents actionable rejection reasons before Start.
+- [x] The Research Studio presents actionable rejection reasons before Start.
 
 ## Required verification
 
@@ -73,3 +73,49 @@ review the financial feasibility rules and fail-closed boundary.
 Use the required personal Git identity. Append an evidence-backed `## Answer`
 with rejected/admitted examples, exact tests, commit SHA, merge state, warnings,
 and remaining risks.
+
+## Answer
+
+Implemented on branch `codex/ticket-71-static-trial-feasibility`.
+
+- Added one backend-owned, replay-free static-feasibility seam for selected and
+  parameter-search trials. It dry-runs canonical grid seed geometry, bootstrap
+  inventory, sizing, fees, `ExchangeQuantizer`, and `ConstraintChecker`, then
+  records exact quote/base requirements and available allocations.
+- Static failures are classified as invalid input, insufficient declared
+  principal, venue-invalid plan, economically non-positive adjacent cycle,
+  unavailable range, or unsupported execution combination. Future-dependent
+  adaptive, regime-aware, legacy-drift, and ATR spacing cases remain deferred
+  instead of being guessed or pruned from replay.
+- Rejected trials remain in the deterministic family but are excluded from
+  replay work and runtime attempted/failed counts. V2 presents the rejected
+  count and exact backend reasons before Start; all-rejected plans cannot start.
+- The generated OpenAPI and typed contracts expose the per-trial feasibility
+  evidence and separate rejection counters.
+
+Evidence:
+
+- A funded static Spot grid is admitted for neutral/long direction and all four
+  sizing modes. An unfunded `20` quote allocation reports required quote `20.02`
+  versus available quote `20`, required base `0.18768328` versus available base
+  `0`, and is rejected before replay. Venue step/minimum/order-capacity and a
+  20% maker-fee edge case are rejected through canonical rules; regime-aware
+  geometry is deferred.
+- Focused backend verification passed: 6 Ticket 71 admission tests, 8 Ticket 56
+  parameter-search tests, 25 Ticket 66 search-domain tests, 43 canonical engine
+  tests, and 1 OpenAPI contract test. The route-level executor regression passed
+  with zero executor calls, zero attempted trials, and one rejected trial.
+- Focused V2 verification passed: 7 `ResearchExecution` tests and V2 TypeScript
+  typecheck. Ruff checks and `git diff --check` passed. The normal Vite build was
+  blocked by the sandbox's `spawn EPERM` while loading the existing Vite config;
+  the single-threaded V2 Vitest run passed.
+- Implementation commit SHA:
+  `3c1e33d45f6647ce8b3ba8af581e06067cd88622`.
+- Merge state: ready for the required `--no-ff` merge into
+  `codex/regime-aware-research-studio-migration`; the merge SHA will be recorded
+  in the final handoff.
+
+Known warnings and risks: focused backend tests emitted existing Pydantic,
+FastAPI, and Starlette/httpx deprecation warnings; the shell profile reports a
+missing Conda executable. No historical complete baseline or real-backend
+Playwright workflow was run because this ticket requires focused verification.
