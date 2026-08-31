@@ -268,6 +268,46 @@ domain documents plus `research-studio-v2-ui-contract.md`, claim only an
 unblocked ticket, preserve unrelated work, run focused verification, and append
 an evidence-backed `Answer` before resolving it.
 
+## Research throughput and scale continuation — Tickets 69–79
+
+Tickets 69–79 implement the measured performance program for regime-aware
+replay, durable evidence, and parameter search. They do not weaken canonical
+accounting, strict replay, provenance, candidate hard gates, or holdout
+isolation. A compact early-stage outcome is still immutable evidence; complete
+high-fidelity evidence remains mandatory for finalists.
+
+The diagnosis motivating this continuation found quadratic regime-transition
+history scans, roughly 344 MB of embedded JSON for one 93,000-bar trial, tens of
+thousands of repeated blocked-posture records, full-payload heartbeat rewrites,
+serial trial execution, and lexicographic prefix enumeration. Optimize those
+causes in dependency order; do not begin by adding parallel workers around the
+pathological workload.
+
+### Ticket sequence and blocking frontier
+
+- [Ticket 69 — Evaluate regime transitions in linear time](issues/69-evaluate-regime-transitions-in-linear-time.md) — ready-for-agent; can start immediately.
+- [Ticket 70 — Compact repeated transition-posture evidence](issues/70-compact-transition-posture-evidence.md) — blocked by 69.
+- [Ticket 71 — Reject statically infeasible trials before replay](issues/71-reject-statically-infeasible-trials.md) — ready-for-agent; independent frontier after 69 if working one-by-one.
+- [Ticket 72 — Expand a lightweight durable research-progress seam](issues/72-expand-lightweight-research-progress-seam.md) — ready-for-agent; independent frontier after 71 if working one-by-one.
+- [Ticket 73 — Migrate trials to immutable result artifacts](issues/73-migrate-trials-to-immutable-result-artifacts.md) — blocked by 70 and 72.
+- [Ticket 74 — Contract embedded research-result payloads](issues/74-contract-embedded-research-result-payloads.md) — blocked by 73.
+- [Ticket 75 — Reuse preprocessing and exact trial results](issues/75-reuse-preprocessing-and-exact-trial-results.md) — blocked by 73.
+- [Ticket 76 — Run bounded process-parallel research search](issues/76-run-bounded-process-parallel-search.md) — blocked by 72 and 75.
+- [Ticket 77 — Add a parity-proven compiled GridLab kernel](issues/77-add-parity-proven-compiled-gridlab-kernel.md) — blocked by 69 and 70.
+- [Ticket 78 — Stage deterministic parameter search](issues/78-stage-deterministic-parameter-search.md) — blocked by 71, 75, 76, and 77.
+- [Ticket 79 — Qualify multi-year research capacity](issues/79-qualify-multi-year-research-capacity.md) — blocked by 74, 76, 77, and 78.
+
+For one-by-one Luna execution, use this safe serial order:
+
+`69 -> 70 -> 71 -> 72 -> 73 -> 74 -> 75 -> 76 -> 77 -> 78 -> 79`
+
+The dependency graph permits Tickets 69, 71, and 72 to begin independently, but
+serial execution avoids integration conflicts and keeps the main agent's
+semantic review focused. Each ticket declares its feature branch, required
+commit, acceptance criteria, focused verification, non-goals, and completion
+report. Start a fresh task/context for each ticket and invoke the `implement`
+workflow with the complete ticket path.
+
 ### Branch and merge policy for Tickets 52–67
 
 `codex/regime-aware-research-studio-migration` is the integration branch. No
