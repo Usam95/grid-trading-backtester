@@ -57,6 +57,147 @@ class RegimeTransitionDecision:
     reason: str
 
 
+@dataclass(slots=True)
+class RegimeTransitionState:
+    """Bounded past-only state for one incremental transition evaluator.
+
+    The state is deliberately limited to the values needed to resolve the
+    next raw regime observation.  It does not retain a history prefix, which
+    keeps the transition work per bar independent of the number of bars that
+    preceded it.
+    """
+
+    confirmed_state: RegimeState = "UNCERTAIN"
+    candidate_state: RegimeState = "UNCERTAIN"
+    candidate_persistence_count: int = 0
+    previous_confirmed_state: RegimeState = "UNCERTAIN"
+    raw_state: RegimeState = "UNCERTAIN"
+    raw_state_streak: int = 0
+    processed_bar_index: int | None = None
+    current_atr: float | None = None
+
+    def advance(
+        self,
+        snapshot: RegimeIndicatorSnapshot,
+        persistence_bars: int,
+    ) -> "RegimeTransitionState":
+        """Consume one snapshot and update the bounded transition state.
+
+        Incremental callers must provide contiguous, time-ordered snapshots;
+        repeating the current bar is idempotent so a strategy can observe a
+        bar before asking for its decision.
+        """
+        if persistence_bars < 1:
+            raise ValueError("persistence_bars must be >= 1")
+        if self.processed_bar_index is not None:
+            if snapshot.bar_index == self.processed_bar_index:
+                return self
+            if snapshot.bar_index != self.processed_bar_index + 1:
+                raise ValueError(
+                    "incremental regime snapshots must be contiguous and time-ordered"
+                )
+
+        raw_state = snapshot.state
+        if self.processed_bar_index is None:
+            self.confirmed_state = raw_state
+            self.candidate_state = raw_state
+            self.candidate_persistence_count = 1
+            self.previous_confirmed_state = raw_state
+            self.raw_state = raw_state
+            self.raw_state_streak = 1
+        else:
+            self.previous_confirmed_state = self.confirmed_state
+            if raw_state == self.raw_state:
+                self.raw_state_streak += 1
+            else:
+                self.raw_state = raw_state
+                self.raw_state_streak = 1
+
+            if raw_state == self.confirmed_state:
+                self.candidate_state = self.confirmed_state
+                self.candidate_persistence_count = 1
+            else:
+                if raw_state == self.candidate_state:
+                    self.candidate_persistence_count += 1
+                else:
+                    self.candidate_state = raw_state
+                    self.candidate_persistence_count = 1
+                if self.candidate_persistence_count >= persistence_bars:
+                    self.confirmed_state = self.candidate_state
+                    self.candidate_state = self.confirmed_state
+                    self.candidate_persistence_count = 1
+
+        if snapshot.atr is not None:
+            self.current_atr = snapshot.atr
+        self.processed_bar_index = snapshot.bar_index
+        return self
+
+
+def decide_regime_transition_reference(
+    snapshots: Sequence[RegimeIndicatorSnapshot],
+    *,
+    epoch_age_bars: int,
+    bars_since_last_transition: int,
+    current_center: float,
+    current_lower: float,
+    current_upper: float,
+    proposed_center: float,
+    proposed_lower: float,
+    proposed_upper: float,
+    gates: RegimeGateConfig,
+    action_policy: RegimeActionPolicyConfig,
+    requested_action: RegimeAction | str = RegimeAction.HOLD,
+    current_atr: float | None = None,
+) -> RegimeTransitionDecision:
+    """Reference implementation that reconstructs state from full history.
+
+    This deliberately retains the old history-based algorithm as a pure seam
+    until the incremental evaluator has been proven equivalent.  The
+    ``bars_since_last_transition`` value counts from the last ACTIVATED
+    transition, not from the last request, hold, or blocked attempt.
+    """
+    requested = _coerce_action(requested_action)
+    _validate_geometry(current_lower, current_upper, proposed_lower, proposed_upper)
+
+    raw_states = tuple(snapshot.state for snapshot in snapshots)
+    raw_state, raw_state_streak = _tail_run(raw_states)
+    if raw_states:
+        confirmed_state = _resolve_confirmed_state(raw_states, gates.persistence_bars)
+        previous_confirmed_state = (
+            _resolve_confirmed_state(raw_states[:-1], gates.persistence_bars)
+            if len(raw_states) > 1
+            else confirmed_state
+        )
+    else:
+        confirmed_state = "UNCERTAIN"
+        previous_confirmed_state = "UNCERTAIN"
+    state = RegimeTransitionState(
+        confirmed_state=confirmed_state,
+        candidate_state=confirmed_state,
+        candidate_persistence_count=1 if raw_states else 0,
+        previous_confirmed_state=previous_confirmed_state,
+        raw_state=raw_state,
+        raw_state_streak=raw_state_streak,
+        processed_bar_index=snapshots[-1].bar_index if snapshots else None,
+        current_atr=_resolve_current_atr(current_atr, snapshots),
+    )
+    return _build_transition_decision(
+        state=state,
+        epoch_age_bars=epoch_age_bars,
+        bars_since_last_transition=bars_since_last_transition,
+        current_center=current_center,
+        current_lower=current_lower,
+        current_upper=current_upper,
+        proposed_center=proposed_center,
+        proposed_lower=proposed_lower,
+        proposed_upper=proposed_upper,
+        gates=gates,
+        action_policy=action_policy,
+        requested=requested,
+        current_atr=state.current_atr,
+    )
+
+
 def decide_regime_transition(
     snapshots: Sequence[RegimeIndicatorSnapshot],
     *,
@@ -73,28 +214,79 @@ def decide_regime_transition(
     requested_action: RegimeAction | str = RegimeAction.HOLD,
     current_atr: float | None = None,
 ) -> RegimeTransitionDecision:
-    """bars_since_last_transition counts from the last ACTIVATED transition,
-    not from the last request, hold, or blocked attempt.
-    """
+    """Compatibility name for the pure history-based reference decision."""
+    return decide_regime_transition_reference(
+        snapshots,
+        epoch_age_bars=epoch_age_bars,
+        bars_since_last_transition=bars_since_last_transition,
+        current_center=current_center,
+        current_lower=current_lower,
+        current_upper=current_upper,
+        proposed_center=proposed_center,
+        proposed_lower=proposed_lower,
+        proposed_upper=proposed_upper,
+        gates=gates,
+        action_policy=action_policy,
+        requested_action=requested_action,
+        current_atr=current_atr,
+    )
+
+
+def decide_regime_transition_incremental(
+    state: RegimeTransitionState,
+    snapshot: RegimeIndicatorSnapshot,
+    *,
+    epoch_age_bars: int,
+    bars_since_last_transition: int,
+    current_center: float,
+    current_lower: float,
+    current_upper: float,
+    proposed_center: float,
+    proposed_lower: float,
+    proposed_upper: float,
+    gates: RegimeGateConfig,
+    action_policy: RegimeActionPolicyConfig,
+    requested_action: RegimeAction | str = RegimeAction.HOLD,
+    current_atr: float | None = None,
+) -> RegimeTransitionDecision:
+    """Evaluate one snapshot from bounded incremental transition state."""
     requested = _coerce_action(requested_action)
     _validate_geometry(current_lower, current_upper, proposed_lower, proposed_upper)
+    state.advance(snapshot, gates.persistence_bars)
+    return _build_transition_decision(
+        state=state,
+        epoch_age_bars=epoch_age_bars,
+        bars_since_last_transition=bars_since_last_transition,
+        current_center=current_center,
+        current_lower=current_lower,
+        current_upper=current_upper,
+        proposed_center=proposed_center,
+        proposed_lower=proposed_lower,
+        proposed_upper=proposed_upper,
+        gates=gates,
+        action_policy=action_policy,
+        requested=requested,
+        current_atr=current_atr if current_atr is not None else state.current_atr,
+    )
 
-    raw_states = tuple(snapshot.state for snapshot in snapshots)
-    raw_state, raw_state_streak = _tail_run(raw_states)
-    current_atr = _resolve_current_atr(current_atr, snapshots)
 
-    if raw_states:
-        confirmed_state = _resolve_confirmed_state(raw_states, gates.persistence_bars)
-        previous_confirmed_state = (
-            _resolve_confirmed_state(raw_states[:-1], gates.persistence_bars)
-            if len(raw_states) > 1
-            else confirmed_state
-        )
-    else:
-        confirmed_state = "UNCERTAIN"
-        previous_confirmed_state = "UNCERTAIN"
-
-    state_changed = confirmed_state != previous_confirmed_state
+def _build_transition_decision(
+    *,
+    state: RegimeTransitionState,
+    epoch_age_bars: int,
+    bars_since_last_transition: int,
+    current_center: float,
+    current_lower: float,
+    current_upper: float,
+    proposed_center: float,
+    proposed_lower: float,
+    proposed_upper: float,
+    gates: RegimeGateConfig,
+    action_policy: RegimeActionPolicyConfig,
+    requested: RegimeAction,
+    current_atr: float | None,
+) -> RegimeTransitionDecision:
+    state_changed = state.confirmed_state != state.previous_confirmed_state
 
     current_width = current_upper - current_lower
     proposed_width = proposed_upper - proposed_lower
@@ -105,19 +297,22 @@ def decide_regime_transition(
 
     enter_gate = GateEvidence(
         name="enter_persistence",
-        passed=raw_state_streak >= gates.persistence_bars,
-        observed={"raw_state": raw_state, "streak": raw_state_streak},
+        passed=state.raw_state_streak >= gates.persistence_bars,
+        observed={"raw_state": state.raw_state, "streak": state.raw_state_streak},
         threshold={"required": gates.persistence_bars},
         reason=(
             "latest regime state persisted long enough"
-            if raw_state_streak >= gates.persistence_bars
+            if state.raw_state_streak >= gates.persistence_bars
             else "latest regime state has not persisted long enough"
         ),
     )
     exit_gate = GateEvidence(
         name="exit_persistence",
         passed=state_changed,
-        observed={"previous": previous_confirmed_state, "confirmed": confirmed_state},
+        observed={
+            "previous": state.previous_confirmed_state,
+            "confirmed": state.confirmed_state,
+        },
         threshold={"required": gates.persistence_bars},
         reason=(
             "prior confirmed state was contradicted long enough"
@@ -194,7 +389,7 @@ def decide_regime_transition(
         ),
     )
     permission_gate = _permission_gate(
-        confirmed_state=confirmed_state,
+        confirmed_state=state.confirmed_state,
         requested_action=requested,
         action_policy=action_policy,
         current_center=current_center,
@@ -240,10 +435,10 @@ def decide_regime_transition(
 
     return RegimeTransitionDecision(
         outcome=outcome,
-        confirmed_state=confirmed_state,
-        previous_confirmed_state=previous_confirmed_state,
-        raw_state=raw_state,
-        raw_state_streak=raw_state_streak,
+        confirmed_state=state.confirmed_state,
+        previous_confirmed_state=state.previous_confirmed_state,
+        raw_state=state.raw_state,
+        raw_state_streak=state.raw_state_streak,
         persistence_bars_required=gates.persistence_bars,
         epoch_age_bars=epoch_age_bars,
         proposed_center=proposed_center,

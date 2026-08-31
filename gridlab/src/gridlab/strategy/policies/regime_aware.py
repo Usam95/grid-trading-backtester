@@ -22,7 +22,8 @@ from gridlab.strategy.policies.base import FilterPolicy, GridPlan, RecenterPolic
 from gridlab.strategy.regime_transition import (
     RegimeAction,
     RegimeTransitionDecision,
-    decide_regime_transition,
+    RegimeTransitionState,
+    decide_regime_transition_incremental,
 )
 
 
@@ -33,10 +34,12 @@ class RegimeAwareTransitionPolicy(FilterPolicy, RecenterPolicy):
     regime: RegimeAdaptationConfig
     snapshots: list[RegimeIndicatorSnapshot] = field(default_factory=list)
     backtest_config: BacktestConfig | None = None
+    transition_state: RegimeTransitionState = field(default_factory=RegimeTransitionState)
 
     def prepare_run(self, candles: Sequence[Candle], config: BacktestConfig) -> None:
         self.backtest_config = config
         self.snapshots = classify_regime_snapshots(candles, self.regime.indicators)
+        self.transition_state = RegimeTransitionState()
         closes: list[float] = []
         lookback = max(1, self.regime.range_lookback_bars)
         for candle, snapshot in zip(candles, self.snapshots):
@@ -59,6 +62,25 @@ class RegimeAwareTransitionPolicy(FilterPolicy, RecenterPolicy):
         if 0 <= bar_index < len(self.snapshots):
             return self.snapshots[bar_index]
         return None
+
+    def observe_bar(self, bar_index: int) -> RegimeTransitionState | None:
+        """Advance transition state through the next requested bar.
+
+        The strategy may spend more than one bar cancelling and reconciling a
+        pending epoch transition.  Observing every bar here keeps the
+        confirmation state causal even while no decision is requested.
+        """
+        if not (0 <= bar_index < len(self.snapshots)):
+            return None
+        next_bar = 0 if self.transition_state.processed_bar_index is None else (
+            self.transition_state.processed_bar_index + 1
+        )
+        for index in range(next_bar, bar_index + 1):
+            self.transition_state.advance(
+                self.snapshots[index],
+                self.regime.gates.persistence_bars,
+            )
+        return self.transition_state
 
     def allow(self, side: Side, ctx: StrategyContext) -> bool:
         state = ctx.candle.extra.get("regime_state")
@@ -88,10 +110,10 @@ class RegimeAwareTransitionPolicy(FilterPolicy, RecenterPolicy):
         snapshot = self.snapshot_for(ctx.bar_index)
         if snapshot is None:
             return None
-        if current_atr is None:
-            current_atr = snapshot.atr
-        return decide_regime_transition(
-            self.snapshots[: ctx.bar_index + 1],
+        self.observe_bar(ctx.bar_index)
+        return decide_regime_transition_incremental(
+            self.transition_state,
+            snapshot,
             epoch_age_bars=epoch_age_bars,
             bars_since_last_transition=bars_since_last_transition,
             current_center=plan.center,
