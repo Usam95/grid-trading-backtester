@@ -543,6 +543,10 @@ class GridStrategy(Strategy):
     def _regime_on_bar(self, ctx: StrategyContext) -> list[EngineAction]:
         assert self._regime_policy is not None
         actions: list[EngineAction] = []
+        # Advance the bounded transition state before any pending-transition
+        # branch can return.  Cancellation/reconciliation may span bars, but
+        # those bars still belong to the causal regime history.
+        self._regime_policy.observe_bar(ctx.bar_index)
         snapshot = self._regime_policy.snapshot_for(ctx.bar_index)
         state = snapshot.state if snapshot is not None else None
 

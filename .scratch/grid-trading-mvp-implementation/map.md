@@ -8,6 +8,13 @@
   in Research Studio V2; focused backend, engine, frontend, typecheck, build,
   and Ruff verification passed.
 
+- Ticket 69 — resolved (2026-08-31). Regime-aware transition decisions now
+  consume bounded causal state in linear-time replay, while the original
+  history-based evaluator remains as a pure differential reference. Fixed and
+  randomized parity, warm-up/boundary, no-history-slice, timing, scaling, and
+  representative economic replay checks passed; the 1,000→4,000 transition
+  benchmark measured 4.31x after warm-up versus the recorded 11.3x baseline.
+
 - Ticket 54A — resolved (2026-08-28). Added backend-owned activation rules and
   accessible conditional disclosure for range, spacing, and sizing controls.
   Guided hides inactive fields with an announced count; Advanced shows them
@@ -285,8 +292,8 @@ pathological workload.
 
 ### Ticket sequence and blocking frontier
 
-- [Ticket 69 — Evaluate regime transitions in linear time](issues/69-evaluate-regime-transitions-in-linear-time.md) — ready-for-agent; can start immediately.
-- [Ticket 70 — Compact repeated transition-posture evidence](issues/70-compact-transition-posture-evidence.md) — blocked by 69.
+- [Ticket 69 — Evaluate regime transitions in linear time](issues/69-evaluate-regime-transitions-in-linear-time.md) — resolved; bounded transition state and focused parity/performance evidence are recorded.
+- [Ticket 70 — Compact repeated transition-posture evidence](issues/70-compact-transition-posture-evidence.md) — ready-for-agent; Ticket 69 is resolved.
 - [Ticket 71 — Reject statically infeasible trials before replay](issues/71-reject-statically-infeasible-trials.md) — ready-for-agent; independent frontier after 69 if working one-by-one.
 - [Ticket 72 — Expand a lightweight durable research-progress seam](issues/72-expand-lightweight-research-progress-seam.md) — ready-for-agent; independent frontier after 71 if working one-by-one.
 - [Ticket 73 — Migrate trials to immutable result artifacts](issues/73-migrate-trials-to-immutable-result-artifacts.md) — blocked by 70 and 72.

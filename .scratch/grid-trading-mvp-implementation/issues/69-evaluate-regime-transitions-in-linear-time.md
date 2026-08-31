@@ -8,7 +8,7 @@ must grow approximately in proportion to the admitted bar count.
 
 **Blocked by:** None — can start immediately.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Why this ticket exists
 
@@ -39,19 +39,19 @@ be corrected before parallel search or a compiled kernel is introduced.
 
 ## Acceptance criteria
 
-- [ ] Every incremental transition decision matches the existing reference
+- [x] Every incremental transition decision matches the existing reference
       decision for fixed golden histories and randomized time-ordered histories.
-- [ ] Boundary tests cover warm-up completion, persistence reset, alternating
+- [x] Boundary tests cover warm-up completion, persistence reset, alternating
       candidates, uncertain states, permission blocks, and repeated confirmed
       states.
-- [ ] Instrumentation or a regression test proves that transition work per bar
+- [x] Instrumentation or a regression test proves that transition work per bar
       is independent of total prior-history length.
-- [ ] On the declared benchmark fixture, increasing 1,000 bars to 4,000 bars
+- [x] On the declared benchmark fixture, increasing 1,000 bars to 4,000 bars
       costs no more than 5.5 times as much after warm-up; absolute timings remain
       diagnostic rather than portable release guarantees.
-- [ ] Existing canonical accounting, fill, epoch, safety, terminal-disposal, and
+- [x] Existing canonical accounting, fill, epoch, safety, terminal-disposal, and
       result-identity regression tests remain green.
-- [ ] A representative long selected-configuration replay produces materially
+- [x] A representative long selected-configuration replay produces materially
       identical economic output and substantially lower engine time.
 
 ## Required verification
@@ -71,6 +71,64 @@ be corrected before parallel search or a compiled kernel is introduced.
 - Do not add multiprocessing, cache reuse, or a compiled execution path.
 - Do not change classifier thresholds, persistence periods, financial metrics,
   or candidate eligibility.
+
+## Answer
+
+Implemented on branch `codex/ticket-69-linear-regime-transitions`.
+
+- Added bounded `RegimeTransitionState` for confirmed state, candidate state,
+  candidate persistence, prior confirmation, and the raw-state tail. The
+  regime-aware strategy observes each bar, including bars spent reconciling a
+  pending transition, and no longer slices a snapshot history during replay.
+- Preserved the original history-based `decide_regime_transition` behavior as
+  a pure reference seam and added differential coverage for four fixed golden
+  histories plus Hypothesis-generated time-ordered histories. Decision objects
+  compare every field, including gate evidence and reason strings.
+- Added warm-up/persistence reset, alternating candidate, uncertain,
+  permission-block, repeated-confirmed, no-history-slice, and raw engine timing
+  regression coverage. A 1,200-bar regime-aware replay compared the full
+  equity series, fills, events, rejections, epochs, inventory, turnover, fees,
+  PnL, and final equity against the reference seam.
+- Added raw `EngineResult.timing` diagnostics for input materialization,
+  strategy preparation, replay, and engine finalization. Evidence construction,
+  serialization, and persistence remain outside these engine timings and are
+  not added to identity-bearing facade payloads, preserving deterministic
+  result fingerprints.
+
+Performance evidence:
+
+- The deterministic regression fixture processes 1,000 and 4,000 post-warm-up
+  bars (128-bar warm-up), instruments exactly one bounded-state advance per
+  bar, and applies the `5.5x` red threshold to those counts. A separate
+  seven-run median wall-clock diagnostic measured `0.02143s`/`0.09246s`
+  (`4.31x`) for 1,000/4,000 bars. The ticket's pre-change measurement was
+  `0.20s`/`2.31s` (`11.3x`).
+- `cProfile` on 4,000 incremental bars found the remaining work concentrated
+  in `_build_transition_decision` (0.259s cumulative), `GateEvidence` object
+  construction (0.137s total), `_permission_gate` (0.034s), and bounded
+  `RegimeTransitionState.advance` (0.004s); no history traversal remains in
+  the production path.
+- On the representative 1,200-bar selected configuration, incremental replay
+  measured `0.1124s` versus `0.2762s` through the reference seam, while the
+  economic outputs were identical.
+
+Verification:
+
+- Ticket 69 tests: passed, including fixed/random differential tests,
+  boundary tests, warm-up-aware scaling threshold, full economic parity, and
+  raw timing diagnostics.
+- Final focused suite: Ticket 69, Ticket 14, Ticket 15, regime range lookback,
+  Ticket 47 adaptive grid, canonical engine, strategy, and canonical adaptive
+  regressions all passed.
+- Ruff checks passed for every changed Python file.
+- The implementation commit SHA and the `--no-ff` merge SHA are reported in
+  the final handoff. The merge is performed only after this reviewed commit is
+  created; a commit cannot contain its own final SHA without changing it.
+
+Known warnings and risks: benchmark wall-clock values are diagnostic and may
+vary by host; pytest emitted pre-existing cache-directory permission warnings
+in the worktree. The complete historical baseline gate was not run because
+Ticket 69 requested focused verification rather than release verification.
 
 ## Agent, branch, and completion
 

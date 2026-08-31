@@ -94,10 +94,12 @@ Source: ticket 13 hysteresis update.
 - The engine treats each `1m` candle as the atomic decision unit.
 - Bar index `t` means the decision can only depend on information available at
   bars `0..t`.
-- The regime-aware strategy uses the snapshot prefix up to the current bar
-  (`self.snapshots[:ctx.bar_index + 1]`), and the no-lookahead test in ticket
-  13 verifies that truncating the input at `t` yields the same snapshot at `t`
-  as the full series.
+- The regime-aware strategy prepares the full past-only snapshot series once,
+  then evaluates transitions from bounded state as bars arrive; it does not
+  copy or rescan a snapshot prefix during replay. The pure history-prefix
+  evaluator remains available for differential characterization. The
+  no-lookahead test in Ticket 13 verifies that truncating the input at `t`
+  yields the same snapshot at `t` as the full series.
 
 ## Configuration field reference
 

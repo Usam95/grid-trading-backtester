@@ -18,10 +18,10 @@ JSON serialization.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from datetime import datetime
-from time import monotonic
+from time import monotonic, perf_counter
 from typing import Callable, Optional
 
 from gridlab.config.config import BacktestConfig
@@ -48,6 +48,22 @@ from gridlab.strategy.base import Strategy, StrategyContext
 
 
 @dataclass(slots=True)
+class EngineTiming:
+    """Diagnostic timings for engine-owned stages of one replay.
+
+    Evidence construction, serialization, and persistence happen outside the
+    canonical engine and are intentionally not folded into these timings.
+    These values live only on the raw engine result; identity-bearing API and
+    persisted evidence payloads must remain deterministic.
+    """
+
+    input_materialization_seconds: float = 0.0
+    strategy_preparation_seconds: float = 0.0
+    replay_seconds: float = 0.0
+    result_finalization_seconds: float = 0.0
+
+
+@dataclass(slots=True)
 class EngineResult:
     """Raw output of a run. The results layer turns this into metrics/report."""
     config: BacktestConfig
@@ -68,6 +84,7 @@ class EngineResult:
     realized_pnl: float
     periods_per_year: float
     bars: int
+    timing: EngineTiming = field(default_factory=EngineTiming)
     liquidated: bool = False
     executed_quote_notional: float = 0.0
     bootstrap_executed_quote_notional: float = 0.0
@@ -107,7 +124,9 @@ class BacktestEngine:
         progress_callback: Callable[[int, int], None] | None = None,
     ) -> EngineResult:
         cfg = self.config
+        input_started = perf_counter()
         candles: list[Candle] = list(data.candles())
+        input_materialization_seconds = perf_counter() - input_started
         n = len(candles)
 
         progress_stride = max(1, n // 100) if n else 1
@@ -125,8 +144,12 @@ class BacktestEngine:
         report_progress(0, force=True)
 
         prepare_run = getattr(strategy, "prepare_run", None)
+        preparation_started = perf_counter()
         if callable(prepare_run):
             prepare_run(candles, cfg)
+        strategy_preparation_seconds = perf_counter() - preparation_started
+
+        replay_started = perf_counter()
 
         ledger = Ledger(cfg.initial_cash, cfg.market_type, cfg.symbol)
         open_orders: dict[str, Order] = {}
@@ -604,9 +627,11 @@ class BacktestEngine:
             if equity_curve:
                 equity_curve[-1] = ledger.equity(last.close)
 
+        replay_seconds = perf_counter() - replay_started
+
+        finalization_started = perf_counter()
         if accounting is not None:
             accounting.finalize()
-
         periods = cfg.periods_per_year or _infer_periods_per_year(timestamps)
         final_equity = equity_curve[-1] if equity_curve else cfg.initial_cash
         (
@@ -622,6 +647,7 @@ class BacktestEngine:
             if final_base_holdings == Decimal("0")
             else "retained_base_holdings"
         )
+        result_finalization_seconds = perf_counter() - finalization_started
 
         return EngineResult(
             config=cfg,
@@ -642,6 +668,12 @@ class BacktestEngine:
             realized_pnl=ledger.realized_pnl,
             periods_per_year=periods,
             bars=n,
+            timing=EngineTiming(
+                input_materialization_seconds=input_materialization_seconds,
+                strategy_preparation_seconds=strategy_preparation_seconds,
+                replay_seconds=replay_seconds,
+                result_finalization_seconds=result_finalization_seconds,
+            ),
             liquidated=liquidated,
             executed_quote_notional=executed_quote_notional,
             bootstrap_executed_quote_notional=bootstrap_quote_notional,
