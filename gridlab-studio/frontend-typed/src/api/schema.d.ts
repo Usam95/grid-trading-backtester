@@ -1195,6 +1195,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/sections/{section}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Selected Result Section */
+        get: operations["get_research_selected_result_section_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__sections__section__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/projects/{project_id}/search/jobs": {
         parameters: {
             query?: never;
@@ -5734,6 +5751,35 @@ export interface components {
             /** Planned Trials */
             planned_trials: number;
         };
+        /**
+         * ResearchResultSectionResponse
+         * @description One integrity-checked lazy partition of an immutable result.
+         */
+        ResearchResultSectionResponse: {
+            /** Artifact Byte Length */
+            artifact_byte_length?: number | null;
+            /** Artifact Digest */
+            artifact_digest?: string | null;
+            /** Artifact Id */
+            artifact_id?: string | null;
+            /** Candidate Ordinal */
+            candidate_ordinal?: number | null;
+            /** Job Id */
+            job_id: string;
+            /** Payload */
+            payload?: {
+                [key: string]: unknown;
+            };
+            /** Project Id */
+            project_id: string;
+            /** Result Id */
+            result_id: string;
+            /**
+             * Section
+             * @enum {string}
+             */
+            section: "overview" | "grid_and_trades" | "performance" | "regimes_and_adaptation" | "robustness" | "evidence_and_audit" | "compare";
+        };
         /** ResearchResultSectionState */
         ResearchResultSectionState: {
             /**
@@ -5928,6 +5974,12 @@ export interface components {
              */
             rejected_trials: number;
             request: components["schemas"]["ResearchSearchRequest"];
+            /**
+             * Result Storage
+             * @default embedded
+             * @enum {string}
+             */
+            result_storage: "embedded" | "artifacts";
             /** Started At */
             started_at?: string | null;
             /**
@@ -6076,6 +6128,14 @@ export interface components {
         };
         /** ResearchSearchTrial */
         ResearchSearchTrial: {
+            /** Artifact Byte Length */
+            artifact_byte_length?: number | null;
+            /** Artifact Digest */
+            artifact_digest?: string | null;
+            /** Artifact Id */
+            artifact_id?: string | null;
+            /** Artifact Sections */
+            artifact_sections?: string[];
             /** Configuration Identity */
             configuration_identity: string;
             /** Engine Configuration Identity */
@@ -6096,12 +6156,18 @@ export interface components {
             result?: {
                 [key: string]: unknown;
             } | null;
+            /** Result Id */
+            result_id?: string | null;
+            /** Result Summary */
+            result_summary?: {
+                [key: string]: unknown;
+            };
             static_feasibility?: components["schemas"]["ResearchStaticFeasibility"] | null;
             /**
              * Status
              * @enum {string}
              */
-            status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "INVALID" | "DUPLICATE" | "REJECTED";
+            status: "PENDING" | "RUNNING" | "COMPLETED" | "CANCELLED" | "FAILED" | "INVALID" | "DUPLICATE" | "REJECTED";
         };
         /** ResearchSelectedResult */
         ResearchSelectedResult: {
@@ -9183,6 +9249,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchSelectedResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_selected_result_section_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__sections__section__get: {
+        parameters: {
+            query?: {
+                result_id?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+                ordinal: number;
+                section: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchResultSectionResponse"];
                 };
             };
             /** @description Validation Error */

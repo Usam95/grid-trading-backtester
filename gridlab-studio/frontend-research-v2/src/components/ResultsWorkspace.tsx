@@ -4,6 +4,7 @@ import type {
   ResearchProject,
   ResearchResultCatalogueItem,
   ResearchResultProvenance,
+  ResearchResultSectionResponse,
   ResearchResultsCatalogue,
   ResearchResultsPort,
   ResearchSelectedResult,
@@ -67,10 +68,13 @@ export function ResultsWorkspace({
   const [state, setState] = useState<LoadState>("loading");
   const [error, setError] = useState<string>();
   const [query, setQuery] = useState<ResultsQuery>(DEFAULT_RESULTS_QUERY);
+  const [loadedSection, setLoadedSection] = useState<ResearchResultSectionResponse>();
+  const [sectionLoading, setSectionLoading] = useState(false);
+  const [sectionError, setSectionError] = useState<string>();
   const requestGeneration = useRef(0);
-  // Section navigation is presentation-only. Keep the request key limited to
-  // the immutable result identity so changing Overview/Grid trades/etc. never
-  // refetches the same backend result.
+  const sectionCache = useRef(new Map<string, ResearchResultSectionResponse>());
+  // The selected result is compact metadata. Heavy partitions are requested
+  // only for the active section and remain cached by immutable result identity.
   const selectionKey = selection
     ? selection.kind === "search_candidate"
       ? `search:${selection.jobId}:${selection.ordinal}:${selection.resultId}`
@@ -141,6 +145,58 @@ export function ResultsWorkspace({
     else void loadCatalogue();
   }, [selectionKey, loadExactResult, loadCatalogue]);
 
+  const activeSection = section ?? "overview";
+  useEffect(() => {
+    if (
+      !selected ||
+      !selection ||
+      selection.kind !== "search_candidate" ||
+      activeSection === "overview" ||
+      activeSection === "compare"
+    ) {
+      setLoadedSection(undefined);
+      setSectionLoading(false);
+      setSectionError(undefined);
+      return;
+    }
+    const state = selected.section_states.find((item) => item.key === activeSection);
+    if (!state || state.status === "unavailable") {
+      setLoadedSection(undefined);
+      setSectionLoading(false);
+      setSectionError(undefined);
+      return;
+    }
+    const cacheKey = `${selectionKey}:${activeSection}`;
+    const cached = sectionCache.current.get(cacheKey);
+    if (cached) {
+      setLoadedSection(cached);
+      setSectionLoading(false);
+      setSectionError(undefined);
+      return;
+    }
+    let cancelled = false;
+    setLoadedSection(undefined);
+    setSectionLoading(true);
+    setSectionError(undefined);
+    void port.getSearchResultSection(
+      project.id,
+      selection.jobId,
+      selection.ordinal,
+      selection.resultId,
+      activeSection,
+    ).then((value) => {
+      if (cancelled) return;
+      sectionCache.current.set(cacheKey, value);
+      setLoadedSection(value);
+      setSectionLoading(false);
+    }).catch((reason: unknown) => {
+      if (cancelled) return;
+      setSectionError(errorMessage(reason, "The requested result section is unavailable."));
+      setSectionLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [activeSection, port, project.id, selected, selection, selectionKey]);
+
   if (state === "loading") {
     return (
       <section className="results-screen card" aria-busy="true" aria-labelledby="results-heading">
@@ -178,7 +234,16 @@ export function ResultsWorkspace({
   }
 
   if (selected) {
-    return <SelectedResultView project={project} result={selected} section={section} />;
+    return (
+      <SelectedResultView
+        project={project}
+        result={selected}
+        section={section}
+        loadedSection={loadedSection}
+        sectionLoading={sectionLoading}
+        sectionError={sectionError}
+      />
+    );
   }
 
   return (
@@ -401,10 +466,16 @@ function SelectedResultView({
   project,
   result,
   section,
+  loadedSection,
+  sectionLoading,
+  sectionError,
 }: {
   project: ResearchProject;
   result: ResearchSelectedResult;
   section?: ResultSectionKey;
+  loadedSection?: ResearchResultSectionResponse;
+  sectionLoading: boolean;
+  sectionError?: string;
 }) {
   const sectionHref = (key: ResultSectionKey) => {
     const base = result.links.result ?? projectHref(project.id, "results");
@@ -444,7 +515,7 @@ function SelectedResultView({
       </nav>
 
       <p className="result-detail__view-note" role="status">
-        Each section is a view of the same immutable result. Changing sections does not reload the result.
+        Overview is compact result metadata. Detail sections load their integrity-checked artifact partition on demand.
       </p>
 
       {activeKey === "overview" && (
@@ -478,19 +549,15 @@ function SelectedResultView({
       )}
 
       {activeKey === "grid_and_trades" && (
-        <ResultAvailabilitySection state={stateByKey.get("grid_and_trades")} />
+        <LazyResultSection state={stateByKey.get("grid_and_trades")} loaded={loadedSection} loading={sectionLoading} error={sectionError} />
       )}
 
       {activeKey === "performance" && (
-        <section id="result-section-performance" className="result-section card" aria-labelledby="result-performance-heading">
-          <h3 id="result-performance-heading">Performance</h3>
-          <p>{stateByKey.get("performance")?.reason}</p>
-          <p className="muted">Values above are rendered from the backend display contract; this browser does not recalculate them.</p>
-        </section>
+        <LazyResultSection state={stateByKey.get("performance")} loaded={loadedSection} loading={sectionLoading} error={sectionError} />
       )}
 
       {activeKey === "regimes_and_adaptation" && (
-        <ResultAvailabilitySection state={stateByKey.get("regimes_and_adaptation")} />
+        <LazyResultSection state={stateByKey.get("regimes_and_adaptation")} loaded={loadedSection} loading={sectionLoading} error={sectionError} />
       )}
       {activeKey === "robustness" && (
         <ResultAvailabilitySection state={stateByKey.get("robustness")} />
@@ -608,6 +675,43 @@ function ResultAvailabilitySection({
       <h3 id={`result-${state.key}-heading`}>{state.label}</h3>
       <p className="result-section__status">{state.status.replaceAll("_", " ")}</p>
       <p>{state.reason}</p>
+    </section>
+  );
+}
+
+function LazyResultSection({
+  state,
+  loaded,
+  loading,
+  error,
+}: {
+  state: ResearchSelectedResult["section_states"][number] | undefined;
+  loaded?: ResearchResultSectionResponse;
+  loading: boolean;
+  error?: string;
+}) {
+  if (!state) return null;
+  return (
+    <section
+      id={`result-section-${state.key}`}
+      className={`result-section card result-section--${state.status}`}
+      aria-labelledby={`result-${state.key}-heading`}
+    >
+      <h3 id={`result-${state.key}-heading`}>{state.label}</h3>
+      {loading && <p role="status" className="muted">Loading the {state.label.toLowerCase()} artifact partition…</p>}
+      {error && <p role="alert" className="blocker">{error}</p>}
+      {!loading && !error && loaded && (
+        <>
+          <p className="result-section__status">Integrity-checked partition loaded</p>
+          <p>{state.reason}</p>
+          <p className="muted">This view reads only the selected partition; financial values remain backend-owned.</p>
+          <details>
+            <summary>Show backend partition data</summary>
+            <pre>{JSON.stringify(loaded.payload, null, 2)}</pre>
+          </details>
+        </>
+      )}
+      {!loading && !error && !loaded && <p>{state.reason}</p>}
     </section>
   );
 }

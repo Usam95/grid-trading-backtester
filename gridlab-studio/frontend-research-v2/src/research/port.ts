@@ -66,6 +66,7 @@ export type ResearchResultCandidateSummary = components["schemas"]["ResearchResu
 export type ResearchResultProvenance = components["schemas"]["ResearchResultProvenance"];
 export type ResearchSelectedResult = components["schemas"]["ResearchSelectedResult"];
 export type ResearchResultSectionState = components["schemas"]["ResearchResultSectionState"];
+export type ResearchResultSectionResponse = components["schemas"]["ResearchResultSectionResponse"];
 
 export type LifecycleState = ResearchProject["lifecycle_state"];
 export type ResumeStep = ResearchProject["resume_step"];
@@ -168,6 +169,13 @@ export interface ResearchResultsPort {
     jobId: string,
     artifactId: string,
   ): Promise<ResearchSelectedResult>;
+  getSearchResultSection(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+    section: ResearchResultSectionResponse["section"],
+  ): Promise<ResearchResultSectionResponse>;
 }
 
 export function isResearchDataPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchDataPort {

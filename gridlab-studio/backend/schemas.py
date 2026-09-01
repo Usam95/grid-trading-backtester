@@ -939,11 +939,20 @@ class ResearchSearchTrial(_Block):
     planned_engine_configuration_identity: Optional[str] = None
     engine_configuration_identity: Optional[str] = None
     status: Literal[
-        "PENDING", "RUNNING", "COMPLETED", "FAILED", "INVALID", "DUPLICATE", "REJECTED"
+        "PENDING", "RUNNING", "COMPLETED", "CANCELLED", "FAILED", "INVALID", "DUPLICATE", "REJECTED"
     ]
     static_feasibility: Optional[ResearchStaticFeasibility] = None
     rejection_reasons: list[str] = Field(default_factory=list)
     result: Optional[dict[str, Any]] = None
+    # Ticket 73 stores terminal evidence outside the durable job payload.  The
+    # following fields are deliberately compact and remain in the trial
+    # ledger so catalogue/status reads never need to open an artifact.
+    result_id: Optional[str] = None
+    artifact_id: Optional[str] = None
+    artifact_digest: Optional[str] = None
+    artifact_byte_length: Optional[int] = Field(default=None, ge=0)
+    artifact_sections: list[str] = Field(default_factory=list)
+    result_summary: dict[str, Any] = Field(default_factory=dict)
     error: Optional[str] = None
 
 
@@ -988,6 +997,7 @@ class ResearchSearchJob(_Block):
     preview: ResearchSearchPreview
     identity: ResearchSearchIdentity
     trials: list[ResearchSearchTrial] = Field(default_factory=list)
+    result_storage: Literal["embedded", "artifacts"] = "embedded"
     attempted_trials: int = Field(default=0, ge=0)
     completed_trials: int = Field(default=0, ge=0)
     failed_trials: int = Field(default=0, ge=0)
@@ -1034,8 +1044,8 @@ class ResearchSearchJobLifecycle(_Block):
 
     This is an internal persistence/read-model contract.  It intentionally
     contains no request, preview, identity, trial parameters, or immutable
-    result bodies; those remain in the legacy job representation until the
-    later artifact migration ticket.
+    result bodies; trial outcomes and artifact references live in the compact
+    search summary, while legacy payloads remain readable for compatibility.
     """
 
     schema_version: Literal["research-search-lifecycle/v1"] = "research-search-lifecycle/v1"
@@ -1558,6 +1568,20 @@ class ResearchSelectedResult(_Block):
     section_states: list[ResearchResultSectionState]
     limitations: list[str] = Field(default_factory=list)
     links: ResearchResultLinks
+
+
+class ResearchResultSectionResponse(_Block):
+    """One integrity-checked lazy partition of an immutable result."""
+
+    result_id: str
+    project_id: str
+    job_id: str
+    candidate_ordinal: Optional[int] = Field(default=None, ge=0)
+    section: ResearchResultSectionKey
+    artifact_id: Optional[str] = None
+    artifact_digest: Optional[str] = None
+    artifact_byte_length: Optional[int] = Field(default=None, ge=0)
+    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class ExperimentsJobRequest(_Block):

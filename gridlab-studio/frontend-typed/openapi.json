@@ -12561,6 +12561,95 @@
         "title": "ResearchResultSearchSummary",
         "type": "object"
       },
+      "ResearchResultSectionResponse": {
+        "description": "One integrity-checked lazy partition of an immutable result.",
+        "properties": {
+          "artifact_byte_length": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Byte Length"
+          },
+          "artifact_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Digest"
+          },
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
+          "candidate_ordinal": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Ordinal"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "result_id": {
+            "title": "Result Id",
+            "type": "string"
+          },
+          "section": {
+            "enum": [
+              "overview",
+              "grid_and_trades",
+              "performance",
+              "regimes_and_adaptation",
+              "robustness",
+              "evidence_and_audit",
+              "compare"
+            ],
+            "title": "Section",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result_id",
+          "project_id",
+          "job_id",
+          "section"
+        ],
+        "title": "ResearchResultSectionResponse",
+        "type": "object"
+      },
       "ResearchResultSectionState": {
         "properties": {
           "key": {
@@ -13074,6 +13163,15 @@
           "request": {
             "$ref": "#/components/schemas/ResearchSearchRequest"
           },
+          "result_storage": {
+            "default": "embedded",
+            "enum": [
+              "embedded",
+              "artifacts"
+            ],
+            "title": "Result Storage",
+            "type": "string"
+          },
           "started_at": {
             "anyOf": [
               {
@@ -13449,6 +13547,47 @@
       },
       "ResearchSearchTrial": {
         "properties": {
+          "artifact_byte_length": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Byte Length"
+          },
+          "artifact_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Digest"
+          },
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
+          "artifact_sections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Artifact Sections",
+            "type": "array"
+          },
           "configuration_identity": {
             "title": "Configuration Identity",
             "type": "string"
@@ -13515,6 +13654,22 @@
             ],
             "title": "Result"
           },
+          "result_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Id"
+          },
+          "result_summary": {
+            "additionalProperties": true,
+            "title": "Result Summary",
+            "type": "object"
+          },
           "static_feasibility": {
             "anyOf": [
               {
@@ -13530,6 +13685,7 @@
               "PENDING",
               "RUNNING",
               "COMPLETED",
+              "CANCELLED",
               "FAILED",
               "INVALID",
               "DUPLICATE",
@@ -19317,6 +19473,104 @@
           }
         },
         "summary": "Get Research Selected Result"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/sections/{section}": {
+      "get": {
+        "operationId": "get_research_selected_result_section_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__sections__section__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "section",
+            "required": true,
+            "schema": {
+              "title": "Section",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "result_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchResultSectionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Selected Result Section"
       }
     },
     "/api/studio/research/projects/{project_id}/search/jobs": {

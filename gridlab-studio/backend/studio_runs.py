@@ -33,6 +33,16 @@ from backend.schemas import (
     ResearchSearchWorkerHistoryEntry,
     StudioBacktestRun,
 )
+from backend.research_artifacts import (
+    ResultArtifactIntegrityError,
+    artifact_identity,
+    artifact_trial_fields,
+    build_artifact_record,
+    canonical_json,
+    compact_result_summary,
+    decompress_json,
+    result_identity,
+)
 
 
 _SEARCH_LIFECYCLE_TABLE = "studio_research_search_job_lifecycle"
@@ -42,6 +52,14 @@ _SEARCH_LIFECYCLE_MIGRATION_CHECKSUM = (
     "sha256:"
     + hashlib.sha256(
         b"ticket-72-research-search-lifecycle-v1:additive-lifecycle-table"
+    ).hexdigest()
+)
+_SEARCH_ARTIFACT_SCHEMA_VERSION = "research-trial-artifact/v1"
+_SEARCH_ARTIFACT_MIGRATION_ID = "ticket-73-research-trial-artifacts-v1"
+_SEARCH_ARTIFACT_MIGRATION_CHECKSUM = (
+    "sha256:"
+    + hashlib.sha256(
+        b"ticket-73-research-trial-artifacts-v1:immutable-partitioned-results"
     ).hexdigest()
 )
 _SCHEMA_MIGRATIONS_TABLE = "studio_schema_migrations"
@@ -145,6 +163,9 @@ class SqliteStudioRunStore:
             database, timeout=30.0, check_same_thread=False
         )
         self._connection.execute("PRAGMA busy_timeout = 30000")
+        # Focused tests may use this hook to prove that an injected failure
+        # rolls the complete artifact publication back.
+        self._artifact_write_hook: Any | None = None
         # The store is request-scoped, but the schema is database-scoped.  A
         # CREATE/COMMIT cycle on every request makes readers contend with one
         # another (and with durable workers), especially when two local Studio
@@ -412,7 +433,70 @@ class SqliteStudioRunStore:
             ON studio_research_selected_result_projections (project_id, job_id)
             """
         )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_trial_artifacts (
+                artifact_id TEXT PRIMARY KEY,
+                source_job_id TEXT NOT NULL,
+                source_trial_ordinal INTEGER NOT NULL,
+                schema_version TEXT NOT NULL,
+                result_id TEXT NOT NULL,
+                result_schema_identity TEXT,
+                result_digest TEXT NOT NULL,
+                result_byte_length INTEGER NOT NULL,
+                artifact_byte_length INTEGER NOT NULL,
+                manifest_digest TEXT NOT NULL,
+                manifest_byte_length INTEGER NOT NULL,
+                sections_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_trial_artifact_sections (
+                artifact_id TEXT NOT NULL,
+                section_key TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                byte_length INTEGER NOT NULL,
+                payload_blob BLOB NOT NULL,
+                PRIMARY KEY (artifact_id, section_key)
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_trial_artifact_bindings (
+                job_id TEXT NOT NULL,
+                trial_ordinal INTEGER NOT NULL,
+                project_id TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                result_id TEXT NOT NULL,
+                configuration_identity TEXT NOT NULL,
+                engine_configuration_identity TEXT,
+                dataset_identity TEXT NOT NULL,
+                range_identity TEXT NOT NULL,
+                benchmark_identity TEXT,
+                engine_identity TEXT NOT NULL,
+                build_identity TEXT NOT NULL,
+                PRIMARY KEY (job_id, trial_ordinal)
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_trial_artifact_bindings_scope_idx
+            ON studio_research_trial_artifact_bindings (project_id, job_id)
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_trial_artifact_sections_artifact_idx
+            ON studio_research_trial_artifact_sections (artifact_id)
+            """
+        )
         self._ensure_search_lifecycle_schema()
+        self._ensure_search_artifact_schema()
         self._backfill_search_lifecycle_rows()
         self._connection.commit()
 
@@ -427,6 +511,20 @@ class SqliteStudioRunStore:
             (_SEARCH_LIFECYCLE_TABLE,),
         ).fetchone()
         if row is None or lifecycle is None:
+            return False
+        artifacts = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_trial_artifacts'"
+        ).fetchone()
+        artifact_sections = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_trial_artifact_sections'"
+        ).fetchone()
+        artifact_bindings = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_trial_artifact_bindings'"
+        ).fetchone()
+        if artifacts is None or artifact_sections is None or artifact_bindings is None:
             return False
         lifecycle_columns = tuple(
             str(info[1])
@@ -459,7 +557,16 @@ class SqliteStudioRunStore:
                 _SEARCH_LIFECYCLE_SCHEMA_VERSION,
             ),
         ).fetchone()
-        return migration is not None
+        artifact_migration = self._connection.execute(
+            f"SELECT 1 FROM {_SCHEMA_MIGRATIONS_TABLE} "
+            "WHERE migration_id = ? AND checksum = ? AND target_version = ?",
+            (
+                _SEARCH_ARTIFACT_MIGRATION_ID,
+                _SEARCH_ARTIFACT_MIGRATION_CHECKSUM,
+                _SEARCH_ARTIFACT_SCHEMA_VERSION,
+            ),
+        ).fetchone()
+        return migration is not None and artifact_migration is not None
 
     def _ensure_search_lifecycle_schema(self) -> None:
         """Record the additive lifecycle schema and migrate older expansions."""
@@ -519,6 +626,42 @@ class SqliteStudioRunStore:
                     "legacy/research-search-job",
                     _SEARCH_LIFECYCLE_SCHEMA_VERSION,
                     _SEARCH_LIFECYCLE_MIGRATION_CHECKSUM,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+    def _ensure_search_artifact_schema(self) -> None:
+        """Record Ticket 73's additive immutable-artifact migration."""
+        integrity = self._connection.execute("PRAGMA integrity_check").fetchone()
+        if integrity != ("ok",):
+            raise RuntimeError(
+                "research trial artifact migration requires an intact database"
+            )
+        migration = self._connection.execute(
+            f"SELECT source_version, target_version, checksum "
+            f"FROM {_SCHEMA_MIGRATIONS_TABLE} WHERE migration_id = ?",
+            (_SEARCH_ARTIFACT_MIGRATION_ID,),
+        ).fetchone()
+        if migration is not None and migration != (
+            "legacy/research-search-job",
+            _SEARCH_ARTIFACT_SCHEMA_VERSION,
+            _SEARCH_ARTIFACT_MIGRATION_CHECKSUM,
+        ):
+            raise RuntimeError("research trial artifact migration checksum mismatch")
+        if migration is None:
+            self._connection.execute(
+                f"""
+                INSERT INTO {_SCHEMA_MIGRATIONS_TABLE}
+                    (migration_id, sequence, source_version, target_version,
+                     checksum, applied_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    _SEARCH_ARTIFACT_MIGRATION_ID,
+                    73,
+                    "legacy/research-search-job",
+                    _SEARCH_ARTIFACT_SCHEMA_VERSION,
+                    _SEARCH_ARTIFACT_MIGRATION_CHECKSUM,
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
@@ -881,6 +1024,12 @@ class SqliteStudioRunStore:
                         "status": compact.status,
                         "static_feasibility": compact.static_feasibility,
                         "rejection_reasons": compact.rejection_reasons,
+                        "result_id": compact.result_id,
+                        "artifact_id": compact.artifact_id,
+                        "artifact_digest": compact.artifact_digest,
+                        "artifact_byte_length": compact.artifact_byte_length,
+                        "artifact_sections": compact.artifact_sections,
+                        "result_summary": compact.result_summary,
                         "error": compact.error,
                     }
                 )
@@ -1268,7 +1417,8 @@ class SqliteStudioRunStore:
                         job.status == "CANCELLING"
                         or (
                             job.status in {"COMPLETED", "FAILED"}
-                            and job.completed_at is not None
+                            # Older compatibility callers seeded terminal
+                            # snapshots before adding completed_at.
                         )
                     )
                 )
@@ -1295,6 +1445,7 @@ class SqliteStudioRunStore:
                 ):
                     self._connection.commit()
                     return
+            job = self._prepare_research_artifact_job_in_transaction(job)
             self._connection.execute(
                 "INSERT OR REPLACE INTO studio_research_search_jobs "
                 "(job_id, project_id, updated_at, status, cache_key, payload_json) "
@@ -1322,6 +1473,24 @@ class SqliteStudioRunStore:
             "duplicate_trials": sum(status == "DUPLICATE" for status in statuses),
             "rejected_trials": sum(status == "REJECTED" for status in statuses),
         }
+
+    @staticmethod
+    def _cancel_unfinished_search_trials(job: ResearchSearchJob) -> ResearchSearchJob:
+        """Materialize cancellation for trials left pending by a stopped worker."""
+        return job.model_copy(update={
+            "trials": [
+                trial.model_copy(
+                    update={
+                        "status": "CANCELLED",
+                        "error": trial.error or "trial cancelled before completion",
+                        "result": None,
+                    }
+                )
+                if trial.status in {"PENDING", "RUNNING"}
+                else trial
+                for trial in job.trials
+            ]
+        })
 
     @staticmethod
     def _parse_claimed_at(value: datetime | None) -> datetime | None:
@@ -1378,6 +1547,464 @@ class SqliteStudioRunStore:
              job.identity.cache_key, job.model_dump_json()),
         )
         self._upsert_summary("studio_research_search_job_summaries", job)
+
+    def _publish_research_trial_artifact_in_transaction(
+        self,
+        job: ResearchSearchJob,
+        trial: Any,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Publish one immutable artifact and its job/ordinal binding.
+
+        The caller owns a transaction.  Metadata, every compressed section,
+        and the binding are inserted before the caller can commit.  Any
+        partial write therefore rolls back together with the trial checkpoint.
+        """
+        record = build_artifact_record(job, trial, result)
+        metadata = {
+            "artifact_id": record["artifact_id"],
+            "source_job_id": job.id,
+            "source_trial_ordinal": trial.ordinal,
+            "schema_version": record["schema_version"],
+            "result_id": record["result_id"],
+            "result_schema_identity": record["result_schema_identity"],
+            "result_digest": record["result_digest"],
+            "result_byte_length": record["result_byte_length"],
+            "artifact_byte_length": record["artifact_byte_length"],
+            "manifest_digest": record["manifest_digest"],
+            "manifest_byte_length": record["manifest_byte_length"],
+            "sections_json": canonical_json(record["sections"]).decode("utf-8"),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        existing = self._connection.execute(
+            "SELECT source_job_id, source_trial_ordinal, schema_version, result_id, "
+            "result_schema_identity, result_digest, result_byte_length, "
+            "artifact_byte_length, manifest_digest, manifest_byte_length, sections_json "
+            "FROM studio_research_trial_artifacts WHERE artifact_id = ?",
+            (record["artifact_id"],),
+        ).fetchone()
+        immutable_values = tuple(metadata[key] for key in (
+            "source_job_id", "source_trial_ordinal", "schema_version", "result_id",
+            "result_schema_identity", "result_digest", "result_byte_length",
+            "artifact_byte_length", "manifest_digest", "manifest_byte_length", "sections_json",
+        ))
+        if existing is None:
+            self._connection.execute(
+                """
+                INSERT INTO studio_research_trial_artifacts (
+                    artifact_id, source_job_id, source_trial_ordinal, schema_version,
+                    result_id, result_schema_identity, result_digest,
+                    result_byte_length, artifact_byte_length, manifest_digest,
+                    manifest_byte_length,
+                    sections_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                tuple(metadata.values()),
+            )
+            if self._artifact_write_hook is not None:
+                self._artifact_write_hook("metadata")
+        elif tuple(existing) != immutable_values:
+            raise ResultArtifactIntegrityError(
+                f"immutable artifact metadata changed: {record['artifact_id']}"
+            )
+
+        for section, descriptor in record["sections"].items():
+            data = record["section_bytes"][section]
+            section_row = self._connection.execute(
+                "SELECT digest, byte_length, payload_blob "
+                "FROM studio_research_trial_artifact_sections "
+                "WHERE artifact_id = ? AND section_key = ?",
+                (record["artifact_id"], section),
+            ).fetchone()
+            expected_section = (descriptor["digest"], descriptor["byte_length"], data)
+            if section_row is None:
+                self._connection.execute(
+                    """
+                    INSERT INTO studio_research_trial_artifact_sections (
+                        artifact_id, section_key, digest, byte_length, payload_blob
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (record["artifact_id"], section, *expected_section),
+                )
+                if self._artifact_write_hook is not None:
+                    self._artifact_write_hook(f"section:{section}")
+            elif tuple(section_row) != expected_section:
+                raise ResultArtifactIntegrityError(
+                    f"immutable artifact section changed: {record['artifact_id']}:{section}"
+                )
+
+        binding = (
+            job.id,
+            trial.ordinal,
+            job.project_id,
+            record["artifact_id"],
+            record["result_id"],
+            trial.configuration_identity,
+            trial.engine_configuration_identity,
+            job.identity.dataset,
+            job.identity.range,
+            job.identity.benchmark,
+            job.identity.engine_identity,
+            job.identity.build_identity,
+        )
+        existing_binding = self._connection.execute(
+            "SELECT job_id, trial_ordinal, project_id, artifact_id, result_id, "
+            "configuration_identity, engine_configuration_identity, dataset_identity, "
+            "range_identity, benchmark_identity, engine_identity, build_identity "
+            "FROM studio_research_trial_artifact_bindings "
+            "WHERE job_id = ? AND trial_ordinal = ?",
+            (job.id, trial.ordinal),
+        ).fetchone()
+        if existing_binding is None:
+            self._connection.execute(
+                """
+                INSERT INTO studio_research_trial_artifact_bindings (
+                    job_id, trial_ordinal, project_id, artifact_id, result_id,
+                    configuration_identity, engine_configuration_identity,
+                    dataset_identity, range_identity, benchmark_identity,
+                    engine_identity, build_identity
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                binding,
+            )
+            if self._artifact_write_hook is not None:
+                self._artifact_write_hook("binding")
+        elif tuple(existing_binding) != binding:
+            raise ResultArtifactIntegrityError(
+                f"immutable artifact binding changed: {job.id}:{trial.ordinal}"
+            )
+        return record
+
+    def _copy_research_trial_artifact_bindings_in_transaction(
+        self, job: ResearchSearchJob
+    ) -> None:
+        """Attach cache-hit trials to the existing immutable section blobs."""
+        for trial in job.trials:
+            if not trial.artifact_id:
+                continue
+            source = self._connection.execute(
+                "SELECT artifact_id FROM studio_research_trial_artifact_bindings "
+                "WHERE job_id = ? AND trial_ordinal = ?",
+                (job.cached_from_job_id, trial.ordinal),
+            ).fetchone()
+            if source is None or source[0] != trial.artifact_id:
+                raise ResultArtifactIntegrityError(
+                    f"cached trial artifact is not reachable: {job.id}:{trial.ordinal}"
+                )
+            metadata = self._connection.execute(
+                "SELECT project_id, result_id, configuration_identity, "
+                "engine_configuration_identity, dataset_identity, range_identity, "
+                "benchmark_identity, engine_identity, build_identity "
+                "FROM studio_research_trial_artifact_bindings "
+                "WHERE job_id = ? AND trial_ordinal = ?",
+                (job.cached_from_job_id, trial.ordinal),
+            ).fetchone()
+            if metadata is None:
+                raise ResultArtifactIntegrityError(
+                    f"cached trial artifact metadata is missing: {job.id}:{trial.ordinal}"
+                )
+            if metadata[0] != job.project_id or metadata[1] != trial.result_id:
+                raise ResultArtifactIntegrityError(
+                    f"cached trial artifact identity changed: {job.id}:{trial.ordinal}"
+                )
+            binding = (
+                job.id,
+                trial.ordinal,
+                job.project_id,
+                trial.artifact_id,
+                trial.result_id,
+                trial.configuration_identity,
+                trial.engine_configuration_identity,
+                *metadata[4:],
+            )
+            existing = self._connection.execute(
+                "SELECT project_id, artifact_id, result_id, "
+                "configuration_identity, engine_configuration_identity, "
+                "dataset_identity, range_identity, benchmark_identity, "
+                "engine_identity, build_identity "
+                "FROM studio_research_trial_artifact_bindings "
+                "WHERE job_id = ? AND trial_ordinal = ?",
+                (job.id, trial.ordinal),
+            ).fetchone()
+            if existing is None:
+                self._connection.execute(
+                    """
+                    INSERT INTO studio_research_trial_artifact_bindings (
+                        job_id, trial_ordinal, project_id, artifact_id, result_id,
+                        configuration_identity, engine_configuration_identity,
+                        dataset_identity, range_identity, benchmark_identity,
+                        engine_identity, build_identity
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    binding,
+                )
+            elif tuple(existing) != binding[2:]:
+                raise ResultArtifactIntegrityError(
+                    f"cached artifact binding changed: {job.id}:{trial.ordinal}"
+                )
+
+    def _prepare_research_artifact_job_in_transaction(
+        self, job: ResearchSearchJob
+    ) -> ResearchSearchJob:
+        if job.result_storage != "artifacts":
+            return job
+        if job.cache_hit and job.cached_from_job_id:
+            self._copy_research_trial_artifact_bindings_in_transaction(job)
+        trials = list(job.trials)
+        changed = False
+        for ordinal, trial in enumerate(trials):
+            if not isinstance(trial.result, dict) or not trial.result:
+                continue
+            record = self._publish_research_trial_artifact_in_transaction(
+                job, trial, trial.result
+            )
+            trials[ordinal] = trial.model_copy(update=artifact_trial_fields(record))
+            changed = True
+        return job.model_copy(update={"trials": trials}) if changed else job
+
+    def get_research_search_trial_artifact(
+        self,
+        project_id: str,
+        job_id: str,
+        ordinal: int,
+        section: str,
+        *,
+        expected_result_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read and verify only one compressed artifact partition."""
+        row = self._connection.execute(
+            """
+            SELECT b.project_id, b.job_id, b.trial_ordinal, b.artifact_id,
+                   b.result_id, b.configuration_identity,
+                   b.engine_configuration_identity, b.dataset_identity,
+                   b.range_identity, b.benchmark_identity, b.engine_identity,
+                   b.build_identity, a.result_id, a.schema_version, a.result_schema_identity,
+                   a.result_digest, a.result_byte_length, a.artifact_byte_length,
+                   a.manifest_digest,
+            a.manifest_byte_length, a.sections_json, s.digest,
+                   s.byte_length, s.payload_blob
+            FROM studio_research_trial_artifact_bindings AS b
+            JOIN studio_research_trial_artifacts AS a
+              ON a.artifact_id = b.artifact_id
+            LEFT JOIN studio_research_trial_artifact_sections AS s
+              ON s.artifact_id = b.artifact_id AND s.section_key = ?
+            WHERE b.project_id = ? AND b.job_id = ? AND b.trial_ordinal = ?
+            """,
+            (section, project_id, job_id, ordinal),
+        ).fetchone()
+        if row is None:
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact binding is missing: {job_id}:{ordinal}"
+            )
+        (
+            bound_project,
+            bound_job,
+            bound_ordinal,
+            artifact_id,
+            result_id,
+            configuration_identity,
+            engine_configuration_identity,
+            dataset_identity,
+            range_identity,
+            benchmark_identity,
+            engine_identity,
+            build_identity,
+            artifact_result_id,
+            schema_version,
+            result_schema_identity,
+            result_digest,
+            result_byte_length,
+            artifact_byte_length,
+            manifest_digest,
+            manifest_byte_length,
+            sections_json,
+            section_digest,
+            section_byte_length,
+            payload_blob,
+        ) = row
+        if (
+            bound_project != project_id
+            or bound_job != job_id
+            or int(bound_ordinal) != ordinal
+            or result_id != artifact_result_id
+            or expected_result_id is not None and result_id != expected_result_id
+        ):
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact identity mismatch: {job_id}:{ordinal}"
+            )
+        try:
+            sections = json.loads(sections_json)
+            manifest = canonical_json(sections)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact manifest is invalid: {artifact_id}"
+            ) from exc
+        if (
+            schema_version != _SEARCH_ARTIFACT_SCHEMA_VERSION
+            or hashlib.sha256(manifest).hexdigest() != manifest_digest
+            or len(manifest) != int(manifest_byte_length)
+            or artifact_identity(result_id, result_digest, int(result_byte_length))
+            != artifact_id
+            or sum(
+                int(value.get("byte_length", -1))
+                for value in sections.values()
+                if isinstance(value, dict)
+            ) != int(artifact_byte_length)
+        ):
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact manifest failed integrity check: {artifact_id}"
+            )
+        descriptor = sections.get(section)
+        if not isinstance(descriptor, dict) or section_digest is None or payload_blob is None:
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact section is missing: {artifact_id}:{section}"
+            )
+        if (
+            descriptor.get("digest") != section_digest
+            or int(descriptor.get("byte_length", -1)) != int(section_byte_length)
+            or len(payload_blob) != int(section_byte_length)
+            or hashlib.sha256(payload_blob).hexdigest() != section_digest
+        ):
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact section failed integrity check: {artifact_id}:{section}"
+            )
+        try:
+            payload = decompress_json(payload_blob)
+        except (OSError, EOFError, ValueError, json.JSONDecodeError) as exc:
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact section cannot be decoded: {artifact_id}:{section}"
+            ) from exc
+        if not isinstance(payload, dict):
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact section is not an object: {artifact_id}:{section}"
+            )
+        return {
+            "artifact_id": artifact_id,
+            "result_id": result_id,
+            "schema_version": schema_version,
+            "result_schema_identity": result_schema_identity,
+            "result_digest": result_digest,
+            "result_byte_length": int(result_byte_length),
+            "artifact_byte_length": int(artifact_byte_length),
+            "manifest_digest": manifest_digest,
+            "section": section,
+            "payload": payload,
+            "identities": {
+                "project": bound_project,
+                "job": bound_job,
+                "candidate": ordinal,
+                "configuration": configuration_identity,
+                "engine_configuration": engine_configuration_identity,
+                "dataset": dataset_identity,
+                "range": range_identity,
+                "benchmark": benchmark_identity,
+                "engine": engine_identity,
+                "build": build_identity,
+            },
+        }
+
+    def get_research_search_trial_artifact_reachability(
+        self, job_id: str
+    ) -> set[int]:
+        """Return artifact-bound trial ordinals without reading section blobs."""
+        rows = self._connection.execute(
+            "SELECT b.trial_ordinal "
+            "FROM studio_research_trial_artifact_bindings AS b "
+            "JOIN studio_research_trial_artifacts AS a "
+            "ON a.artifact_id = b.artifact_id AND a.result_id = b.result_id "
+            "WHERE b.job_id = ?",
+            (job_id,),
+        ).fetchall()
+        return {int(row[0]) for row in rows}
+
+    def measure_research_trial_artifact_storage(
+        self, job_id: str | None = None
+    ) -> dict[str, int | str | None]:
+        """Measure logical bytes by storage role for Ticket 73 evidence.
+
+        ``index_bytes`` uses SQLite's physical ``dbstat`` pages when the
+        optional virtual table is available.  The bundled Python SQLite build
+        does not expose that extension, so its fallback reports the logical
+        indexed-key bytes plus rowid overhead instead of silently reporting
+        zero.
+        """
+        scope = " WHERE job_id = ?" if job_id is not None else ""
+        params = (job_id,) if job_id is not None else ()
+        job_row = self._connection.execute(
+            "SELECT COALESCE(SUM(length(payload_json)), 0) "
+            "FROM studio_research_search_jobs" + scope,
+            params,
+        ).fetchone()[0]
+        summary = self._connection.execute(
+            "SELECT COALESCE(SUM(length(s.summary_json)), 0) "
+            "FROM studio_research_search_job_summaries AS s"
+            + (" WHERE s.job_id = ?" if job_id is not None else ""),
+            params,
+        ).fetchone()[0]
+        detailed = self._connection.execute(
+            "SELECT COALESCE(SUM(length(payload_blob)), 0) "
+            "FROM studio_research_trial_artifact_sections "
+            + (
+                " WHERE artifact_id IN (SELECT DISTINCT artifact_id "
+                "FROM studio_research_trial_artifact_bindings WHERE job_id = ?)"
+                if job_id is not None
+                else ""
+            ),
+            params,
+        ).fetchone()[0]
+        try:
+            index = self._connection.execute(
+                "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat "
+                "WHERE (name LIKE 'studio_research%_idx' "
+                "OR name LIKE 'sqlite_autoindex_studio_research%') "
+                "AND pagetype IN ('internal', 'leaf')"
+            ).fetchone()[0]
+        except sqlite3.DatabaseError:
+            def identifier(value: str) -> str:
+                return '"' + value.replace('"', '""') + '"'
+
+            index = 0
+            tables = self._connection.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type = 'table' AND name LIKE 'studio_research%'"
+            ).fetchall()
+            for (table_name,) in tables:
+                table_identifier = identifier(str(table_name))
+                index_rows = self._connection.execute(
+                    f"PRAGMA index_list({table_identifier})"
+                ).fetchall()
+                for index_row in index_rows:
+                    index_name = str(index_row[1])
+                    index_identifier = identifier(index_name)
+                    columns = [
+                        str(column[2])
+                        for column in self._connection.execute(
+                            f"PRAGMA index_info({index_identifier})"
+                        ).fetchall()
+                        if column[2] is not None
+                    ]
+                    if not columns:
+                        continue
+                    selected = ", ".join(identifier(column) for column in columns)
+                    values = self._connection.execute(
+                        f"SELECT {selected} FROM {table_identifier}"
+                    ).fetchall()
+                    index += sum(
+                        8
+                        + sum(
+                            len(str(value).encode("utf-8"))
+                            for value in row
+                            if value is not None
+                        )
+                        for row in values
+                    )
+        return {
+            "database": str(self.database),
+            "job_row_bytes": int(job_row or 0),
+            "summary_bytes": int(summary or 0),
+            "detailed_artifact_bytes": int(detailed or 0),
+            "index_bytes": int(index or 0),
+        }
 
     def claim_research_search_job(
         self,
@@ -1609,7 +2236,28 @@ class SqliteStudioRunStore:
             if trials[ordinal].status in {"COMPLETED", "FAILED", "INVALID", "DUPLICATE"}:
                 self._connection.commit()
                 return current
-            trials[ordinal] = trial
+            persisted_trial = trial
+            if current.result_storage == "artifacts":
+                result = trial.result
+                if isinstance(result, dict) and result:
+                    artifact_record = self._publish_research_trial_artifact_in_transaction(
+                        current, trial, result
+                    )
+                    persisted_trial = trial.model_copy(
+                        update=artifact_trial_fields(artifact_record)
+                    )
+                else:
+                    # A failed/rejected/cancelled outcome still has a compact
+                    # terminal ledger entry, but never a null/partial result
+                    # body in the job snapshot.
+                    persisted_trial = trial.model_copy(update={"result": None})
+            elif isinstance(trial.result, dict) and trial.result:
+                # Keep the embedded compatibility body in the legacy detail
+                # row, but give the returned object the same compact outcome
+                # fields that the summary read model will expose.
+                compact = _compact_search_trial(current, trial)
+                persisted_trial = compact.model_copy(update={"result": trial.result})
+            trials[ordinal] = persisted_trial
             counts = self._search_counts(current.model_copy(update={"trials": trials}))
             cancelling = lifecycle.status == "CANCELLING"
             planned_count = max(1, counts["planned_trials"])
@@ -1654,6 +2302,11 @@ class SqliteStudioRunStore:
             summary_updated = self._merge_search_lifecycle(
                 current.model_copy(update={"trials": trials}), lifecycle_updated
             )
+            if current.result_storage == "artifacts":
+                self._write_search_summary_in_transaction(summary_updated)
+                self._write_search_lifecycle_in_transaction(lifecycle_updated)
+                self._connection.commit()
+                return summary_updated
             payload_row = self._connection.execute(
                 "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
                 (job_id,),
@@ -1666,7 +2319,7 @@ class SqliteStudioRunStore:
             if ordinal >= len(detailed_trials):
                 self._connection.commit()
                 return None
-            detailed_trials[ordinal] = trial
+            detailed_trials[ordinal] = persisted_trial
             detailed_updated = self._merge_search_lifecycle(
                 detailed.model_copy(update={"trials": detailed_trials}),
                 lifecycle_updated,
@@ -1700,8 +2353,10 @@ class SqliteStudioRunStore:
             if summary is None:
                 self._connection.commit()
                 return None
-            counts = self._search_counts(summary)
             should_cancel = cancelled or current.status == "CANCELLING"
+            if should_cancel:
+                summary = self._cancel_unfinished_search_trials(summary)
+            counts = self._search_counts(summary)
             status = "CANCELLED" if should_cancel else "COMPLETED"
             updated = current.model_copy(update={
                 **counts,
@@ -1800,6 +2455,8 @@ class SqliteStudioRunStore:
             })
             summary = self._read_search_summary_in_transaction(job_id)
             if summary is not None:
+                if immediate:
+                    summary = self._cancel_unfinished_search_trials(summary)
                 updated = updated.model_copy(update=self._search_counts(summary))
                 self._write_search_summary_in_transaction(
                     self._merge_search_lifecycle(summary, updated)
@@ -1829,6 +2486,7 @@ class SqliteStudioRunStore:
             if summary is None:
                 self._connection.commit()
                 return None
+            summary = self._cancel_unfinished_search_trials(summary)
             updated = current.model_copy(update={
                 **self._search_counts(summary),
                 "status": "CANCELLED",
@@ -2195,6 +2853,7 @@ class SqliteStudioRunStore:
                 raise ProjectRevisionConflictError(expected_revision, current.revision)
             if job.project_id != project.id:
                 raise ValueError("research search job does not belong to project")
+            job = self._prepare_research_artifact_job_in_transaction(job)
             self._connection.execute(
                 "INSERT OR REPLACE INTO studio_research_search_jobs "
                 "(job_id, project_id, updated_at, status, cache_key, payload_json) "
@@ -2669,7 +3328,10 @@ def _summary_json(job: Any) -> str:
     """Serialize a job with its heavy ``result`` dropped, for the list view."""
     if isinstance(job, ResearchSearchJob):
         return job.model_copy(update={
-            "trials": [trial.model_copy(update={"result": None}) for trial in job.trials]
+            "trials": [
+                _compact_search_trial(job, trial)
+                for trial in job.trials
+            ]
         }).model_dump_json()
     return job.model_copy(update={"result": None}).model_dump_json()
 
@@ -2679,8 +3341,54 @@ def _strip_research_search_trial_results(data: Any) -> Any:
     if isinstance(data, dict):
         for trial in data.get("trials", []):
             if isinstance(trial, dict):
+                result = trial.get("result")
+                if isinstance(result, dict) and result:
+                    summary = compact_result_summary(result)
+                    trial.setdefault(
+                        "result_id",
+                        result_identity(
+                            project_id=str(data.get("project_id", "")),
+                            job_id=str(data.get("id", "")),
+                            family_identity=str(
+                                ((data.get("identity") or {}).get("family", ""))
+                            ),
+                            candidate_ordinal=int(trial.get("ordinal", 0)),
+                            configuration_identity=str(
+                                trial.get("configuration_identity", "")
+                            ),
+                            engine_configuration_identity=trial.get(
+                                "engine_configuration_identity"
+                            ),
+                            result=result,
+                        ),
+                    )
+                    trial.setdefault("result_summary", summary)
+                    trial.setdefault("artifact_sections", list(summary["available_sections"]))
                 trial["result"] = None
     return data
+
+
+def _compact_search_trial(job: ResearchSearchJob, trial: Any) -> Any:
+    """Strip one trial result while retaining a compact legacy outcome."""
+    result = trial.result
+    updates: dict[str, Any] = {"result": None}
+    if isinstance(result, dict) and result:
+        record = compact_result_summary(result)
+        updates.update(
+            result_id=trial.result_id
+            or result_identity(
+                project_id=job.project_id,
+                job_id=job.id,
+                family_identity=job.identity.family,
+                candidate_ordinal=trial.ordinal,
+                configuration_identity=trial.configuration_identity,
+                engine_configuration_identity=trial.engine_configuration_identity,
+                result=result,
+            ),
+            result_summary=record,
+            artifact_sections=list(record["available_sections"]),
+        )
+    return trial.model_copy(update=updates)
 
 
 def _load_job_summary(model: Any, payload: str, *, migrate: Any | None = None) -> Any:
