@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 import json
 import shutil
 from time import perf_counter
@@ -61,7 +62,13 @@ def test_migration_preserves_source_and_api_identity_metric_parity(tmp_path: Pat
         before_status_started = perf_counter()
         assert store.get_research_search_job_status(legacy.id) is not None
         before_status_seconds = perf_counter() - before_status_started
-        before = build_search_trial_result(project.id, legacy.id, 0, store)
+        before = build_search_trial_result(
+            project.id,
+            legacy.id,
+            0,
+            store,
+            allow_legacy_compatibility=True,
+        )
 
         report = store.migrate_research_result_payloads(
             legacy.id, fail_fast=True
@@ -232,3 +239,44 @@ def test_generic_cache_lookup_is_status_only_for_legacy_rows(tmp_path: Path, mon
 
     assert status is not None
     assert status.trials[0].result is None
+
+
+def test_production_result_read_migrates_before_opening_legacy_detail(
+    tmp_path: Path, monkeypatch
+):
+    database = tmp_path / "studio.sqlite3"
+    project = _project()
+    legacy = _legacy_job(project.id, "result-read-migration-job")
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_research_search_job(legacy)
+
+        def fail_detail(*_args, **_kwargs):
+            raise AssertionError("production Results must use migrated artifacts")
+
+        monkeypatch.setattr(store, "get_research_search_job_details", fail_detail)
+        result = build_search_trial_result(project.id, legacy.id, 0, store)
+
+        persisted = store.get_research_search_job_status(legacy.id)
+
+    assert result.overview.net_return == Decimal("0.1")
+    assert persisted is not None
+    assert persisted.result_storage == "artifacts"
+    assert persisted.trials[0].artifact_id
+
+
+def test_production_persistence_rejects_new_embedded_snapshot(
+    tmp_path: Path,
+):
+    database = tmp_path / "studio.sqlite3"
+    project = _project()
+    legacy = _legacy_job(project.id, "strict-persistence-job")
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_research_search_job(legacy)
+        with pytest.raises(
+            ValueError, match="require immutable result artifacts"
+        ):
+            store.save_research_search_job(
+                legacy, allow_legacy_embedded=False
+            )

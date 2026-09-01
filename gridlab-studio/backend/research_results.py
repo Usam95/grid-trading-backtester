@@ -77,6 +77,45 @@ class StaleResultError(ValueError):
     """The immutable job exists, but its declared result evidence is missing."""
 
 
+def _ensure_search_job_artifacts(
+    job: ResearchSearchJob, store: SqliteStudioRunStore
+) -> ResearchSearchJob:
+    """Complete a terminal legacy migration before a production Results read."""
+    if job.result_storage == "artifacts":
+        return job
+    if job.status not in {"COMPLETED", "FAILED", "CANCELLED", "RESUMABLE"}:
+        raise StaleResultError(
+            "the search job is not yet migrated to immutable result artifacts"
+        )
+    try:
+        store.migrate_research_result_payloads(job.id, fail_fast=True)
+    except Exception as exc:  # noqa: BLE001
+        raise StaleResultError(
+            "the search job's immutable result migration could not complete"
+        ) from exc
+    migrated = store.get_research_search_job_status(job.id)
+    if migrated is None or migrated.result_storage != "artifacts":
+        raise StaleResultError(
+            "the search job's immutable result migration is still pending"
+        )
+    return migrated
+
+
+def _legacy_detail_trial(
+    job_id: str,
+    ordinal: int,
+    store: SqliteStudioRunStore,
+) -> tuple[ResearchSearchJob, ResearchSearchTrial] | None:
+    """Resolve a legacy result only for an explicit compatibility caller."""
+    detailed = store.get_research_search_job_details(job_id)
+    if detailed is None:
+        return None
+    trial = next((item for item in detailed.trials if item.ordinal == ordinal), None)
+    if trial is None or not isinstance(trial.result, dict):
+        return None
+    return detailed, trial
+
+
 def _project_or_error(project_id: str, store: SqliteStudioRunStore):
     project = store.get_project(project_id)
     if project is None:
@@ -797,42 +836,31 @@ def build_search_trial_result(
     store: SqliteStudioRunStore,
     *,
     expected_result_id: str | None = None,
+    allow_legacy_compatibility: bool = False,
 ) -> ResearchSelectedResult:
-    """Open one exact immutable search trial without latest-result fallback."""
+    """Open one exact immutable search trial without latest-result fallback.
+
+    Production callers migrate a terminal legacy row before reading it.  The
+    compatibility flag is reserved for direct callers that explicitly accept
+    the preserved legacy source adapter.
+    """
     project = _project_or_error(project_id, store)
     job = store.get_research_search_job_status(job_id)
     if job is None or job.project_id != project.id:
         raise KeyError("research search job not found")
+    compatibility_detail = None
+    if job.result_storage != "artifacts":
+        if allow_legacy_compatibility:
+            compatibility_detail = _legacy_detail_trial(job_id, ordinal, store)
+        else:
+            job = _ensure_search_job_artifacts(job, store)
     trial = next((item for item in job.trials if item.ordinal == ordinal), None)
     if trial is None:
         raise KeyError("research search trial not found")
-    compatibility_detail: tuple[ResearchSearchJob, ResearchSearchTrial] | None = None
-    if (
-        job.result_storage != "artifacts"
-        and not (trial.result_id or trial.artifact_id or trial.result is not None)
-    ):
-        detailed = store.get_research_search_job_details(job_id)
-        detailed_trial = (
-            next(
-                (item for item in detailed.trials if item.ordinal == ordinal),
-                None,
-            )
-            if detailed is not None
-            else None
-        )
-        if (
-            detailed is not None
-            and detailed_trial is not None
-            and isinstance(detailed_trial.result, dict)
-        ):
-            compatibility_detail = (detailed, detailed_trial)
-    result_id = (
-        trial.result_id
-        or (
-            _trial_result_id(*compatibility_detail)
-            if compatibility_detail is not None
-            else _trial_result_id(job, trial)
-        )
+    result_id = trial.result_id or (
+        _trial_result_id(*compatibility_detail)
+        if compatibility_detail is not None
+        else _trial_result_id(job, trial)
     )
     if expected_result_id is not None and expected_result_id != result_id:
         raise ResultIdentityMismatchError(
@@ -888,29 +916,17 @@ def build_search_trial_result(
             return cached
 
     if trial.status != "COMPLETED" or (
-        not (trial.result_id or trial.artifact_id or trial.result is not None)
-        and job.result_storage == "artifacts"
+        artifact_envelope is None and compatibility_detail is None
     ):
         raise StaleResultError(
             "the exact search trial exists, but its immutable completed evidence is unavailable"
         )
     if artifact_envelope is None:
-        detailed = (
-            compatibility_detail[0]
-            if compatibility_detail is not None
-            else store.get_research_search_job_details(job_id)
-        )
-        if detailed is None:
-            raise StaleResultError(
-                "the exact search job exists, but its immutable trial record is unavailable"
-            )
-        detailed_trial = next(
-            (item for item in detailed.trials if item.ordinal == ordinal), None
-        )
-        if detailed_trial is None or not isinstance(detailed_trial.result, dict):
+        if compatibility_detail is None:
             raise StaleResultError(
                 "the exact search trial exists, but its immutable completed evidence is unavailable"
             )
+        detailed, detailed_trial = compatibility_detail
         result = _mapping(detailed_trial.result)
     else:
         result = _mapping(artifact_envelope["payload"])
@@ -1093,52 +1109,40 @@ def build_search_trial_section(
     store: SqliteStudioRunStore,
     *,
     expected_result_id: str | None = None,
+    allow_legacy_compatibility: bool = False,
 ) -> ResearchResultSectionResponse:
-    """Return one exact section, loading only its artifact partition."""
+    """Return one exact section, loading only its artifact partition.
+
+    Production callers migrate a terminal legacy row before reading it.  The
+    compatibility flag is reserved for direct callers that explicitly accept
+    the preserved legacy source adapter.
+    """
     if section not in RESULT_SECTIONS:
         raise KeyError(f"unknown result section: {section}")
     project = _project_or_error(project_id, store)
     job = store.get_research_search_job_status(job_id)
     if job is None or job.project_id != project.id:
         raise KeyError("research search job not found")
+    compatibility_detail = None
+    if job.result_storage != "artifacts":
+        if allow_legacy_compatibility:
+            compatibility_detail = _legacy_detail_trial(job_id, ordinal, store)
+        else:
+            job = _ensure_search_job_artifacts(job, store)
     trial = next((item for item in job.trials if item.ordinal == ordinal), None)
     if trial is None:
         raise KeyError("research search trial not found")
-    compatibility_detail: tuple[ResearchSearchJob, ResearchSearchTrial] | None = None
-    if (
-        job.result_storage != "artifacts"
-        and not (trial.result_id or trial.artifact_id or trial.result is not None)
-    ):
-        detailed = store.get_research_search_job_details(job_id)
-        detailed_trial = (
-            next(
-                (item for item in detailed.trials if item.ordinal == ordinal),
-                None,
-            )
-            if detailed is not None
-            else None
-        )
-        if (
-            detailed is not None
-            and detailed_trial is not None
-            and isinstance(detailed_trial.result, dict)
-        ):
-            compatibility_detail = (detailed, detailed_trial)
-    result_id = (
-        trial.result_id
-        or (
-            _trial_result_id(*compatibility_detail)
-            if compatibility_detail is not None
-            else _trial_result_id(job, trial)
-        )
+    result_id = trial.result_id or (
+        _trial_result_id(*compatibility_detail)
+        if compatibility_detail is not None
+        else _trial_result_id(job, trial)
     )
     if expected_result_id is not None and expected_result_id != result_id:
         raise ResultIdentityMismatchError(
             "copied result identity does not match the persisted search trial"
         )
     if trial.status != "COMPLETED" or (
-        not (trial.result_id or trial.artifact_id or trial.result is not None)
-        and job.result_storage == "artifacts"
+        not trial.artifact_id and compatibility_detail is None
     ):
         raise StaleResultError(
             "the exact search trial exists, but its immutable completed evidence is unavailable"
@@ -1182,16 +1186,10 @@ def build_search_trial_section(
             payload=envelope["payload"],
         )
 
-    # Compatibility adapter for Ticket 57 rows.  It is intentionally below
-    # the artifact path; new rows never deserialize a complete result here.
-    detailed = store.get_research_search_job_details(job_id)
-    if detailed is None:
-        raise StaleResultError("the exact search job is unavailable")
-    detailed_trial = next(
-        (item for item in detailed.trials if item.ordinal == ordinal), None
-    )
-    if detailed_trial is None or not isinstance(detailed_trial.result, dict):
+    # Compatibility adapter for an explicitly opted-in direct caller.
+    if compatibility_detail is None:
         raise StaleResultError("the exact search trial evidence is unavailable")
+    _detailed, detailed_trial = compatibility_detail
     payload = partition_payloads(detailed_trial.result).get(section, {})
     return ResearchResultSectionResponse(
         result_id=result_id,

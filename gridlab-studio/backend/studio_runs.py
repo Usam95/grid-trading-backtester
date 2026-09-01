@@ -1533,8 +1533,23 @@ class SqliteStudioRunStore:
             self._connection.rollback()
             raise
 
-    def save_research_search_job(self, job: ResearchSearchJob) -> None:
-        """Persist a compatibility snapshot without bypassing lifecycle ownership."""
+    def save_research_search_job(
+        self,
+        job: ResearchSearchJob,
+        *,
+        allow_legacy_embedded: bool = True,
+    ) -> None:
+        """Persist a snapshot, allowing embedded data only for old callers.
+
+        Production job creation and workers pass ``False`` so a new write
+        cannot put detailed evidence back into the job payload.  The default
+        keeps the explicit compatibility adapter available to older direct
+        callers while those databases are being migrated.
+        """
+        if not allow_legacy_embedded and job.result_storage != "artifacts":
+            raise ResultArtifactIntegrityError(
+                "production research job writes require immutable result artifacts"
+            )
         try:
             self._connection.execute("BEGIN IMMEDIATE")
             current = self._read_search_lifecycle_in_transaction(job.id)
@@ -2843,6 +2858,7 @@ class SqliteStudioRunStore:
         *,
         worker_id: str,
         now: datetime | None = None,
+        allow_legacy_embedded: bool = True,
     ) -> ResearchSearchJob | None:
         """Seal a trial and atomically honour a concurrent cancellation."""
         now = now or datetime.now(timezone.utc)
@@ -2859,6 +2875,10 @@ class SqliteStudioRunStore:
             ):
                 self._connection.commit()
                 return None
+            if not allow_legacy_embedded and current.result_storage != "artifacts":
+                raise ResultArtifactIntegrityError(
+                    "production research trial writes require immutable result artifacts"
+                )
             trials = list(current.trials)
             # A terminal checkpoint is immutable. A stale worker can therefore
             # never overwrite a completed trial after a restart/reattachment.

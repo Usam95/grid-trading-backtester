@@ -2548,6 +2548,9 @@ def _legacy_execute_research_search_job(
     )
     try:
         with SqliteStudioRunStore(database) as store:
+            existing = store.get_research_search_job_status(job_id)
+            if existing is not None and existing.result_storage != "artifacts":
+                store.migrate_research_result_payloads(job_id, fail_fast=True)
             job = store.get_research_search_job_status(job_id)
             if job is None or job.status == "CANCELLED":
                 return
@@ -2575,7 +2578,9 @@ def _legacy_execute_research_search_job(
                     ],
                 }
             )
-            store.save_research_search_job(current)
+            store.save_research_search_job(
+                current, allow_legacy_embedded=False
+            )
         # The stored plan is immutable. Rebuild only to verify that a changed
         # project/data/config cannot make an old family execute under new IDs.
         with SqliteStudioRunStore(database) as store:
@@ -2627,7 +2632,8 @@ def _legacy_execute_research_search_job(
                                     {"phase": "CANCELLED", "checkpoint": "cancelled"},
                                 ],
                             }
-                        )
+                        ),
+                        allow_legacy_embedded=False,
                     )
                     return
                 if (
@@ -2652,7 +2658,9 @@ def _legacy_execute_research_search_job(
                         "trials": trials,
                     }
                 )
-                store.save_research_search_job(current)
+                store.save_research_search_job(
+                    current, allow_legacy_embedded=False
+                )
             try:
                 request = _search_trial_request(
                     project, selection, configuration, planned
@@ -2709,7 +2717,8 @@ def _legacy_execute_research_search_job(
                                 },
                             ],
                         }
-                    )
+                    ),
+                    allow_legacy_embedded=False,
                 )
         with SqliteStudioRunStore(database) as store:
             current = store.get_research_search_job_status(job_id)
@@ -2732,7 +2741,8 @@ def _legacy_execute_research_search_job(
                                 {"phase": "CANCELLED", "checkpoint": "cancelled"},
                             ],
                         }
-                    )
+                    ),
+                    allow_legacy_embedded=False,
                 )
                 return
             completed_count = sum(item.status == "COMPLETED" for item in current.trials)
@@ -2766,7 +2776,8 @@ def _legacy_execute_research_search_job(
                             {"phase": "SEALED", "checkpoint": "search-family-sealed"},
                         ],
                     }
-                )
+                ),
+                allow_legacy_embedded=False,
             )
     except Exception as exc:  # noqa: BLE001
         with SqliteStudioRunStore(database) as store:
@@ -2786,7 +2797,8 @@ def _legacy_execute_research_search_job(
                                 {"phase": "FAILED", "checkpoint": "search-failure"},
                             ],
                         }
-                    )
+                    ),
+                    allow_legacy_embedded=False,
                 )
 
 

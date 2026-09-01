@@ -376,6 +376,7 @@ class ResearchSearchApplicationService:
             )
         if claimed is None:
             return
+        legacy_compatibility = claimed.result_storage != "artifacts"
         try:
             with SqliteStudioRunStore(database) as store:
                 project, selection, configuration, benchmark = _dependencies(
@@ -557,7 +558,11 @@ class ResearchSearchApplicationService:
                         )
                         with SqliteStudioRunStore(database) as store:
                             updated = store.seal_research_search_trial(
-                                job_id, ordinal, sealed, worker_id=worker_id
+                                job_id,
+                                ordinal,
+                                sealed,
+                                worker_id=worker_id,
+                                allow_legacy_embedded=legacy_compatibility,
                             )
                         if updated is None or updated.status == "CANCELLED":
                             return
@@ -582,7 +587,11 @@ class ResearchSearchApplicationService:
                     )
                 with SqliteStudioRunStore(database) as store:
                     updated = store.seal_research_search_trial(
-                        job_id, ordinal, sealed, worker_id=worker_id
+                        job_id,
+                        ordinal,
+                        sealed,
+                        worker_id=worker_id,
+                        allow_legacy_embedded=legacy_compatibility,
                     )
                 if updated is None or updated.status == "CANCELLED":
                     return
