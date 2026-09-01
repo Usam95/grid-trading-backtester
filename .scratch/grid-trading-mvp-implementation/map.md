@@ -22,7 +22,8 @@
   render the four distinct evidence categories in Results. The long
   characterization payload reduced from 70,256,358 to 1,663 serialized bytes
   (100.0%); Ticket 69 plus Ticket 70 and focused backend/frontend verification
-  passed. Ticket 71 and Ticket 72 are the next unblocked work.
+  passed. Ticket 71 and Ticket 72 were the next unblocked work; both are now
+  resolved and Ticket 73 is the next unblocked work.
 
 - Ticket 72 — resolved (2026-08-31). Research search lifecycle/lease/progress
   heartbeats now write a compact durable row beside the legacy detailed job;
@@ -312,9 +313,9 @@ pathological workload.
 
 - [Ticket 69 — Evaluate regime transitions in linear time](issues/69-evaluate-regime-transitions-in-linear-time.md) — resolved; bounded transition state and focused parity/performance evidence are recorded; merged as `495d479`.
 - [Ticket 70 — Compact repeated transition-posture evidence](issues/70-compact-transition-posture-evidence.md) — resolved; compact posture evidence and focused equivalence/size evidence are recorded; merged as `f737fd0`.
-- [Ticket 71 — Reject statically infeasible trials before replay](issues/71-reject-statically-infeasible-trials.md) — ready-for-agent; independent frontier after 69 if working one-by-one.
+- [Ticket 71 — Reject statically infeasible trials before replay](issues/71-reject-statically-infeasible-trials.md) — resolved; static feasibility rejection and focused regression evidence are recorded; merged as `fbb1c56`.
 - [Ticket 72 — Expand a lightweight durable research-progress seam](issues/72-expand-lightweight-research-progress-seam.md) — resolved; compact lifecycle persistence, legacy backfill, restart/cancellation/heartbeat races, and timing evidence are recorded above.
-- [Ticket 73 — Migrate trials to immutable result artifacts](issues/73-migrate-trials-to-immutable-result-artifacts.md) — blocked by 70 and 72.
+- [Ticket 73 — Migrate trials to immutable result artifacts](issues/73-migrate-trials-to-immutable-result-artifacts.md) — ready-for-agent; blockers 70 and 72 are resolved.
 - [Ticket 74 — Contract embedded research-result payloads](issues/74-contract-embedded-research-result-payloads.md) — blocked by 73.
 - [Ticket 75 — Reuse preprocessing and exact trial results](issues/75-reuse-preprocessing-and-exact-trial-results.md) — blocked by 73.
 - [Ticket 76 — Run bounded process-parallel research search](issues/76-run-bounded-process-parallel-search.md) — blocked by 72 and 75.
