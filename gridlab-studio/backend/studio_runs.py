@@ -13,7 +13,7 @@ from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from types import TracebackType
-from typing import Any
+from typing import Any, Callable
 
 from backend.schemas import (
     ArchiveSyncJob,
@@ -34,6 +34,8 @@ from backend.schemas import (
     StudioBacktestRun,
 )
 from backend.research_artifacts import (
+    ARTIFACT_SECTIONS,
+    LEGACY_RESULT_COMPATIBILITY_POLICY,
     ResultArtifactIntegrityError,
     artifact_identity,
     artifact_trial_fields,
@@ -60,6 +62,14 @@ _SEARCH_ARTIFACT_MIGRATION_CHECKSUM = (
     "sha256:"
     + hashlib.sha256(
         b"ticket-73-research-trial-artifacts-v1:immutable-partitioned-results"
+    ).hexdigest()
+)
+_SEARCH_CONTRACT_SCHEMA_VERSION = "research-search-result-contract/v1"
+_SEARCH_CONTRACT_MIGRATION_ID = "ticket-74-contract-embedded-results-v1"
+_SEARCH_CONTRACT_MIGRATION_CHECKSUM = (
+    "sha256:"
+    + hashlib.sha256(
+        b"ticket-74-contract-embedded-results-v1:preserve-verify-compact"
     ).hexdigest()
 )
 _SCHEMA_MIGRATIONS_TABLE = "studio_schema_migrations"
@@ -110,6 +120,15 @@ _SEARCH_LIFECYCLE_COLUMNS = (
 _SEARCH_LIFECYCLE_COMPATIBLE_SHAPES = (
     _SEARCH_LIFECYCLE_COLUMNS,
     ("schema_version", *_SEARCH_LIFECYCLE_COLUMNS),
+)
+_SEARCH_RESULT_MIGRATION_STAGES = frozenset(
+    {
+        "SOURCE_PRESERVED",
+        "ARTIFACT_SEALED",
+        "ARTIFACT_VERIFIED",
+        "JOB_COMPACTED",
+        "SKIPPED",
+    }
 )
 
 
@@ -166,6 +185,10 @@ class SqliteStudioRunStore:
         # Focused tests may use this hook to prove that an injected failure
         # rolls the complete artifact publication back.
         self._artifact_write_hook: Any | None = None
+        # Ticket 74 tests and operational drills can stop the migration after
+        # any committed checkpoint.  The hook is intentionally outside the
+        # transaction so an interruption leaves only a recoverable checkpoint.
+        self._research_migration_hook: Callable[..., Any] | None = None
         # The store is request-scoped, but the schema is database-scoped.  A
         # CREATE/COMMIT cycle on every request makes readers contend with one
         # another (and with durable workers), especially when two local Studio
@@ -495,6 +518,7 @@ class SqliteStudioRunStore:
             ON studio_research_trial_artifact_sections (artifact_id)
             """
         )
+        self._ensure_search_result_contract_schema()
         self._ensure_search_lifecycle_schema()
         self._ensure_search_artifact_schema()
         self._backfill_search_lifecycle_rows()
@@ -524,7 +548,26 @@ class SqliteStudioRunStore:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'studio_research_trial_artifact_bindings'"
         ).fetchone()
-        if artifacts is None or artifact_sections is None or artifact_bindings is None:
+        legacy_payloads = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_legacy_job_payloads'"
+        ).fetchone()
+        result_migrations = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_result_migrations'"
+        ).fetchone()
+        trial_result_migrations = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_trial_result_migrations'"
+        ).fetchone()
+        if (
+            artifacts is None
+            or artifact_sections is None
+            or artifact_bindings is None
+            or legacy_payloads is None
+            or result_migrations is None
+            or trial_result_migrations is None
+        ):
             return False
         lifecycle_columns = tuple(
             str(info[1])
@@ -665,6 +708,72 @@ class SqliteStudioRunStore:
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
+
+    def _ensure_search_result_contract_schema(self) -> None:
+        """Create the additive Ticket 74 preservation and checkpoint tables."""
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_legacy_job_payloads (
+                job_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                source_created_at TEXT NOT NULL,
+                source_updated_at TEXT NOT NULL,
+                source_payload_digest TEXT NOT NULL,
+                source_byte_length INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                preserved_at TEXT NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_result_migrations (
+                job_id TEXT PRIMARY KEY,
+                source_payload_digest TEXT NOT NULL,
+                source_byte_length INTEGER NOT NULL,
+                stage TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                error TEXT
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_trial_result_migrations (
+                job_id TEXT NOT NULL,
+                trial_ordinal INTEGER NOT NULL,
+                source_result_id TEXT,
+                source_result_digest TEXT,
+                source_result_byte_length INTEGER,
+                artifact_id TEXT,
+                artifact_digest TEXT,
+                artifact_byte_length INTEGER,
+                stage TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                error TEXT,
+                PRIMARY KEY (job_id, trial_ordinal)
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_trial_result_migrations_stage_idx
+            ON studio_research_trial_result_migrations (job_id, stage)
+            """
+        )
+
+    def _validate_search_result_contract_migration(self) -> None:
+        migration = self._connection.execute(
+            f"SELECT source_version, target_version, checksum "
+            f"FROM {_SCHEMA_MIGRATIONS_TABLE} WHERE migration_id = ?",
+            (_SEARCH_CONTRACT_MIGRATION_ID,),
+        ).fetchone()
+        if migration is not None and migration != (
+            _SEARCH_ARTIFACT_SCHEMA_VERSION,
+            _SEARCH_CONTRACT_SCHEMA_VERSION,
+            _SEARCH_CONTRACT_MIGRATION_CHECKSUM,
+        ):
+            raise RuntimeError("research result contract migration checksum mismatch")
 
     def _backfill_search_lifecycle_rows(self, job_id: str | None = None) -> None:
         """Backfill compact rows from legacy JSON without loading result bodies.
@@ -1052,13 +1161,42 @@ class SqliteStudioRunStore:
         ).fetchone()
         if row is None:
             return None
-        summary = _load_job_summary(
-            ResearchSearchJob,
-            row[0],
-            migrate=_strip_research_search_trial_results,
-        )
+        summary_payload = self._result_free_search_job_payload_in_transaction(job_id)
+        if summary_payload is None:
+            return None
+        summary = ResearchSearchJob.model_validate_json(summary_payload)
         self._upsert_summary("studio_research_search_job_summaries", summary)
         return summary
+
+    def _result_free_search_job_payload_in_transaction(
+        self, job_id: str
+    ) -> str | None:
+        """Remove only trial result members inside SQLite for legacy reads.
+
+        The compatibility path must keep status/list/heartbeat reads bounded
+        even when a pre-Ticket-74 row still contains a large embedded result.
+        SQLite removes the known JSON members without constructing a Python
+        object graph for the detailed evidence.  The explicit detail adapter
+        remains the only path that loads the preserved source body.
+        """
+        row = self._connection.execute(
+            "SELECT payload_json, json_array_length(payload_json, '$.trials') "
+            "FROM studio_research_search_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        payload_json, trial_count = row
+        paths = [f"$.trials[{index}].result" for index in range(int(trial_count or 0))]
+        if not paths:
+            return str(payload_json)
+        placeholders = ", ".join("?" for _ in paths)
+        result = self._connection.execute(
+            f"SELECT json_remove(payload_json, {placeholders}) "
+            "FROM studio_research_search_jobs WHERE job_id = ?",
+            (*paths, job_id),
+        ).fetchone()
+        return None if result is None else str(result[0])
 
     def _write_search_summary_in_transaction(
         self, job: ResearchSearchJob
@@ -1548,11 +1686,495 @@ class SqliteStudioRunStore:
         )
         self._upsert_summary("studio_research_search_job_summaries", job)
 
+    def _call_research_migration_hook(
+        self, stage: str, job_id: str, ordinal: int | None = None
+    ) -> None:
+        if self._research_migration_hook is not None:
+            self._research_migration_hook(stage, job_id, ordinal)
+
+    def _write_result_migration_job_in_transaction(
+        self,
+        job_id: str,
+        source_payload_digest: str,
+        source_byte_length: int,
+        stage: str,
+        *,
+        error: str | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        if stage not in _SEARCH_RESULT_MIGRATION_STAGES:
+            raise ValueError(f"unknown research result migration stage: {stage}")
+        self._connection.execute(
+            """
+            INSERT OR REPLACE INTO studio_research_result_migrations (
+                job_id, source_payload_digest, source_byte_length, stage,
+                updated_at, error
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_id,
+                source_payload_digest,
+                source_byte_length,
+                stage,
+                (now or datetime.now(timezone.utc)).isoformat(),
+                error,
+            ),
+        )
+
+    def _write_trial_result_migration_in_transaction(
+        self,
+        *,
+        job_id: str,
+        ordinal: int,
+        result_id: str | None,
+        result_digest: str | None,
+        result_byte_length: int | None,
+        artifact_id: str | None,
+        artifact_digest: str | None,
+        artifact_byte_length: int | None,
+        stage: str,
+        error: str | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        if stage not in _SEARCH_RESULT_MIGRATION_STAGES:
+            raise ValueError(f"unknown research result migration stage: {stage}")
+        self._connection.execute(
+            """
+            INSERT OR REPLACE INTO studio_research_trial_result_migrations (
+                job_id, trial_ordinal, source_result_id, source_result_digest,
+                source_result_byte_length, artifact_id, artifact_digest,
+                artifact_byte_length, stage, updated_at, error
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_id,
+                ordinal,
+                result_id,
+                result_digest,
+                result_byte_length,
+                artifact_id,
+                artifact_digest,
+                artifact_byte_length,
+                stage,
+                (now or datetime.now(timezone.utc)).isoformat(),
+                error,
+            ),
+        )
+
+    def _preserve_research_search_job_source(
+        self,
+        *,
+        job_id: str,
+        project_id: str,
+        source_created_at: str,
+        source_updated_at: str,
+        payload_json: str,
+        source_payload_digest: str,
+        source_byte_length: int,
+    ) -> None:
+        """Commit the immutable legacy source before any contraction step."""
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            existing = self._connection.execute(
+                "SELECT project_id, source_created_at, source_updated_at, "
+                "source_payload_digest, source_byte_length, payload_json "
+                "FROM studio_research_legacy_job_payloads WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            expected = (
+                project_id,
+                source_created_at,
+                source_updated_at,
+                source_payload_digest,
+                source_byte_length,
+                payload_json,
+            )
+            if existing is None:
+                self._connection.execute(
+                    """
+                    INSERT INTO studio_research_legacy_job_payloads (
+                        job_id, project_id, source_created_at, source_updated_at,
+                        source_payload_digest, source_byte_length, payload_json,
+                        preserved_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        job_id,
+                        project_id,
+                        source_created_at,
+                        source_updated_at,
+                        source_payload_digest,
+                        source_byte_length,
+                        payload_json,
+                        datetime.now(timezone.utc).isoformat(),
+                    ),
+                )
+            elif tuple(existing) != expected:
+                raise ResultArtifactIntegrityError(
+                    f"preserved legacy source changed: {job_id}"
+                )
+            self._write_result_migration_job_in_transaction(
+                job_id,
+                source_payload_digest,
+                source_byte_length,
+                "SOURCE_PRESERVED",
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def _legacy_result_migration_record(
+        self, job_id: str, ordinal: int
+    ) -> tuple[Any, ...] | None:
+        return self._connection.execute(
+            """
+            SELECT source_result_id, source_result_digest,
+                   source_result_byte_length, artifact_id, artifact_digest,
+                   artifact_byte_length, stage, error
+            FROM studio_research_trial_result_migrations
+            WHERE job_id = ? AND trial_ordinal = ?
+            """,
+            (job_id, ordinal),
+        ).fetchone()
+
+    def _verify_migrated_trial_artifact(
+        self,
+        job: ResearchSearchJob,
+        trial: Any,
+        result: dict[str, Any],
+        record: dict[str, Any],
+    ) -> None:
+        """Verify bytes, identities, and the compact overview before contract."""
+        for section in ARTIFACT_SECTIONS:
+            envelope = self.get_research_search_trial_artifact(
+                job.project_id,
+                job.id,
+                trial.ordinal,
+                section,
+                expected_result_id=record["result_id"],
+            )
+            if (
+                envelope["artifact_id"] != record["artifact_id"]
+                or envelope["result_digest"] != record["result_digest"]
+                or envelope["result_byte_length"] != record["result_byte_length"]
+                or envelope["manifest_digest"] != record["manifest_digest"]
+                or envelope["artifact_byte_length"] != record["artifact_byte_length"]
+            ):
+                raise ResultArtifactIntegrityError(
+                    f"migrated result artifact metadata failed parity: "
+                    f"{job.id}:{trial.ordinal}"
+                )
+            identities = envelope["identities"]
+            if (
+                identities.get("project") != job.project_id
+                or identities.get("job") != job.id
+                or identities.get("candidate") != trial.ordinal
+                or identities.get("configuration") != trial.configuration_identity
+                or identities.get("dataset") != job.identity.dataset
+                or identities.get("range") != job.identity.range
+                or identities.get("benchmark") != job.identity.benchmark
+                or identities.get("engine") != job.identity.engine_identity
+                or identities.get("build") != job.identity.build_identity
+            ):
+                raise ResultArtifactIntegrityError(
+                    f"migrated result artifact identities failed parity: "
+                    f"{job.id}:{trial.ordinal}"
+                )
+        overview = self.get_research_search_trial_artifact(
+            job.project_id,
+            job.id,
+            trial.ordinal,
+            "overview",
+            expected_result_id=record["result_id"],
+        )
+        if overview["payload"] != compact_result_summary(result):
+            raise ResultArtifactIntegrityError(
+                f"migrated result overview failed semantic parity: "
+                f"{job.id}:{trial.ordinal}"
+            )
+
+    def _migrate_one_research_search_job(
+        self,
+        *,
+        job: ResearchSearchJob,
+        payload_json: str,
+        source_payload_digest: str,
+        source_byte_length: int,
+    ) -> tuple[int, int]:
+        """Migrate one legacy job through committed preserve/verify/compact steps."""
+        source_job = job
+        artifact_job = job.model_copy(update={"result_storage": "artifacts"})
+        self._preserve_research_search_job_source(
+            job_id=job.id,
+            project_id=job.project_id,
+            source_created_at=job.created_at.isoformat(),
+            source_updated_at=job.updated_at.isoformat(),
+            payload_json=payload_json,
+            source_payload_digest=source_payload_digest,
+            source_byte_length=source_byte_length,
+        )
+        self._call_research_migration_hook("source-preserved", job.id, None)
+
+        compact_trials = []
+        migrated_trials = 0
+        for trial in source_job.trials:
+            result = trial.result if isinstance(trial.result, dict) and trial.result else None
+            if result is None:
+                compact_trials.append(trial.model_copy(update={"result": None}))
+                try:
+                    self._connection.execute("BEGIN IMMEDIATE")
+                    self._write_trial_result_migration_in_transaction(
+                        job_id=job.id,
+                        ordinal=trial.ordinal,
+                        result_id=trial.result_id,
+                        result_digest=None,
+                        result_byte_length=None,
+                        artifact_id=trial.artifact_id,
+                        artifact_digest=trial.artifact_digest,
+                        artifact_byte_length=trial.artifact_byte_length,
+                        stage="SKIPPED",
+                    )
+                    self._connection.commit()
+                except Exception:
+                    self._connection.rollback()
+                    raise
+                continue
+
+            record = build_artifact_record(artifact_job, trial, result)
+            migration = self._legacy_result_migration_record(job.id, trial.ordinal)
+            stage = migration[6] if migration is not None else None
+            if stage not in {"ARTIFACT_VERIFIED", "JOB_COMPACTED"}:
+                try:
+                    self._connection.execute("BEGIN IMMEDIATE")
+                    self._publish_research_trial_artifact_in_transaction(
+                        artifact_job,
+                        trial,
+                        result,
+                        created_at=job.updated_at,
+                    )
+                    self._write_trial_result_migration_in_transaction(
+                        job_id=job.id,
+                        ordinal=trial.ordinal,
+                        result_id=record["result_id"],
+                        result_digest=record["result_digest"],
+                        result_byte_length=record["result_byte_length"],
+                        artifact_id=record["artifact_id"],
+                        artifact_digest=record["manifest_digest"],
+                        artifact_byte_length=record["artifact_byte_length"],
+                        stage="ARTIFACT_SEALED",
+                    )
+                    self._connection.commit()
+                except Exception:
+                    self._connection.rollback()
+                    raise
+                self._call_research_migration_hook(
+                    "artifact-sealed", job.id, trial.ordinal
+                )
+                self._verify_migrated_trial_artifact(
+                    artifact_job, trial, result, record
+                )
+                try:
+                    self._connection.execute("BEGIN IMMEDIATE")
+                    self._write_trial_result_migration_in_transaction(
+                        job_id=job.id,
+                        ordinal=trial.ordinal,
+                        result_id=record["result_id"],
+                        result_digest=record["result_digest"],
+                        result_byte_length=record["result_byte_length"],
+                        artifact_id=record["artifact_id"],
+                        artifact_digest=record["manifest_digest"],
+                        artifact_byte_length=record["artifact_byte_length"],
+                        stage="ARTIFACT_VERIFIED",
+                    )
+                    self._connection.commit()
+                except Exception:
+                    self._connection.rollback()
+                    raise
+                self._call_research_migration_hook(
+                    "artifact-verified", job.id, trial.ordinal
+                )
+            else:
+                if migration is None or tuple(migration[:6]) != (
+                    record["result_id"],
+                    record["result_digest"],
+                    record["result_byte_length"],
+                    record["artifact_id"],
+                    record["manifest_digest"],
+                    record["artifact_byte_length"],
+                ):
+                    raise ResultArtifactIntegrityError(
+                        f"migrated trial checkpoint changed: {job.id}:{trial.ordinal}"
+                    )
+                self._verify_migrated_trial_artifact(
+                    artifact_job, trial, result, record
+                )
+            compact_trials.append(
+                trial.model_copy(update=artifact_trial_fields(record))
+            )
+            migrated_trials += 1
+
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            self._write_result_migration_job_in_transaction(
+                job.id,
+                source_payload_digest,
+                source_byte_length,
+                "ARTIFACT_VERIFIED",
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+        self._call_research_migration_hook("artifacts-verified", job.id, None)
+
+        compacted = source_job.model_copy(
+            update={"result_storage": "artifacts", "trials": compact_trials}
+        )
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current_row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_search_jobs "
+                "WHERE job_id = ?",
+                (job.id,),
+            ).fetchone()
+            if current_row is None:
+                raise KeyError(f"research search job not found: {job.id}")
+            current_payload = str(current_row[0])
+            current_job = ResearchSearchJob.model_validate_json(current_payload)
+            already_compacted = current_job.result_storage == "artifacts" and all(
+                trial.result is None for trial in current_job.trials
+            )
+            if not already_compacted and current_payload != payload_json:
+                raise ResultArtifactIntegrityError(
+                    f"legacy research job changed during migration: {job.id}"
+                )
+            final_job = current_job if already_compacted else compacted
+            self._write_search_job_in_transaction(final_job)
+            self._write_search_lifecycle_in_transaction(
+                self._lifecycle_from_job(final_job)
+            )
+            self._write_result_migration_job_in_transaction(
+                job.id,
+                source_payload_digest,
+                source_byte_length,
+                "JOB_COMPACTED",
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+        self._call_research_migration_hook("job-compacted", job.id, None)
+        return migrated_trials, len(source_job.trials)
+
+    def migrate_research_result_payloads(
+        self,
+        job_id: str | None = None,
+        *,
+        fail_fast: bool = False,
+    ) -> dict[str, Any]:
+        """Safely migrate embedded search results into Ticket 73 artifacts.
+
+        The legacy JSON is copied to a preservation table before any artifact
+        or job write.  Each source copy, artifact seal, artifact verification,
+        and compact job write is independently committed and checkpointed, so
+        a process stop can resume without deleting or guessing at user data.
+        """
+        query = (
+            "SELECT job_id, updated_at, payload_json "
+            "FROM studio_research_search_jobs WHERE job_id = ?"
+            if job_id is not None
+            else "SELECT job_id, updated_at, payload_json "
+            "FROM studio_research_search_jobs ORDER BY updated_at, job_id"
+        )
+        rows = self._connection.execute(query, (job_id,) if job_id else ()).fetchall()
+        report: dict[str, Any] = {
+            "migration_id": _SEARCH_CONTRACT_MIGRATION_ID,
+            "schema_version": _SEARCH_CONTRACT_SCHEMA_VERSION,
+            "compatibility_policy": LEGACY_RESULT_COMPATIBILITY_POLICY,
+            "migrated_jobs": 0,
+            "migrated_trials": 0,
+            "skipped_jobs": 0,
+            "failed_jobs": [],
+            "checkpoints": {},
+            "source_bytes": 0,
+            "compact_job_bytes": 0,
+            "completed": False,
+        }
+        self._validate_search_result_contract_migration()
+        for raw_job_id, updated_at, raw_payload in rows:
+            raw_payload = str(raw_payload)
+            source_digest = hashlib.sha256(raw_payload.encode("utf-8")).hexdigest()
+            source_length = len(raw_payload.encode("utf-8"))
+            try:
+                job = ResearchSearchJob.model_validate_json(raw_payload)
+                has_embedded = any(
+                    isinstance(trial.result, dict) and trial.result
+                    for trial in job.trials
+                )
+                if job.result_storage == "artifacts" and not has_embedded:
+                    report["skipped_jobs"] += 1
+                    continue
+                migrated_trials, trial_count = self._migrate_one_research_search_job(
+                    job=job,
+                    payload_json=raw_payload,
+                    source_payload_digest=source_digest,
+                    source_byte_length=source_length,
+                )
+                report["migrated_jobs"] += 1
+                report["migrated_trials"] += migrated_trials
+                report["source_bytes"] += source_length
+                compact_row = self._connection.execute(
+                    "SELECT length(payload_json) FROM studio_research_search_jobs "
+                    "WHERE job_id = ?",
+                    (raw_job_id,),
+                ).fetchone()
+                report["compact_job_bytes"] += int(compact_row[0] or 0) if compact_row else 0
+                report["checkpoints"][str(raw_job_id)] = {
+                    "stage": "JOB_COMPACTED",
+                    "trial_count": trial_count,
+                    "migrated_trials": migrated_trials,
+                }
+            except Exception as exc:  # noqa: BLE001
+                self._connection.rollback()
+                report["failed_jobs"].append(
+                    {"job_id": str(raw_job_id), "error": f"{type(exc).__name__}: {exc}"}
+                )
+                if fail_fast:
+                    raise
+
+        remaining = self._connection.execute(
+            "SELECT COUNT(*) FROM studio_research_search_jobs "
+            "WHERE json_extract(payload_json, '$.result_storage') != 'artifacts' "
+            "AND EXISTS (SELECT 1 FROM json_each(payload_json, '$.trials') AS trial "
+            "WHERE json_type(trial.value, '$.result') = 'object')"
+        ).fetchone()[0]
+        report["pending_jobs"] = int(remaining)
+        if not report["failed_jobs"] and remaining == 0:
+            self._connection.execute(
+                f"INSERT OR IGNORE INTO {_SCHEMA_MIGRATIONS_TABLE} "
+                "(migration_id, sequence, source_version, target_version, checksum, applied_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    _SEARCH_CONTRACT_MIGRATION_ID,
+                    74,
+                    _SEARCH_ARTIFACT_SCHEMA_VERSION,
+                    _SEARCH_CONTRACT_SCHEMA_VERSION,
+                    _SEARCH_CONTRACT_MIGRATION_CHECKSUM,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            self._connection.commit()
+            report["completed"] = True
+        return report
+
     def _publish_research_trial_artifact_in_transaction(
         self,
         job: ResearchSearchJob,
         trial: Any,
         result: dict[str, Any],
+        *,
+        created_at: datetime | None = None,
     ) -> dict[str, Any]:
         """Publish one immutable artifact and its job/ordinal binding.
 
@@ -1574,7 +2196,7 @@ class SqliteStudioRunStore:
             "manifest_digest": record["manifest_digest"],
             "manifest_byte_length": record["manifest_byte_length"],
             "sections_json": canonical_json(record["sections"]).decode("utf-8"),
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": (created_at or datetime.now(timezone.utc)).isoformat(),
         }
         existing = self._connection.execute(
             "SELECT source_job_id, source_trial_ordinal, schema_version, result_id, "
@@ -1952,6 +2574,12 @@ class SqliteStudioRunStore:
             ),
             params,
         ).fetchone()[0]
+        legacy_source = self._connection.execute(
+            "SELECT COALESCE(SUM(length(payload_json)), 0) "
+            "FROM studio_research_legacy_job_payloads"
+            + (" WHERE job_id = ?" if job_id is not None else ""),
+            params,
+        ).fetchone()[0]
         try:
             index = self._connection.execute(
                 "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat "
@@ -2003,6 +2631,7 @@ class SqliteStudioRunStore:
             "job_row_bytes": int(job_row or 0),
             "summary_bytes": int(summary or 0),
             "detailed_artifact_bytes": int(detailed or 0),
+            "preserved_legacy_source_bytes": int(legacy_source or 0),
             "index_bytes": int(index or 0),
         }
 
@@ -2612,14 +3241,31 @@ class SqliteStudioRunStore:
             self._connection.rollback()
             raise
 
-    def get_research_search_job(self, job_id: str) -> ResearchSearchJob | None:
+    def get_research_search_job_details(self, job_id: str) -> ResearchSearchJob | None:
+        """Read detailed evidence through the explicit compatibility adapter.
+
+        Production lifecycle, cache, restart, and Results overview paths must
+        use :meth:`get_research_search_job_status`.  This method remains for
+        direct compatibility callers and reads a preserved legacy source when
+        a migrated job still has one; new artifact-only jobs stay compact.
+        """
         row = self._connection.execute(
             "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
             (job_id,),
         ).fetchone()
         if row is None:
             return None
-        detailed = ResearchSearchJob.model_validate_json(row[0])
+        current = ResearchSearchJob.model_validate_json(row[0])
+        detailed_payload = row[0]
+        if current.result_storage == "artifacts":
+            preserved = self._connection.execute(
+                "SELECT payload_json FROM studio_research_legacy_job_payloads "
+                "WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if preserved is not None:
+                detailed_payload = preserved[0]
+        detailed = ResearchSearchJob.model_validate_json(detailed_payload)
         lifecycle = self._read_search_lifecycle_in_transaction(job_id)
         summary = self._read_search_summary_in_transaction(job_id)
         if summary is not None:
@@ -2629,6 +3275,10 @@ class SqliteStudioRunStore:
             if lifecycle is not None
             else detailed
         )
+
+    def get_research_search_job(self, job_id: str) -> ResearchSearchJob | None:
+        """Backward-compatible alias for the explicit detailed adapter."""
+        return self.get_research_search_job_details(job_id)
 
     def get_research_search_job_status(self, job_id: str) -> ResearchSearchJob | None:
         """Read one job from compact lifecycle plus result-free summary state."""
@@ -2645,22 +3295,19 @@ class SqliteStudioRunStore:
         )
 
     def list_research_search_jobs(self, project_id: str | None = None) -> list[ResearchSearchJob]:
-        if project_id is None:
-            rows = self._connection.execute(
-                "SELECT payload_json FROM studio_research_search_jobs ORDER BY updated_at DESC"
-            ).fetchall()
-        else:
-            rows = self._connection.execute(
-                "SELECT payload_json FROM studio_research_search_jobs "
-                "WHERE project_id = ? ORDER BY updated_at DESC",
-                (project_id,),
-            ).fetchall()
-        return [ResearchSearchJob.model_validate_json(row[0]) for row in rows]
+        """List compact search status records, never detailed result bodies."""
+        return self.list_research_search_job_summaries(project_id)
 
     def iter_research_search_jobs(
         self, project_id: str | None = None
     ) -> Iterator[ResearchSearchJob]:
-        """Yield full search jobs one at a time for evidence projections."""
+        """Yield detailed legacy jobs for explicit compatibility callers.
+
+        Production status/catalogue/restart paths use
+        :meth:`list_research_search_job_summaries`; this iterator remains only
+        for older direct callers that explicitly need the preserved result
+        body.
+        """
         if project_id is None:
             rows = self._connection.execute(
                 "SELECT payload_json FROM studio_research_search_jobs "
@@ -2687,14 +3334,47 @@ class SqliteStudioRunStore:
     def list_research_search_job_summaries(
         self, project_id: str | None = None
     ) -> list[ResearchSearchJob]:
-        """List search jobs without embedding their immutable replay evidence."""
-        summaries = self._list_summaries(
-            "studio_research_search_jobs",
-            "studio_research_search_job_summaries",
-            ResearchSearchJob,
-            project_id=project_id,
-            migrate=_strip_research_search_trial_results,
-        )
+        """List search jobs without parsing embedded replay evidence.
+
+        Normally Ticket 74 has already compacted the source row.  If a
+        migration is pending or deliberately held for compatibility, the
+        missing summary is built by SQLite's JSON member removal and exposes a
+        stale/no-detail view until the artifact migration succeeds.
+        """
+        scope = " AND m.project_id = ?" if project_id is not None else ""
+        params = (project_id,) if project_id is not None else ()
+        missing = self._connection.execute(
+            "SELECT m.job_id FROM studio_research_search_jobs AS m "
+            "LEFT JOIN studio_research_search_job_summaries AS s "
+            "ON m.job_id = s.job_id WHERE s.job_id IS NULL" + scope,
+            params,
+        ).fetchall()
+        for (missing_job_id,) in missing:
+            payload = self._result_free_search_job_payload_in_transaction(
+                str(missing_job_id)
+            )
+            if payload is None:
+                continue
+            summary = ResearchSearchJob.model_validate_json(payload)
+            self._upsert_summary(
+                "studio_research_search_job_summaries", summary
+            )
+        if missing:
+            self._connection.commit()
+        if project_id is None:
+            rows = self._connection.execute(
+                "SELECT summary_json FROM studio_research_search_job_summaries "
+                "ORDER BY updated_at DESC"
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                "SELECT s.summary_json "
+                "FROM studio_research_search_job_summaries AS s "
+                "JOIN studio_research_search_jobs AS m ON m.job_id = s.job_id "
+                "WHERE m.project_id = ? ORDER BY s.updated_at DESC",
+                (project_id,),
+            ).fetchall()
+        summaries = [ResearchSearchJob.model_validate_json(row[0]) for row in rows]
         return [
             self._merge_search_lifecycle(summary, lifecycle)
             if (lifecycle := self._read_search_lifecycle_in_transaction(summary.id))
@@ -2786,30 +3466,10 @@ class SqliteStudioRunStore:
     def latest_research_search_job_by_cache_key(
         self, cache_key: str, project_id: str | None = None
     ) -> ResearchSearchJob | None:
-        # The legacy row retains the cache identity and immutable payload, but
-        # lifecycle status/order are authoritative in the compact projection.
-        # The join also lets an old caller reattach after a heartbeat/finalize
-        # without deserializing a stale status snapshot first.
-        self._backfill_missing_search_lifecycle_rows()
-        if project_id is None:
-            row = self._connection.execute(
-                "SELECT jobs.job_id FROM studio_research_search_jobs AS jobs "
-                f"JOIN {_SEARCH_LIFECYCLE_TABLE} AS lifecycle "
-                "ON lifecycle.job_id = jobs.job_id "
-                "WHERE jobs.cache_key = ? "
-                "ORDER BY lifecycle.updated_at DESC LIMIT 1",
-                (cache_key,),
-            ).fetchone()
-        else:
-            row = self._connection.execute(
-                "SELECT jobs.job_id FROM studio_research_search_jobs AS jobs "
-                f"JOIN {_SEARCH_LIFECYCLE_TABLE} AS lifecycle "
-                "ON lifecycle.job_id = jobs.job_id "
-                "WHERE jobs.cache_key = ? AND jobs.project_id = ? "
-                "ORDER BY lifecycle.updated_at DESC LIMIT 1",
-                (cache_key, project_id),
-            ).fetchone()
-        return None if row is None else self.get_research_search_job(str(row[0]))
+        """Read the latest cache match without loading immutable evidence."""
+        return self.latest_research_search_job_status_by_cache_key(
+            cache_key, project_id
+        )
 
     def latest_research_search_job_status_by_cache_key(
         self, cache_key: str, project_id: str | None = None

@@ -806,7 +806,34 @@ def build_search_trial_result(
     trial = next((item for item in job.trials if item.ordinal == ordinal), None)
     if trial is None:
         raise KeyError("research search trial not found")
-    result_id = trial.result_id or _trial_result_id(job, trial)
+    compatibility_detail: tuple[ResearchSearchJob, ResearchSearchTrial] | None = None
+    if (
+        job.result_storage != "artifacts"
+        and not (trial.result_id or trial.artifact_id or trial.result is not None)
+    ):
+        detailed = store.get_research_search_job_details(job_id)
+        detailed_trial = (
+            next(
+                (item for item in detailed.trials if item.ordinal == ordinal),
+                None,
+            )
+            if detailed is not None
+            else None
+        )
+        if (
+            detailed is not None
+            and detailed_trial is not None
+            and isinstance(detailed_trial.result, dict)
+        ):
+            compatibility_detail = (detailed, detailed_trial)
+    result_id = (
+        trial.result_id
+        or (
+            _trial_result_id(*compatibility_detail)
+            if compatibility_detail is not None
+            else _trial_result_id(job, trial)
+        )
+    )
     if expected_result_id is not None and expected_result_id != result_id:
         raise ResultIdentityMismatchError(
             "copied result identity does not match the persisted search trial"
@@ -860,12 +887,19 @@ def build_search_trial_result(
         if cached is not None:
             return cached
 
-    if trial.status != "COMPLETED" or not (trial.result_id or trial.artifact_id or trial.result is not None):
+    if trial.status != "COMPLETED" or (
+        not (trial.result_id or trial.artifact_id or trial.result is not None)
+        and job.result_storage == "artifacts"
+    ):
         raise StaleResultError(
             "the exact search trial exists, but its immutable completed evidence is unavailable"
         )
     if artifact_envelope is None:
-        detailed = store.get_research_search_job(job_id)
+        detailed = (
+            compatibility_detail[0]
+            if compatibility_detail is not None
+            else store.get_research_search_job_details(job_id)
+        )
         if detailed is None:
             raise StaleResultError(
                 "the exact search job exists, but its immutable trial record is unavailable"
@@ -1070,13 +1104,41 @@ def build_search_trial_section(
     trial = next((item for item in job.trials if item.ordinal == ordinal), None)
     if trial is None:
         raise KeyError("research search trial not found")
-    result_id = trial.result_id or _trial_result_id(job, trial)
+    compatibility_detail: tuple[ResearchSearchJob, ResearchSearchTrial] | None = None
+    if (
+        job.result_storage != "artifacts"
+        and not (trial.result_id or trial.artifact_id or trial.result is not None)
+    ):
+        detailed = store.get_research_search_job_details(job_id)
+        detailed_trial = (
+            next(
+                (item for item in detailed.trials if item.ordinal == ordinal),
+                None,
+            )
+            if detailed is not None
+            else None
+        )
+        if (
+            detailed is not None
+            and detailed_trial is not None
+            and isinstance(detailed_trial.result, dict)
+        ):
+            compatibility_detail = (detailed, detailed_trial)
+    result_id = (
+        trial.result_id
+        or (
+            _trial_result_id(*compatibility_detail)
+            if compatibility_detail is not None
+            else _trial_result_id(job, trial)
+        )
+    )
     if expected_result_id is not None and expected_result_id != result_id:
         raise ResultIdentityMismatchError(
             "copied result identity does not match the persisted search trial"
         )
-    if trial.status != "COMPLETED" or not (
-        trial.result_id or trial.artifact_id or trial.result is not None
+    if trial.status != "COMPLETED" or (
+        not (trial.result_id or trial.artifact_id or trial.result is not None)
+        and job.result_storage == "artifacts"
     ):
         raise StaleResultError(
             "the exact search trial exists, but its immutable completed evidence is unavailable"
@@ -1122,7 +1184,7 @@ def build_search_trial_section(
 
     # Compatibility adapter for Ticket 57 rows.  It is intentionally below
     # the artifact path; new rows never deserialize a complete result here.
-    detailed = store.get_research_search_job(job_id)
+    detailed = store.get_research_search_job_details(job_id)
     if detailed is None:
         raise StaleResultError("the exact search job is unavailable")
     detailed_trial = next(

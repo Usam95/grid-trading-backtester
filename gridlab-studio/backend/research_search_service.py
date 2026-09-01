@@ -274,21 +274,31 @@ class ResearchSearchApplicationService:
             )
             if existing is not None and existing.status in ACTIVE_SEARCH_STATUSES:
                 return materialize_job(existing)
+            if (
+                existing is not None
+                and existing.status == "COMPLETED"
+                and existing.winner_eligible
+                and existing.result_storage != "artifacts"
+            ):
+                # A pre-Ticket-74 cache candidate is migrated through the
+                # explicit expand-migrate-contract path before cache admission;
+                # the status lookup itself never parses its result body.
+                store.migrate_research_result_payloads(existing.id, fail_fast=True)
+                existing = store.latest_research_search_job_status_by_cache_key(
+                    identity.cache_key, project_id
+                )
             now = datetime.now(timezone.utc)
             if (
                 existing is not None
                 and existing.status == "COMPLETED"
                 and existing.winner_eligible
+                and existing.result_storage == "artifacts"
                 and all(trial.status == "COMPLETED" for trial in existing.trials)
+                and all(trial.artifact_id for trial in existing.trials)
             ):
-                # Only an eligible terminal cache hit needs immutable trial
-                # bodies. Active reattachment remains status-only.
-                detailed = store.get_research_search_job(existing.id)
-                if detailed is None:
-                    raise ResearchSearchServiceError(
-                        "completed search cache entry disappeared during admission"
-                    )
-                existing = detailed
+                # Cache admission copies compact trial/artifact references;
+                # immutable sections remain reachable through the source job
+                # artifact binding and are never loaded into lifecycle state.
                 cached = existing.model_copy(
                     update={
                         "id": str(uuid4()),
@@ -300,6 +310,7 @@ class ResearchSearchApplicationService:
                         "checkpoint": "cached-result",
                         "cache_hit": True,
                         "cached_from_job_id": existing.id,
+                        "result_storage": "artifacts",
                         "worker_id": None,
                         "claimed_at": None,
                     }
