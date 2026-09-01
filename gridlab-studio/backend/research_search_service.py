@@ -269,7 +269,7 @@ class ResearchSearchApplicationService:
                     "reviewed plan identity does not match the current immutable execution plan"
                 )
             identity = build_search_identity(preview, body)
-            existing = store.latest_research_search_job_by_cache_key(
+            existing = store.latest_research_search_job_status_by_cache_key(
                 identity.cache_key, project_id
             )
             if existing is not None and existing.status in ACTIVE_SEARCH_STATUSES:
@@ -281,6 +281,14 @@ class ResearchSearchApplicationService:
                 and existing.winner_eligible
                 and all(trial.status == "COMPLETED" for trial in existing.trials)
             ):
+                # Only an eligible terminal cache hit needs immutable trial
+                # bodies. Active reattachment remains status-only.
+                detailed = store.get_research_search_job(existing.id)
+                if detailed is None:
+                    raise ResearchSearchServiceError(
+                        "completed search cache entry disappeared during admission"
+                    )
+                existing = detailed
                 cached = existing.model_copy(
                     update={
                         "id": str(uuid4()),
@@ -337,7 +345,7 @@ class ResearchSearchApplicationService:
         job = store.get_research_search_job_status(job_id)
         if job is None or job.project_id != project_id:
             raise KeyError("research search job not found")
-        updated = store.cancel_research_search_job(job_id)
+        updated = store.cancel_research_search_job(job_id, include_details=False)
         assert updated is not None
         return updated
 
