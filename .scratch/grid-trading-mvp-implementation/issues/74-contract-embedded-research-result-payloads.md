@@ -7,7 +7,7 @@ recoverable.
 
 **Blocked by:** 73 — Migrate trials to immutable result artifacts.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Required behaviour
 
@@ -24,17 +24,17 @@ recoverable.
 
 ## Acceptance criteria
 
-- [ ] No production heartbeat, job-list, result-overview, restart, or cache path
+- [x] No production heartbeat, job-list, result-overview, restart, or cache path
       parses an embedded detailed result.
-- [ ] Migration is idempotent and resumes safely after interruption at each
+- [x] Migration is idempotent and resumes safely after interruption at each
       write/verify/compact boundary.
-- [ ] Migrated jobs expose the same project, job, trial, result, benchmark,
+- [x] Migrated jobs expose the same project, job, trial, result, benchmark,
       configuration, and evidence identities.
-- [ ] New completed jobs keep compact job records and artifact references only.
-- [ ] Legacy source data is retained until artifact digest and semantic parity
+- [x] New completed jobs keep compact job records and artifact references only.
+- [x] Legacy source data is retained until artifact digest and semantic parity
       checks pass; material deletion is outside this ticket unless explicitly
       approved.
-- [ ] Focused migration and real-backend workflow tests pass against a copy of a
+- [x] Focused migration and real-backend workflow tests pass against a copy of a
       representative large Studio database.
 
 ## Required verification
@@ -50,6 +50,68 @@ recoverable.
 - Do not delete user archives or original databases.
 - Do not introduce preprocessing reuse, parallel execution, or a compiled kernel.
 - Do not change result semantics or ranking.
+
+## Answer
+
+Implemented the safe expand–migrate–contract completion on top of Ticket 73.
+Ticket 73 is confirmed merged into
+`codex/regime-aware-research-studio-migration` at merge commit `615cb90`
+(implementation commit `f889302`). Ticket 74 adds only additive preservation
+and checkpoint tables: exact legacy job JSON is retained in
+`studio_research_legacy_job_payloads`, job/trial migration stages are durable
+in `studio_research_result_migrations` and
+`studio_research_trial_result_migrations`, and the schema ledger records
+sequence 74 as `research-search-result-contract/v1` with checksum validation.
+
+The migration commits each boundary in order: `SOURCE_PRESERVED`,
+`ARTIFACT_SEALED`, `ARTIFACT_VERIFIED`, `ARTIFACTS_VERIFIED`, and
+`JOB_COMPACTED`. It verifies every Ticket 73 artifact section, artifact/result
+digests and byte lengths, all project/job/trial/result/configuration/dataset/
+range/benchmark/engine/build identities, and the compact overview semantic
+projection before replacing the job row. Original source and timestamps remain
+available through the explicit read-only compatibility policy
+`read-only-preserved-source-v1`; no user data or original database is deleted.
+Failed rows remain preserved and resumable, and rerunning an interrupted or
+completed migration is idempotent.
+
+New Research Studio jobs are created with `result_storage="artifacts"`.
+Persistence artifactizes completed trial writes before storing the compact job
+row, while heartbeat, status, list, restart, Results catalogue, and generic
+cache paths use lifecycle/summary state only. The detailed adapter is limited
+to explicit compatibility/result-section reads for legacy or preserved data.
+
+Verification evidence:
+
+- The representative large-database test seeds a 10,000-point result in a
+  temporary Studio database, closes and copies it, then migrates the copy.
+  Source job row: `362,373` bytes; compact job row: `3,959`; preserved source:
+  `362,373`; immutable artifact sections: `25,995`; compact summary: `3,959`;
+  logical indexed-key bytes: `1,792`.
+- The same fixture measured result-free legacy status loading at `18.008 ms`
+  and compact status loading at `0.450 ms` in the focused run. Before/after
+  Results projections retained identical project, job, trial, result,
+  benchmark, configuration, evidence, overview, and provenance identities and
+  metrics.
+- Ticket 74: 8 passed, including interruption/restart at all five durable
+  checkpoints, exact source preservation, parity, idempotence, result-free
+  status/list reads, and status-only cache lookup. The adjacent Ticket 66/68/
+  73 regression subset passed 56 tests after the final reader contraction.
+  The final adjacent focused collection contains 123 tests and passed.
+- Real-backend browser reattachment workflow
+  `ticket-15-resumable-research.spec.ts`: 1 passed in 15.9 s. Python
+  compilation, Ruff, and `git diff --check` passed.
+
+The required feature commit is `3a11411738595a2ace93606063d3806bd6c6f59d`
+with message `refactor(research): retire embedded result payloads`, authored
+and committed as `usam.sersultanov@gmail.com`. The required no-ff merge into
+`codex/regime-aware-research-studio-migration` is the final handoff step; its
+merge SHA will be recorded after merge.
+
+Known warnings/risks: existing Pydantic field-shadowing and FastAPI/
+Starlette/httpx deprecation warnings remain. The measured database is a
+representative synthetic large-result copy, not a production archive; no
+production database was changed. The preserved legacy compatibility source is
+intentionally retained because disposal is outside this ticket.
 
 ## Agent, branch, and completion
 
