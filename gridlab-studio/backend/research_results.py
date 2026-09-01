@@ -34,20 +34,18 @@ from backend.schemas import (
     ResearchSearchJob,
     ResearchSearchTrial,
     ResearchSelectedResult,
+    ResearchResultSectionResponse,
+)
+from backend.research_artifacts import (
+    ARTIFACT_SECTIONS,
+    ResultArtifactIntegrityError,
+    partition_payloads,
+    trial_result_id,
 )
 from backend.studio_runs import SqliteStudioRunStore
-from gridlab.canonical._identity import content_identity
 
 
-RESULT_SECTIONS = [
-    "overview",
-    "grid_and_trades",
-    "performance",
-    "regimes_and_adaptation",
-    "robustness",
-    "evidence_and_audit",
-    "compare",
-]
+RESULT_SECTIONS = list(ARTIFACT_SECTIONS)
 SUPPORTED_JOB_FAMILIES = [
     "selected_configuration_run",
     "parameter_search_family",
@@ -114,12 +112,34 @@ def _job_type(job: ResearchSearchJob) -> str:
     )
 
 
-def _search_lifecycle(job: ResearchSearchJob) -> ResearchResultLifecycle:
+def _trial_has_evidence(
+    job: ResearchSearchJob,
+    trial: ResearchSearchTrial,
+    artifact_ordinals: set[int] | None = None,
+) -> bool:
+    if trial.status != "COMPLETED" or not (
+        trial.result_id or trial.artifact_id or trial.result is not None
+    ):
+        return False
+    return (
+        job.result_storage != "artifacts"
+        or artifact_ordinals is None
+        or trial.ordinal in artifact_ordinals
+    )
+
+
+def _search_lifecycle(
+    job: ResearchSearchJob,
+    artifact_ordinals: set[int] | None = None,
+) -> ResearchResultLifecycle:
     completed_with_evidence = sum(
-        trial.status == "COMPLETED" and trial.result is not None for trial in job.trials
+        _trial_has_evidence(job, trial, artifact_ordinals)
+        for trial in job.trials
     )
     completed_without_evidence = any(
-        trial.status == "COMPLETED" and trial.result is None for trial in job.trials
+        trial.status == "COMPLETED"
+        and not _trial_has_evidence(job, trial, artifact_ordinals)
+        for trial in job.trials
     )
     if job.status in {"QUEUED", "RUNNING", "CANCELLING"}:
         return "running"
@@ -153,20 +173,7 @@ def _benchmark_lifecycle(job: ResearchBenchmarkJob) -> ResearchResultLifecycle:
 
 
 def _trial_result_id(job: ResearchSearchJob, trial: ResearchSearchTrial) -> str:
-    digest = content_identity(
-        "research-selected-result/v1",
-        {
-            "project_id": job.project_id,
-            "job_id": job.id,
-            "family_identity": job.identity.family,
-            "candidate_ordinal": trial.ordinal,
-            "configuration_identity": trial.configuration_identity,
-            "engine_configuration_identity": trial.engine_configuration_identity,
-            "result_schema": _mapping(trial.result).get("schema_version"),
-            "result": trial.result,
-        },
-    )
-    return f"research-result:{digest}"
+    return trial_result_id(job, trial, trial.result)
 
 
 def _candidate_links(
@@ -234,20 +241,26 @@ def _cached_selected_result(
 
 
 def _candidate_summary(
-    job: ResearchSearchJob, trial: ResearchSearchTrial
+    job: ResearchSearchJob,
+    trial: ResearchSearchTrial,
+    *,
+    artifact_reachable: bool = True,
 ) -> ResearchResultCandidateSummary:
-    result = _mapping(trial.result)
+    result = _mapping(trial.result_summary)
     engine = _mapping(result.get("engine"))
     metrics = _mapping(engine.get("metrics"))
+    has_evidence = _trial_has_evidence(job, trial) and artifact_reachable
     result_id = (
-        _trial_result_id(job, trial)
-        if trial.status == "COMPLETED" and trial.result is not None
+        (trial.result_id or _trial_result_id(job, trial))
+        if has_evidence
         else None
     )
-    if trial.status == "COMPLETED" and trial.result is not None:
+    if trial.status == "COMPLETED" and result_id is not None:
         lifecycle: ResearchResultLifecycle = "completed"
     elif trial.status == "COMPLETED":
         lifecycle = "stale"
+    elif trial.status == "CANCELLED":
+        lifecycle = "cancelled"
     elif trial.status in {"PENDING", "RUNNING"}:
         lifecycle = "running"
     else:
@@ -271,11 +284,14 @@ def _candidate_summary(
     )
 
 
-def _search_provenance(job: ResearchSearchJob) -> ResearchResultProvenance:
+def _search_provenance(
+    job: ResearchSearchJob,
+    artifact_ordinals: set[int] | None = None,
+) -> ResearchResultProvenance:
     completed_results = [
-        _mapping(trial.result)
+        _mapping(trial.result_summary)
         for trial in job.trials
-        if trial.status == "COMPLETED" and trial.result is not None
+        if _trial_has_evidence(job, trial, artifact_ordinals)
     ]
     provenances = [_mapping(result.get("provenance")) for result in completed_results]
     required_sections: list[str] = []
@@ -311,10 +327,26 @@ def _search_provenance(job: ResearchSearchJob) -> ResearchResultProvenance:
     )
 
 
-def _search_catalogue_item(job: ResearchSearchJob) -> ResearchResultCatalogueItem:
-    candidates = [_candidate_summary(job, trial) for trial in job.trials]
+def _search_catalogue_item(
+    job: ResearchSearchJob, store: SqliteStudioRunStore
+) -> ResearchResultCatalogueItem:
+    artifact_ordinals = (
+        store.get_research_search_trial_artifact_reachability(job.id)
+        if job.result_storage == "artifacts"
+        else None
+    )
+    candidates = [
+        _candidate_summary(
+            job,
+            trial,
+            artifact_reachable=(
+                artifact_ordinals is None or trial.ordinal in artifact_ordinals
+            ),
+        )
+        for trial in job.trials
+    ]
     has_openable_candidate = any(item.result_id is not None for item in candidates)
-    lifecycle = _search_lifecycle(job)
+    lifecycle = _search_lifecycle(job, artifact_ordinals)
     failure_reason = job.error
     if lifecycle == "stale":
         failure_reason = "Completed search evidence is missing from its immutable trial record."
@@ -358,7 +390,7 @@ def _search_catalogue_item(job: ResearchSearchJob) -> ResearchResultCatalogueIte
             engine=job.identity.engine_identity,
             build=job.identity.build_identity,
         ),
-        provenance=_search_provenance(job),
+        provenance=_search_provenance(job, artifact_ordinals),
         search_summary=ResearchResultSearchSummary(
             execution_mode=job.request.execution_mode,
             fixed_assumptions=job.preview.fixed_parameters,
@@ -440,8 +472,8 @@ def build_results_catalogue(
     """Aggregate project-owned immutable work without changing its family."""
     project = _project_or_error(project_id, store)
     items = [
-        _search_catalogue_item(job)
-        for job in store.iter_research_search_jobs(project_id)
+        _search_catalogue_item(job, store)
+        for job in store.list_research_search_job_summaries(project_id)
     ]
     items.extend(
         _benchmark_catalogue_item(job)
@@ -768,6 +800,52 @@ def build_search_trial_result(
 ) -> ResearchSelectedResult:
     """Open one exact immutable search trial without latest-result fallback."""
     project = _project_or_error(project_id, store)
+    job = store.get_research_search_job_status(job_id)
+    if job is None or job.project_id != project.id:
+        raise KeyError("research search job not found")
+    trial = next((item for item in job.trials if item.ordinal == ordinal), None)
+    if trial is None:
+        raise KeyError("research search trial not found")
+    result_id = trial.result_id or _trial_result_id(job, trial)
+    if expected_result_id is not None and expected_result_id != result_id:
+        raise ResultIdentityMismatchError(
+            "copied result identity does not match the persisted search trial"
+        )
+
+    artifact_envelope: dict[str, Any] | None = None
+    if trial.artifact_id and job.result_storage == "artifacts":
+        # Even a projection-cache hit verifies the overview partition before
+        # presenting it.  Corruption can therefore never be hidden by a warm
+        # Results projection cache.
+        artifact_envelope = store.get_research_search_trial_artifact(
+            project.id,
+            job.id,
+            ordinal,
+            "overview",
+            expected_result_id=result_id,
+        )
+        identities = artifact_envelope["identities"]
+        if any(
+            (
+                identities.get("configuration") != trial.configuration_identity,
+                identities.get("dataset") != job.identity.dataset,
+                identities.get("range") != job.identity.range,
+                identities.get("benchmark") != job.identity.benchmark,
+                identities.get("engine") != job.identity.engine_identity,
+                identities.get("build") != job.identity.build_identity,
+            )
+        ):
+            raise ResultArtifactIntegrityError(
+                "immutable result artifact identities do not match the search job"
+            )
+        if (
+            trial.artifact_digest != artifact_envelope["manifest_digest"]
+            or trial.artifact_byte_length
+            != artifact_envelope["artifact_byte_length"]
+        ):
+            raise ResultArtifactIntegrityError(
+                "immutable result artifact summary does not match its manifest"
+            )
     if expected_result_id is not None:
         cached = _cached_selected_result(
             project_id,
@@ -781,23 +859,27 @@ def build_search_trial_result(
         )
         if cached is not None:
             return cached
-    job = store.get_research_search_job(job_id)
-    if job is None or job.project_id != project.id:
-        raise KeyError("research search job not found")
-    trial = next((item for item in job.trials if item.ordinal == ordinal), None)
-    if trial is None:
-        raise KeyError("research search trial not found")
-    result_id = _trial_result_id(job, trial)
-    if expected_result_id is not None and expected_result_id != result_id:
-        raise ResultIdentityMismatchError(
-            "copied result identity does not match the persisted search trial"
-        )
-    if trial.status != "COMPLETED" or trial.result is None:
+
+    if trial.status != "COMPLETED" or not (trial.result_id or trial.artifact_id or trial.result is not None):
         raise StaleResultError(
             "the exact search trial exists, but its immutable completed evidence is unavailable"
         )
-
-    result = _mapping(trial.result)
+    if artifact_envelope is None:
+        detailed = store.get_research_search_job(job_id)
+        if detailed is None:
+            raise StaleResultError(
+                "the exact search job exists, but its immutable trial record is unavailable"
+            )
+        detailed_trial = next(
+            (item for item in detailed.trials if item.ordinal == ordinal), None
+        )
+        if detailed_trial is None or not isinstance(detailed_trial.result, dict):
+            raise StaleResultError(
+                "the exact search trial exists, but its immutable completed evidence is unavailable"
+            )
+        result = _mapping(detailed_trial.result)
+    else:
+        result = _mapping(artifact_envelope["payload"])
     engine = _mapping(result.get("engine"))
     metrics = _mapping(engine.get("metrics"))
     submitted = _mapping(result.get("submitted_configuration"))
@@ -898,8 +980,8 @@ def build_search_trial_result(
         ),
         ResearchResultSectionState(
             key="regimes_and_adaptation", label="Regimes & adaptation",
-            status="summary_only" if result.get("epochs") else "unavailable",
-            reason="Raw epoch evidence is preserved for later composed analysis." if result.get("epochs") else "No epoch evidence is present in this result.",
+            status="summary_only" if trial.result_summary.get("has_regime_evidence") or result.get("epochs") else "unavailable",
+            reason="Raw epoch evidence is preserved in a lazy artifact partition." if trial.result_summary.get("has_regime_evidence") or result.get("epochs") else "No epoch evidence is present in this result.",
         ),
         ResearchResultSectionState(
             key="robustness", label="Robustness", status="unavailable",
@@ -967,3 +1049,93 @@ def build_search_trial_result(
         selected.model_dump_json(),
     )
     return selected
+
+
+def build_search_trial_section(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    section: str,
+    store: SqliteStudioRunStore,
+    *,
+    expected_result_id: str | None = None,
+) -> ResearchResultSectionResponse:
+    """Return one exact section, loading only its artifact partition."""
+    if section not in RESULT_SECTIONS:
+        raise KeyError(f"unknown result section: {section}")
+    project = _project_or_error(project_id, store)
+    job = store.get_research_search_job_status(job_id)
+    if job is None or job.project_id != project.id:
+        raise KeyError("research search job not found")
+    trial = next((item for item in job.trials if item.ordinal == ordinal), None)
+    if trial is None:
+        raise KeyError("research search trial not found")
+    result_id = trial.result_id or _trial_result_id(job, trial)
+    if expected_result_id is not None and expected_result_id != result_id:
+        raise ResultIdentityMismatchError(
+            "copied result identity does not match the persisted search trial"
+        )
+    if trial.status != "COMPLETED" or not (
+        trial.result_id or trial.artifact_id or trial.result is not None
+    ):
+        raise StaleResultError(
+            "the exact search trial exists, but its immutable completed evidence is unavailable"
+        )
+    if trial.artifact_id and job.result_storage == "artifacts":
+        envelope = store.get_research_search_trial_artifact(
+            project.id,
+            job.id,
+            ordinal,
+            section,
+            expected_result_id=result_id,
+        )
+        identities = envelope["identities"]
+        if (
+            identities.get("configuration") != trial.configuration_identity
+            or identities.get("dataset") != job.identity.dataset
+            or identities.get("range") != job.identity.range
+            or identities.get("benchmark") != job.identity.benchmark
+            or identities.get("engine") != job.identity.engine_identity
+            or identities.get("build") != job.identity.build_identity
+        ):
+            raise ResultArtifactIntegrityError(
+                "immutable result artifact identities do not match the search job"
+            )
+        if (
+            trial.artifact_digest != envelope["manifest_digest"]
+            or trial.artifact_byte_length != envelope["artifact_byte_length"]
+        ):
+            raise ResultArtifactIntegrityError(
+                "immutable result artifact summary does not match its manifest"
+            )
+        return ResearchResultSectionResponse(
+            result_id=result_id,
+            project_id=project.id,
+            job_id=job.id,
+            candidate_ordinal=ordinal,
+            section=section,
+            artifact_id=envelope["artifact_id"],
+            artifact_digest=envelope["manifest_digest"],
+            artifact_byte_length=envelope["artifact_byte_length"],
+            payload=envelope["payload"],
+        )
+
+    # Compatibility adapter for Ticket 57 rows.  It is intentionally below
+    # the artifact path; new rows never deserialize a complete result here.
+    detailed = store.get_research_search_job(job_id)
+    if detailed is None:
+        raise StaleResultError("the exact search job is unavailable")
+    detailed_trial = next(
+        (item for item in detailed.trials if item.ordinal == ordinal), None
+    )
+    if detailed_trial is None or not isinstance(detailed_trial.result, dict):
+        raise StaleResultError("the exact search trial evidence is unavailable")
+    payload = partition_payloads(detailed_trial.result).get(section, {})
+    return ResearchResultSectionResponse(
+        result_id=result_id,
+        project_id=project.id,
+        job_id=job.id,
+        candidate_ordinal=ordinal,
+        section=section,
+        payload=payload,
+    )

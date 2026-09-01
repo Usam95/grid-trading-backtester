@@ -95,4 +95,22 @@ describe("FastApiResearchProjectClient results workspace", () => {
       undefined,
     );
   });
+
+  it("loads one exact result section by immutable identity", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await new FastApiResearchProjectClient().getSearchResultSection(
+      "project-57",
+      "search-57",
+      3,
+      "research-result:57",
+      "regimes_and_adaptation",
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/studio/research/projects/project-57/results/search-jobs/search-57/trials/3/sections/regimes_and_adaptation?result_id=research-result%3A57",
+      undefined,
+    );
+  });
 });

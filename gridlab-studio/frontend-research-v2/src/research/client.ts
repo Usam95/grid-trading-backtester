@@ -30,6 +30,7 @@ import {
   type ResearchSearchPreview,
   type ResearchSearchJob,
   type ResearchResultsPort,
+  type ResearchResultSectionResponse,
   type ResearchResultsCatalogue,
   type ResearchSelectedResult,
 } from "./port";
@@ -338,6 +339,20 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
     return requestJson<ResearchSelectedResult>(
       `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/benchmark-jobs/` +
       `${encodeURIComponent(jobId)}${query}`,
+    );
+  }
+
+  getSearchResultSection(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+    section: ResearchResultSectionResponse["section"],
+  ): Promise<ResearchResultSectionResponse> {
+    const query = `?result_id=${encodeURIComponent(resultId)}`;
+    return requestJson<ResearchResultSectionResponse>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/search-jobs/` +
+      `${encodeURIComponent(jobId)}/trials/${ordinal}/sections/${encodeURIComponent(section)}${query}`,
     );
   }
 }

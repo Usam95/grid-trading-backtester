@@ -235,6 +235,14 @@ function resultsPort(overrides: Partial<ResearchResultsPort> = {}): ResearchResu
     loadResultsCatalogue: vi.fn(async () => catalogue()),
     getSelectedSearchResult: vi.fn(async () => selectedResult()),
     getBenchmarkResult: vi.fn(async () => selectedResult()),
+    getSearchResultSection: vi.fn(async (_project, _job, ordinal, resultId, section) => ({
+      result_id: resultId,
+      project_id: "project-57",
+      job_id: "search-57",
+      candidate_ordinal: ordinal,
+      section,
+      payload: {},
+    })),
     ...overrides,
   };
 }
@@ -331,6 +339,40 @@ describe("ResultsWorkspace", () => {
     expect(await screen.findByRole("heading", { name: "Compare" })).toBeTruthy();
     expect(port.getSelectedSearchResult).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("link", { name: "Compare" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("loads one detail partition per section and reuses the result-scoped cache", async () => {
+    const getSection = vi.fn(async (_project, _job, ordinal, resultId, section) => ({
+      result_id: resultId,
+      project_id: "project-57",
+      job_id: "search-57",
+      candidate_ordinal: ordinal,
+      section,
+      payload: { loaded: true },
+    }));
+    const port = resultsPort({ getSearchResultSection: getSection });
+    const selection: ResultSelectionRoute = {
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    };
+    const { rerender } = render(
+      <ResultsWorkspace port={port} project={PROJECT} selection={selection} section="performance" />,
+    );
+    expect(await screen.findByText(/Integrity-checked partition loaded/i)).toBeTruthy();
+    expect(screen.getByText(/"loaded": true/)).toBeTruthy();
+    expect(getSection).toHaveBeenCalledTimes(1);
+    expect(getSection).toHaveBeenCalledWith(
+      PROJECT.id,
+      selection.jobId,
+      selection.ordinal,
+      selection.resultId,
+      "performance",
+    );
+
+    rerender(<ResultsWorkspace port={port} project={PROJECT} selection={{ ...selection }} section="performance" />);
+    expect(getSection).toHaveBeenCalledTimes(1);
   });
 
   it("shows an exact-result failure and never falls back to the latest catalogue item", async () => {

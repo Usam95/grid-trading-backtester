@@ -115,6 +115,7 @@ from backend.schemas import (
     ResearchSearchPreview,
     ResearchSearchRequest,
     ResearchResultsCatalogue,
+    ResearchResultSectionResponse,
     ResearchSelectedResult,
 )
 from backend import benchmark_registry
@@ -163,11 +164,13 @@ from backend.research_projects import (
     new_project,
 )
 from backend.research_results import (
+    ResultArtifactIntegrityError,
     ResultIdentityMismatchError,
     StaleResultError,
     build_benchmark_result,
     build_results_catalogue,
     build_search_trial_result,
+    build_search_trial_section,
 )
 from backend.research_data_selection import (
     bind_data_selection,
@@ -2921,6 +2924,40 @@ def get_research_selected_result(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ResultIdentityMismatchError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ResultArtifactIntegrityError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except StaleResultError as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/results/"
+    "search-jobs/{job_id}/trials/{ordinal}/sections/{section}",
+    response_model=ResearchResultSectionResponse,
+)
+def get_research_selected_result_section(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    section: str,
+    result_id: str | None = None,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchResultSectionResponse:
+    try:
+        return build_search_trial_section(
+            project_id,
+            job_id,
+            ordinal,
+            section,
+            store,
+            expected_result_id=result_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ResultIdentityMismatchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ResultArtifactIntegrityError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     except StaleResultError as exc:
         raise HTTPException(status_code=410, detail=str(exc)) from exc
 

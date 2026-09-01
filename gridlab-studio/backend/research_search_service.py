@@ -318,6 +318,7 @@ class ResearchSearchApplicationService:
                 preview=preview,
                 identity=identity,
                 trials=trials,
+                result_storage="artifacts",
                 planned_trials=preview.generated_trial_count,
                 invalid_trials=sum(trial.status == "INVALID" for trial in trials),
                 duplicate_trials=sum(trial.status == "DUPLICATE" for trial in trials),

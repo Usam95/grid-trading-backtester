@@ -8,7 +8,7 @@ exact identity, provenance, and integrity checks.
 **Blocked by:** 70 — Compact repeated transition-posture evidence; 72 — Expand a
 lightweight durable research-progress seam.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Why this ticket exists
 
@@ -39,17 +39,17 @@ This ticket is the migrate phase of the persistence change.
 
 ## Acceptance criteria
 
-- [ ] New job metadata remains below 100 KB for a representative single-trial
+- [x] New job metadata remains below 100 KB for a representative single-trial
       job and grows only with compact trial summaries.
-- [ ] Overview reads do not deserialize detailed per-bar evidence.
-- [ ] Result sections fetch only their required artifact partitions and reuse a
+- [x] Overview reads do not deserialize detailed per-bar evidence.
+- [x] Result sections fetch only their required artifact partitions and reuse a
       result-scoped cache during navigation.
-- [ ] Artifact digest and byte-length checks detect corruption before evidence
+- [x] Artifact digest and byte-length checks detect corruption before evidence
       is presented.
-- [ ] A migrated legacy result and its new artifact projection have identical
+- [x] A migrated legacy result and its new artifact projection have identical
       economic metrics, identities, gate states, and provenance.
-- [ ] Restart, cancellation, and cache-hit jobs preserve artifact reachability.
-- [ ] Storage measurements report job-row, summary, detailed artifact, and index
+- [x] Restart, cancellation, and cache-hit jobs preserve artifact reachability.
+- [x] Storage measurements report job-row, summary, detailed artifact, and index
       bytes separately.
 
 ## Required verification
@@ -79,3 +79,57 @@ identity, atomicity, provenance, and backward-compatibility review.
 Use the required personal Git identity. Append an evidence-backed `## Answer`
 with schema/migration results, sizes, lazy-read proof, tests, commit SHA, merge
 state, warnings, and remaining risks.
+
+## Answer
+
+Implemented the migration as additive schema sequence 73
+(`ticket-73-research-trial-artifacts-v1`). Existing job rows, databases, and
+legacy embedded reads remain intact. New artifact jobs write compact lifecycle
+and ranking summaries plus immutable metadata, bindings, and deterministic
+gzip-compressed partitions for `overview`, `grid_and_trades`, `performance`,
+`regimes_and_adaptation`, `robustness`, `evidence_and_audit`, and `compare`.
+Artifact bindings carry project, job, ordinal, result, configuration, engine,
+dataset, range, benchmark, build, schema, digest, and byte-length identity.
+Cancellation materializes unfinished trials as `CANCELLED`; cache-hit aliases
+reuse the immutable artifact safely and idempotently.
+
+Representative 10,000-point synthetic single-trial measurement:
+
+- Legacy embedded database: `962,560` bytes; job payload row `712,279`;
+  compact summary `3,828`; detailed artifact `0`; logical index bytes `192`.
+- Artifact database: `352,256` bytes; result-free job row `3,974`; compact
+  summary `3,974`; immutable detailed partitions `90,714`; logical index bytes
+  `1,704`.
+
+The catalogue uses summary rows and a metadata-only reachability query.
+Overview validates and reads only the `overview` partition; section requests
+select exactly their requested compressed blob, verify the manifest, artifact
+address, result digest/length, section digest/length, and gzip/JSON payload
+before returning it. The V2 workspace caches sections by immutable result and
+section key and renders the backend payload only after that integrity check.
+Tests cover all seven sections and terminal outcomes, missing/truncated/
+corrupt/wrong-identity artifacts, digest/length tampering, partial-write
+rollback, cancellation, restart, cache-hit aliasing, legacy/new projection
+parity, catalogue no-detail instrumentation, and the HTTP section route.
+
+Focused verification:
+
+- `test_ticket73_trial_artifacts.py`: 12 passed.
+- Ticket 57 Results, Ticket 64 lifecycle, and Ticket 68 progress regressions:
+  passed; Ticket 66/71/72 and Studio contract regressions: passed.
+- V2 typecheck passed; V2 Vitest: 11 files / 71 tests passed; V2 production
+  build passed; focused Ticket 57 Playwright deep-link/refresh: 2 passed.
+- Ruff and `git diff --check` passed.
+
+Tickets 70 and 72 are merged into the integration base at
+`f737fd054a18d149a56bea5db36a009226899e38` and
+`5929ad2bcb2a182755143ff35c8eadd8fe898920`, respectively. The required feature
+commit SHA and final no-ff merge SHA are recorded in the completion handoff.
+
+Known warnings/risks: the repository emits existing Pydantic and FastAPI/httpx
+deprecation warnings; the broader `frontend-typed` typecheck remains blocked by
+its pre-existing missing `GridLabBlockedPostureInterval` export, outside this
+slice. The measurements are a synthetic representative fixture, and
+`index_bytes` uses a logical indexed-key fallback because the bundled SQLite
+build lacks `dbstat`. Ticket 74 still owns contraction of legacy compatibility
+reads; no production database was migrated or deleted here.
