@@ -76,9 +76,12 @@ completed migration is idempotent.
 
 New Research Studio jobs are created with `result_storage="artifacts"`.
 Persistence artifactizes completed trial writes before storing the compact job
-row, while heartbeat, status, list, restart, Results catalogue, and generic
-cache paths use lifecycle/summary state only. The detailed adapter is limited
-to explicit compatibility/result-section reads for legacy or preserved data.
+row, and production workers/service writes reject embedded storage. Heartbeat,
+status, list, restart, Results catalogue, and generic cache paths use
+lifecycle/summary state only; a production Results read first completes a
+controlled terminal migration for an old row and then reads immutable
+artifacts. The detailed adapter is opt-in for direct legacy compatibility
+callers only.
 
 Verification evidence:
 
@@ -92,16 +95,17 @@ Verification evidence:
   Results projections retained identical project, job, trial, result,
   benchmark, configuration, evidence, overview, and provenance identities and
   metrics.
-- Ticket 74: 8 passed, including interruption/restart at all five durable
+- Ticket 74: 10 passed, including interruption/restart at all five durable
   checkpoints, exact source preservation, parity, idempotence, result-free
-  status/list reads, and status-only cache lookup. The adjacent Ticket 66/68/
-  73 regression subset passed 56 tests after the final reader contraction.
-  The final adjacent focused collection contains 123 tests and passed.
+  status/list reads, status-only cache lookup, artifact-only production Results
+  reads, and strict production persistence. The adjacent Ticket 66/68/73
+  regression subset passed 58 tests after the final reader contraction. The
+  final adjacent focused collection contains 125 tests and passed.
 - Real-backend browser reattachment workflow
-  `ticket-15-resumable-research.spec.ts`: 1 passed in 15.9 s. Python
+  `ticket-15-resumable-research.spec.ts`: 1 passed in 12.5 s. Python
   compilation, Ruff, and `git diff --check` passed.
 
-The required feature commit is `3a11411738595a2ace93606063d3806bd6c6f59d`
+The required feature commit is `aea68d9114ed22b85a36acb3a7fcbd22ebf0194e`
 with message `refactor(research): retire embedded result payloads`, authored
 and committed as `usam.sersultanov@gmail.com`. The required no-ff merge into
 `codex/regime-aware-research-studio-migration` is the final handoff step; its
