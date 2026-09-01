@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -28,11 +29,30 @@ from backend.schemas import (
     ResearchBenchmarkSelection,
     ResearchSearchJob,
     ResearchSearchJobLifecycle,
+    ResearchSearchTerminalSummary,
+    ResearchSearchWorkerHistoryEntry,
     StudioBacktestRun,
 )
 
 
 _SEARCH_LIFECYCLE_TABLE = "studio_research_search_job_lifecycle"
+_SEARCH_LIFECYCLE_SCHEMA_VERSION = "research-search-lifecycle/v1"
+_SEARCH_LIFECYCLE_MIGRATION_ID = "ticket-72-research-search-lifecycle-v1"
+_SEARCH_LIFECYCLE_MIGRATION_CHECKSUM = (
+    "sha256:"
+    + hashlib.sha256(
+        b"ticket-72-research-search-lifecycle-v1:additive-lifecycle-table"
+    ).hexdigest()
+)
+_SCHEMA_MIGRATIONS_TABLE = "studio_schema_migrations"
+_SCHEMA_MIGRATION_COLUMNS = (
+    "migration_id",
+    "sequence",
+    "source_version",
+    "target_version",
+    "checksum",
+    "applied_at",
+)
 _SEARCH_LIFECYCLE_COLUMNS = (
     "job_id",
     "project_id",
@@ -68,6 +88,10 @@ _SEARCH_LIFECYCLE_COLUMNS = (
     "winner_eligible",
     "worker_history_json",
     "terminal_summary_json",
+)
+_SEARCH_LIFECYCLE_COMPATIBLE_SHAPES = (
+    _SEARCH_LIFECYCLE_COLUMNS,
+    ("schema_version", *_SEARCH_LIFECYCLE_COLUMNS),
 )
 
 
@@ -388,6 +412,7 @@ class SqliteStudioRunStore:
             ON studio_research_selected_result_projections (project_id, job_id)
             """
         )
+        self._ensure_search_lifecycle_schema()
         self._backfill_search_lifecycle_rows()
         self._connection.commit()
 
@@ -401,7 +426,102 @@ class SqliteStudioRunStore:
             "AND name = ?",
             (_SEARCH_LIFECYCLE_TABLE,),
         ).fetchone()
-        return row is not None and lifecycle is not None
+        if row is None or lifecycle is None:
+            return False
+        lifecycle_columns = tuple(
+            str(info[1])
+            for info in self._connection.execute(
+                f"PRAGMA table_info({_SEARCH_LIFECYCLE_TABLE})"
+            ).fetchall()
+        )
+        if lifecycle_columns not in _SEARCH_LIFECYCLE_COMPATIBLE_SHAPES:
+            return False
+        migration_table = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (_SCHEMA_MIGRATIONS_TABLE,),
+        ).fetchone()
+        if migration_table is None:
+            return False
+        migration_columns = tuple(
+            str(info[1])
+            for info in self._connection.execute(
+                f"PRAGMA table_info({_SCHEMA_MIGRATIONS_TABLE})"
+            ).fetchall()
+        )
+        if migration_columns != _SCHEMA_MIGRATION_COLUMNS:
+            return False
+        migration = self._connection.execute(
+            f"SELECT 1 FROM {_SCHEMA_MIGRATIONS_TABLE} "
+            "WHERE migration_id = ? AND checksum = ? AND target_version = ?",
+            (
+                _SEARCH_LIFECYCLE_MIGRATION_ID,
+                _SEARCH_LIFECYCLE_MIGRATION_CHECKSUM,
+                _SEARCH_LIFECYCLE_SCHEMA_VERSION,
+            ),
+        ).fetchone()
+        return migration is not None
+
+    def _ensure_search_lifecycle_schema(self) -> None:
+        """Record the additive lifecycle schema and migrate older expansions."""
+        self._connection.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_SCHEMA_MIGRATIONS_TABLE} (
+                migration_id TEXT PRIMARY KEY,
+                sequence INTEGER NOT NULL UNIQUE,
+                source_version TEXT NOT NULL,
+                target_version TEXT NOT NULL,
+                checksum TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            )
+            """
+        )
+        lifecycle_columns = tuple(
+            str(info[1])
+            for info in self._connection.execute(
+                f"PRAGMA table_info({_SEARCH_LIFECYCLE_TABLE})"
+            ).fetchall()
+        )
+        if lifecycle_columns not in _SEARCH_LIFECYCLE_COMPATIBLE_SHAPES:
+            raise RuntimeError("research-search lifecycle schema shape is incompatible")
+        migration_columns = tuple(
+            str(info[1])
+            for info in self._connection.execute(
+                f"PRAGMA table_info({_SCHEMA_MIGRATIONS_TABLE})"
+            ).fetchall()
+        )
+        if migration_columns != _SCHEMA_MIGRATION_COLUMNS:
+            raise RuntimeError("schema migration ledger shape is incompatible")
+        integrity = self._connection.execute("PRAGMA integrity_check").fetchone()
+        if integrity != ("ok",):
+            raise RuntimeError("research-search lifecycle migration requires an intact database")
+        migration = self._connection.execute(
+            f"SELECT source_version, target_version, checksum "
+            f"FROM {_SCHEMA_MIGRATIONS_TABLE} WHERE migration_id = ?",
+            (_SEARCH_LIFECYCLE_MIGRATION_ID,),
+        ).fetchone()
+        if migration is not None and migration != (
+            "legacy/research-search-job",
+            _SEARCH_LIFECYCLE_SCHEMA_VERSION,
+            _SEARCH_LIFECYCLE_MIGRATION_CHECKSUM,
+        ):
+            raise RuntimeError("research-search lifecycle migration checksum mismatch")
+        if migration is None:
+            self._connection.execute(
+                f"""
+                INSERT INTO {_SCHEMA_MIGRATIONS_TABLE}
+                    (migration_id, sequence, source_version, target_version,
+                     checksum, applied_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    _SEARCH_LIFECYCLE_MIGRATION_ID,
+                    72,
+                    "legacy/research-search-job",
+                    _SEARCH_LIFECYCLE_SCHEMA_VERSION,
+                    _SEARCH_LIFECYCLE_MIGRATION_CHECKSUM,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
 
     def _backfill_search_lifecycle_rows(self, job_id: str | None = None) -> None:
         """Backfill compact rows from legacy JSON without loading result bodies.
@@ -410,7 +530,15 @@ class SqliteStudioRunStore:
         extractor selects only lifecycle fields from an old payload; Python
         never validates or reserializes the embedded trial evidence here.
         """
-        where = " WHERE job_id = ?" if job_id is not None else ""
+        where = (
+            " WHERE source.job_id = ? AND NOT EXISTS ("
+            f"SELECT 1 FROM {_SEARCH_LIFECYCLE_TABLE} AS lifecycle "
+            "WHERE lifecycle.job_id = source.job_id)"
+            if job_id is not None
+            else " WHERE NOT EXISTS ("
+            f"SELECT 1 FROM {_SEARCH_LIFECYCLE_TABLE} AS lifecycle "
+            "WHERE lifecycle.job_id = source.job_id)"
+        )
         parameters: tuple[str, ...] = (job_id,) if job_id is not None else ()
         self._connection.execute(
             f"""
@@ -476,10 +604,21 @@ class SqliteStudioRunStore:
                         )
                     ELSE '{{}}'
                 END
-            FROM studio_research_search_jobs{where}
+            FROM studio_research_search_jobs AS source{where}
             """,
             parameters,
         )
+
+    def _backfill_missing_search_lifecycle_rows(self) -> None:
+        """Backfill only when a legacy job lacks its compact projection."""
+        missing = self._connection.execute(
+            "SELECT 1 FROM studio_research_search_jobs AS jobs "
+            f"LEFT JOIN {_SEARCH_LIFECYCLE_TABLE} AS lifecycle "
+            "ON lifecycle.job_id = jobs.job_id "
+            "WHERE lifecycle.job_id IS NULL LIMIT 1"
+        ).fetchone()
+        if missing is not None:
+            self._backfill_search_lifecycle_rows()
 
     @staticmethod
     def _lifecycle_datetime(value: Any) -> datetime | None:
@@ -539,14 +678,22 @@ class SqliteStudioRunStore:
             winner_eligible=job.winner_eligible,
             worker_id=job.worker_id,
             claimed_at=job.claimed_at,
-            terminal_summary=terminal_summary,
+            terminal_summary=terminal_summary or None,
         )
 
     @classmethod
     def _lifecycle_from_row(cls, row: tuple[Any, ...]) -> ResearchSearchJobLifecycle:
         values = dict(zip(_SEARCH_LIFECYCLE_COLUMNS, row, strict=True))
-        worker_history = json.loads(values["worker_history_json"] or "[]")
-        terminal_summary = json.loads(values["terminal_summary_json"] or "{}")
+        worker_history = [
+            ResearchSearchWorkerHistoryEntry.model_validate(entry)
+            for entry in json.loads(values["worker_history_json"] or "[]")
+        ]
+        terminal_payload = json.loads(values["terminal_summary_json"] or "null")
+        terminal_summary = (
+            None
+            if not terminal_payload
+            else ResearchSearchTerminalSummary.model_validate(terminal_payload)
+        )
         return ResearchSearchJobLifecycle(
             id=str(values["job_id"]),
             project_id=str(values["project_id"]),
@@ -646,12 +793,19 @@ class SqliteStudioRunStore:
             "cached_from_job_id": lifecycle.cached_from_job_id,
             "winner_eligible": int(lifecycle.winner_eligible),
             "worker_history_json": json.dumps(
-                lifecycle.worker_history,
+                [entry.model_dump(mode="python") for entry in lifecycle.worker_history],
                 default=_exact_json_default,
                 separators=(",", ":"),
             ),
             "terminal_summary_json": json.dumps(
-                lifecycle.terminal_summary,
+                (
+                    lifecycle.terminal_summary.model_dump(mode="python")
+                    if isinstance(
+                        lifecycle.terminal_summary,
+                        ResearchSearchTerminalSummary,
+                    )
+                    else lifecycle.terminal_summary
+                ),
                 default=_exact_json_default,
                 separators=(",", ":"),
             ),
@@ -686,7 +840,10 @@ class SqliteStudioRunStore:
                 "progress": lifecycle.progress,
                 "phase": lifecycle.phase,
                 "checkpoint": lifecycle.checkpoint,
-                "worker_history": lifecycle.worker_history,
+                "worker_history": [
+                    entry.model_dump(mode="python")
+                    for entry in lifecycle.worker_history
+                ],
                 "error": lifecycle.error,
                 "attempted_trials": lifecycle.attempted_trials,
                 "completed_trials": lifecycle.completed_trials,
@@ -1090,16 +1247,67 @@ class SqliteStudioRunStore:
             raise
 
     def save_research_search_job(self, job: ResearchSearchJob) -> None:
-        self._connection.execute(
-            "INSERT OR REPLACE INTO studio_research_search_jobs "
-            "(job_id, project_id, updated_at, status, cache_key, payload_json) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (job.id, job.project_id, job.updated_at.isoformat(), job.status,
-             job.identity.cache_key, job.model_dump_json()),
-        )
-        self._upsert_summary("studio_research_search_job_summaries", job)
-        self._write_search_lifecycle_in_transaction(self._lifecycle_from_job(job))
-        self._connection.commit()
+        """Persist a compatibility snapshot without bypassing lifecycle ownership."""
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            current = self._read_search_lifecycle_in_transaction(job.id)
+            if current is not None:
+                owner_mismatch = (
+                    current.worker_id is not None
+                    and job.worker_id != current.worker_id
+                )
+                recovery_release = (
+                    current.status == "RUNNING" and job.status == "RESUMABLE"
+                )
+                legacy_seed_transition = (
+                    current.status == "QUEUED"
+                    and current.worker_id is None
+                    and job.worker_id is None
+                    and job.updated_at == current.updated_at
+                    and (
+                        job.status == "CANCELLING"
+                        or (
+                            job.status in {"COMPLETED", "FAILED"}
+                            and job.completed_at is not None
+                        )
+                    )
+                )
+                if (
+                    (
+                        current.status != "QUEUED"
+                        and not self._search_transition_allowed(
+                            current.status, job.status
+                        )
+                    )
+                    or (
+                        current.status == "QUEUED"
+                        and not self._search_transition_allowed(
+                            current.status, job.status
+                        )
+                        and not legacy_seed_transition
+                    )
+                    or (owner_mismatch and not recovery_release)
+                    or (
+                        current.status != "QUEUED"
+                        and job.updated_at < current.updated_at
+                        and not recovery_release
+                    )
+                ):
+                    self._connection.commit()
+                    return
+            self._connection.execute(
+                "INSERT OR REPLACE INTO studio_research_search_jobs "
+                "(job_id, project_id, updated_at, status, cache_key, payload_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (job.id, job.project_id, job.updated_at.isoformat(), job.status,
+                 job.identity.cache_key, job.model_dump_json()),
+            )
+            self._upsert_summary("studio_research_search_job_summaries", job)
+            self._write_search_lifecycle_in_transaction(self._lifecycle_from_job(job))
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
 
     @staticmethod
     def _search_counts(job: ResearchSearchJob) -> dict[str, int]:
@@ -1542,7 +1750,13 @@ class SqliteStudioRunStore:
             self._connection.rollback()
             raise
 
-    def cancel_research_search_job(self, job_id: str, *, now: datetime | None = None) -> ResearchSearchJob | None:
+    def cancel_research_search_job(
+        self,
+        job_id: str,
+        *,
+        now: datetime | None = None,
+        include_details: bool = True,
+    ) -> ResearchSearchJob | None:
         """Request cancellation with one idempotent durable transition."""
         now = now or datetime.now(timezone.utc)
         try:
@@ -1553,9 +1767,13 @@ class SqliteStudioRunStore:
                 return None
             if current.status in {"COMPLETED", "CANCELLED", "FAILED", "CANCELLING"}:
                 self._connection.commit()
-                # Preserve the legacy detailed return shape for idempotent
-                # cancellation calls; status polling has its own compact API.
-                return self.get_research_search_job(job_id)
+                # Keep the old detailed return available to direct store
+                # callers, while the HTTP service uses the compact path.
+                return (
+                    self.get_research_search_job(job_id)
+                    if include_details
+                    else self.get_research_search_job_status(job_id)
+                )
             immediate = current.status in {"QUEUED", "RESUMABLE"}
             updated = current.model_copy(update={
                 "status": "CANCELLED" if immediate else "CANCELLING",
@@ -1829,7 +2047,7 @@ class SqliteStudioRunStore:
 
     def list_research_search_job_statuses(self) -> list[tuple[str, str]]:
         """Read restart decisions from indexed lifecycle columns only."""
-        self._backfill_search_lifecycle_rows()
+        self._backfill_missing_search_lifecycle_rows()
         self._connection.commit()
         rows = self._connection.execute(
             f"SELECT job_id, status FROM {_SEARCH_LIFECYCLE_TABLE} "
@@ -1910,19 +2128,51 @@ class SqliteStudioRunStore:
     def latest_research_search_job_by_cache_key(
         self, cache_key: str, project_id: str | None = None
     ) -> ResearchSearchJob | None:
+        # The legacy row retains the cache identity and immutable payload, but
+        # lifecycle status/order are authoritative in the compact projection.
+        # The join also lets an old caller reattach after a heartbeat/finalize
+        # without deserializing a stale status snapshot first.
+        self._backfill_missing_search_lifecycle_rows()
         if project_id is None:
             row = self._connection.execute(
-                "SELECT payload_json FROM studio_research_search_jobs "
-                "WHERE cache_key = ? ORDER BY updated_at DESC LIMIT 1",
+                "SELECT jobs.job_id FROM studio_research_search_jobs AS jobs "
+                f"JOIN {_SEARCH_LIFECYCLE_TABLE} AS lifecycle "
+                "ON lifecycle.job_id = jobs.job_id "
+                "WHERE jobs.cache_key = ? "
+                "ORDER BY lifecycle.updated_at DESC LIMIT 1",
                 (cache_key,),
             ).fetchone()
         else:
             row = self._connection.execute(
-                "SELECT payload_json FROM studio_research_search_jobs "
-                "WHERE cache_key = ? AND project_id = ? ORDER BY updated_at DESC LIMIT 1",
+                "SELECT jobs.job_id FROM studio_research_search_jobs AS jobs "
+                f"JOIN {_SEARCH_LIFECYCLE_TABLE} AS lifecycle "
+                "ON lifecycle.job_id = jobs.job_id "
+                "WHERE jobs.cache_key = ? AND jobs.project_id = ? "
+                "ORDER BY lifecycle.updated_at DESC LIMIT 1",
                 (cache_key, project_id),
             ).fetchone()
-        return None if row is None else ResearchSearchJob.model_validate_json(row[0])
+        return None if row is None else self.get_research_search_job(str(row[0]))
+
+    def latest_research_search_job_status_by_cache_key(
+        self, cache_key: str, project_id: str | None = None
+    ) -> ResearchSearchJob | None:
+        """Read the latest cache match without loading immutable trial evidence."""
+        self._backfill_missing_search_lifecycle_rows()
+        scope = " AND jobs.project_id = ?" if project_id is not None else ""
+        parameters = (cache_key, project_id) if project_id is not None else (cache_key,)
+        row = self._connection.execute(
+            "SELECT jobs.job_id FROM studio_research_search_jobs AS jobs "
+            f"JOIN {_SEARCH_LIFECYCLE_TABLE} AS lifecycle "
+            "ON lifecycle.job_id = jobs.job_id "
+            "WHERE jobs.cache_key = ?" + scope + " "
+            "ORDER BY lifecycle.updated_at DESC LIMIT 1",
+            parameters,
+        ).fetchone()
+        return (
+            None
+            if row is None
+            else self.get_research_search_job_status(str(row[0]))
+        )
 
     def bind_research_search_job_atomic(
         self,

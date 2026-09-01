@@ -1006,6 +1006,29 @@ class ResearchSearchJob(_Block):
     claimed_at: Optional[datetime] = None
 
 
+class ResearchSearchWorkerHistoryEntry(_Block):
+    """One validated lifecycle checkpoint owned by the durable worker."""
+
+    phase: str
+    checkpoint: Optional[str] = None
+
+
+class ResearchSearchTerminalSummary(_Block):
+    """The compact, immutable facts retained when a search job terminates."""
+
+    status: Literal["COMPLETED", "CANCELLED", "FAILED"]
+    phase: str
+    checkpoint: Optional[str] = None
+    attempted_trials: int = Field(default=0, ge=0)
+    completed_trials: int = Field(default=0, ge=0)
+    failed_trials: int = Field(default=0, ge=0)
+    planned_trials: int = Field(default=0, ge=0)
+    invalid_trials: int = Field(default=0, ge=0)
+    duplicate_trials: int = Field(default=0, ge=0)
+    rejected_trials: int = Field(default=0, ge=0)
+    winner_eligible: bool = False
+
+
 class ResearchSearchJobLifecycle(_Block):
     """Compact durable lifecycle state for one search job.
 
@@ -1015,6 +1038,7 @@ class ResearchSearchJobLifecycle(_Block):
     later artifact migration ticket.
     """
 
+    schema_version: Literal["research-search-lifecycle/v1"] = "research-search-lifecycle/v1"
     id: str
     project_id: str
     status: Literal[
@@ -1035,7 +1059,7 @@ class ResearchSearchJobLifecycle(_Block):
     progress: int = Field(default=0, ge=0, le=100)
     phase: str
     checkpoint: Optional[str] = None
-    worker_history: list[dict[str, Any]] = Field(default_factory=list)
+    worker_history: list[ResearchSearchWorkerHistoryEntry] = Field(default_factory=list)
     error: Optional[str] = None
     attempted_trials: int = Field(default=0, ge=0)
     completed_trials: int = Field(default=0, ge=0)
@@ -1050,7 +1074,7 @@ class ResearchSearchJobLifecycle(_Block):
     winner_eligible: bool = False
     worker_id: Optional[str] = None
     claimed_at: Optional[datetime] = None
-    terminal_summary: dict[str, Any] = Field(default_factory=dict)
+    terminal_summary: Optional[ResearchSearchTerminalSummary] = None
 
 
 # --- Research benchmark registry (Ticket 55) -------------------------------

@@ -27,7 +27,12 @@ def _job_with_result(
         trial.model_copy(update={"result": result})
         for trial in job.trials
     ]
-    job = job.model_copy(update={"trials": trials})
+    job = job.model_copy(update={
+        "trials": trials,
+        "planned_trials": trial_count,
+        "attempted_trials": completed_count,
+        "completed_trials": completed_count,
+    })
     with SqliteStudioRunStore(database) as store:
         store.save_research_search_job(job)
         payload = str(
@@ -83,46 +88,70 @@ def _heartbeat_samples(
 
 
 def test_heartbeat_write_is_independent_of_detailed_result_size(tmp_path) -> None:
-    small_database, _small_job, small_payload = _job_with_result(
-        tmp_path / "small", 128, trial_count=5, completed_count=4
+    small_pending_database, _small_pending_job, small_pending_payload = _job_with_result(
+        tmp_path / "small-pending", 128, trial_count=5, completed_count=0
     )
-    large_database, _large_job, large_payload = _job_with_result(
-        tmp_path / "large", 1_000_000, trial_count=5, completed_count=4
+    small_completed_database, _small_completed_job, small_completed_payload = _job_with_result(
+        tmp_path / "small-completed", 128, trial_count=5, completed_count=4
+    )
+    large_pending_database, _large_pending_job, large_pending_payload = _job_with_result(
+        tmp_path / "large-pending", 1_000_000, trial_count=5, completed_count=0
+    )
+    large_completed_database, _large_completed_job, large_completed_payload = _job_with_result(
+        tmp_path / "large-completed", 1_000_000, trial_count=5, completed_count=4
     )
     now = datetime.now(timezone.utc)
 
-    small_samples, small_statements = _heartbeat_samples(
-        small_database, result_payload=small_payload, now=now
+    small_pending_samples, small_pending_statements = _heartbeat_samples(
+        small_pending_database, result_payload=small_pending_payload, now=now
     )
-    large_samples, large_statements = _heartbeat_samples(
-        large_database, result_payload=large_payload, now=now
+    small_completed_samples, small_completed_statements = _heartbeat_samples(
+        small_completed_database, result_payload=small_completed_payload, now=now
+    )
+    large_pending_samples, large_pending_statements = _heartbeat_samples(
+        large_pending_database, result_payload=large_pending_payload, now=now
+    )
+    large_completed_samples, large_completed_statements = _heartbeat_samples(
+        large_completed_database, result_payload=large_completed_payload, now=now
     )
 
-    for statements in (small_statements, large_statements):
+    all_statements = (
+        small_pending_statements,
+        small_completed_statements,
+        large_pending_statements,
+        large_completed_statements,
+    )
+    for statements in all_statements:
         assert any("UPDATE studio_research_search_job_lifecycle" in statement for statement in statements)
         assert all("studio_research_search_jobs" not in statement for statement in statements)
         assert all("studio_research_search_job_summaries" not in statement for statement in statements)
-    small_write_bytes = [
+    write_bytes = [
         len(statement)
-        for statement in small_statements
+        for statement in small_pending_statements
         if "UPDATE studio_research_search_job_lifecycle" in statement
     ]
-    large_write_bytes = [
-        len(statement)
-        for statement in large_statements
-        if "UPDATE studio_research_search_job_lifecycle" in statement
-    ]
-    assert small_write_bytes == large_write_bytes
+    for statements in all_statements[1:]:
+        assert [
+            len(statement)
+            for statement in statements
+            if "UPDATE studio_research_search_job_lifecycle" in statement
+        ] == write_bytes
 
-    small_median = median(small_samples)
-    large_median = median(large_samples)
-    print(
-        "Ticket 72 heartbeat timing: "
-        f"small median={small_median:.3f}ms worst={max(small_samples):.3f}ms; "
-        f"large median={large_median:.3f}ms worst={max(large_samples):.3f}ms; "
-        f"expanded UPDATE bytes={small_write_bytes}"
+    timing_sets = {
+        "small pending": small_pending_samples,
+        "small completed": small_completed_samples,
+        "large pending": large_pending_samples,
+        "large completed": large_completed_samples,
+    }
+    timing_report = "; ".join(
+        f"{label} median={median(samples):.3f}ms worst={max(samples):.3f}ms"
+        for label, samples in timing_sets.items()
     )
-    assert len(small_samples) == len(large_samples) == 5
+    print(
+        f"Ticket 72 heartbeat timing: {timing_report}; "
+        f"expanded UPDATE bytes={write_bytes}"
+    )
+    assert all(len(samples) == 5 for samples in timing_sets.values())
 
 
 def test_large_legacy_payload_backfills_status_without_losing_evidence(tmp_path: Path) -> None:
@@ -155,6 +184,26 @@ def test_large_legacy_payload_backfills_status_without_losing_evidence(tmp_path:
     assert payload == original_payload
 
 
+def test_lifecycle_schema_records_its_forward_migration(tmp_path: Path) -> None:
+    database, job, _payload = _job_with_result(tmp_path, 64)
+    with SqliteStudioRunStore(database) as store:
+        lifecycle = store._lifecycle_from_job(job)
+        migration = store._connection.execute(
+            "SELECT sequence, source_version, target_version, checksum "
+            "FROM studio_schema_migrations "
+            "WHERE migration_id = ?",
+            ("ticket-72-research-search-lifecycle-v1",),
+        ).fetchone()
+    assert lifecycle.schema_version == "research-search-lifecycle/v1"
+    assert migration is not None
+    assert migration[0:3] == (
+        72,
+        "legacy/research-search-job",
+        "research-search-lifecycle/v1",
+    )
+    assert migration[3].startswith("sha256:")
+
+
 def test_restart_reattaches_compact_progress_and_materializes_stale_state(tmp_path: Path) -> None:
     database, job, _payload = _job_with_result(tmp_path, 64)
     started = datetime.now(timezone.utc) - timedelta(minutes=2)
@@ -185,6 +234,46 @@ def test_restart_reattaches_compact_progress_and_materializes_stale_state(tmp_pa
     assert status.trials[0].result is None
     assert (job.id, "RUNNING") in statuses
     assert materialize_job(status).activity_state == "STALE"
+
+
+def test_status_recovery_does_not_rescan_backfilled_legacy_payload(tmp_path: Path) -> None:
+    database, job, _payload = _job_with_result(tmp_path, 1_000_000)
+    statements: list[str] = []
+    with SqliteStudioRunStore(database) as store:
+        store._connection.set_trace_callback(statements.append)
+        assert (job.id, "QUEUED") in store.list_research_search_job_statuses()
+        status = store.latest_research_search_job_status_by_cache_key(
+            job.identity.cache_key, job.project_id
+        )
+        store._connection.set_trace_callback(None)
+    assert status is not None and status.status == "QUEUED"
+    assert all("payload_json" not in statement for statement in statements)
+
+
+def test_stale_compatibility_snapshot_cannot_overwrite_lease_or_terminal_state(
+    tmp_path: Path,
+) -> None:
+    database, job, _payload = _job_with_result(tmp_path, 64)
+    now = datetime.now(timezone.utc)
+    with SqliteStudioRunStore(database) as store:
+        claimed = store.claim_research_search_job(job.id, worker_id="owner", now=now)
+        assert claimed is not None
+        store.save_research_search_job(
+            job.model_copy(update={"status": "RUNNING", "phase": "STALE"})
+        )
+        live = store.get_research_search_job_status(job.id)
+        assert live is not None
+        assert live.status == "RUNNING"
+        assert live.worker_id == "owner"
+        finished = store.finalize_research_search_job(
+            job.id, worker_id="owner", now=now + timedelta(seconds=1)
+        )
+        assert finished is not None and finished.status == "COMPLETED"
+        store.save_research_search_job(
+            job.model_copy(update={"status": "RESUMABLE", "phase": "STALE"})
+        )
+        terminal = store.get_research_search_job_status(job.id)
+    assert terminal is not None and terminal.status == "COMPLETED"
 
 
 def test_concurrent_claim_cancel_and_heartbeat_cannot_overwrite_terminal_state(
