@@ -114,3 +114,40 @@ Verification:
 
 The required feature commit and no-ff integration merge are reported in the
 final handoff.
+
+## Answer — final review addendum
+
+The independent review found and corrected four Ticket 72 compatibility gaps
+in commit `93731ef` (`perf(studio): separate research progress persistence`):
+cache admission now follows compact lifecycle status and keeps active
+reattachment status-only; status/restart scans backfill only missing lifecycle
+rows; compatibility snapshots cannot regress an owned lease or terminal state;
+and terminal cancellation has an explicit compact return path while the
+legacy detailed return remains available to direct compatibility callers.
+Lifecycle state now has validated worker-history/terminal-summary models and a
+versioned, checksum-recorded migration ledger with schema-shape and SQLite
+integrity checks. The legacy lifecycle table shape emitted by the earlier
+expand commit remains accepted, so existing local databases continue to open.
+
+Final verification on the committed correction:
+
+- Ticket 72: 7 passed. The four-way timing fixture measured small/pending
+  `9.560/9.851 ms` median/worst, small/four-completed `9.603/10.664 ms`,
+  large/pending `9.401/9.630 ms`, and large/four-completed `13.489/287.428 ms`.
+  Every heartbeat emitted the same 716-byte lifecycle `UPDATE`; no legacy
+  payload or result-free-summary SQL was observed.
+- Ticket 64, Ticket 68, and Studio contract regressions: 11 + 7 + 15 = 33
+  passed. Ticket 56 and Ticket 66 cache/parameter-search regressions: 9 + 29
+  = 38 passed. The V2 status slice in `frontend-typed/src/App.test.tsx`: 5
+  passed, 46 skipped.
+- Ruff, Python compilation, whitespace checks, and the two standards/spec
+  reviews passed. The broader frontend typecheck was attempted but remains
+  blocked by the pre-existing `GridLabAnalysis.tsx` import of the missing
+  `GridLabBlockedPostureInterval`; no frontend source was changed by Ticket
+  72.
+
+The original Ticket 72 feature commit is `78fbcde`; the review correction is
+`93731ef`. Both use `usam.sersultanov@gmail.com` as author and committer. The
+correction is ready for the required no-ff merge into
+`codex/regime-aware-research-studio-migration`; the final merge SHA is recorded
+in the completion handoff.
