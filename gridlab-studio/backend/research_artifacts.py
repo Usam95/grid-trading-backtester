@@ -21,6 +21,11 @@ from gridlab.canonical._identity import content_identity
 
 
 RESULT_ARTIFACT_SCHEMA = "research-trial-artifact/v1"
+# Ticket 74 deliberately keeps an explicit, read-only escape hatch for a
+# database that has not completed its expand-migrate-contract pass.  The
+# store owns the adapter implementation; this stable name is shared with
+# migration reports and operational evidence.
+LEGACY_RESULT_COMPATIBILITY_POLICY = "read-only-preserved-source-v1"
 ARTIFACT_SECTIONS = (
     "overview",
     "grid_and_trades",
