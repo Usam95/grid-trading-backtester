@@ -117,6 +117,15 @@ representative synthetic large-result copy, not a production archive; no
 production database was changed. The preserved legacy compatibility source is
 intentionally retained because disposal is outside this ticket.
 
+## Answer — final merge addendum
+
+The reviewed Ticket 74 feature tip `d67ec6072e5ba565cc395d8b2a6ffbfffee20cd5`
+(including required implementation commit
+`aea68d9114ed22b85a36acb3a7fcbd22ebf0194e`) was merged with `--no-ff` into
+`codex/regime-aware-research-studio-migration` at merge commit
+`f41f4aeab87efa9b48e72772190e876d823c2eea`. The merge commit author and
+committer are both `usam.sersultanov@gmail.com`.
+
 ## Agent, branch, and completion
 
 GPT-5.6 Luna may implement the mechanical reader migration and tests. The main
