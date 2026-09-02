@@ -108,10 +108,11 @@ earlier outcomes remain auditable.
   present: Ticket 71 `fbb1c56`, Ticket 75 `4e5a672`, Ticket 76 `0653d7c`, and
   Ticket 77 `723e8f1` are merged into the declared integration base.
 - Commit and merge state: the required implementation commit is
-  `feat(research): stage deterministic parameter search`; its SHA and the
-  required `--no-ff` merge SHA into
-  `codex/regime-aware-research-studio-migration` are recorded in the final
-  handoff after integration.
+  `dca91d7814c6a6b0f3cfa7927c08283256d4cc77`
+  (`feat(research): stage deterministic parameter search`), authored and
+  committed as `usam.sersultanov@gmail.com`. The required `--no-ff` merge into
+  `codex/regime-aware-research-studio-migration` is the final integration step;
+  its SHA is recorded in the final handoff.
 - Warning/risk: this is bounded development search evidence only. It does not
   open promotion holdout data, grant Paper/Testnet/live authority, or claim
   profitability/Bayesian optimality. The legacy typed frontend still has an
