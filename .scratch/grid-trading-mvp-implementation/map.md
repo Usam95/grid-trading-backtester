@@ -318,7 +318,7 @@ pathological workload.
 - [Ticket 73 — Migrate trials to immutable result artifacts](issues/73-migrate-trials-to-immutable-result-artifacts.md) — ready-for-agent; blockers 70 and 72 are resolved.
 - [Ticket 74 — Contract embedded research-result payloads](issues/74-contract-embedded-research-result-payloads.md) — blocked by 73.
 - [Ticket 75 — Reuse preprocessing and exact trial results](issues/75-reuse-preprocessing-and-exact-trial-results.md) — resolved; exact content-identified preprocessing and immutable trial-artifact reuse are verified.
-- [Ticket 76 — Run bounded process-parallel research search](issues/76-run-bounded-process-parallel-search.md) — blocked by 72 and 75.
+- [Ticket 76 — Run bounded process-parallel research search](issues/76-run-bounded-process-parallel-search.md) — resolved; bounded deterministic process execution, artifact handoff, cancellation, restart, failure, parity, and Windows-spawn evidence are recorded above.
 - [Ticket 77 — Add a parity-proven compiled GridLab kernel](issues/77-add-parity-proven-compiled-gridlab-kernel.md) — blocked by 69 and 70.
 - [Ticket 78 — Stage deterministic parameter search](issues/78-stage-deterministic-parameter-search.md) — blocked by 71, 75, 76, and 77.
 - [Ticket 79 — Qualify multi-year research capacity](issues/79-qualify-multi-year-research-capacity.md) — blocked by 74, 76, 77, and 78.

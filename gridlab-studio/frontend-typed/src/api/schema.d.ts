@@ -5925,6 +5925,11 @@ export interface components {
         /** ResearchSearchJob */
         ResearchSearchJob: {
             /**
+             * Active Workers
+             * @default 0
+             */
+            active_workers: number;
+            /**
              * Activity State
              * @default QUEUED
              * @enum {string}
@@ -5952,11 +5957,20 @@ export interface components {
             claimed_at?: string | null;
             /** Completed At */
             completed_at?: string | null;
+            /** Completed Throughput Per Second */
+            completed_throughput_per_second?: number | null;
             /**
              * Completed Trials
              * @default 0
              */
             completed_trials: number;
+            /**
+             * Configured Workers
+             * @default 1
+             */
+            configured_workers: number;
+            /** Cpu Utilization Percent */
+            cpu_utilization_percent?: number | null;
             /**
              * Created At
              * Format: date-time
@@ -5996,6 +6010,13 @@ export interface components {
             invalid_trials: number;
             /** Last Activity At */
             last_activity_at?: string | null;
+            /**
+             * Memory High Water Bytes
+             * @default 0
+             */
+            memory_high_water_bytes: number;
+            /** Parallel Efficiency */
+            parallel_efficiency?: number | null;
             /** Phase */
             phase: string;
             /**
@@ -6004,10 +6025,20 @@ export interface components {
              */
             planned_trials: number;
             preview: components["schemas"]["ResearchSearchPreview"];
+            /**
+             * Process Message Bytes
+             * @default 0
+             */
+            process_message_bytes: number;
             /** Progress */
             progress: number;
             /** Project Id */
             project_id: string;
+            /**
+             * Queued Trials
+             * @default 0
+             */
+            queued_trials: number;
             /**
              * Rejected Trials
              * @default 0

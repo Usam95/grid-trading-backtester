@@ -8,7 +8,7 @@ evidence.
 **Blocked by:** 72 — Expand a lightweight durable research-progress seam; 75 —
 Reuse preprocessing and exact trial results.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Required behaviour
 
@@ -69,3 +69,62 @@ review determinism, process safety, Windows behaviour, and failure recovery.
 Use the required personal Git identity. Append an evidence-backed `## Answer`
 with parity, fault recovery, throughput, CPU/memory measurements, tests, commit
 SHA, merge state, warnings, and remaining risks.
+
+## Answer
+
+Implemented bounded deterministic process-parallel search on
+`codex/ticket-76-parallel-research-search`. Tickets 72 and 75 were confirmed
+merged in the integration ancestry before implementation: Ticket 72 merge
+`68fd9d4`, Ticket 75 primary merge `c022d64`, and its corrective merge
+`4e5a672`, with integration tip `9290ba0`.
+
+The canonical search path now uses a Windows-spawn-safe bounded process pool
+with a conservative default of two workers and a hard maximum of eight. The
+coordinator owns ordered admission, durable trial claims, leases, cancellation,
+retry/restart recovery, terminal family state, and artifact publication.
+Workers receive frozen compact request/trial descriptors, reuse admitted
+browser/panel data and cache state within their process, and return only compact
+outcomes plus references to atomically staged immutable artifact sections. Full
+evidence never crosses the process queue. The serial compatibility path and
+canonical process path retain the same reviewed trial and engine identities.
+
+Evidence:
+
+- Serial/parallel parity passed for one, two, and four workers across five
+  deterministic CPU-bound trials. Completion order was intentionally observed
+  separately from the ordinal-sorted result list; output order and fingerprints
+  remained identical, and ranking inputs are consumed from durable ordinal
+  state rather than completion order.
+- Cancellation stopped admission, terminated active processes safely, reported
+  no active workers, and preserved the durable cancellation contract. Duplicate
+  same-owner claims were rejected; stale RUNNING trials were reclaimed to
+  PENDING after coordinator lease expiry. A killed worker was retried and then
+  raised a resumable failure without a false completion or leftover partial
+  staging directory. Corrupt section bytes were rejected before publication.
+- A three-trial canonical SOLEUR family ran under Windows `spawn` against a
+  generated verified production-archive fixture. The run reported throughput
+  `0.081/s`, parallel efficiency `0.768`, CPU utilization `152.3%`, memory
+  high-water `260849664` bytes, and process-message bytes `67370`; all three
+  artifacts were verified as computed and then discarded from private staging
+  after durable handoff.
+- Durable V2 progress now exposes configured workers, active workers, queued
+  trials, completed throughput, parallel efficiency, CPU utilization, memory
+  high-water, process-message bytes, and existing bounded ETA inputs through
+  the lifecycle and job contracts. Schema migration and narrow heartbeat tests
+  cover legacy lifecycle rows and no-detail-read progress updates.
+- Focused backend verification passed: `73` tests covering Ticket 76 plus
+  Tickets 64, 68, 72, 75, 56, 73, 74, and the Studio contract. Changed-file
+  Ruff passed. Research V2 frontend verification passed install, contract
+  generation, typecheck, unit tests (`11` files, `71` tests), and build.
+
+The typed Studio frontend fast verifier remains blocked by the pre-existing
+`GridLabBlockedPostureInterval` export missing from `frontend-typed/src/research/port.ts`;
+that unrelated frontend contract issue was not changed. Existing Pydantic and
+FastAPI/Starlette deprecation warnings and the host PowerShell profile's
+missing Anaconda executable remain. The complete historical gate and browser
+suite were not run because this request called for focused verification. No
+remote execution, SQLite evidence transport, search-generation change,
+financial-semantic change, or real-funds authority was added.
+
+The required feature commit SHA and final no-ff merge SHA are recorded in the
+completion addendum after the feature commit and merge.

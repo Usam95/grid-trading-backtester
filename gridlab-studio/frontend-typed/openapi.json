@@ -13029,6 +13029,12 @@
       },
       "ResearchSearchJob": {
         "properties": {
+          "active_workers": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Active Workers",
+            "type": "integer"
+          },
           "activity_state": {
             "default": "QUEUED",
             "enum": [
@@ -13106,11 +13112,41 @@
             ],
             "title": "Completed At"
           },
+          "completed_throughput_per_second": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed Throughput Per Second"
+          },
           "completed_trials": {
             "default": 0,
             "minimum": 0.0,
             "title": "Completed Trials",
             "type": "integer"
+          },
+          "configured_workers": {
+            "default": 1,
+            "minimum": 1.0,
+            "title": "Configured Workers",
+            "type": "integer"
+          },
+          "cpu_utilization_percent": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Utilization Percent"
           },
           "created_at": {
             "format": "date-time",
@@ -13189,6 +13225,24 @@
             ],
             "title": "Last Activity At"
           },
+          "memory_high_water_bytes": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Memory High Water Bytes",
+            "type": "integer"
+          },
+          "parallel_efficiency": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parallel Efficiency"
+          },
           "phase": {
             "title": "Phase",
             "type": "string"
@@ -13202,6 +13256,12 @@
           "preview": {
             "$ref": "#/components/schemas/ResearchSearchPreview"
           },
+          "process_message_bytes": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Process Message Bytes",
+            "type": "integer"
+          },
           "progress": {
             "maximum": 100.0,
             "minimum": 0.0,
@@ -13211,6 +13271,12 @@
           "project_id": {
             "title": "Project Id",
             "type": "string"
+          },
+          "queued_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Queued Trials",
+            "type": "integer"
           },
           "rejected_trials": {
             "default": 0,
