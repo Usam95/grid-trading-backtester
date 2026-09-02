@@ -138,3 +138,16 @@ That feature tip was merged with `--no-ff` into
 `c022d643e65d1945a571e5456422e00944bb2bc8`. The merge commit author and
 committer are both `usam.sersultanov@gmail.com`; Ticket 73 remains confirmed
 in the merged ancestry.
+
+## Answer — corrective merge addendum
+
+Final review found that the production selection response has no top-level
+`interval` or `symbol` fields. Follow-up commit
+`98d67a86de49a917a303b3b1fa3b7b7f6a11e0a0` binds those cache identities to the
+admitted dataset fields and the declared production `1m` interval, while
+retaining the test/injected-selection seam. Its focused regression set passed.
+The fix was merged with `--no-ff` into
+`codex/regime-aware-research-studio-migration` at
+`4e5a67246f8a8a76d640d122f1ad5cb04f64713a`, again with the required personal
+author and committer identity. The integration branch is clean after the
+completion documentation update.
