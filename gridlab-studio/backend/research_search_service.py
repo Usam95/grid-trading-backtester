@@ -30,6 +30,7 @@ from backend.research_search import (
     build_search_plan,
     materialize_job,
 )
+from backend.research_cache import RESEARCH_CACHE, TrialOutcomeReference
 from backend.schemas import (
     ResearchBenchmarkSelection,
     ResearchConfigurationPreviewRequest,
@@ -313,6 +314,28 @@ class ResearchSearchApplicationService:
                         "result_storage": "artifacts",
                         "worker_id": None,
                         "claimed_at": None,
+                        "trials": [
+                            trial.model_copy(
+                                update={
+                                    "execution_state": "reused",
+                                    "reused_from_job_id": existing.id,
+                                    "reused_from_trial_ordinal": trial.ordinal,
+                                }
+                            )
+                            for trial in existing.trials
+                        ],
+                        "reused_trials": sum(
+                            trial.status == "COMPLETED" for trial in existing.trials
+                        ),
+                        "executed_trials": 0,
+                        "cache_diagnostics": {
+                            "whole_search_hits": 1,
+                            "trial_hits": sum(
+                                trial.status == "COMPLETED" for trial in existing.trials
+                            ),
+                            "trial_misses": 0,
+                            "engine_executions": 0,
+                        },
                     }
                 )
                 store.save_research_search_job(cached)
@@ -376,6 +399,7 @@ class ResearchSearchApplicationService:
             )
         if claimed is None:
             return
+        cache_scope = RESEARCH_CACHE.begin_scope()
         legacy_compatibility = claimed.result_storage != "artifacts"
         try:
             with SqliteStudioRunStore(database) as store:
@@ -483,6 +507,70 @@ class ResearchSearchApplicationService:
                 try:
                     request = _trial_request(project, selection, configuration, planned)
 
+                    if planned.trial_cache_key:
+                        # The in-process reference is only a hint. The store
+                        # rechecks the immutable binding and artifact digest so
+                        # a stale worker/cache entry can never become evidence.
+                        RESEARCH_CACHE.get_trial(planned.trial_cache_key)
+                        with SqliteStudioRunStore(database) as reuse_store:
+                            reusable = reuse_store.find_reusable_research_trial(
+                                claimed.project_id,
+                                planned.trial_cache_key,
+                            )
+                        if reusable is not None:
+                            reused = planned.model_copy(
+                                update={
+                                    "status": "COMPLETED",
+                                    "execution_state": "reused",
+                                    "engine_configuration_identity": (
+                                        planned.planned_engine_configuration_identity
+                                    ),
+                                    "result": None,
+                                    "result_id": reusable["result_id"],
+                                    "artifact_id": reusable["artifact_id"],
+                                    "artifact_digest": reusable["artifact_digest"],
+                                    "artifact_byte_length": reusable["artifact_byte_length"],
+                                    "artifact_sections": list(reusable["artifact_sections"]),
+                                    "result_summary": copy.deepcopy(
+                                        reusable["result_summary"]
+                                    ),
+                                    "reused_from_job_id": reusable["job_id"],
+                                    "reused_from_trial_ordinal": reusable["trial_ordinal"],
+                                }
+                            )
+                            with SqliteStudioRunStore(database) as store:
+                                updated = store.seal_research_search_trial(
+                                    job_id,
+                                    ordinal,
+                                    reused,
+                                    worker_id=worker_id,
+                                    allow_legacy_embedded=legacy_compatibility,
+                                    reuse_source=(
+                                        reusable["job_id"],
+                                        reusable["trial_ordinal"],
+                                    ),
+                                )
+                            if updated is None or updated.status == "CANCELLED":
+                                return
+                            RESEARCH_CACHE.put_trial(
+                                TrialOutcomeReference(
+                                    cache_key=planned.trial_cache_key,
+                                    source_job_id=reusable["job_id"],
+                                    source_trial_ordinal=reusable["trial_ordinal"],
+                                    result_id=reusable["result_id"],
+                                    artifact_id=reusable["artifact_id"],
+                                    artifact_digest=reusable["artifact_digest"] or "",
+                                    artifact_byte_length=(
+                                        reusable["artifact_byte_length"] or 0
+                                    ),
+                                    artifact_sections=tuple(reusable["artifact_sections"]),
+                                    result_summary=copy.deepcopy(
+                                        reusable["result_summary"]
+                                    ),
+                                    byte_size=reusable["artifact_byte_length"] or 0,
+                                )
+                            )
+                            continue
                     def report_progress(completed: int, total: int) -> None:
                         """Persist replay progress without changing sealed evidence."""
                         try:
@@ -514,6 +602,7 @@ class ResearchSearchApplicationService:
                                 f"progress heartbeat failed: {exc}"
                             ) from exc
 
+                    RESEARCH_CACHE.record("engine_executions")
                     if use_canonical_executor:
                         evidence = compute_gridlab_run_evidence(
                             request,
@@ -570,6 +659,7 @@ class ResearchSearchApplicationService:
                     sealed = planned.model_copy(
                         update={
                             "status": "COMPLETED",
+                            "execution_state": "executed",
                             "engine_configuration_identity": actual_engine_identity,
                             "result": evidence.model_dump(mode="json"),
                         }
@@ -582,6 +672,7 @@ class ResearchSearchApplicationService:
                     sealed = planned.model_copy(
                         update={
                             "status": "FAILED",
+                            "execution_state": "failed",
                             "error": f"{type(exc).__name__}: {exc}",
                         }
                     )
@@ -595,8 +686,46 @@ class ResearchSearchApplicationService:
                     )
                 if updated is None or updated.status == "CANCELLED":
                     return
+                if (
+                    sealed.status == "COMPLETED"
+                    and sealed.trial_cache_key
+                    and updated is not None
+                ):
+                    stored_trial = next(
+                        item for item in updated.trials if item.ordinal == ordinal
+                    )
+                    if stored_trial.result_id and stored_trial.artifact_id:
+                        RESEARCH_CACHE.put_trial(
+                            TrialOutcomeReference(
+                                cache_key=sealed.trial_cache_key,
+                                source_job_id=job_id,
+                                source_trial_ordinal=ordinal,
+                                result_id=stored_trial.result_id,
+                                artifact_id=stored_trial.artifact_id,
+                                artifact_digest=stored_trial.artifact_digest or "",
+                                artifact_byte_length=(
+                                    stored_trial.artifact_byte_length or 0
+                                ),
+                                artifact_sections=tuple(stored_trial.artifact_sections),
+                                result_summary=copy.deepcopy(stored_trial.result_summary),
+                                byte_size=stored_trial.artifact_byte_length or 0,
+                            )
+                        )
 
             with SqliteStudioRunStore(database) as store:
+                current = store.get_research_search_job_status(job_id)
+                if current is not None:
+                    store.save_research_search_job(
+                        current.model_copy(
+                            update={
+                                "cache_diagnostics": RESEARCH_CACHE.scope_diagnostics(
+                                    cache_scope
+                                ),
+                                "updated_at": datetime.now(timezone.utc),
+                            }
+                        ),
+                        allow_legacy_embedded=legacy_compatibility,
+                    )
                 store.finalize_research_search_job(job_id, worker_id=worker_id)
         except Exception as exc:  # noqa: BLE001
             with SqliteStudioRunStore(database) as store:

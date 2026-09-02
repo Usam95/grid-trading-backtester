@@ -7,7 +7,7 @@ evidence, and invalidated by every economically relevant input change.
 
 **Blocked by:** 73 — Migrate trials to immutable result artifacts.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Required behaviour
 
@@ -65,3 +65,62 @@ economic identity and mutable-state isolation review.
 Use the required personal Git identity. Append an evidence-backed `## Answer`
 with identity matrix, execution counts, timings, memory evidence, tests, commit
 SHA, merge state, warnings, and remaining risks.
+
+## Answer
+
+Implemented exact content-identified preprocessing and trial reuse on
+`codex/ticket-75-research-preprocessing-cache`. Ticket 73 was confirmed merged
+before implementation: merge commit
+`615cb90e77c2d80e3114211db6ede5687b5f95cb` is an ancestor of the integration
+base `d99ee514e4e7c25eb7cac014b637b39bce79d5a2`.
+
+The backend now freezes admitted candles and past-only indicator snapshots,
+reuses raw arrays and indicator traces through a bounded LRU, and creates a
+fresh strategy, engine, ledger, and data-source view for every replay. Exact
+trial keys include dataset, range, benchmark, configuration, engine
+configuration/execution assumptions, engine, build, and evidence schema. A
+reused trial is admitted only after the durable store verifies the matching
+immutable artifact binding, result identity, and an artifact section; the new
+job links to the same artifact and records the source job/trial provenance.
+Cache diagnostics are persisted separately from economic evidence, with entry
+and byte bounds plus hit/miss/eviction counters. Trial and Results contracts
+now distinguish `executed`, `reused`, `rejected`, `failed`, `duplicate`,
+`invalid`, and `cancelled` states.
+
+Evidence:
+
+- Identity matrix tests changed each trial identity field independently:
+  dataset, range, benchmark, configuration, engine configuration/execution
+  assumptions, engine, build, and evidence schema. Preprocessing tests changed
+  interval, classifier version, indicator input, lookback, and archive root.
+- The overlap test executed 3 canonical trials for two overlapping families;
+  the second family recorded 2 `reused` trials and 1 `executed` trial, with
+  matching result/artifact identity and no replay for the reused trials.
+  Instrumentation recorded 3 engine executions, 2 in-process trial hits, and
+  3 trial misses. Preprocessing recorded 1 archive load, 1 normalization pass,
+  1 indicator calculation, and a warm indicator hit.
+- Cached and uncached engine runs retained identical final equity, fees, full
+  equity curve, close series, and rejection outcomes. Shared candle extras and
+  cached result summaries reject mutation attempts; fresh policy and ledger
+  state prevents cross-trial leakage.
+- The bounded timing/memory probe reported
+  `cold=0.060140s`, `warm=0.001450s`, `peak=381193` traced bytes, and
+  `cache_memory=77614` bytes under a `64 MiB` cache limit. A 3-entry cache
+  eviction test also verified the entry and byte bounds.
+- Focused verification passed: Ticket 75 `5` tests; Ticket 73 artifact
+  regressions; Ticket 66, 74, 56, 64, 68, and 57 Studio regressions; Ticket
+  13, 15, 69, and 70 engine/regime regressions; Research V2 Vitest (`11`
+  files, `71` tests); Research V2 TypeScript typecheck; changed-file Ruff;
+  new cache-module mypy; and `git diff --check`.
+
+The repository fast verifier passed version and architecture checks but failed
+the static quality ratchet on existing findings across the repository; the
+changed cache module has no new Ruff or mypy findings after the final fix. The
+separate typed Studio
+frontend typecheck remains blocked by the pre-existing missing
+`GridLabBlockedPostureInterval` export. Existing Pydantic and FastAPI/
+Starlette/httpx deprecation warnings remain. No worker parallelism, approximate
+matching, production archive mutation, or real-funds authority was added.
+
+The required feature commit SHA and final no-ff merge SHA are recorded in the
+completion addendum after the feature commit and merge.

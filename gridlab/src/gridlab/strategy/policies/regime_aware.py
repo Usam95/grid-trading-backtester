@@ -36,10 +36,22 @@ class RegimeAwareTransitionPolicy(FilterPolicy, RecenterPolicy):
     backtest_config: BacktestConfig | None = None
     transition_state: RegimeTransitionState = field(default_factory=RegimeTransitionState)
 
-    def prepare_run(self, candles: Sequence[Candle], config: BacktestConfig) -> None:
+    def prepare_run(
+        self,
+        candles: Sequence[Candle],
+        config: BacktestConfig,
+        *,
+        precomputed_snapshots: Sequence[RegimeIndicatorSnapshot] | None = None,
+    ) -> None:
         self.backtest_config = config
-        self.snapshots = classify_regime_snapshots(candles, self.regime.indicators)
+        self.snapshots = list(
+            precomputed_snapshots
+            if precomputed_snapshots is not None
+            else classify_regime_snapshots(candles, self.regime.indicators)
+        )
         self.transition_state = RegimeTransitionState()
+        if precomputed_snapshots is not None:
+            return
         closes: list[float] = []
         lookback = max(1, self.regime.range_lookback_bars)
         for candle, snapshot in zip(candles, self.snapshots):

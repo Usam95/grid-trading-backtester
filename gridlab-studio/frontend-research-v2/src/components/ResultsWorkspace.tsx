@@ -418,6 +418,9 @@ function ResultCatalogueCard({ item }: { item: ResearchResultCatalogueItem }) {
             <div><dt>Benchmark identity</dt><dd className="tnum">{item.search_summary.benchmark_identity ?? "None sealed"}</dd></div>
             <div><dt>Candidate ordering</dt><dd>{item.search_summary.candidate_ordering.replaceAll("_", " ")}</dd></div>
             <div><dt>Evaluated trials</dt><dd>{item.search_summary.evaluated_trials} of {item.search_summary.planned_trials}</dd></div>
+            <div><dt>Executed trials</dt><dd>{item.search_summary.executed_trials}</dd></div>
+            <div><dt>Reused trials</dt><dd>{item.search_summary.reused_trials}</dd></div>
+            <div><dt>Rejected / duplicate / invalid</dt><dd>{item.search_summary.rejected_trials} / {item.search_summary.duplicate_trials} / {item.search_summary.invalid_trials}</dd></div>
             <div><dt>Failed trials</dt><dd>{item.search_summary.failed_trials}</dd></div>
           </dl>
           <pre>{JSON.stringify(item.search_summary.fixed_assumptions, null, 2)}</pre>
@@ -430,11 +433,11 @@ function ResultCatalogueCard({ item }: { item: ResearchResultCatalogueItem }) {
               {candidate.links.result ? (
                 <a href={candidate.links.result}>
                   Open candidate {candidate.ordinal + 1}
-                  <span>{candidate.eligibility_state.replaceAll("_", " ")}</span>
+                  <span>{candidate.execution_state.replaceAll("_", " ")} · {candidate.eligibility_state.replaceAll("_", " ")}</span>
                 </a>
               ) : (
                 <span className="result-candidate__unavailable">
-                  Candidate {candidate.ordinal + 1} · {candidate.lifecycle.replaceAll("_", " ")}
+                  Candidate {candidate.ordinal + 1} · {candidate.execution_state.replaceAll("_", " ")} · {candidate.lifecycle.replaceAll("_", " ")}
                   <small>{candidate.eligibility_reason}</small>
                 </span>
               )}

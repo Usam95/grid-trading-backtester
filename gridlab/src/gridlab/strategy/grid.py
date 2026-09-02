@@ -229,6 +229,24 @@ class GridStrategy(Strategy):
             return
         self._regime_policy.prepare_run(candles, config or self._backtest_config or BacktestConfig())
 
+    def prepare_run_cached(
+        self,
+        candles: Sequence[object],
+        config: BacktestConfig | None,
+        prepared_data: object,
+    ) -> None:
+        """Bind one fresh strategy to immutable, precomputed market traces."""
+        if config is not None:
+            self._backtest_config = config
+        if not self._regime_mode or self._regime_policy is None:
+            return
+        snapshots = getattr(prepared_data, "indicator_snapshots", None)
+        self._regime_policy.prepare_run(
+            candles,
+            config or self._backtest_config or BacktestConfig(),
+            precomputed_snapshots=snapshots,
+        )
+
     def on_start(self, ctx: StrategyContext) -> list[EngineAction]:
         if self._regime_mode:
             return self._regime_on_start(ctx)

@@ -144,8 +144,12 @@ class BacktestEngine:
         report_progress(0, force=True)
 
         prepare_run = getattr(strategy, "prepare_run", None)
+        prepare_run_cached = getattr(strategy, "prepare_run_cached", None)
+        prepared_data = getattr(data, "prepared_data", None)
         preparation_started = perf_counter()
-        if callable(prepare_run):
+        if callable(prepare_run_cached) and prepared_data is not None:
+            prepare_run_cached(candles, cfg, prepared_data)
+        elif callable(prepare_run):
             prepare_run(candles, cfg)
         strategy_preparation_seconds = perf_counter() - preparation_started
 

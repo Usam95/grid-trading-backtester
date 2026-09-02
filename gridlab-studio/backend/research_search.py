@@ -25,9 +25,11 @@ from backend.research_configurations import (
     build_review,
 )
 from backend.gridlab_runs import (
+    GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
     build_gridlab_run_configuration_preview,
     build_gridlab_studio_configuration,
 )
+from backend.research_cache import trial_cache_identity
 from backend import __version__ as STUDIO_VERSION
 from backend.schemas import (
     ResearchBenchmarkSelection,
@@ -56,6 +58,27 @@ DEFAULT_SEED = 18_018
 SEARCH_ENGINE_IDENTITY = f"gridlab-engine/{GRIDLAB_VERSION}"
 SEARCH_BUILD_IDENTITY = f"gridlab-studio-backend/{STUDIO_VERSION}"
 SEARCH_DETERMINISTIC_POLICY = "lexicographic_bounded_enumeration/v1"
+
+
+def trial_cache_key_for(
+    *,
+    selection: ResearchDataSelection,
+    benchmark: ResearchBenchmarkSelection | None,
+    trial: ResearchSearchTrial,
+) -> str | None:
+    """Build the exact reusable-trial identity after engine admission."""
+    if trial.configuration_identity == "invalid" or not trial.planned_engine_configuration_identity:
+        return None
+    return trial_cache_identity(
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        benchmark_identity=benchmark.selection_id if benchmark else None,
+        configuration_identity=trial.configuration_identity,
+        engine_configuration_identity=trial.planned_engine_configuration_identity,
+        engine_identity=SEARCH_ENGINE_IDENTITY,
+        build_identity=SEARCH_BUILD_IDENTITY,
+        evidence_schema_identity=GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
+    )
 
 
 class SearchPlanError(ValueError):
@@ -534,6 +557,7 @@ def build_search_plan(
                     parameters=copy.deepcopy(parameters),
                     configuration_identity="invalid",
                     status="INVALID",
+                    execution_state="invalid",
                     error=message,
                 )
             )
@@ -546,6 +570,7 @@ def build_search_plan(
             parameters=copy.deepcopy(parameters),
             configuration_identity=identity,
             status=status,
+            execution_state=("duplicate" if status == "DUPLICATE" else "not_attempted"),
         )
         static_feasibility = review_static_grid_feasibility(review.effective)
         static_evidence = (
@@ -557,6 +582,7 @@ def build_search_plan(
             trial = trial.model_copy(
                 update={
                     "status": "REJECTED",
+                    "execution_state": "rejected",
                     "static_feasibility": static_evidence,
                     "rejection_reasons": list(static_feasibility.reasons),
                 }
@@ -577,13 +603,23 @@ def build_search_plan(
             trial = trial.model_copy(
                 update={
                     "status": "INVALID",
+                    "execution_state": "invalid",
                     "error": f"cannot bind engine execution identity: {exc}",
                 }
             )
         else:
             trial = trial.model_copy(
                 update={
-                    "planned_engine_configuration_identity": planned_engine_identity
+                    "planned_engine_configuration_identity": planned_engine_identity,
+                    "trial_cache_key": trial_cache_key_for(
+                        selection=selection,
+                        benchmark=benchmark,
+                        trial=trial.model_copy(
+                            update={
+                                "planned_engine_configuration_identity": planned_engine_identity
+                            }
+                        ),
+                    ),
                 }
             )
         trials.append(trial)
