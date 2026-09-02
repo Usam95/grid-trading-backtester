@@ -61,6 +61,7 @@ class BacktestSpec:
     filter: dict = field(default_factory=dict)  # {"kind":"trend"/"regime"/"none"}
     n_trials: int = 1
     periods_per_year: Optional[float] = None
+    execution: str = "auto"
 
     @classmethod
     def from_dict(cls, d: dict) -> "BacktestSpec":
@@ -248,6 +249,8 @@ def result_to_dict(result: EngineResult, metrics: dict, benchmarks: dict,
         "rejections": result.rejections,
         "trades": _trades_to_dicts(result.closed_trades) if include_trades else [],
         "liquidated": result.liquidated,
+        "economic_fingerprint": result.economic_fingerprint,
+        "execution_provenance": result.execution_provenance.as_dict(),
     }
 
 # --------------------------------------------------------------------------
@@ -255,16 +258,18 @@ def result_to_dict(result: EngineResult, metrics: dict, benchmarks: dict,
 # --------------------------------------------------------------------------
 
 def run_backtest(spec: dict | BacktestSpec, *, with_report: bool = False,
-                 include_trades: bool = True) -> dict:
+                 include_trades: bool = True, execution: str | None = None) -> dict:
     """Run a single backtest from a declarative spec. Returns a JSON-ready dict."""
     if isinstance(spec, dict):
         spec = BacktestSpec.from_dict(spec)
     data = _build_data(spec)
     return run_backtest_with_data(
-        spec, data, with_report=with_report, include_trades=include_trades)
+        spec, data, with_report=with_report, include_trades=include_trades,
+        execution=execution)
 
 def run_backtest_with_data(spec: BacktestSpec, data: DataSource, *,
-                           with_report: bool, include_trades: bool) -> dict:
+                           with_report: bool, include_trades: bool,
+                           execution: str | None = None) -> dict:
     """Run a backtest against a caller-supplied, deterministic data source."""
     config = _build_config(spec)
     gc = GridConfig(**spec.grid)
@@ -276,7 +281,7 @@ def run_backtest_with_data(spec: BacktestSpec, data: DataSource, *,
 
     strategy = _build_strategy(spec)
     engine = BacktestEngine(config)
-    result = engine.run(data, strategy)
+    result = engine.run(data, strategy, execution=execution or spec.execution)
 
     metrics = compute_metrics(result, n_trials=spec.n_trials)
     benchmarks = {

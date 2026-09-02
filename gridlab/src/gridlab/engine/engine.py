@@ -2,8 +2,9 @@
 
 Design goals (fixing the old engine):
 
-* **One engine** — no fast/slow divergence. An optional numba kernel can later
-  accelerate hot loops behind this same interface and is parity-tested.
+* **One engine** — no fast/slow divergence. An optional Numba kernel can
+  accelerate resting-order resolution behind this same interface and is
+  parity-tested against this Python reference loop.
 * **Pluggable fill model** — OPTIMISTIC (same-bar) vs CONSERVATIVE (next-bar
   eligibility + adverse intrabar path) selected by config, so lookahead bias is
   a deliberate choice, not an accident.
@@ -21,10 +22,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import Decimal
 from datetime import datetime
+from numbers import Real
 from time import monotonic, perf_counter
 from typing import Callable, Optional
 
 from gridlab.config.config import BacktestConfig
+from gridlab.canonical._identity import content_identity, identity_payload
 from gridlab.accounting.allocation import AllocationProjection
 from gridlab.canonical.events import DomainTime
 from gridlab.core.actions import ActionType, EngineAction
@@ -44,6 +47,7 @@ from gridlab.execution.exchange_rules import ExchangeQuantizer
 from gridlab.execution.margin import MarginModel
 from gridlab.execution.slippage import SlippageModel
 from gridlab.engine.projection_accounting import GridProjectionAccounting
+from gridlab.engine.compiled import ExecutionProvenance, select_execution
 from gridlab.strategy.base import Strategy, StrategyContext
 
 
@@ -61,6 +65,8 @@ class EngineTiming:
     strategy_preparation_seconds: float = 0.0
     replay_seconds: float = 0.0
     result_finalization_seconds: float = 0.0
+    compiled_cold_startup_seconds: float = 0.0
+    compiled_warm_replay_seconds: float = 0.0
 
 
 @dataclass(slots=True)
@@ -100,6 +106,59 @@ class EngineResult:
     allocation_projection: AllocationProjection | None = None
     paired_cycle_evidence_available: bool = False
     paired_cycle_evidence_unavailable_reason: str | None = "not_requested"
+    execution_provenance: ExecutionProvenance = field(
+        default_factory=ExecutionProvenance.reference
+    )
+
+    @property
+    def economic_fingerprint(self) -> str:
+        """Fingerprint canonical economic outputs, independent of backend."""
+        return content_identity(
+            "gridlab-economic-fingerprint/v1",
+            _economic_identity_payload(
+                {
+                    "symbol": self.symbol,
+                    "bars": self.bars,
+                    "timestamps": self.timestamps,
+                    "close": self.close,
+                    "equity": self.equity,
+                    "equity_high": self.equity_high,
+                    "equity_low": self.equity_low,
+                    "invested_frac": self.invested_frac,
+                    "fills": self.fills,
+                    "closed_trades": self.closed_trades,
+                    "rejections": self.rejections,
+                    "initial_cash": self.initial_cash,
+                    "final_equity": self.final_equity,
+                    "fees_paid": self.fees_paid,
+                    "realized_pnl": self.realized_pnl,
+                    "liquidated": self.liquidated,
+                    "final_base_holdings": self.final_base_holdings,
+                    "end_of_run_base_holdings_status": self.end_of_run_base_holdings_status,
+                }
+            ),
+        )
+
+
+def _economic_identity_payload(value: object) -> object:
+    """Normalize float representation noise without hiding economic changes.
+
+    The reference ledger can retain NumPy scalar intermediates while the
+    compiled adapter returns Python floats. Fifteen significant digits retain
+    materially distinct engine outputs while making the backend-independent
+    fingerprint insensitive to that implementation detail.
+    """
+
+    def normalize(item: object) -> object:
+        if isinstance(item, Real) and not isinstance(item, (bool, int)):
+            return {"float": format(float(item), ".15g")}
+        if isinstance(item, dict):
+            return {str(key): normalize(child) for key, child in item.items()}
+        if isinstance(item, list):
+            return [normalize(child) for child in item]
+        return item
+
+    return normalize(identity_payload(value))
 
 
 class BacktestEngine:
@@ -122,6 +181,7 @@ class BacktestEngine:
         *,
         accounting: GridProjectionAccounting | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
+        execution: str = "auto",
     ) -> EngineResult:
         cfg = self.config
         input_started = perf_counter()
@@ -152,6 +212,11 @@ class BacktestEngine:
         elif callable(prepare_run):
             prepare_run(candles, cfg)
         strategy_preparation_seconds = perf_counter() - preparation_started
+
+        execution_selection = select_execution(cfg, execution)
+        compiled_cold_startup_seconds = 0.0
+        if execution_selection.matcher is not None:
+            compiled_cold_startup_seconds = execution_selection.matcher.prepare()
 
         replay_started = perf_counter()
 
@@ -407,6 +472,32 @@ class BacktestEngine:
             Uses an adverse two-segment intrabar path so fills and liquidation
             are sequenced pessimistically in conservative mode.
             """
+            if execution_selection.matcher is not None:
+                orders = tuple(open_orders.values())
+                matches = execution_selection.matcher.match(
+                    orders,
+                    candle,
+                    bar_index=idx,
+                    conservative=conservative,
+                    participation=part,
+                    slippage_fraction=self.slip_model.total_frac,
+                    fill_on_touch=cfg.fill.fill_on_touch,
+                    fill_gaps_at_open=cfg.fill.fill_gaps_at_open,
+                )
+                for match in matches:
+                    order = orders[match.order_index]
+                    if order.is_active:
+                        _execute(
+                            order,
+                            match.price,
+                            match.liquidity,
+                            candle,
+                            idx,
+                            match.reason,
+                            qty_override=match.qty,
+                        )
+                return
+
             down_bar = candle.close <= candle.open
             # Segment order: (first extreme reached, then second). For a down
             # bar the high is reached first; for an up bar the low is first.
@@ -632,6 +723,9 @@ class BacktestEngine:
                 equity_curve[-1] = ledger.equity(last.close)
 
         replay_seconds = perf_counter() - replay_started
+        compiled_warm_replay_seconds = (
+            replay_seconds if execution_selection.matcher is not None else 0.0
+        )
 
         finalization_started = perf_counter()
         if accounting is not None:
@@ -677,6 +771,12 @@ class BacktestEngine:
                 strategy_preparation_seconds=strategy_preparation_seconds,
                 replay_seconds=replay_seconds,
                 result_finalization_seconds=result_finalization_seconds,
+                compiled_cold_startup_seconds=compiled_cold_startup_seconds,
+                compiled_warm_replay_seconds=compiled_warm_replay_seconds,
+            ),
+            execution_provenance=execution_selection.provenance.with_timings(
+                cold_compile_seconds=compiled_cold_startup_seconds,
+                warm_replay_seconds=compiled_warm_replay_seconds,
             ),
             liquidated=liquidated,
             executed_quote_notional=executed_quote_notional,
