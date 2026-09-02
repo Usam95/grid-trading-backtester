@@ -299,6 +299,10 @@ export function ResearchExecution({
 function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
   const rejectionReasons = Object.entries(preview.rejected_trial_reasons ?? {});
   const rejectedLabel = `${preview.rejected_trials} ${preview.rejected_trials === 1 ? "trial" : "trials"} rejected before replay`;
+  const capacity = preview.capacity_calibration;
+  const capacityLabel = capacity
+    ? `${capacity.status.replaceAll("_", " ")} · ${capacity.eta_confidence.replaceAll("_", " ")} ETA confidence`
+    : "Not qualified on this workstation";
   return (
     <div className={`execution-plan${preview.valid ? " is-valid" : " is-invalid"}`} aria-live="polite">
       <div className="section-heading section-heading--compact"><div><h4>{preview.valid ? "Plan ready" : "Plan needs attention"}</h4><p>{preview.errors?.length ? preview.errors.join(" ") : "All inputs are backend-validated before execution."}</p></div><span className="badge">{preview.execution_mode === "selected_configuration" ? "1 selected trial" : `${preview.evaluated_trial_budget} trials`}</span></div>
@@ -317,6 +321,7 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
         <div><dt>Staged boundaries</dt><dd>{preview.execution_mode === "parameter_search" ? "Static admission → broad discovery → distinct refinement → finalist replay" : "Single canonical replay"}</dd></div>
         <div><dt>Holdout / future data</dt><dd>{preview.holdout_exposed ? "Exposed — blocked" : "Sealed; never opened for planning or ranking"}</dd></div>
         <div><dt>Estimated work</dt><dd>{preview.estimated_work}{preview.estimated_runtime_seconds ? ` · ~${preview.estimated_runtime_seconds}s baseline` : ""}</dd></div>
+        <div><dt>Workstation capacity / ETA</dt><dd>{capacityLabel}{capacity?.estimated_runtime_seconds != null ? ` · ~${formatDuration(capacity.estimated_runtime_seconds)}` : ""}</dd></div>
         <div><dt>Storage estimate</dt><dd>{preview.storage_estimate_bytes == null ? "—" : `${preview.storage_estimate_bytes.toLocaleString()} bytes`}</dd></div>
         <div><dt>Allocation / accounting</dt><dd>{formatReviewFact(preview.effective ?? {}, ["initial_cash", "sizing"])}</dd></div>
         <div><dt>Costs</dt><dd>{formatReviewFact(preview.effective ?? {}, ["fees", "slippage"])}</dd></div>
@@ -327,6 +332,7 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
         <div><dt>State action policy</dt><dd>{formatNestedFact(preview.effective ?? {}, ["grid", "regime", "action_policy"])}</dd></div>
         <div><dt>Engine / build</dt><dd className="tnum">{preview.engine_identity} / {preview.build_identity}</dd></div>
       </dl>
+      {capacity && <details><summary>Capacity qualification</summary><p className="muted">Limits are measured on the declared workstation and do not transfer to another host.</p>{capacity.warnings.length > 0 && <ul>{capacity.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}</details>}
       <details><summary>Fixed assumptions and normalized domains</summary><pre>{JSON.stringify({ fixed: preview.fixed_parameters, search: preview.search_parameters, domains: preview.normalized_domains, warnings: preview.warnings }, null, 2)}</pre></details>
     </div>
   );

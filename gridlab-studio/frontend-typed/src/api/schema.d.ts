@@ -4789,6 +4789,77 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ResearchCapacityCalibration
+         * @description The latest workstation-bound qualification available to a plan.
+         */
+        ResearchCapacityCalibration: {
+            /** Estimated Runtime Seconds */
+            estimated_runtime_seconds?: number | null;
+            /**
+             * Eta Confidence
+             * @default not_available
+             * @enum {string}
+             */
+            eta_confidence: "not_available" | "low" | "medium" | "high";
+            /** Eta Model */
+            eta_model?: {
+                [key: string]: number;
+            };
+            /** Limits */
+            limits?: components["schemas"]["ResearchCapacityLimit"][];
+            /** Report Identity */
+            report_identity?: string | null;
+            /**
+             * Schema Version
+             * @default research-capacity-calibration/v1
+             * @constant
+             */
+            schema_version: "research-capacity-calibration/v1";
+            /** Source Revision */
+            source_revision?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "QUALIFIED" | "PARTIALLY_QUALIFIED" | "ENVIRONMENT_SPECIFIC" | "UNQUALIFIED";
+            /** Warnings */
+            warnings?: string[];
+            /** Workload Version */
+            workload_version: string;
+            /** Workstation Identity */
+            workstation_identity?: string | null;
+        };
+        /**
+         * ResearchCapacityLimit
+         * @description One measured capacity claim exposed by the backend plan contract.
+         */
+        ResearchCapacityLimit: {
+            /** Budget */
+            budget?: number | null;
+            /** Evidence Ref */
+            evidence_ref?: string | null;
+            /** Median */
+            median?: number | null;
+            /** Observed */
+            observed?: number | null;
+            /**
+             * Samples
+             * @default 0
+             */
+            samples: number;
+            /** Spread */
+            spread?: number | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "PROVEN" | "MISSED" | "ENVIRONMENT_SPECIFIC" | "UNQUALIFIED";
+            /** Unit */
+            unit: string;
+            /** Workload Id */
+            workload_id: string;
+        };
+        /**
          * ResearchConfigurationActivationRule
          * @description A backend-owned predicate controlling whether a catalogue field applies.
          */
@@ -6217,6 +6288,7 @@ export interface components {
             benchmark_identity?: string | null;
             /** Build Identity */
             build_identity: string;
+            capacity_calibration?: components["schemas"]["ResearchCapacityCalibration"] | null;
             /** Configuration Identity */
             configuration_identity: string;
             /** Dataset Identity */
