@@ -1015,6 +1015,14 @@ class ResearchSearchJob(_Block):
     executed_trials: int = Field(default=0, ge=0)
     reused_trials: int = Field(default=0, ge=0)
     cache_diagnostics: dict[str, int] = Field(default_factory=dict)
+    configured_workers: int = Field(default=1, ge=1)
+    active_workers: int = Field(default=0, ge=0)
+    queued_trials: int = Field(default=0, ge=0)
+    completed_throughput_per_second: Optional[float] = Field(default=None, ge=0)
+    parallel_efficiency: Optional[float] = Field(default=None, ge=0)
+    cpu_utilization_percent: Optional[float] = Field(default=None, ge=0)
+    memory_high_water_bytes: int = Field(default=0, ge=0)
+    process_message_bytes: int = Field(default=0, ge=0)
     cache_hit: bool = False
     cached_from_job_id: Optional[str] = None
     winner_eligible: bool = False
@@ -1088,6 +1096,14 @@ class ResearchSearchJobLifecycle(_Block):
     invalid_trials: int = Field(default=0, ge=0)
     duplicate_trials: int = Field(default=0, ge=0)
     rejected_trials: int = Field(default=0, ge=0)
+    configured_workers: int = Field(default=1, ge=1)
+    active_workers: int = Field(default=0, ge=0)
+    queued_trials: int = Field(default=0, ge=0)
+    completed_throughput_per_second: Optional[float] = Field(default=None, ge=0)
+    parallel_efficiency: Optional[float] = Field(default=None, ge=0)
+    cpu_utilization_percent: Optional[float] = Field(default=None, ge=0)
+    memory_high_water_bytes: int = Field(default=0, ge=0)
+    process_message_bytes: int = Field(default=0, ge=0)
     cancellation_requested: bool = False
     cache_hit: bool = False
     cached_from_job_id: Optional[str] = None

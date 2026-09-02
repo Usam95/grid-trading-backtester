@@ -56,6 +56,14 @@ _SEARCH_LIFECYCLE_MIGRATION_CHECKSUM = (
         b"ticket-72-research-search-lifecycle-v1:additive-lifecycle-table"
     ).hexdigest()
 )
+_SEARCH_PARALLEL_SCHEMA_VERSION = "research-search-process-parallel/v1"
+_SEARCH_PARALLEL_MIGRATION_ID = "ticket-76-research-search-process-parallel-v1"
+_SEARCH_PARALLEL_MIGRATION_CHECKSUM = (
+    "sha256:"
+    + hashlib.sha256(
+        b"ticket-76-research-search-process-parallel-v1:bounded-spawn-pool"
+    ).hexdigest()
+)
 _SEARCH_ARTIFACT_SCHEMA_VERSION = "research-trial-artifact/v1"
 _SEARCH_ARTIFACT_MIGRATION_ID = "ticket-73-research-trial-artifacts-v1"
 _SEARCH_ARTIFACT_MIGRATION_CHECKSUM = (
@@ -117,7 +125,24 @@ _SEARCH_LIFECYCLE_COLUMNS = (
     "worker_history_json",
     "terminal_summary_json",
 )
+_SEARCH_LIFECYCLE_LEGACY_COLUMNS = _SEARCH_LIFECYCLE_COLUMNS
+_SEARCH_LIFECYCLE_PARALLEL_COLUMNS = (
+    "configured_workers",
+    "active_workers",
+    "queued_trials",
+    "completed_throughput_per_second",
+    "parallel_efficiency",
+    "cpu_utilization_percent",
+    "memory_high_water_bytes",
+    "process_message_bytes",
+)
+_SEARCH_LIFECYCLE_COLUMNS = (
+    *_SEARCH_LIFECYCLE_LEGACY_COLUMNS,
+    *_SEARCH_LIFECYCLE_PARALLEL_COLUMNS,
+)
 _SEARCH_LIFECYCLE_COMPATIBLE_SHAPES = (
+    _SEARCH_LIFECYCLE_LEGACY_COLUMNS,
+    ("schema_version", *_SEARCH_LIFECYCLE_LEGACY_COLUMNS),
     _SEARCH_LIFECYCLE_COLUMNS,
     ("schema_version", *_SEARCH_LIFECYCLE_COLUMNS),
 )
@@ -343,7 +368,15 @@ class SqliteStudioRunStore:
                 cached_from_job_id TEXT,
                 winner_eligible INTEGER NOT NULL,
                 worker_history_json TEXT NOT NULL,
-                terminal_summary_json TEXT NOT NULL
+                terminal_summary_json TEXT NOT NULL,
+                configured_workers INTEGER NOT NULL DEFAULT 1,
+                active_workers INTEGER NOT NULL DEFAULT 0,
+                queued_trials INTEGER NOT NULL DEFAULT 0,
+                completed_throughput_per_second REAL,
+                parallel_efficiency REAL,
+                cpu_utilization_percent REAL,
+                memory_high_water_bytes INTEGER NOT NULL DEFAULT 0,
+                process_message_bytes INTEGER NOT NULL DEFAULT 0
             )
             """
         )
@@ -627,7 +660,20 @@ class SqliteStudioRunStore:
                 _SEARCH_ARTIFACT_SCHEMA_VERSION,
             ),
         ).fetchone()
-        return migration is not None and artifact_migration is not None
+        parallel_migration = self._connection.execute(
+            f"SELECT 1 FROM {_SCHEMA_MIGRATIONS_TABLE} "
+            "WHERE migration_id = ? AND checksum = ? AND target_version = ?",
+            (
+                _SEARCH_PARALLEL_MIGRATION_ID,
+                _SEARCH_PARALLEL_MIGRATION_CHECKSUM,
+                _SEARCH_PARALLEL_SCHEMA_VERSION,
+            ),
+        ).fetchone()
+        return (
+            migration is not None
+            and artifact_migration is not None
+            and parallel_migration is not None
+        )
 
     def _ensure_search_lifecycle_schema(self) -> None:
         """Record the additive lifecycle schema and migrate older expansions."""
@@ -651,6 +697,35 @@ class SqliteStudioRunStore:
         )
         if lifecycle_columns not in _SEARCH_LIFECYCLE_COMPATIBLE_SHAPES:
             raise RuntimeError("research-search lifecycle schema shape is incompatible")
+        if lifecycle_columns in (
+            _SEARCH_LIFECYCLE_LEGACY_COLUMNS,
+            ("schema_version", *_SEARCH_LIFECYCLE_LEGACY_COLUMNS),
+        ):
+            for column, definition in (
+                ("configured_workers", "INTEGER NOT NULL DEFAULT 1"),
+                ("active_workers", "INTEGER NOT NULL DEFAULT 0"),
+                ("queued_trials", "INTEGER NOT NULL DEFAULT 0"),
+                ("completed_throughput_per_second", "REAL"),
+                ("parallel_efficiency", "REAL"),
+                ("cpu_utilization_percent", "REAL"),
+                ("memory_high_water_bytes", "INTEGER NOT NULL DEFAULT 0"),
+                ("process_message_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                self._connection.execute(
+                    f"ALTER TABLE {_SEARCH_LIFECYCLE_TABLE} "
+                    f"ADD COLUMN {column} {definition}"
+                )
+            lifecycle_columns = tuple(
+                str(info[1])
+                for info in self._connection.execute(
+                    f"PRAGMA table_info({_SEARCH_LIFECYCLE_TABLE})"
+                ).fetchall()
+            )
+        if lifecycle_columns not in (
+            _SEARCH_LIFECYCLE_COLUMNS,
+            ("schema_version", *_SEARCH_LIFECYCLE_COLUMNS),
+        ):
+            raise RuntimeError("research-search process schema shape is incompatible")
         migration_columns = tuple(
             str(info[1])
             for info in self._connection.execute(
@@ -687,6 +762,34 @@ class SqliteStudioRunStore:
                     "legacy/research-search-job",
                     _SEARCH_LIFECYCLE_SCHEMA_VERSION,
                     _SEARCH_LIFECYCLE_MIGRATION_CHECKSUM,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+        parallel_migration = self._connection.execute(
+            f"SELECT source_version, target_version, checksum "
+            f"FROM {_SCHEMA_MIGRATIONS_TABLE} WHERE migration_id = ?",
+            (_SEARCH_PARALLEL_MIGRATION_ID,),
+        ).fetchone()
+        if parallel_migration is not None and parallel_migration != (
+            _SEARCH_LIFECYCLE_SCHEMA_VERSION,
+            _SEARCH_PARALLEL_SCHEMA_VERSION,
+            _SEARCH_PARALLEL_MIGRATION_CHECKSUM,
+        ):
+            raise RuntimeError("research-search process migration checksum mismatch")
+        if parallel_migration is None:
+            self._connection.execute(
+                f"""
+                INSERT INTO {_SCHEMA_MIGRATIONS_TABLE}
+                    (migration_id, sequence, source_version, target_version,
+                     checksum, applied_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    _SEARCH_PARALLEL_MIGRATION_ID,
+                    76,
+                    _SEARCH_LIFECYCLE_SCHEMA_VERSION,
+                    _SEARCH_PARALLEL_SCHEMA_VERSION,
+                    _SEARCH_PARALLEL_MIGRATION_CHECKSUM,
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
@@ -821,7 +924,11 @@ class SqliteStudioRunStore:
                 completed_trials, failed_trials, planned_trials, invalid_trials,
                 duplicate_trials, rejected_trials, error,
                 cancellation_requested, cache_hit, cached_from_job_id,
-                winner_eligible, worker_history_json, terminal_summary_json
+                winner_eligible, worker_history_json, terminal_summary_json,
+                configured_workers, active_workers, queued_trials,
+                completed_throughput_per_second, parallel_efficiency,
+                cpu_utilization_percent, memory_high_water_bytes,
+                process_message_bytes
             )
             SELECT
                 job_id,
@@ -874,6 +981,14 @@ class SqliteStudioRunStore:
                         )
                     ELSE '{{}}'
                 END
+                ,CAST(COALESCE(json_extract(payload_json, '$.configured_workers'), 1) AS INTEGER)
+                ,CAST(COALESCE(json_extract(payload_json, '$.active_workers'), 0) AS INTEGER)
+                ,CAST(COALESCE(json_extract(payload_json, '$.queued_trials'), 0) AS INTEGER)
+                ,json_extract(payload_json, '$.completed_throughput_per_second')
+                ,json_extract(payload_json, '$.parallel_efficiency')
+                ,json_extract(payload_json, '$.cpu_utilization_percent')
+                ,CAST(COALESCE(json_extract(payload_json, '$.memory_high_water_bytes'), 0) AS INTEGER)
+                ,CAST(COALESCE(json_extract(payload_json, '$.process_message_bytes'), 0) AS INTEGER)
             FROM studio_research_search_jobs AS source{where}
             """,
             parameters,
@@ -942,6 +1057,14 @@ class SqliteStudioRunStore:
             invalid_trials=job.invalid_trials,
             duplicate_trials=job.duplicate_trials,
             rejected_trials=job.rejected_trials,
+            configured_workers=job.configured_workers,
+            active_workers=job.active_workers,
+            queued_trials=job.queued_trials,
+            completed_throughput_per_second=job.completed_throughput_per_second,
+            parallel_efficiency=job.parallel_efficiency,
+            cpu_utilization_percent=job.cpu_utilization_percent,
+            memory_high_water_bytes=job.memory_high_water_bytes,
+            process_message_bytes=job.process_message_bytes,
             cancellation_requested=job.status in {"CANCELLING", "CANCELLED"},
             cache_hit=job.cache_hit,
             cached_from_job_id=job.cached_from_job_id,
@@ -1000,6 +1123,30 @@ class SqliteStudioRunStore:
             invalid_trials=int(values["invalid_trials"] or 0),
             duplicate_trials=int(values["duplicate_trials"] or 0),
             rejected_trials=int(values["rejected_trials"] or 0),
+            configured_workers=max(1, int(values["configured_workers"] or 1)),
+            active_workers=max(0, int(values["active_workers"] or 0)),
+            queued_trials=max(0, int(values["queued_trials"] or 0)),
+            completed_throughput_per_second=(
+                float(values["completed_throughput_per_second"])
+                if values["completed_throughput_per_second"] is not None
+                else None
+            ),
+            parallel_efficiency=(
+                float(values["parallel_efficiency"])
+                if values["parallel_efficiency"] is not None
+                else None
+            ),
+            cpu_utilization_percent=(
+                float(values["cpu_utilization_percent"])
+                if values["cpu_utilization_percent"] is not None
+                else None
+            ),
+            memory_high_water_bytes=max(
+                0, int(values["memory_high_water_bytes"] or 0)
+            ),
+            process_message_bytes=max(
+                0, int(values["process_message_bytes"] or 0)
+            ),
             cancellation_requested=bool(values["cancellation_requested"]),
             cache_hit=bool(values["cache_hit"]),
             cached_from_job_id=values["cached_from_job_id"],
@@ -1057,6 +1204,14 @@ class SqliteStudioRunStore:
             "invalid_trials": lifecycle.invalid_trials,
             "duplicate_trials": lifecycle.duplicate_trials,
             "rejected_trials": lifecycle.rejected_trials,
+            "configured_workers": lifecycle.configured_workers,
+            "active_workers": lifecycle.active_workers,
+            "queued_trials": lifecycle.queued_trials,
+            "completed_throughput_per_second": lifecycle.completed_throughput_per_second,
+            "parallel_efficiency": lifecycle.parallel_efficiency,
+            "cpu_utilization_percent": lifecycle.cpu_utilization_percent,
+            "memory_high_water_bytes": lifecycle.memory_high_water_bytes,
+            "process_message_bytes": lifecycle.process_message_bytes,
             "error": lifecycle.error,
             "cancellation_requested": int(lifecycle.cancellation_requested),
             "cache_hit": int(lifecycle.cache_hit),
@@ -1122,6 +1277,14 @@ class SqliteStudioRunStore:
                 "invalid_trials": lifecycle.invalid_trials,
                 "duplicate_trials": lifecycle.duplicate_trials,
                 "rejected_trials": lifecycle.rejected_trials,
+                "configured_workers": lifecycle.configured_workers,
+                "active_workers": lifecycle.active_workers,
+                "queued_trials": lifecycle.queued_trials,
+                "completed_throughput_per_second": lifecycle.completed_throughput_per_second,
+                "parallel_efficiency": lifecycle.parallel_efficiency,
+                "cpu_utilization_percent": lifecycle.cpu_utilization_percent,
+                "memory_high_water_bytes": lifecycle.memory_high_water_bytes,
+                "process_message_bytes": lifecycle.process_message_bytes,
                 "cache_hit": lifecycle.cache_hit,
                 "cached_from_job_id": lifecycle.cached_from_job_id,
                 "winner_eligible": lifecycle.winner_eligible,
@@ -2216,8 +2379,9 @@ class SqliteStudioRunStore:
         self,
         job: ResearchSearchJob,
         trial: Any,
-        result: dict[str, Any],
+        result: dict[str, Any] | None = None,
         *,
+        artifact_record: dict[str, Any] | None = None,
         created_at: datetime | None = None,
     ) -> dict[str, Any]:
         """Publish one immutable artifact and its job/ordinal binding.
@@ -2226,7 +2390,24 @@ class SqliteStudioRunStore:
         and the binding are inserted before the caller can commit.  Any
         partial write therefore rolls back together with the trial checkpoint.
         """
-        record = build_artifact_record(job, trial, result)
+        if (result is None) == (artifact_record is None):
+            raise ValueError("publish requires exactly one artifact source")
+        record = (
+            build_artifact_record(job, trial, result)
+            if artifact_record is None
+            else artifact_record
+        )
+        if set(record.get("sections", {})) != set(ARTIFACT_SECTIONS):
+            raise ResultArtifactIntegrityError(
+                f"research artifact sections are incomplete: {record.get('artifact_id')}"
+            )
+        section_bytes = record.get("section_bytes")
+        if not isinstance(section_bytes, dict) or set(section_bytes) != set(
+            record["sections"]
+        ):
+            raise ResultArtifactIntegrityError(
+                f"research artifact section payloads are incomplete: {record.get('artifact_id')}"
+            )
         metadata = {
             "artifact_id": record["artifact_id"],
             "source_job_id": job.id,
@@ -2844,7 +3025,29 @@ class SqliteStudioRunStore:
             if current.status == "RUNNING" and not same_worker and not stale:
                 self._connection.commit()
                 return None
+            summary = self._read_search_summary_in_transaction(job_id)
+            if summary is None:
+                self._connection.commit()
+                return None
+            recovered_trials = [
+                trial.model_copy(
+                    update={
+                        "status": "PENDING",
+                        "execution_state": "not_attempted",
+                        "error": "trial reclaimed after coordinator lease expiry",
+                    }
+                )
+                if (
+                    trial.status == "RUNNING"
+                    and (stale or current.status == "RESUMABLE")
+                )
+                else trial
+                for trial in summary.trials
+            ]
+            recovered_summary = summary.model_copy(update={"trials": recovered_trials})
+            recovered_counts = self._search_counts(recovered_summary)
             claimed = current.model_copy(update={
+                **recovered_counts,
                 "status": "RUNNING",
                 "started_at": current.started_at or now,
                 "updated_at": now,
@@ -2858,11 +3061,9 @@ class SqliteStudioRunStore:
                 "checkpoint": "dependencies-verified",
             })
             self._write_search_lifecycle_in_transaction(claimed)
-            summary = self._read_search_summary_in_transaction(job_id)
-            if summary is not None:
-                self._write_search_summary_in_transaction(
-                    self._merge_search_lifecycle(summary, claimed)
-                )
+            self._write_search_summary_in_transaction(
+                self._merge_search_lifecycle(recovered_summary, claimed)
+            )
             self._connection.commit()
             return self.get_research_search_job_status(job_id)
         except Exception:
@@ -2894,7 +3095,14 @@ class SqliteStudioRunStore:
                 self._connection.commit()
                 return None
             trial = current.trials[ordinal]
-            if trial.status in {"COMPLETED", "FAILED", "INVALID", "DUPLICATE"}:
+            if trial.status in {
+                "COMPLETED",
+                "RUNNING",
+                "FAILED",
+                "INVALID",
+                "DUPLICATE",
+                "REJECTED",
+            }:
                 self._connection.commit()
                 return None
             trials = list(current.trials)
@@ -2933,6 +3141,14 @@ class SqliteStudioRunStore:
         phase: str,
         checkpoint: str,
         work_unit: str = "one_minute_bars",
+        configured_workers: int | None = None,
+        active_workers: int | None = None,
+        queued_trials: int | None = None,
+        completed_throughput_per_second: float | None = None,
+        parallel_efficiency: float | None = None,
+        cpu_utilization_percent: float | None = None,
+        memory_high_water_bytes: int | None = None,
+        process_message_bytes: int | None = None,
         now: datetime | None = None,
     ) -> ResearchSearchJobLifecycle | None:
         """Persist truthful in-flight work and renew the owning worker lease.
@@ -2985,7 +3201,15 @@ class SqliteStudioRunStore:
                     elapsed_seconds = ?, checkpoint = ?, phase = ?,
                     progress = ?, work_completed = ?, work_total = ?,
                     work_unit = ?, work_rate_per_second = ?,
-                    estimated_remaining_seconds = ?, claimed_at = ?
+                    estimated_remaining_seconds = ?, claimed_at = ?,
+                    configured_workers = COALESCE(?, configured_workers),
+                    active_workers = COALESCE(?, active_workers),
+                    queued_trials = COALESCE(?, queued_trials),
+                    completed_throughput_per_second = COALESCE(?, completed_throughput_per_second),
+                    parallel_efficiency = COALESCE(?, parallel_efficiency),
+                    cpu_utilization_percent = COALESCE(?, cpu_utilization_percent),
+                    memory_high_water_bytes = COALESCE(?, memory_high_water_bytes),
+                    process_message_bytes = COALESCE(?, process_message_bytes)
                 WHERE job_id = ? AND worker_id = ?
                   AND status IN ('RUNNING', 'CANCELLING')
                 """,
@@ -3003,6 +3227,24 @@ class SqliteStudioRunStore:
                     rate,
                     eta,
                     now.isoformat(),
+                    max(1, configured_workers) if configured_workers is not None else None,
+                    max(0, active_workers) if active_workers is not None else None,
+                    max(0, queued_trials) if queued_trials is not None else None,
+                    max(0.0, completed_throughput_per_second)
+                    if completed_throughput_per_second is not None
+                    else None,
+                    max(0.0, parallel_efficiency)
+                    if parallel_efficiency is not None
+                    else None,
+                    max(0.0, cpu_utilization_percent)
+                    if cpu_utilization_percent is not None
+                    else None,
+                    max(0, memory_high_water_bytes)
+                    if memory_high_water_bytes is not None
+                    else None,
+                    max(0, process_message_bytes)
+                    if process_message_bytes is not None
+                    else None,
                     job_id,
                     worker_id,
                 ),
@@ -3024,6 +3266,7 @@ class SqliteStudioRunStore:
         now: datetime | None = None,
         allow_legacy_embedded: bool = True,
         reuse_source: tuple[str, int] | None = None,
+        artifact_record: dict[str, Any] | None = None,
     ) -> ResearchSearchJob | None:
         """Seal a trial and atomically honour a concurrent cancellation."""
         now = now or datetime.now(timezone.utc)
@@ -3047,13 +3290,28 @@ class SqliteStudioRunStore:
             trials = list(current.trials)
             # A terminal checkpoint is immutable. A stale worker can therefore
             # never overwrite a completed trial after a restart/reattachment.
-            if trials[ordinal].status in {"COMPLETED", "FAILED", "INVALID", "DUPLICATE"}:
+            if trials[ordinal].status in {
+                "COMPLETED",
+                "FAILED",
+                "INVALID",
+                "DUPLICATE",
+                "REJECTED",
+            }:
                 self._connection.commit()
                 return current
             persisted_trial = trial
             if current.result_storage == "artifacts":
                 result = trial.result
-                if isinstance(result, dict) and result:
+                if artifact_record is not None:
+                    published = self._publish_research_trial_artifact_in_transaction(
+                        current,
+                        trial,
+                        artifact_record=artifact_record,
+                    )
+                    persisted_trial = trial.model_copy(
+                        update=artifact_trial_fields(published)
+                    )
+                elif isinstance(result, dict) and result:
                     artifact_record = self._publish_research_trial_artifact_in_transaction(
                         current, trial, result
                     )

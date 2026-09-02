@@ -31,6 +31,16 @@ from backend.research_search import (
     materialize_job,
 )
 from backend.research_cache import RESEARCH_CACHE, TrialOutcomeReference
+from backend import research_search_parallel
+from backend.research_search_parallel import (
+    BoundedProcessPool,
+    SearchWorkerTask,
+    WorkerResult,
+    conservative_worker_count,
+    discard_staged_artifact,
+    discard_staged_job_staging,
+    read_staged_artifact,
+)
 from backend.schemas import (
     ResearchBenchmarkSelection,
     ResearchConfigurationPreviewRequest,
@@ -384,6 +394,386 @@ class ResearchSearchApplicationService:
         assert updated is not None
         return updated
 
+    def _execute_parallel_trials(
+        self,
+        *,
+        job_id: str,
+        database: Path,
+        repository_root: Path,
+        owner_worker_id: str,
+        project: ResearchProject,
+        selection: ResearchDataSelection,
+        configuration: ResearchConfigurationRecord,
+        benchmark: ResearchBenchmarkSelection | None,
+        verified_trials: list[ResearchSearchTrial],
+        workers: int | None,
+        legacy_compatibility: bool,
+    ) -> dict[str, Any]:
+        """Coordinate bounded processes while retaining durable ownership here."""
+        worker_count = conservative_worker_count(workers)
+        tasks: list[SearchWorkerTask] = []
+        planned_by_ordinal: dict[int, ResearchSearchTrial] = {}
+        staging_root = database.parent / ".research-search-staging"
+        # A previous coordinator may have stopped after a worker committed a
+        # private file but before its durable trial seal.  Completed durable
+        # trials are already bound to SQLite artifacts and are not affected by
+        # removing this private, job-scoped handoff area.
+        discard_staged_job_staging(staging_root, job_id=job_id)
+
+        # Admission, cache reuse, and durable trial claims remain ordered and
+        # coordinator-owned.  Only actual canonical replays enter the pool.
+        for planned in verified_trials:
+            with SqliteStudioRunStore(database) as store:
+                current = store.get_research_search_job_status(job_id)
+                if current is None:
+                    return {}
+                if current.status in {"CANCELLING", "CANCELLED"}:
+                    store.finalize_cancelling_research_search_job(job_id)
+                    return {}
+                current_trial = current.trials[planned.ordinal]
+                if current_trial.status in {
+                    "COMPLETED",
+                    "FAILED",
+                    "INVALID",
+                    "DUPLICATE",
+                    "REJECTED",
+                }:
+                    continue
+                claimed = store.claim_research_search_trial(
+                    job_id, planned.ordinal, worker_id=owner_worker_id
+                )
+            if claimed is None:
+                continue
+            try:
+                request = _trial_request(project, selection, configuration, planned)
+                if planned.trial_cache_key:
+                    # The process-local cache is an advisory hit counter.  The
+                    # durable store remains the identity and artifact oracle.
+                    RESEARCH_CACHE.get_trial(planned.trial_cache_key)
+                    with SqliteStudioRunStore(database) as reuse_store:
+                        reusable = reuse_store.find_reusable_research_trial(
+                            claimed.project_id, planned.trial_cache_key
+                        )
+                    if reusable is not None:
+                        reused = planned.model_copy(
+                            update={
+                                "status": "COMPLETED",
+                                "execution_state": "reused",
+                                "engine_configuration_identity": planned.planned_engine_configuration_identity,
+                                "result": None,
+                                "result_id": reusable["result_id"],
+                                "artifact_id": reusable["artifact_id"],
+                                "artifact_digest": reusable["artifact_digest"],
+                                "artifact_byte_length": reusable["artifact_byte_length"],
+                                "artifact_sections": list(reusable["artifact_sections"]),
+                                "result_summary": copy.deepcopy(reusable["result_summary"]),
+                                "reused_from_job_id": reusable["job_id"],
+                                "reused_from_trial_ordinal": reusable["trial_ordinal"],
+                            }
+                        )
+                        with SqliteStudioRunStore(database) as reuse_store:
+                            updated = reuse_store.seal_research_search_trial(
+                                job_id,
+                                planned.ordinal,
+                                reused,
+                                worker_id=owner_worker_id,
+                                allow_legacy_embedded=legacy_compatibility,
+                                reuse_source=(
+                                    reusable["job_id"],
+                                    reusable["trial_ordinal"],
+                                ),
+                            )
+                        if updated is None or updated.status == "CANCELLED":
+                            return {}
+                        RESEARCH_CACHE.put_trial(
+                            TrialOutcomeReference(
+                                cache_key=planned.trial_cache_key,
+                                source_job_id=reusable["job_id"],
+                                source_trial_ordinal=reusable["trial_ordinal"],
+                                result_id=reusable["result_id"],
+                                artifact_id=reusable["artifact_id"],
+                                artifact_digest=reusable["artifact_digest"] or "",
+                                artifact_byte_length=(
+                                    reusable["artifact_byte_length"] or 0
+                                ),
+                                artifact_sections=tuple(reusable["artifact_sections"]),
+                                result_summary=copy.deepcopy(
+                                    reusable["result_summary"]
+                                ),
+                                byte_size=reusable["artifact_byte_length"] or 0,
+                            )
+                        )
+                        continue
+            except Exception as exc:
+                failed = planned.model_copy(
+                    update={
+                        "status": "FAILED",
+                        "execution_state": "failed",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+                with SqliteStudioRunStore(database) as store:
+                    updated = store.seal_research_search_trial(
+                        job_id,
+                        planned.ordinal,
+                        failed,
+                        worker_id=owner_worker_id,
+                        allow_legacy_embedded=legacy_compatibility,
+                    )
+                if updated is None or updated.status == "CANCELLED":
+                    return {}
+                continue
+            planned_by_ordinal[planned.ordinal] = planned
+            trial_descriptor = planned.model_dump(mode="json")
+            # A stale compatibility row may still carry an embedded result;
+            # process admission is never allowed to copy it into a queue
+            # message.  Artifact handoff is the only evidence transport.
+            trial_descriptor["result"] = None
+            tasks.append(
+                SearchWorkerTask(
+                    job_id=job_id,
+                    ordinal=planned.ordinal,
+                    project_id=project.id,
+                    family_identity=claimed.identity.family,
+                    dataset_identity=claimed.identity.dataset,
+                    range_identity=claimed.identity.range,
+                    benchmark_identity=claimed.identity.benchmark,
+                    engine_identity=claimed.identity.engine_identity,
+                    build_identity=claimed.identity.build_identity,
+                    request=request.model_dump(mode="json"),
+                    trial=trial_descriptor,
+                    repository_root=str(repository_root.resolve()),
+                    staging_root=str(staging_root.resolve()),
+                )
+            )
+
+        if not tasks:
+            return {
+                "configured_workers": worker_count,
+                "active_workers": 0,
+                "queued_trials": 0,
+                "completed_throughput_per_second": None,
+                "parallel_efficiency": None,
+                "cpu_utilization_percent": None,
+                "memory_high_water_bytes": 0,
+                "process_message_bytes": 0,
+                "worker_cache_diagnostics": {},
+            }
+
+        progress_by_ordinal: dict[int, tuple[int, int]] = {}
+        bar_total = 0
+        completed_results = 0
+        worker_cache_diagnostics: dict[str, int] = {}
+
+        def heartbeat(snapshot: Any, *, ordinal: int | None = None, completed: int = 0, total: int = 0) -> None:
+            nonlocal bar_total
+            bar_total = max(bar_total, total)
+            if ordinal is not None:
+                progress_by_ordinal[ordinal] = (max(0, completed), max(0, total))
+            total_work = bar_total * len(tasks)
+            completed_work = sum(
+                min(done, task_total)
+                for done, task_total in progress_by_ordinal.values()
+            )
+            if snapshot.completed_trials > completed_results:
+                completed_work = max(completed_work, bar_total * snapshot.completed_trials)
+            with SqliteStudioRunStore(database) as store:
+                updated = store.heartbeat_research_search_job(
+                    job_id,
+                    worker_id=owner_worker_id,
+                    work_completed=min(completed_work, total_work),
+                    work_total=total_work,
+                    phase="REPLAYING",
+                    checkpoint=(
+                        f"trial-{ordinal}-bar-{completed}-of-{total}"
+                        if ordinal is not None
+                        else "parallel-queued"
+                    ),
+                    configured_workers=snapshot.configured_workers,
+                    active_workers=snapshot.active_workers,
+                    queued_trials=snapshot.queued_trials,
+                    completed_throughput_per_second=snapshot.throughput_per_second,
+                    parallel_efficiency=snapshot.parallel_efficiency,
+                    cpu_utilization_percent=snapshot.cpu_utilization_percent,
+                    memory_high_water_bytes=snapshot.memory_high_water_bytes,
+                    process_message_bytes=snapshot.process_message_bytes,
+                )
+                if updated is None:
+                    raise ResearchSearchProgressError(
+                        "worker lease lost while executing process-parallel search"
+                    )
+
+        with SqliteStudioRunStore(database) as store:
+            initial = store.heartbeat_research_search_job(
+                job_id,
+                worker_id=owner_worker_id,
+                work_completed=0,
+                work_total=0,
+                phase="EXECUTING",
+                checkpoint="parallel-queued",
+                configured_workers=worker_count,
+                active_workers=0,
+                queued_trials=len(tasks),
+            )
+            if initial is None:
+                raise ResearchSearchProgressError("worker lease lost before process admission")
+
+        def cancelled() -> bool:
+            with SqliteStudioRunStore(database) as store:
+                current = store.get_research_search_job_status(job_id)
+            return current is None or current.status in {"CANCELLING", "CANCELLED"}
+
+        # The worker callback carries the real total.  Pool snapshots are
+        # intentionally operational and never participate in trial identity.
+        def on_worker_progress(ordinal: int, completed: int, total: int, snapshot: Any) -> None:
+            heartbeat(snapshot, ordinal=ordinal, completed=completed, total=total)
+
+        def on_result(result: WorkerResult, snapshot: Any) -> None:
+            nonlocal completed_results
+            planned = planned_by_ordinal.get(result.ordinal)
+            if planned is None:
+                raise ResearchSearchProgressError(
+                    f"unexpected trial result ordinal {result.ordinal}"
+                )
+            for key, value in (result.cache_diagnostics or {}).items():
+                worker_cache_diagnostics[key] = worker_cache_diagnostics.get(key, 0) + int(value)
+            if result.status == "COMPLETED":
+                reference = result.artifact_reference
+                if reference is None:
+                    raise ResearchSearchProgressError(
+                        f"worker completed trial {result.ordinal} without an artifact reference"
+                    )
+                record = read_staged_artifact(
+                    reference, expected_job_id=job_id, expected_ordinal=result.ordinal
+                )
+                if (
+                    record["artifact_id"] != reference.get("artifact_id")
+                    or record["result_id"] != reference.get("result_id")
+                    or record["manifest_digest"] != reference.get("artifact_digest")
+                ):
+                    raise ResearchSearchProgressError(
+                        f"worker artifact reference does not match trial {result.ordinal}"
+                    )
+                expected_identity = planned.planned_engine_configuration_identity
+                if result.engine_configuration_identity != expected_identity:
+                    discard_staged_artifact(reference)
+                    failed = planned.model_copy(
+                        update={
+                            "status": "FAILED",
+                            "engine_configuration_identity": result.engine_configuration_identity,
+                            "execution_state": "failed",
+                            "error": (
+                                "executed configuration identity mismatch: "
+                                f"expected {expected_identity}; got {result.engine_configuration_identity}"
+                            ),
+                        }
+                    )
+                    with SqliteStudioRunStore(database) as store:
+                        store.seal_research_search_trial(
+                            job_id,
+                            result.ordinal,
+                            failed,
+                            worker_id=owner_worker_id,
+                            allow_legacy_embedded=legacy_compatibility,
+                        )
+                    raise ResearchSearchIdentityMismatch(failed.error or "identity mismatch")
+                completed = planned.model_copy(
+                    update={
+                        "status": "COMPLETED",
+                        "execution_state": "executed",
+                        "engine_configuration_identity": result.engine_configuration_identity,
+                        "result": None,
+                        "result_summary": copy.deepcopy(record["summary"]),
+                    }
+                )
+                with SqliteStudioRunStore(database) as store:
+                    updated = store.seal_research_search_trial(
+                        job_id,
+                        result.ordinal,
+                        completed,
+                        worker_id=owner_worker_id,
+                        allow_legacy_embedded=legacy_compatibility,
+                        artifact_record=record,
+                    )
+                discard_staged_artifact(reference)
+                if updated is None:
+                    raise ResearchSearchProgressError("worker lease lost while sealing artifact")
+                if updated.status == "CANCELLED":
+                    return
+                if completed.trial_cache_key:
+                    stored_trial = next(
+                        item for item in updated.trials if item.ordinal == result.ordinal
+                    )
+                    RESEARCH_CACHE.put_trial(
+                        TrialOutcomeReference(
+                            cache_key=completed.trial_cache_key,
+                            source_job_id=job_id,
+                            source_trial_ordinal=result.ordinal,
+                            result_id=stored_trial.result_id or record["result_id"],
+                            artifact_id=stored_trial.artifact_id or record["artifact_id"],
+                            artifact_digest=stored_trial.artifact_digest
+                            or record["manifest_digest"],
+                            artifact_byte_length=(
+                                stored_trial.artifact_byte_length
+                                or record["artifact_byte_length"]
+                            ),
+                            artifact_sections=tuple(
+                                stored_trial.artifact_sections or record["sections"]
+                            ),
+                            result_summary=copy.deepcopy(record["summary"]),
+                            byte_size=stored_trial.artifact_byte_length
+                            or record["artifact_byte_length"],
+                        )
+                    )
+                completed_results += 1
+            elif result.status == "FAILED":
+                failed = planned.model_copy(
+                    update={
+                        "status": "FAILED",
+                        "execution_state": "failed",
+                        "error": result.error or "process worker failed",
+                    }
+                )
+                with SqliteStudioRunStore(database) as store:
+                    updated = store.seal_research_search_trial(
+                        job_id,
+                        result.ordinal,
+                        failed,
+                        worker_id=owner_worker_id,
+                        allow_legacy_embedded=legacy_compatibility,
+                    )
+                if updated is None:
+                    raise ResearchSearchProgressError("worker lease lost while sealing failure")
+            elif result.status != "CANCELLED":
+                raise ResearchSearchProgressError(
+                    f"worker returned unsupported status {result.status!r}"
+                )
+            heartbeat(snapshot)
+
+        pool = BoundedProcessPool(worker_count)
+        report = pool.run(
+            tasks,
+            should_cancel=cancelled,
+            on_progress=on_worker_progress,
+            on_result=on_result,
+        )
+        if report.cancelled:
+            with SqliteStudioRunStore(database) as store:
+                store.finalize_cancelling_research_search_job(job_id)
+            discard_staged_job_staging(staging_root, job_id=job_id)
+        final = report.snapshot
+        return {
+            "configured_workers": final.configured_workers,
+            "active_workers": final.active_workers,
+            "queued_trials": final.queued_trials,
+            "completed_throughput_per_second": final.throughput_per_second,
+            "parallel_efficiency": final.parallel_efficiency,
+            "cpu_utilization_percent": final.cpu_utilization_percent,
+            "memory_high_water_bytes": final.memory_high_water_bytes,
+            "process_message_bytes": final.process_message_bytes,
+            "worker_cache_diagnostics": worker_cache_diagnostics,
+        }
+
     def execute(
         self,
         job_id: str,
@@ -391,6 +781,7 @@ class ResearchSearchApplicationService:
         repository_root: Path | None = None,
         *,
         trial_executor: TrialExecutor | None = None,
+        workers: int | None = None,
     ) -> None:
         worker_id = str(uuid4())
         with SqliteStudioRunStore(database) as store:
@@ -454,25 +845,56 @@ class ResearchSearchApplicationService:
                 )
 
             replayable_trials = [
-                trial for trial in verified_trials if trial.status == "PENDING"
+                trial
+                for trial in verified_trials
+                if trial.ordinal < len(claimed.trials)
+                and claimed.trials[trial.ordinal].status in {"PENDING", "RUNNING"}
             ]
             if not replayable_trials:
                 with SqliteStudioRunStore(database) as store:
                     store.finalize_research_search_job(job_id, worker_id=worker_id)
                 return
 
-            if repository_root is None:
-                repository = studio_production_panel_repository()
-                repository_root = getattr(repository, "root", DEFAULT_ARCHIVE)
-                panel = repository.get()
-            else:
-                repository_root = Path(repository_root)
-                panel = read_synchronized_production_archive(repository_root)
-            browser = DatasetAnalysisService(repository_root).datasets()
-            defaults = build_gridlab_studio_configuration()
+            use_process_parallel = (
+                trial_executor is None
+                and compute_gridlab_run_evidence
+                is research_search_parallel.compute_gridlab_run_evidence
+            )
+            parallel_diagnostics: dict[str, Any] = {}
             use_canonical_executor = trial_executor is None
+            if use_process_parallel:
+                if repository_root is None:
+                    repository = studio_production_panel_repository()
+                    repository_root = getattr(repository, "root", DEFAULT_ARCHIVE)
+                else:
+                    repository_root = Path(repository_root)
+                parallel_diagnostics = self._execute_parallel_trials(
+                    job_id=job_id,
+                    database=database,
+                    repository_root=Path(repository_root),
+                    owner_worker_id=worker_id,
+                    project=project,
+                    selection=selection,
+                    configuration=configuration,
+                    benchmark=benchmark,
+                    verified_trials=verified_trials,
+                    workers=workers,
+                    legacy_compatibility=legacy_compatibility,
+                )
+            else:
+                if repository_root is None:
+                    repository = studio_production_panel_repository()
+                    repository_root = getattr(repository, "root", DEFAULT_ARCHIVE)
+                    panel = repository.get()
+                else:
+                    repository_root = Path(repository_root)
+                    panel = read_synchronized_production_archive(repository_root)
+                browser = DatasetAnalysisService(repository_root).datasets()
+                defaults = build_gridlab_studio_configuration()
 
-            for ordinal, planned in enumerate(verified_trials):
+            for ordinal, planned in enumerate(
+                verified_trials if not use_process_parallel else []
+            ):
                 with SqliteStudioRunStore(database) as store:
                     current = store.get_research_search_job_status(job_id)
                     if current is None:
@@ -715,19 +1137,24 @@ class ResearchSearchApplicationService:
             with SqliteStudioRunStore(database) as store:
                 current = store.get_research_search_job_status(job_id)
                 if current is not None:
+                    cache_diagnostics = {
+                        **RESEARCH_CACHE.scope_diagnostics(cache_scope),
+                        **parallel_diagnostics.pop("worker_cache_diagnostics", {}),
+                    }
+                    updates: dict[str, Any] = {
+                        "cache_diagnostics": cache_diagnostics,
+                        "updated_at": datetime.now(timezone.utc),
+                    }
+                    updates.update(parallel_diagnostics)
                     store.save_research_search_job(
-                        current.model_copy(
-                            update={
-                                "cache_diagnostics": RESEARCH_CACHE.scope_diagnostics(
-                                    cache_scope
-                                ),
-                                "updated_at": datetime.now(timezone.utc),
-                            }
-                        ),
+                        current.model_copy(update=updates),
                         allow_legacy_embedded=legacy_compatibility,
                     )
                 store.finalize_research_search_job(job_id, worker_id=worker_id)
         except Exception as exc:  # noqa: BLE001
+            discard_staged_job_staging(
+                database.parent / ".research-search-staging", job_id=job_id
+            )
             with SqliteStudioRunStore(database) as store:
                 current = store.get_research_search_job_status(job_id)
                 if current is None or current.status in TERMINAL_SEARCH_STATUSES:
@@ -771,6 +1198,7 @@ def execute_research_search_job(
     repository_root: Path | None = None,
     *,
     trial_executor: TrialExecutor | None = None,
+    workers: int | None = None,
 ) -> None:
     """Compatibility entry point used by startup hooks and focused tests."""
     database = (
@@ -782,4 +1210,5 @@ def execute_research_search_job(
         database,
         repository_root,
         trial_executor=trial_executor,
+        workers=workers,
     )
