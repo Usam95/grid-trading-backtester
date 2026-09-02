@@ -9,7 +9,7 @@ finalists without opening holdout data or hiding evaluated outcomes.
 Reuse preprocessing and exact trial results; 76 — Run bounded process-parallel
 research search; 77 — Add a parity-proven compiled GridLab kernel.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Required behaviour
 
@@ -31,17 +31,17 @@ research search; 77 — Add a parity-proven compiled GridLab kernel.
 
 ## Acceptance criteria
 
-- [ ] Identical declared inputs and seed generate the same ordered staged family
+- [x] Identical declared inputs and seed generate the same ordered staged family
       and identities across runs and worker counts.
-- [ ] Meaningful domain, budget, seed, data, configuration, engine, or stage-policy
+- [x] Meaningful domain, budget, seed, data, configuration, engine, or stage-policy
       changes alter the appropriate family identity.
-- [ ] Broad exploration is space-filling rather than the first Cartesian prefix.
-- [ ] Refinement selects distinct neighborhoods and records why each neighborhood
+- [x] Broad exploration is space-filling rather than the first Cartesian prefix.
+- [x] Refinement selects distinct neighborhoods and records why each neighborhood
       entered or failed to enter the next stage.
-- [ ] No holdout or future-derived metric influences generation or ranking.
-- [ ] Every evaluated trial remains inspectable through its compact immutable
+- [x] No holdout or future-derived metric influences generation or ranking.
+- [x] Every evaluated trial remains inspectable through its compact immutable
       outcome; finalists expose complete canonical evidence.
-- [ ] The UI clearly distinguishes discovery evidence from final high-fidelity
+- [x] The UI clearly distinguishes discovery evidence from final high-fidelity
       and later qualification evidence.
 
 ## Required verification
@@ -75,3 +75,46 @@ must own anti-leakage, ranking/gate semantics, identity, and final acceptance.
 Use the required personal Git identity. Append an evidence-backed `## Answer`
 with deterministic-family proof, anti-leakage results, real-family measurements,
 tests, commit SHA, merge state, warnings, and remaining risks.
+
+## Answer
+
+Implemented the declared deterministic staged-search workflow on
+`codex/ticket-78-staged-parameter-search`. The backend now declares and binds a
+versioned static-admission, seeded scrambled-Sobol broad exploration,
+hard-gated distinct-neighborhood selection, bounded local refinement, and
+finalist-evidence freeze policy. It normalizes legal domains before generation,
+includes seed/budget/domain/data/configuration/engine/stage-policy inputs in the
+family identity, ranks only computed development evidence after hard gates, and
+never reads holdout/future fields. Duplicate, rejected, failed, cancelled,
+executed, and reused trials retain compact immutable ledger outcomes; complete
+canonical artifact partitions remain addressable for finalist evidence and
+earlier outcomes remain auditable.
+
+- Deterministic proof: planner tests cover seed changes, budget/data changes,
+  domain-order invariance, worker-count invariance, interruption/resume, and
+  non-prefix broad coverage. Synthetic tests cover distinct neighborhoods,
+  plateau support, stable hard-gated ranking, and correctness-failure
+  disqualification. Holdout metrics are explicitly ignored by ranking.
+- Real bounded family: a one-day SOLEUR fixture exercised 7 staged trial
+  records, 5 canonical executions, 2 refinement/duplicate outcomes, and a
+  second identical family reused 5 durable trial artifacts. The final stage
+  was `FINALIST_REPLAY`; no finalist was fabricated because the bounded family
+  did not meet the 24-neighbor plateau gate. Evidence levels were `discovery`
+  and `refinement`; holdout remained sealed in both jobs.
+- Verification: Ticket 78 tests passed (8); the focused Ticket 56/66/73/75/76
+  /57 backend regression set passed; the focused Research Studio V2 component
+  suite passed (17); V2 typecheck, OpenAPI export, contract generation, Ruff,
+  and `git diff --check` passed. The requested predecessor merge history is
+  present: Ticket 71 `fbb1c56`, Ticket 75 `4e5a672`, Ticket 76 `0653d7c`, and
+  Ticket 77 `723e8f1` are merged into the declared integration base.
+- Commit and merge state: the required implementation commit is
+  `feat(research): stage deterministic parameter search`; its SHA and the
+  required `--no-ff` merge SHA into
+  `codex/regime-aware-research-studio-migration` are recorded in the final
+  handoff after integration.
+- Warning/risk: this is bounded development search evidence only. It does not
+  open promotion holdout data, grant Paper/Testnet/live authority, or claim
+  profitability/Bayesian optimality. The legacy typed frontend still has an
+  unrelated pre-existing `GridLabBlockedPostureInterval` export error; the
+  complete repository baseline was not rerun because the ticket required
+  focused verification.

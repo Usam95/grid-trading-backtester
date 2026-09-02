@@ -1313,6 +1313,15 @@ class SqliteStudioRunStore:
                         "engine_configuration_identity": compact.engine_configuration_identity,
                         "status": compact.status,
                         "execution_state": compact.execution_state,
+                        "stage": compact.stage,
+                        "evidence_level": compact.evidence_level,
+                        "compact_outcome": compact.compact_outcome,
+                        "neighborhood_id": compact.neighborhood_id,
+                        "neighborhood_decision": compact.neighborhood_decision,
+                        "hard_gate_state": compact.hard_gate_state,
+                        "ranking_eligible": compact.ranking_eligible,
+                        "finalist": compact.finalist,
+                        "finalist_rationale": compact.finalist_rationale,
                         "trial_cache_key": compact.trial_cache_key,
                         "reused_from_job_id": compact.reused_from_job_id,
                         "reused_from_trial_ordinal": compact.reused_from_trial_ordinal,
@@ -1803,7 +1812,7 @@ class SqliteStudioRunStore:
         """Derive honest family counts from persisted trial checkpoints."""
         statuses = [trial.status for trial in job.trials]
         return {
-            "planned_trials": job.preview.generated_trial_count or len(statuses),
+            "planned_trials": len(statuses) or job.preview.generated_trial_count,
             "attempted_trials": sum(status in {"RUNNING", "COMPLETED", "FAILED"} for status in statuses),
             "completed_trials": sum(status == "COMPLETED" for status in statuses),
             "failed_trials": sum(status == "FAILED" for status in statuses),
@@ -1821,20 +1830,31 @@ class SqliteStudioRunStore:
     @staticmethod
     def _cancel_unfinished_search_trials(job: ResearchSearchJob) -> ResearchSearchJob:
         """Materialize cancellation for trials left pending by a stopped worker."""
-        return job.model_copy(update={
-            "trials": [
-                trial.model_copy(
-                    update={
+        trials = []
+        for trial in job.trials:
+            if trial.status not in {"PENDING", "RUNNING"}:
+                trials.append(trial)
+                continue
+            cancelled = trial.model_copy(
+                update={
+                    "status": "CANCELLED",
+                    "execution_state": "cancelled",
+                    "error": trial.error or "trial cancelled before completion",
+                    "result": None,
+                }
+            )
+            trials.append(
+                cancelled.model_copy(update={
+                    "compact_outcome": {
+                        **trial.compact_outcome,
                         "status": "CANCELLED",
                         "execution_state": "cancelled",
-                        "error": trial.error or "trial cancelled before completion",
-                        "result": None,
+                        "reason": cancelled.error,
                     }
-                )
-                if trial.status in {"PENDING", "RUNNING"}
-                else trial
-                for trial in job.trials
-            ]
+                })
+            )
+        return job.model_copy(update={
+            "trials": trials
         })
 
     @staticmethod
@@ -3438,6 +3458,38 @@ class SqliteStudioRunStore:
                 summary = self._cancel_unfinished_search_trials(summary)
             counts = self._search_counts(summary)
             status = "CANCELLED" if should_cancel else "COMPLETED"
+            staged_finalist_eligible = bool(
+                summary.request.execution_mode == "parameter_search"
+                and
+                summary.preview.deterministic_policy == "deterministic_staged_search/v1"
+                and summary.preview.stage_policy
+                and summary.finalist_ordinals
+                and all(
+                    any(
+                        trial.ordinal == ordinal
+                        and trial.status == "COMPLETED"
+                        and trial.finalist
+                        and trial.artifact_id
+                        and trial.evidence_level == "finalist"
+                        and trial.hard_gate_state == "PASSED"
+                        for trial in summary.trials
+                    )
+                    for ordinal in summary.finalist_ordinals
+                )
+            )
+            winner_eligible = False if should_cancel else (
+                staged_finalist_eligible
+                if (
+                    summary.request.execution_mode == "parameter_search"
+                    and
+                    summary.preview.deterministic_policy == "deterministic_staged_search/v1"
+                    and summary.preview.stage_policy
+                )
+                else (
+                    counts["completed_trials"] == counts["planned_trials"]
+                    and counts["failed_trials"] == counts["invalid_trials"] == counts["duplicate_trials"] == counts["rejected_trials"] == 0
+                )
+            )
             updated = current.model_copy(update={
                 **counts,
                 "status": status,
@@ -3457,10 +3509,7 @@ class SqliteStudioRunStore:
                     else None
                 ),
                 "checkpoint": "cancelled" if should_cancel else "search-family-sealed",
-                "winner_eligible": False if should_cancel else (
-                    counts["completed_trials"] == counts["planned_trials"]
-                    and counts["failed_trials"] == counts["invalid_trials"] == counts["duplicate_trials"] == counts["rejected_trials"] == 0
-                ),
+                "winner_eligible": winner_eligible,
                 "worker_id": None,
                 "claimed_at": None,
                 "cancellation_requested": should_cancel,
@@ -3469,10 +3518,7 @@ class SqliteStudioRunStore:
                     "phase": "CANCELLED" if should_cancel else "SEALED",
                     "checkpoint": "cancelled" if should_cancel else "search-family-sealed",
                     **counts,
-                    "winner_eligible": False if should_cancel else (
-                        counts["completed_trials"] == counts["planned_trials"]
-                        and counts["failed_trials"] == counts["invalid_trials"] == counts["duplicate_trials"] == counts["rejected_trials"] == 0
-                    ),
+                    "winner_eligible": winner_eligible,
                 },
             })
             self._write_search_lifecycle_in_transaction(updated)

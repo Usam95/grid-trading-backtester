@@ -836,6 +836,14 @@ class ResearchConfigurationSaveResponse(_Block):
 # --- Durable Research Studio execution/search (Ticket 56) ------------------
 
 ResearchExecutionMode = Literal["selected_configuration", "parameter_search"]
+ResearchSearchStage = Literal[
+    "STATIC_ADMISSION",
+    "BROAD_EXPLORATION",
+    "NEIGHBORHOOD_SELECTION",
+    "LOCAL_REFINEMENT",
+    "FINALIST_REPLAY",
+]
+ResearchSearchEvidenceLevel = Literal["admission", "discovery", "refinement", "finalist"]
 
 
 class ResearchSearchDomain(_Block):
@@ -862,14 +870,37 @@ class ResearchSearchRequest(_Block):
     execution_mode: ResearchExecutionMode
     domains: list[ResearchSearchDomain] = Field(default_factory=list)
     trial_budget: int = Field(default=32, ge=1, le=512)
-    # Ticket 66 deliberately uses lexicographic bounded enumeration.  The
-    # legacy field remains accepted for wire compatibility, but is not a
-    # search-family input and is omitted from the V2 UI and all identities.
+    # The budget is the declared broad-exploration budget.  Refinement and
+    # finalist limits are policy inputs, not an unbounded multiplier.
+    stage_budgets: dict[str, int] = Field(default_factory=dict)
     seed: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
     # The preview's family identity is the operator's reviewed-plan proof. It
     # is optional for compatibility with pre-Ticket-64 clients; when supplied
     # the backend must prove it still matches the rebuilt immutable plan.
     reviewed_plan_identity: Optional[str] = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def validate_stage_budgets(self) -> "ResearchSearchRequest":
+        allowed = {
+            "static_admission",
+            "broad_exploration",
+            "neighborhood_selection",
+            "local_refinement",
+            "finalist_replay",
+        }
+        unknown = sorted(set(self.stage_budgets) - allowed)
+        if unknown:
+            raise ValueError(
+                "stage_budgets contains unsupported stages: " + ", ".join(unknown)
+            )
+        negative = sorted(
+            stage for stage, budget in self.stage_budgets.items() if budget < 0
+        )
+        if negative:
+            raise ValueError(
+                "stage_budgets must be non-negative: " + ", ".join(negative)
+            )
+        return self
 
 
 class ResearchSearchPreview(_Block):
@@ -895,11 +926,16 @@ class ResearchSearchPreview(_Block):
     generated_trial_count: int = Field(ge=0)
     rejected_trials: int = Field(default=0, ge=0)
     rejected_trial_reasons: dict[str, int] = Field(default_factory=dict)
-    deterministic_policy: Literal["lexicographic_bounded_enumeration/v1"] = (
-        "lexicographic_bounded_enumeration/v1"
+    deterministic_policy: Literal[
+        "lexicographic_bounded_enumeration/v1", "deterministic_staged_search/v1"
+    ] = (
+        "deterministic_staged_search/v1"
     )
     validation_plan: dict[str, Any] = Field(default_factory=dict)
     seed: Optional[int] = None
+    holdout_exposed: Literal[False] = False
+    stage_policy: dict[str, Any] = Field(default_factory=dict)
+    stage_budgets: dict[str, int] = Field(default_factory=dict)
     estimated_work: str = "small"
     estimated_runtime_seconds: Optional[int] = Field(default=None, ge=0)
     storage_estimate_bytes: Optional[int] = Field(default=None, ge=0)
@@ -941,6 +977,15 @@ class ResearchSearchTrial(_Block):
     status: Literal[
         "PENDING", "RUNNING", "COMPLETED", "CANCELLED", "FAILED", "INVALID", "DUPLICATE", "REJECTED"
     ]
+    stage: ResearchSearchStage = "BROAD_EXPLORATION"
+    evidence_level: ResearchSearchEvidenceLevel = "discovery"
+    compact_outcome: dict[str, Any] = Field(default_factory=dict)
+    neighborhood_id: Optional[str] = None
+    neighborhood_decision: Optional[str] = None
+    hard_gate_state: Literal["PASSED", "FAILED", "NOT_EVALUATED"] = "NOT_EVALUATED"
+    ranking_eligible: bool = False
+    finalist: bool = False
+    finalist_rationale: Optional[str] = None
     execution_state: Literal[
         "not_attempted", "executed", "reused", "rejected", "failed",
         "duplicate", "invalid", "cancelled",
@@ -997,6 +1042,20 @@ class ResearchSearchJob(_Block):
     progress: int = Field(ge=0, le=100)
     phase: str
     checkpoint: Optional[str] = None
+    stage: ResearchSearchStage = "STATIC_ADMISSION"
+    stage_index: int = Field(default=0, ge=0, le=4)
+    stage_progress: int = Field(default=0, ge=0, le=100)
+    stage_budget: int = Field(default=0, ge=0)
+    stage_consumed: int = Field(default=0, ge=0)
+    stage_remaining: int = Field(default=0, ge=0)
+    consumed_budget: int = Field(default=0, ge=0)
+    remaining_budget: int = Field(default=0, ge=0)
+    eta_confidence: Literal["not_available", "low", "medium", "high"] = "not_available"
+    neighborhood_decisions: list[dict[str, Any]] = Field(default_factory=list)
+    finalist_ordinals: list[int] = Field(default_factory=list)
+    finalist_identities: list[str] = Field(default_factory=list)
+    finalist_rationale: list[str] = Field(default_factory=list)
+    holdout_exposed: Literal[False] = False
     worker_history: list[dict[str, Any]] = Field(default_factory=list)
     error: Optional[str] = None
     project_id: str
@@ -1475,6 +1534,12 @@ class ResearchResultCandidateSummary(_Block):
         "not_attempted", "executed", "reused", "rejected", "failed",
         "duplicate", "invalid", "cancelled",
     ] = "not_attempted"
+    stage: ResearchSearchStage = "BROAD_EXPLORATION"
+    evidence_level: ResearchSearchEvidenceLevel = "discovery"
+    hard_gate_state: Literal["PASSED", "FAILED", "NOT_EVALUATED"] = "NOT_EVALUATED"
+    ranking_eligible: bool = False
+    finalist: bool = False
+    finalist_rationale: Optional[str] = None
     net_return: Optional[ApiDecimal] = None
     max_drawdown: Optional[ApiDecimal] = None
     links: ResearchResultLinks
@@ -1484,7 +1549,9 @@ class ResearchResultSearchSummary(_Block):
     execution_mode: Literal["selected_configuration", "parameter_search"]
     fixed_assumptions: dict[str, Any]
     benchmark_identity: Optional[str] = None
-    candidate_ordering: Literal["trial_ordinal_no_ranking"] = "trial_ordinal_no_ranking"
+    candidate_ordering: Literal[
+        "trial_ordinal_no_ranking", "staged_hard_gated_ranking/v1"
+    ] = "trial_ordinal_no_ranking"
     planned_trials: int = Field(ge=0)
     evaluated_trials: int = Field(ge=0)
     completed_trials: int = Field(ge=0)
@@ -1494,6 +1561,11 @@ class ResearchResultSearchSummary(_Block):
     rejected_trials: int = Field(default=0, ge=0)
     duplicate_trials: int = Field(default=0, ge=0)
     invalid_trials: int = Field(default=0, ge=0)
+    stage_summary: dict[str, Any] = Field(default_factory=dict)
+    finalist_count: int = Field(default=0, ge=0)
+    finalist_identities: list[str] = Field(default_factory=list)
+    finalist_rationale: list[str] = Field(default_factory=list)
+    holdout_exposed: Literal[False] = False
 
 
 class ResearchResultCatalogueItem(_Block):
@@ -1592,6 +1664,9 @@ class ResearchSelectedResult(_Block):
     source_status: str
     lifecycle: ResearchResultLifecycle
     candidate_ordinal: Optional[int] = Field(default=None, ge=0)
+    evidence_level: Optional[ResearchSearchEvidenceLevel] = None
+    finalist: bool = False
+    hard_gate_state: Literal["PASSED", "FAILED", "NOT_EVALUATED"] = "NOT_EVALUATED"
     identities: ResearchResultIdentities
     search_parameters: dict[str, Any] = Field(default_factory=dict)
     fixed_assumptions: dict[str, Any] = Field(default_factory=dict)

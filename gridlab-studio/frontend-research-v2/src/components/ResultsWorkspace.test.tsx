@@ -64,6 +64,8 @@ function catalogue(): ResearchResultsCatalogue {
           rejected_trials: 0,
           duplicate_trials: 0,
           invalid_trials: 0,
+          finalist_count: 0,
+          holdout_exposed: false,
         },
         candidates: [{
           ordinal: 0,
@@ -73,6 +75,11 @@ function catalogue(): ResearchResultsCatalogue {
           eligibility_state: "NOT_EVALUATED",
           eligibility_reason: "Candidate hard gates and ranking have not been evaluated.",
           execution_state: "executed",
+          stage: "BROAD_EXPLORATION",
+          evidence_level: "discovery",
+          hard_gate_state: "NOT_EVALUATED",
+          ranking_eligible: false,
+          finalist: false,
           net_return: 0.1,
           max_drawdown: -0.04,
           links: {
@@ -131,6 +138,8 @@ function selectedResult(compatible = true): ResearchSelectedResult {
     source_status: "COMPLETED",
     lifecycle: "completed",
     candidate_ordinal: 0,
+    finalist: false,
+    hard_gate_state: "NOT_EVALUATED",
     identities: {
       project: PROJECT.id,
       job: "search-57",

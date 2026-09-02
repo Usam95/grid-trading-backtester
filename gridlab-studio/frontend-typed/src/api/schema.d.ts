@@ -5555,11 +5555,30 @@ export interface components {
              */
             eligibility_state: "ELIGIBLE" | "INELIGIBLE" | "NOT_EVALUATED";
             /**
+             * Evidence Level
+             * @default discovery
+             * @enum {string}
+             */
+            evidence_level: "admission" | "discovery" | "refinement" | "finalist";
+            /**
              * Execution State
              * @default not_attempted
              * @enum {string}
              */
             execution_state: "not_attempted" | "executed" | "reused" | "rejected" | "failed" | "duplicate" | "invalid" | "cancelled";
+            /**
+             * Finalist
+             * @default false
+             */
+            finalist: boolean;
+            /** Finalist Rationale */
+            finalist_rationale?: string | null;
+            /**
+             * Hard Gate State
+             * @default NOT_EVALUATED
+             * @enum {string}
+             */
+            hard_gate_state: "PASSED" | "FAILED" | "NOT_EVALUATED";
             /**
              * Lifecycle
              * @enum {string}
@@ -5572,8 +5591,19 @@ export interface components {
             net_return?: number | null;
             /** Ordinal */
             ordinal: number;
+            /**
+             * Ranking Eligible
+             * @default false
+             */
+            ranking_eligible: boolean;
             /** Result Id */
             result_id?: string | null;
+            /**
+             * Stage
+             * @default BROAD_EXPLORATION
+             * @enum {string}
+             */
+            stage: "STATIC_ADMISSION" | "BROAD_EXPLORATION" | "NEIGHBORHOOD_SELECTION" | "LOCAL_REFINEMENT" | "FINALIST_REPLAY";
         };
         /** ResearchResultCatalogueItem */
         ResearchResultCatalogueItem: {
@@ -5736,9 +5766,9 @@ export interface components {
             /**
              * Candidate Ordering
              * @default trial_ordinal_no_ranking
-             * @constant
+             * @enum {string}
              */
-            candidate_ordering: "trial_ordinal_no_ranking";
+            candidate_ordering: "trial_ordinal_no_ranking" | "staged_hard_gated_ranking/v1";
             /** Completed Trials */
             completed_trials: number;
             /**
@@ -5760,10 +5790,25 @@ export interface components {
             execution_mode: "selected_configuration" | "parameter_search";
             /** Failed Trials */
             failed_trials: number;
+            /**
+             * Finalist Count
+             * @default 0
+             */
+            finalist_count: number;
+            /** Finalist Identities */
+            finalist_identities?: string[];
+            /** Finalist Rationale */
+            finalist_rationale?: string[];
             /** Fixed Assumptions */
             fixed_assumptions: {
                 [key: string]: unknown;
             };
+            /**
+             * Holdout Exposed
+             * @default false
+             * @constant
+             */
+            holdout_exposed: false;
             /**
              * Invalid Trials
              * @default 0
@@ -5781,6 +5826,10 @@ export interface components {
              * @default 0
              */
             reused_trials: number;
+            /** Stage Summary */
+            stage_summary?: {
+                [key: string]: unknown;
+            };
         };
         /**
          * ResearchResultSectionResponse
@@ -5969,6 +6018,11 @@ export interface components {
              * @default 1
              */
             configured_workers: number;
+            /**
+             * Consumed Budget
+             * @default 0
+             */
+            consumed_budget: number;
             /** Cpu Utilization Percent */
             cpu_utilization_percent?: number | null;
             /**
@@ -5991,6 +6045,12 @@ export interface components {
             /** Estimated Remaining Seconds */
             estimated_remaining_seconds?: number | null;
             /**
+             * Eta Confidence
+             * @default not_available
+             * @enum {string}
+             */
+            eta_confidence: "not_available" | "low" | "medium" | "high";
+            /**
              * Executed Trials
              * @default 0
              */
@@ -6000,6 +6060,18 @@ export interface components {
              * @default 0
              */
             failed_trials: number;
+            /** Finalist Identities */
+            finalist_identities?: string[];
+            /** Finalist Ordinals */
+            finalist_ordinals?: number[];
+            /** Finalist Rationale */
+            finalist_rationale?: string[];
+            /**
+             * Holdout Exposed
+             * @default false
+             * @constant
+             */
+            holdout_exposed: false;
             /** Id */
             id: string;
             identity: components["schemas"]["ResearchSearchIdentity"];
@@ -6015,6 +6087,10 @@ export interface components {
              * @default 0
              */
             memory_high_water_bytes: number;
+            /** Neighborhood Decisions */
+            neighborhood_decisions?: {
+                [key: string]: unknown;
+            }[];
             /** Parallel Efficiency */
             parallel_efficiency?: number | null;
             /** Phase */
@@ -6044,6 +6120,11 @@ export interface components {
              * @default 0
              */
             rejected_trials: number;
+            /**
+             * Remaining Budget
+             * @default 0
+             */
+            remaining_budget: number;
             request: components["schemas"]["ResearchSearchRequest"];
             /**
              * Result Storage
@@ -6056,6 +6137,37 @@ export interface components {
              * @default 0
              */
             reused_trials: number;
+            /**
+             * Stage
+             * @default STATIC_ADMISSION
+             * @enum {string}
+             */
+            stage: "STATIC_ADMISSION" | "BROAD_EXPLORATION" | "NEIGHBORHOOD_SELECTION" | "LOCAL_REFINEMENT" | "FINALIST_REPLAY";
+            /**
+             * Stage Budget
+             * @default 0
+             */
+            stage_budget: number;
+            /**
+             * Stage Consumed
+             * @default 0
+             */
+            stage_consumed: number;
+            /**
+             * Stage Index
+             * @default 0
+             */
+            stage_index: number;
+            /**
+             * Stage Progress
+             * @default 0
+             */
+            stage_progress: number;
+            /**
+             * Stage Remaining
+             * @default 0
+             */
+            stage_remaining: number;
             /** Started At */
             started_at?: string | null;
             /**
@@ -6111,10 +6223,10 @@ export interface components {
             dataset_identity: string;
             /**
              * Deterministic Policy
-             * @default lexicographic_bounded_enumeration/v1
-             * @constant
+             * @default deterministic_staged_search/v1
+             * @enum {string}
              */
-            deterministic_policy: "lexicographic_bounded_enumeration/v1";
+            deterministic_policy: "lexicographic_bounded_enumeration/v1" | "deterministic_staged_search/v1";
             /** Effective */
             effective?: {
                 [key: string]: unknown;
@@ -6145,6 +6257,12 @@ export interface components {
             };
             /** Generated Trial Count */
             generated_trial_count: number;
+            /**
+             * Holdout Exposed
+             * @default false
+             * @constant
+             */
+            holdout_exposed: false;
             /** Normalized Domains */
             normalized_domains?: components["schemas"]["ResearchSearchDomain"][];
             /** Project Id */
@@ -6170,6 +6288,14 @@ export interface components {
             };
             /** Seed */
             seed?: number | null;
+            /** Stage Budgets */
+            stage_budgets?: {
+                [key: string]: number;
+            };
+            /** Stage Policy */
+            stage_policy?: {
+                [key: string]: unknown;
+            };
             /** Storage Estimate Bytes */
             storage_estimate_bytes?: number | null;
             /** Valid */
@@ -6196,6 +6322,10 @@ export interface components {
             reviewed_plan_identity?: string | null;
             /** Seed */
             seed?: number | null;
+            /** Stage Budgets */
+            stage_budgets?: {
+                [key: string]: number;
+            };
             /**
              * Trial Budget
              * @default 32
@@ -6212,6 +6342,10 @@ export interface components {
             artifact_id?: string | null;
             /** Artifact Sections */
             artifact_sections?: string[];
+            /** Compact Outcome */
+            compact_outcome?: {
+                [key: string]: unknown;
+            };
             /** Configuration Identity */
             configuration_identity: string;
             /** Engine Configuration Identity */
@@ -6219,11 +6353,34 @@ export interface components {
             /** Error */
             error?: string | null;
             /**
+             * Evidence Level
+             * @default discovery
+             * @enum {string}
+             */
+            evidence_level: "admission" | "discovery" | "refinement" | "finalist";
+            /**
              * Execution State
              * @default not_attempted
              * @enum {string}
              */
             execution_state: "not_attempted" | "executed" | "reused" | "rejected" | "failed" | "duplicate" | "invalid" | "cancelled";
+            /**
+             * Finalist
+             * @default false
+             */
+            finalist: boolean;
+            /** Finalist Rationale */
+            finalist_rationale?: string | null;
+            /**
+             * Hard Gate State
+             * @default NOT_EVALUATED
+             * @enum {string}
+             */
+            hard_gate_state: "PASSED" | "FAILED" | "NOT_EVALUATED";
+            /** Neighborhood Decision */
+            neighborhood_decision?: string | null;
+            /** Neighborhood Id */
+            neighborhood_id?: string | null;
             /** Ordinal */
             ordinal: number;
             /** Parameters */
@@ -6232,6 +6389,11 @@ export interface components {
             };
             /** Planned Engine Configuration Identity */
             planned_engine_configuration_identity?: string | null;
+            /**
+             * Ranking Eligible
+             * @default false
+             */
+            ranking_eligible: boolean;
             /** Rejection Reasons */
             rejection_reasons?: string[];
             /** Result */
@@ -6248,6 +6410,12 @@ export interface components {
             reused_from_job_id?: string | null;
             /** Reused From Trial Ordinal */
             reused_from_trial_ordinal?: number | null;
+            /**
+             * Stage
+             * @default BROAD_EXPLORATION
+             * @enum {string}
+             */
+            stage: "STATIC_ADMISSION" | "BROAD_EXPLORATION" | "NEIGHBORHOOD_SELECTION" | "LOCAL_REFINEMENT" | "FINALIST_REPLAY";
             static_feasibility?: components["schemas"]["ResearchStaticFeasibility"] | null;
             /**
              * Status
@@ -6266,10 +6434,23 @@ export interface components {
             configuration_summary?: {
                 [key: string]: string;
             };
+            /** Evidence Level */
+            evidence_level?: ("admission" | "discovery" | "refinement" | "finalist") | null;
+            /**
+             * Finalist
+             * @default false
+             */
+            finalist: boolean;
             /** Fixed Assumptions */
             fixed_assumptions?: {
                 [key: string]: unknown;
             };
+            /**
+             * Hard Gate State
+             * @default NOT_EVALUATED
+             * @enum {string}
+             */
+            hard_gate_state: "PASSED" | "FAILED" | "NOT_EVALUATED";
             identities: components["schemas"]["ResearchResultIdentities"];
             /** Job Id */
             job_id: string;

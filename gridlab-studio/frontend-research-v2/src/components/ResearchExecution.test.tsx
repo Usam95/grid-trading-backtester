@@ -115,6 +115,23 @@ describe("ResearchExecution", () => {
     expect(screen.getByText("The worker is still sending heartbeats; this replay is expected to take several minutes.")).toBeTruthy();
   });
 
+  it("shows staged discovery progress and finalist rationale", async () => {
+    const staged = {
+      ...activeHeartbeatJob,
+      stage: "LOCAL_REFINEMENT",
+      stage_consumed: 17,
+      stage_remaining: 34,
+      eta_confidence: "medium",
+      finalist_ordinals: [2, 4],
+      finalist_rationale: ["seed 2: qualified hard-gated training plateau"],
+    } as unknown as ResearchSearchJob;
+    const port = makePort(vi.fn(async () => [staged]));
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+    expect(await screen.findByText(/LOCAL REFINEMENT · 17 consumed \/ 34 remaining/)).toBeTruthy();
+    expect(screen.getByText(/2 finalists frozen/)).toBeTruthy();
+    expect(screen.getByText("Finalist rationale")).toBeTruthy();
+  });
+
   it("invalidates a reviewed plan when an execution input changes", async () => {
     const port = makePort(vi.fn(async () => []));
     render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
