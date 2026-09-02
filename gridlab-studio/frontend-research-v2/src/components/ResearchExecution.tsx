@@ -228,7 +228,7 @@ export function ResearchExecution({
         </label>
         <label className={`execution-mode${mode === "parameter_search" ? " is-selected" : ""}`}>
           <input type="radio" name="execution-mode" checked={mode === "parameter_search"} onChange={() => { setMode("parameter_search"); setPreview(undefined); }} />
-          <span><strong>Run parameter search</strong><small>Evaluate a bounded deterministic family from searchable catalogue fields.</small></span>
+          <span><strong>Run parameter search</strong><small>Discover broadly, refine distinct development neighborhoods, then freeze full-evidence finalists.</small></span>
         </label>
       </div>
 
@@ -313,7 +313,9 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
         <div><dt>Configuration</dt><dd className="tnum">{preview.configuration_identity}</dd></div>
         <div><dt>Benchmark selection</dt><dd className="tnum">{preview.benchmark_identity ?? "None bound"}</dd></div>
         <div><dt>Search family</dt><dd className="tnum">{preview.family_identity ?? "Not assigned"}</dd></div>
-        <div><dt>Trials / budget / deterministic policy</dt><dd>{preview.generated_trial_count} / {preview.evaluated_trial_budget} / {preview.deterministic_policy}</dd></div>
+        <div><dt>Broad trials / budget / policy</dt><dd>{preview.generated_trial_count} / {preview.evaluated_trial_budget} / {preview.deterministic_policy}</dd></div>
+        <div><dt>Staged boundaries</dt><dd>{preview.execution_mode === "parameter_search" ? "Static admission → broad discovery → distinct refinement → finalist replay" : "Single canonical replay"}</dd></div>
+        <div><dt>Holdout / future data</dt><dd>{preview.holdout_exposed ? "Exposed — blocked" : "Sealed; never opened for planning or ranking"}</dd></div>
         <div><dt>Estimated work</dt><dd>{preview.estimated_work}{preview.estimated_runtime_seconds ? ` · ~${preview.estimated_runtime_seconds}s baseline` : ""}</dd></div>
         <div><dt>Storage estimate</dt><dd>{preview.storage_estimate_bytes == null ? "—" : `${preview.storage_estimate_bytes.toLocaleString()} bytes`}</dd></div>
         <div><dt>Allocation / accounting</dt><dd>{formatReviewFact(preview.effective ?? {}, ["initial_cash", "sizing"])}</dd></div>
@@ -364,6 +366,8 @@ function phaseLabel(phase: string): string {
     case "SEALED": return "Sealed";
     case "CANCELLING": return "Finishing cancellation";
     case "CANCELLED": return "Cancelled";
+    case "LOCAL_REFINEMENT": return "Refining distinct neighborhoods";
+    case "FINALIST_REPLAY": return "Freezing finalist evidence";
     default: return phase || "Preparing";
   }
 }
@@ -432,6 +436,9 @@ function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job
         const reusedTrials = job.reused_trials ?? 0;
         const lastActivity = formatActivityTime(job.last_activity_at ?? job.updated_at);
         const hasWork = job.work_total > 0;
+        const stage = job.stage ?? "STATIC_ADMISSION";
+        const finalistOrdinals = job.finalist_ordinals ?? [];
+        const finalistRationale = job.finalist_rationale ?? [];
         const durationLabel = job.status === "COMPLETED"
           ? "Completed in"
           : active && job.status !== "QUEUED"
@@ -460,10 +467,13 @@ function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job
                 <div><dt>{durationLabel}</dt><dd>{formatDuration(job.elapsed_seconds)}</dd></div>
                 <div><dt>Replay work</dt><dd>{hasWork ? `${job.work_completed.toLocaleString()} / ${job.work_total.toLocaleString()} ${workUnitLabel(job.work_unit)}` : "Estimating admitted work"}</dd></div>
                 <div><dt>Runtime</dt><dd>{active ? eta : job.status === "COMPLETED" ? "Complete" : "Not available"}</dd></div>
+                <div><dt>Stage budget</dt><dd>{stage.replaceAll("_", " ")} · {job.stage_consumed ?? 0} consumed / {job.stage_remaining ?? 0} remaining</dd></div>
+                <div><dt>ETA confidence</dt><dd>{(job.eta_confidence ?? "not_available").replaceAll("_", " ")}{finalistOrdinals.length ? ` · ${finalistOrdinals.length} finalist${finalistOrdinals.length === 1 ? "" : "s"} frozen` : ""}</dd></div>
               </dl>
               {lastActivity && <p className="execution-job__heartbeat muted">Last activity: {lastActivity}</p>}
               {activityMessage(job) && <p className="execution-job__notice" role="status">{activityMessage(job)}</p>}
               {job.error && <p className="inline-error">{job.error}</p>}
+              {finalistRationale.length > 0 && <details><summary>Finalist rationale</summary><ul>{finalistRationale.map((reason) => <li key={reason}>{reason}</li>)}</ul></details>}
             </div>
             {active && <button type="button" className="button button--ghost" onClick={() => onCancel(job)}>Cancel</button>}
           </article>

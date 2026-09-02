@@ -417,7 +417,9 @@ function ResultCatalogueCard({ item }: { item: ResearchResultCatalogueItem }) {
             <div><dt>Execution mode</dt><dd>{item.search_summary.execution_mode.replaceAll("_", " ")}</dd></div>
             <div><dt>Benchmark identity</dt><dd className="tnum">{item.search_summary.benchmark_identity ?? "None sealed"}</dd></div>
             <div><dt>Candidate ordering</dt><dd>{item.search_summary.candidate_ordering.replaceAll("_", " ")}</dd></div>
+            <div><dt>Evidence boundary</dt><dd>{item.search_summary.holdout_exposed ? "Holdout exposed" : "Discovery/finalist evidence only; holdout sealed"}</dd></div>
             <div><dt>Evaluated trials</dt><dd>{item.search_summary.evaluated_trials} of {item.search_summary.planned_trials}</dd></div>
+            <div><dt>Finalists</dt><dd>{item.search_summary.finalist_count}</dd></div>
             <div><dt>Executed trials</dt><dd>{item.search_summary.executed_trials}</dd></div>
             <div><dt>Reused trials</dt><dd>{item.search_summary.reused_trials}</dd></div>
             <div><dt>Rejected / duplicate / invalid</dt><dd>{item.search_summary.rejected_trials} / {item.search_summary.duplicate_trials} / {item.search_summary.invalid_trials}</dd></div>
@@ -433,11 +435,11 @@ function ResultCatalogueCard({ item }: { item: ResearchResultCatalogueItem }) {
               {candidate.links.result ? (
                 <a href={candidate.links.result}>
                   Open candidate {candidate.ordinal + 1}
-                  <span>{candidate.execution_state.replaceAll("_", " ")} · {candidate.eligibility_state.replaceAll("_", " ")}</span>
+                  <span>{candidate.stage.replaceAll("_", " ")} · {candidate.evidence_level} · {candidate.execution_state.replaceAll("_", " ")} · {candidate.eligibility_state.replaceAll("_", " ")}</span>
                 </a>
               ) : (
                 <span className="result-candidate__unavailable">
-                  Candidate {candidate.ordinal + 1} · {candidate.execution_state.replaceAll("_", " ")} · {candidate.lifecycle.replaceAll("_", " ")}
+                  Candidate {candidate.ordinal + 1} · {candidate.stage.replaceAll("_", " ")} · {candidate.evidence_level} · {candidate.execution_state.replaceAll("_", " ")} · {candidate.lifecycle.replaceAll("_", " ")}
                   <small>{candidate.eligibility_reason}</small>
                 </span>
               )}
@@ -532,6 +534,8 @@ function SelectedResultView({
             <Metric label="Final equity" value={display.final_equity ?? "Unavailable"} />
             <Metric label="Completed paired cycles" value={display.completed_paired_cycles ?? "Unavailable"} />
             <Metric label="Terminal result" value={result.overview.terminal_result.status.replaceAll("_", " ")} />
+            <Metric label="Evidence level" value={result.evidence_level ?? "Not classified"} />
+            <Metric label="Finalist" value={result.finalist ? "Frozen" : "Discovery / refinement"} />
           </dl>
           <div className="result-gate" role="note">
             <strong>{result.overview.hard_gate_state.outcome.replaceAll("_", " ")}</strong>

@@ -253,7 +253,7 @@ def test_duplicate_and_conflicting_domains_fail_before_family_generation():
         )
 
 
-def test_lexicographic_family_omits_seed_and_admission_revision_from_identity():
+def test_staged_family_includes_seed_but_omits_admission_revision_from_identity():
     project, selection, configuration, benchmark = _inputs()
     first_request = ResearchSearchRequest(
         expected_revision=1,
@@ -273,12 +273,13 @@ def test_lexicographic_family_omits_seed_and_admission_revision_from_identity():
     )
     assert first_preview.valid and second_preview.valid
     assert first_preview.deterministic_policy == SEARCH_DETERMINISTIC_POLICY
-    assert first_preview.seed is None and second_preview.seed is None
-    assert [trial.parameters for trial in first_trials] == [
+    assert first_preview.seed == search_module.DEFAULT_SEED
+    assert second_preview.seed == 123456
+    assert [trial.parameters for trial in first_trials] != [
         trial.parameters for trial in second_trials
-    ]
-    assert first_preview.family_identity == second_preview.family_identity
-    assert build_search_identity(first_preview, first_request) == build_search_identity(
+    ] or first_preview.family_identity != second_preview.family_identity
+    assert first_preview.family_identity != second_preview.family_identity
+    assert build_search_identity(first_preview, first_request) != build_search_identity(
         second_preview, second_request
     )
     explicit_request = first_request.model_copy(

@@ -26,9 +26,18 @@ from backend.research_configurations import (
     build_review,
 )
 from backend.research_search import (
+    _compact_outcome,
+    _hard_gate_passes,
+    _trial_for_parameters,
+    MAX_FINALISTS,
+    MAX_PLATEAU_SEEDS,
+    build_local_refinement_parameters,
     build_search_identity,
     build_search_plan,
+    evaluate_search_plateau,
     materialize_job,
+    rank_search_trials,
+    select_distinct_neighborhoods,
 )
 from backend.research_cache import RESEARCH_CACHE, TrialOutcomeReference
 from backend import research_search_parallel
@@ -175,7 +184,7 @@ def _trial_request(
 def _counts(job: ResearchSearchJob) -> dict[str, int]:
     statuses = [trial.status for trial in job.trials]
     return {
-        "planned_trials": job.preview.generated_trial_count or len(statuses),
+        "planned_trials": len(statuses) or job.preview.generated_trial_count,
         "attempted_trials": sum(
             status in {"RUNNING", "COMPLETED", "FAILED"} for status in statuses
         ),
@@ -364,6 +373,18 @@ class ResearchSearchApplicationService:
                 trials=trials,
                 result_storage="artifacts",
                 planned_trials=preview.generated_trial_count,
+                stage="BROAD_EXPLORATION",
+                stage_index=1,
+                stage_progress=0,
+                stage_budget=preview.stage_budgets.get(
+                    "broad_exploration", preview.generated_trial_count
+                ),
+                stage_consumed=sum(trial.status != "PENDING" for trial in trials),
+                stage_remaining=sum(trial.status == "PENDING" for trial in trials),
+                consumed_budget=sum(trial.status != "PENDING" for trial in trials),
+                remaining_budget=sum(trial.status == "PENDING" for trial in trials),
+                eta_confidence="low",
+                holdout_exposed=False,
                 invalid_trials=sum(trial.status == "INVALID" for trial in trials),
                 duplicate_trials=sum(trial.status == "DUPLICATE" for trial in trials),
                 rejected_trials=sum(trial.status == "REJECTED" for trial in trials),
@@ -774,6 +795,478 @@ class ResearchSearchApplicationService:
             "worker_cache_diagnostics": worker_cache_diagnostics,
         }
 
+    @staticmethod
+    def _refresh_staged_outcomes(job: ResearchSearchJob) -> ResearchSearchJob:
+        """Derive hard-gate/ranking facts from development evidence only."""
+        refreshed: list[ResearchSearchTrial] = []
+        for trial in job.trials:
+            if trial.status == "COMPLETED":
+                passed = _hard_gate_passes(trial)
+                trial = trial.model_copy(
+                    update={
+                        "hard_gate_state": "PASSED" if passed else "FAILED",
+                        "ranking_eligible": passed,
+                    }
+                )
+            refreshed.append(
+                trial.model_copy(update={"compact_outcome": _compact_outcome(trial)})
+            )
+        return job.model_copy(update={"trials": refreshed})
+
+    def _execute_staged_serial_batch(
+        self,
+        *,
+        job_id: str,
+        database: Path,
+        repository_root: Path | None,
+        owner_worker_id: str,
+        project: ResearchProject,
+        selection: ResearchDataSelection,
+        configuration: ResearchConfigurationRecord,
+        benchmark: ResearchBenchmarkSelection | None,
+        trial_executor: TrialExecutor | None,
+        legacy_compatibility: bool,
+    ) -> None:
+        """Execute one durable staged batch through the canonical evidence seam."""
+        if repository_root is None:
+            repository = studio_production_panel_repository()
+            repository_root = Path(getattr(repository, "root", DEFAULT_ARCHIVE))
+            panel = repository.get()
+        else:
+            repository_root = Path(repository_root)
+            panel = read_synchronized_production_archive(repository_root)
+        browser = DatasetAnalysisService(repository_root).datasets()
+        defaults = build_gridlab_studio_configuration()
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_research_search_job_status(job_id)
+        if current is None:
+            return
+        for planned in current.trials:
+            if planned.status != "PENDING":
+                continue
+            with SqliteStudioRunStore(database) as store:
+                claimed = store.claim_research_search_trial(
+                    job_id, planned.ordinal, worker_id=owner_worker_id
+                )
+            if claimed is None:
+                continue
+            try:
+                request = _trial_request(project, selection, configuration, planned)
+                reusable = None
+                if planned.trial_cache_key:
+                    RESEARCH_CACHE.get_trial(planned.trial_cache_key)
+                    with SqliteStudioRunStore(database) as reuse_store:
+                        reusable = reuse_store.find_reusable_research_trial(
+                            claimed.project_id, planned.trial_cache_key
+                        )
+                if reusable is not None:
+                    sealed = planned.model_copy(
+                        update={
+                            "status": "COMPLETED",
+                            "execution_state": "reused",
+                            "engine_configuration_identity": planned.planned_engine_configuration_identity,
+                            "result": None,
+                            "result_id": reusable["result_id"],
+                            "artifact_id": reusable["artifact_id"],
+                            "artifact_digest": reusable["artifact_digest"],
+                            "artifact_byte_length": reusable["artifact_byte_length"],
+                            "artifact_sections": list(reusable["artifact_sections"]),
+                            "result_summary": copy.deepcopy(reusable["result_summary"]),
+                            "reused_from_job_id": reusable["job_id"],
+                            "reused_from_trial_ordinal": reusable["trial_ordinal"],
+                        }
+                    )
+                else:
+                    RESEARCH_CACHE.record("engine_executions")
+                    evidence = (
+                        compute_gridlab_run_evidence(
+                            request, browser, panel, repository_root, defaults
+                        )
+                        if trial_executor is None
+                        else trial_executor(request, browser, panel, repository_root, defaults)
+                    )
+                    actual_identity = evidence.submitted_configuration.effective_identity
+                    expected_identity = planned.planned_engine_configuration_identity
+                    if actual_identity != expected_identity:
+                        raise ResearchSearchIdentityMismatch(
+                            "executed configuration identity mismatch: "
+                            f"expected {expected_identity}; got {actual_identity}"
+                        )
+                    sealed = planned.model_copy(
+                        update={
+                            "status": "COMPLETED",
+                            "execution_state": "executed",
+                            "engine_configuration_identity": actual_identity,
+                            "result": evidence.model_dump(mode="json"),
+                        }
+                    )
+                with SqliteStudioRunStore(database) as store:
+                    updated = store.seal_research_search_trial(
+                        job_id,
+                        planned.ordinal,
+                        sealed,
+                        worker_id=owner_worker_id,
+                        allow_legacy_embedded=legacy_compatibility,
+                        reuse_source=(
+                            (reusable["job_id"], reusable["trial_ordinal"])
+                            if reusable is not None
+                            else None
+                        ),
+                    )
+                if updated is None or updated.status == "CANCELLED":
+                    return
+                if sealed.trial_cache_key and sealed.status == "COMPLETED":
+                    stored = next(item for item in updated.trials if item.ordinal == planned.ordinal)
+                    if stored.result_id and stored.artifact_id:
+                        RESEARCH_CACHE.put_trial(
+                            TrialOutcomeReference(
+                                cache_key=sealed.trial_cache_key,
+                                source_job_id=(reusable["job_id"] if reusable else job_id),
+                                source_trial_ordinal=(reusable["trial_ordinal"] if reusable else planned.ordinal),
+                                result_id=stored.result_id,
+                                artifact_id=stored.artifact_id,
+                                artifact_digest=stored.artifact_digest or "",
+                                artifact_byte_length=stored.artifact_byte_length or 0,
+                                artifact_sections=tuple(stored.artifact_sections),
+                                result_summary=copy.deepcopy(stored.result_summary),
+                                byte_size=stored.artifact_byte_length or 0,
+                            )
+                        )
+            except ResearchSearchIdentityMismatch:
+                raise
+            except Exception as exc:  # preserve each failed trial outcome
+                failed = planned.model_copy(
+                    update={
+                        "status": "FAILED",
+                        "execution_state": "failed",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+                with SqliteStudioRunStore(database) as store:
+                    store.seal_research_search_trial(
+                        job_id,
+                        planned.ordinal,
+                        failed,
+                        worker_id=owner_worker_id,
+                        allow_legacy_embedded=legacy_compatibility,
+                    )
+
+    def _advance_staged_search(
+        self,
+        *,
+        current: ResearchSearchJob,
+        database: Path,
+        owner_worker_id: str,
+        project: ResearchProject,
+        selection: ResearchDataSelection,
+        configuration: ResearchConfigurationRecord,
+        benchmark: ResearchBenchmarkSelection | None,
+        legacy_compatibility: bool,
+    ) -> bool:
+        """Append deterministic refinement or freeze finalists after a batch."""
+        current = self._refresh_staged_outcomes(current)
+        if current.stage == "BROAD_EXPLORATION":
+            decisions = select_distinct_neighborhoods(
+                current.trials,
+                current.preview.normalized_domains,
+                max_seeds=current.preview.stage_budgets.get(
+                    "neighborhood_selection", MAX_PLATEAU_SEEDS
+                ),
+            )
+            local_budget = current.preview.stage_budgets.get("local_refinement", 0)
+            local_trials: list[ResearchSearchTrial] = []
+            seen_identities = {trial.configuration_identity for trial in current.trials}
+            defaults = build_gridlab_studio_configuration()
+            for decision in decisions:
+                if not decision.get("entered") or len(local_trials) >= local_budget:
+                    continue
+                center = next(
+                    (trial for trial in current.trials if trial.ordinal == decision.get("seed_ordinal")),
+                    None,
+                )
+                if center is None:
+                    continue
+                for parameters in build_local_refinement_parameters(
+                    center, current.preview.normalized_domains
+                ):
+                    if len(local_trials) >= local_budget:
+                        break
+                    local_trials.append(
+                        _trial_for_parameters(
+                            ordinal=len(current.trials) + len(local_trials),
+                            parameters=parameters,
+                            stage="LOCAL_REFINEMENT",
+                            evidence_level="refinement",
+                            project=project,
+                            selection=selection,
+                            configuration=configuration,
+                            benchmark=benchmark,
+                            execution_defaults=defaults,
+                            seen_identities=seen_identities,
+                            neighborhood_id=decision.get("neighborhood_id"),
+                            neighborhood_decision="entered from hard-gated development seed",
+                        )
+                    )
+            if local_trials:
+                updated = current.model_copy(
+                    update={
+                        "trials": [*current.trials, *local_trials],
+                        "status": "RUNNING",
+                        "phase": "LOCAL_REFINEMENT",
+                        "checkpoint": "local-neighborhoods-declared",
+                        "stage": "LOCAL_REFINEMENT",
+                        "stage_index": 3,
+                        "stage_progress": 0,
+                        "stage_budget": local_budget,
+                        "stage_consumed": 0,
+                        "stage_remaining": len(local_trials),
+                        "planned_trials": len(current.trials) + len(local_trials),
+                        "neighborhood_decisions": decisions,
+                        "worker_id": owner_worker_id,
+                        "claimed_at": current.claimed_at,
+                        "updated_at": datetime.now(timezone.utc),
+                    }
+                )
+                with SqliteStudioRunStore(database) as store:
+                    store.save_research_search_job(
+                        updated, allow_legacy_embedded=legacy_compatibility
+                    )
+                return True
+            current = current.model_copy(
+                update={
+                    "neighborhood_decisions": decisions,
+                    "stage": "FINALIST_REPLAY",
+                    "stage_index": 4,
+                    "stage_progress": 100,
+                    "phase": "FINALIST_REPLAY",
+                    "checkpoint": "no-refinement-neighborhoods",
+                }
+            )
+        if current.stage == "LOCAL_REFINEMENT":
+            decisions = list(current.neighborhood_decisions)
+            finalists: list[int] = []
+            rationales: list[str] = []
+            for decision in decisions:
+                if not decision.get("entered"):
+                    continue
+                center = next(
+                    (trial for trial in current.trials if trial.ordinal == decision.get("seed_ordinal")),
+                    None,
+                )
+                if center is None:
+                    continue
+                neighborhood_parameters = build_local_refinement_parameters(
+                    center, current.preview.normalized_domains
+                )
+                plateau = evaluate_search_plateau(
+                    center, current.trials, neighborhood_parameters,
+                    current.preview.normalized_domains,
+                )
+                decision.update({"plateau": plateau})
+                rationales.append(
+                    f"seed {center.ordinal}: {plateau['reason']}"
+                )
+                if not plateau["qualified"]:
+                    continue
+                members = [
+                    trial for trial in current.trials
+                    if trial.parameters in neighborhood_parameters or trial.ordinal == center.ordinal
+                ]
+                for trial in rank_search_trials(members)[: current.preview.stage_budgets.get("finalist_replay", MAX_FINALISTS)]:
+                    if trial.ordinal not in finalists:
+                        finalists.append(trial.ordinal)
+            finalist_set = set(finalists[:MAX_FINALISTS])
+            updated_trials = []
+            for trial in current.trials:
+                if trial.ordinal in finalist_set:
+                    trial = trial.model_copy(
+                        update={
+                            "stage": "FINALIST_REPLAY",
+                            "evidence_level": "finalist",
+                            "finalist": True,
+                            "finalist_rationale": "full canonical development evidence retained after hard-gated plateau freeze",
+                        }
+                    )
+                updated_trials.append(
+                    trial.model_copy(update={"compact_outcome": _compact_outcome(trial)})
+                )
+            current = current.model_copy(
+                update={
+                    "trials": updated_trials,
+                    "neighborhood_decisions": decisions,
+                    "finalist_ordinals": sorted(finalist_set),
+                    "finalist_identities": [
+                        trial.configuration_identity
+                        for trial in updated_trials
+                        if trial.ordinal in finalist_set
+                    ],
+                    "finalist_rationale": rationales,
+                    "stage": "FINALIST_REPLAY",
+                    "stage_index": 4,
+                    "stage_progress": 100,
+                    "stage_budget": current.preview.stage_budgets.get("finalist_replay", MAX_FINALISTS),
+                    "stage_consumed": len(finalist_set),
+                    "stage_remaining": 0,
+                    "phase": "FINALIST_REPLAY",
+                    "checkpoint": "finalists-frozen",
+                    "winner_eligible": bool(finalist_set),
+                }
+            )
+        elif current.stage != "FINALIST_REPLAY":
+            current = current.model_copy(
+                update={
+                    "finalist_ordinals": [],
+                    "finalist_identities": [],
+                    "finalist_rationale": current.finalist_rationale or [
+                        "No hard-gated development plateau qualified for finalist evidence."
+                    ],
+                    "winner_eligible": False,
+                }
+            )
+        with SqliteStudioRunStore(database) as store:
+            store.save_research_search_job(
+                current.model_copy(update={"updated_at": datetime.now(timezone.utc)}),
+                allow_legacy_embedded=legacy_compatibility,
+            )
+        return False
+
+    def _execute_staged(
+        self,
+        *,
+        job_id: str,
+        database: Path,
+        repository_root: Path | None,
+        trial_executor: TrialExecutor | None,
+        workers: int | None,
+        claimed: ResearchSearchJob,
+        worker_id: str,
+        cache_scope: Any,
+    ) -> None:
+        """Drive broad, refinement, and finalist stages under one durable lease."""
+        with SqliteStudioRunStore(database) as store:
+            project, selection, configuration, benchmark = _dependencies(
+                claimed.project_id, store
+            )
+            admission_errors = _benchmark_admission_errors(
+                project, selection, configuration, benchmark, store
+            )
+        if admission_errors:
+            raise ResearchSearchServiceError(
+                "benchmark admission is no longer comparable: "
+                + "; ".join(admission_errors)
+            )
+        if selection is None or configuration is None:
+            raise ResearchSearchServiceError("project search dependencies are unavailable")
+        verified_preview, broad_trials = build_search_plan(
+            project, selection, configuration, benchmark, claimed.request
+        )
+        if not verified_preview.valid or verified_preview.family_identity != claimed.identity.family:
+            raise ResearchSearchServiceError(
+                "search family identity is no longer compatible with the reviewed plan"
+            )
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_research_search_job_status(job_id)
+        if current is None or len(current.trials) < len(broad_trials):
+            raise ResearchSearchServiceError("persisted broad trial family is incomplete")
+        for expected, actual in zip(broad_trials, current.trials):
+            if (
+                expected.ordinal != actual.ordinal
+                or expected.parameters != actual.parameters
+                or expected.configuration_identity != actual.configuration_identity
+                or expected.planned_engine_configuration_identity != actual.planned_engine_configuration_identity
+                or expected.static_feasibility != actual.static_feasibility
+            ):
+                raise ResearchSearchServiceError(
+                    "persisted trial checkpoints no longer match the immutable reviewed plan"
+                )
+        legacy_compatibility = current.result_storage != "artifacts"
+        aggregate_parallel: dict[str, Any] = {}
+        while True:
+            with SqliteStudioRunStore(database) as store:
+                current = store.get_research_search_job_status(job_id)
+            if current is None:
+                return
+            if current.status in {"CANCELLING", "CANCELLED"}:
+                with SqliteStudioRunStore(database) as store:
+                    store.finalize_research_search_job(job_id, worker_id=worker_id, cancelled=True)
+                return
+            pending = [trial for trial in current.trials if trial.status == "PENDING"]
+            if pending:
+                use_parallel = (
+                    trial_executor is None
+                    and compute_gridlab_run_evidence is research_search_parallel.compute_gridlab_run_evidence
+                )
+                if use_parallel:
+                    if repository_root is None:
+                        repository = studio_production_panel_repository()
+                        root = Path(getattr(repository, "root", DEFAULT_ARCHIVE))
+                    else:
+                        root = Path(repository_root)
+                    diagnostics = self._execute_parallel_trials(
+                        job_id=job_id, database=database, repository_root=root,
+                        owner_worker_id=worker_id, project=project, selection=selection,
+                        configuration=configuration, benchmark=benchmark,
+                        verified_trials=current.trials, workers=workers,
+                        legacy_compatibility=legacy_compatibility,
+                    )
+                    aggregate_parallel.update({key: value for key, value in diagnostics.items() if key != "worker_cache_diagnostics"})
+                else:
+                    self._execute_staged_serial_batch(
+                        job_id=job_id, database=database, repository_root=repository_root,
+                        owner_worker_id=worker_id, project=project, selection=selection,
+                        configuration=configuration, benchmark=benchmark,
+                        trial_executor=trial_executor,
+                        legacy_compatibility=legacy_compatibility,
+                    )
+                with SqliteStudioRunStore(database) as store:
+                    refreshed = store.get_research_search_job_status(job_id)
+                    if refreshed is not None:
+                        stage_trials = [
+                            trial for trial in refreshed.trials
+                            if trial.stage == refreshed.stage
+                            or (refreshed.stage == "BROAD_EXPLORATION" and trial.stage == "BROAD_EXPLORATION")
+                        ]
+                        terminal_stage = sum(trial.status != "PENDING" for trial in stage_trials)
+                        stage_budget = refreshed.stage_budget or len(stage_trials)
+                        updated = self._refresh_staged_outcomes(
+                            refreshed.model_copy(update={
+                                "stage_consumed": terminal_stage,
+                                "stage_remaining": max(stage_budget - terminal_stage, 0),
+                                "stage_progress": min(100, int(terminal_stage * 100 / max(len(stage_trials), 1))),
+                                "consumed_budget": sum(trial.status in {"COMPLETED", "FAILED", "REJECTED", "INVALID", "DUPLICATE"} for trial in refreshed.trials),
+                                "remaining_budget": sum(trial.status == "PENDING" for trial in refreshed.trials),
+                                "eta_confidence": "medium" if refreshed.status == "RUNNING" else "low",
+                                "updated_at": datetime.now(timezone.utc),
+                            })
+                        )
+                        store.save_research_search_job(updated, allow_legacy_embedded=legacy_compatibility)
+            with SqliteStudioRunStore(database) as store:
+                current = store.get_research_search_job_status(job_id)
+            if current is None:
+                return
+            if self._advance_staged_search(
+                current=current, database=database, owner_worker_id=worker_id,
+                project=project, selection=selection, configuration=configuration,
+                benchmark=benchmark, legacy_compatibility=legacy_compatibility,
+            ):
+                continue
+            with SqliteStudioRunStore(database) as store:
+                final = store.get_research_search_job_status(job_id)
+                if final is not None:
+                    store.save_research_search_job(
+                        final.model_copy(update={
+                            "cache_diagnostics": {
+                                **RESEARCH_CACHE.scope_diagnostics(cache_scope),
+                            },
+                            **aggregate_parallel,
+                            "eta_confidence": "high" if final.finalist_ordinals else "medium",
+                            "updated_at": datetime.now(timezone.utc),
+                        }),
+                        allow_legacy_embedded=legacy_compatibility,
+                    )
+                store.finalize_research_search_job(job_id, worker_id=worker_id)
+            return
+
     def execute(
         self,
         job_id: str,
@@ -793,6 +1286,21 @@ class ResearchSearchApplicationService:
         cache_scope = RESEARCH_CACHE.begin_scope()
         legacy_compatibility = claimed.result_storage != "artifacts"
         try:
+            if (
+                claimed.request.execution_mode == "parameter_search"
+                and claimed.preview.deterministic_policy == "deterministic_staged_search/v1"
+            ):
+                self._execute_staged(
+                    job_id=job_id,
+                    database=database,
+                    repository_root=repository_root,
+                    trial_executor=trial_executor,
+                    workers=workers,
+                    claimed=claimed,
+                    worker_id=worker_id,
+                    cache_scope=cache_scope,
+                )
+                return
             with SqliteStudioRunStore(database) as store:
                 project, selection, configuration, benchmark = _dependencies(
                     claimed.project_id, store

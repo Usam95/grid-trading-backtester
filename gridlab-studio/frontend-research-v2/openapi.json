@@ -11899,6 +11899,17 @@
             "title": "Eligibility State",
             "type": "string"
           },
+          "evidence_level": {
+            "default": "discovery",
+            "enum": [
+              "admission",
+              "discovery",
+              "refinement",
+              "finalist"
+            ],
+            "title": "Evidence Level",
+            "type": "string"
+          },
           "execution_state": {
             "default": "not_attempted",
             "enum": [
@@ -11912,6 +11923,32 @@
               "cancelled"
             ],
             "title": "Execution State",
+            "type": "string"
+          },
+          "finalist": {
+            "default": false,
+            "title": "Finalist",
+            "type": "boolean"
+          },
+          "finalist_rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finalist Rationale"
+          },
+          "hard_gate_state": {
+            "default": "NOT_EVALUATED",
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "NOT_EVALUATED"
+            ],
+            "title": "Hard Gate State",
             "type": "string"
           },
           "lifecycle": {
@@ -11957,6 +11994,11 @@
             "title": "Ordinal",
             "type": "integer"
           },
+          "ranking_eligible": {
+            "default": false,
+            "title": "Ranking Eligible",
+            "type": "boolean"
+          },
           "result_id": {
             "anyOf": [
               {
@@ -11967,6 +12009,18 @@
               }
             ],
             "title": "Result Id"
+          },
+          "stage": {
+            "default": "BROAD_EXPLORATION",
+            "enum": [
+              "STATIC_ADMISSION",
+              "BROAD_EXPLORATION",
+              "NEIGHBORHOOD_SELECTION",
+              "LOCAL_REFINEMENT",
+              "FINALIST_REPLAY"
+            ],
+            "title": "Stage",
+            "type": "string"
           }
         },
         "required": [
@@ -12526,8 +12580,11 @@
             "title": "Benchmark Identity"
           },
           "candidate_ordering": {
-            "const": "trial_ordinal_no_ranking",
             "default": "trial_ordinal_no_ranking",
+            "enum": [
+              "trial_ordinal_no_ranking",
+              "staged_hard_gated_ranking/v1"
+            ],
             "title": "Candidate Ordering",
             "type": "string"
           },
@@ -12566,10 +12623,36 @@
             "title": "Failed Trials",
             "type": "integer"
           },
+          "finalist_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Finalist Count",
+            "type": "integer"
+          },
+          "finalist_identities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Finalist Identities",
+            "type": "array"
+          },
+          "finalist_rationale": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Finalist Rationale",
+            "type": "array"
+          },
           "fixed_assumptions": {
             "additionalProperties": true,
             "title": "Fixed Assumptions",
             "type": "object"
+          },
+          "holdout_exposed": {
+            "const": false,
+            "default": false,
+            "title": "Holdout Exposed",
+            "type": "boolean"
           },
           "invalid_trials": {
             "default": 0,
@@ -12593,6 +12676,11 @@
             "minimum": 0.0,
             "title": "Reused Trials",
             "type": "integer"
+          },
+          "stage_summary": {
+            "additionalProperties": true,
+            "title": "Stage Summary",
+            "type": "object"
           }
         },
         "required": [
@@ -13136,6 +13224,12 @@
             "title": "Configured Workers",
             "type": "integer"
           },
+          "consumed_budget": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Consumed Budget",
+            "type": "integer"
+          },
           "cpu_utilization_percent": {
             "anyOf": [
               {
@@ -13188,6 +13282,17 @@
             ],
             "title": "Estimated Remaining Seconds"
           },
+          "eta_confidence": {
+            "default": "not_available",
+            "enum": [
+              "not_available",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Eta Confidence",
+            "type": "string"
+          },
           "executed_trials": {
             "default": 0,
             "minimum": 0.0,
@@ -13199,6 +13304,33 @@
             "minimum": 0.0,
             "title": "Failed Trials",
             "type": "integer"
+          },
+          "finalist_identities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Finalist Identities",
+            "type": "array"
+          },
+          "finalist_ordinals": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Finalist Ordinals",
+            "type": "array"
+          },
+          "finalist_rationale": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Finalist Rationale",
+            "type": "array"
+          },
+          "holdout_exposed": {
+            "const": false,
+            "default": false,
+            "title": "Holdout Exposed",
+            "type": "boolean"
           },
           "id": {
             "title": "Id",
@@ -13230,6 +13362,14 @@
             "minimum": 0.0,
             "title": "Memory High Water Bytes",
             "type": "integer"
+          },
+          "neighborhood_decisions": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Neighborhood Decisions",
+            "type": "array"
           },
           "parallel_efficiency": {
             "anyOf": [
@@ -13284,6 +13424,12 @@
             "title": "Rejected Trials",
             "type": "integer"
           },
+          "remaining_budget": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Remaining Budget",
+            "type": "integer"
+          },
           "request": {
             "$ref": "#/components/schemas/ResearchSearchRequest"
           },
@@ -13300,6 +13446,50 @@
             "default": 0,
             "minimum": 0.0,
             "title": "Reused Trials",
+            "type": "integer"
+          },
+          "stage": {
+            "default": "STATIC_ADMISSION",
+            "enum": [
+              "STATIC_ADMISSION",
+              "BROAD_EXPLORATION",
+              "NEIGHBORHOOD_SELECTION",
+              "LOCAL_REFINEMENT",
+              "FINALIST_REPLAY"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "stage_budget": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Stage Budget",
+            "type": "integer"
+          },
+          "stage_consumed": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Stage Consumed",
+            "type": "integer"
+          },
+          "stage_index": {
+            "default": 0,
+            "maximum": 4.0,
+            "minimum": 0.0,
+            "title": "Stage Index",
+            "type": "integer"
+          },
+          "stage_progress": {
+            "default": 0,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Stage Progress",
+            "type": "integer"
+          },
+          "stage_remaining": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Stage Remaining",
             "type": "integer"
           },
           "started_at": {
@@ -13441,8 +13631,11 @@
             "type": "string"
           },
           "deterministic_policy": {
-            "const": "lexicographic_bounded_enumeration/v1",
-            "default": "lexicographic_bounded_enumeration/v1",
+            "default": "deterministic_staged_search/v1",
+            "enum": [
+              "lexicographic_bounded_enumeration/v1",
+              "deterministic_staged_search/v1"
+            ],
             "title": "Deterministic Policy",
             "type": "string"
           },
@@ -13513,6 +13706,12 @@
             "title": "Generated Trial Count",
             "type": "integer"
           },
+          "holdout_exposed": {
+            "const": false,
+            "default": false,
+            "title": "Holdout Exposed",
+            "type": "boolean"
+          },
           "normalized_domains": {
             "items": {
               "$ref": "#/components/schemas/ResearchSearchDomain"
@@ -13566,6 +13765,18 @@
               }
             ],
             "title": "Seed"
+          },
+          "stage_budgets": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Stage Budgets",
+            "type": "object"
+          },
+          "stage_policy": {
+            "additionalProperties": true,
+            "title": "Stage Policy",
+            "type": "object"
           },
           "storage_estimate_bytes": {
             "anyOf": [
@@ -13660,6 +13871,13 @@
             ],
             "title": "Seed"
           },
+          "stage_budgets": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Stage Budgets",
+            "type": "object"
+          },
           "trial_budget": {
             "default": 32,
             "maximum": 512.0,
@@ -13718,6 +13936,11 @@
             "title": "Artifact Sections",
             "type": "array"
           },
+          "compact_outcome": {
+            "additionalProperties": true,
+            "title": "Compact Outcome",
+            "type": "object"
+          },
           "configuration_identity": {
             "title": "Configuration Identity",
             "type": "string"
@@ -13744,6 +13967,17 @@
             ],
             "title": "Error"
           },
+          "evidence_level": {
+            "default": "discovery",
+            "enum": [
+              "admission",
+              "discovery",
+              "refinement",
+              "finalist"
+            ],
+            "title": "Evidence Level",
+            "type": "string"
+          },
           "execution_state": {
             "default": "not_attempted",
             "enum": [
@@ -13758,6 +13992,54 @@
             ],
             "title": "Execution State",
             "type": "string"
+          },
+          "finalist": {
+            "default": false,
+            "title": "Finalist",
+            "type": "boolean"
+          },
+          "finalist_rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finalist Rationale"
+          },
+          "hard_gate_state": {
+            "default": "NOT_EVALUATED",
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "NOT_EVALUATED"
+            ],
+            "title": "Hard Gate State",
+            "type": "string"
+          },
+          "neighborhood_decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Neighborhood Decision"
+          },
+          "neighborhood_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Neighborhood Id"
           },
           "ordinal": {
             "minimum": 0.0,
@@ -13779,6 +14061,11 @@
               }
             ],
             "title": "Planned Engine Configuration Identity"
+          },
+          "ranking_eligible": {
+            "default": false,
+            "title": "Ranking Eligible",
+            "type": "boolean"
           },
           "rejection_reasons": {
             "items": {
@@ -13837,6 +14124,18 @@
               }
             ],
             "title": "Reused From Trial Ordinal"
+          },
+          "stage": {
+            "default": "BROAD_EXPLORATION",
+            "enum": [
+              "STATIC_ADMISSION",
+              "BROAD_EXPLORATION",
+              "NEIGHBORHOOD_SELECTION",
+              "LOCAL_REFINEMENT",
+              "FINALIST_REPLAY"
+            ],
+            "title": "Stage",
+            "type": "string"
           },
           "static_feasibility": {
             "anyOf": [
@@ -13906,10 +14205,42 @@
             "title": "Configuration Summary",
             "type": "object"
           },
+          "evidence_level": {
+            "anyOf": [
+              {
+                "enum": [
+                  "admission",
+                  "discovery",
+                  "refinement",
+                  "finalist"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Level"
+          },
+          "finalist": {
+            "default": false,
+            "title": "Finalist",
+            "type": "boolean"
+          },
           "fixed_assumptions": {
             "additionalProperties": true,
             "title": "Fixed Assumptions",
             "type": "object"
+          },
+          "hard_gate_state": {
+            "default": "NOT_EVALUATED",
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "NOT_EVALUATED"
+            ],
+            "title": "Hard Gate State",
+            "type": "string"
           },
           "identities": {
             "$ref": "#/components/schemas/ResearchResultIdentities"

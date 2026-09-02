@@ -304,12 +304,15 @@ def _candidate_summary(
         lifecycle = "running"
     else:
         lifecycle = "failed"
-    eligibility_state = "INELIGIBLE" if trial.status in {"FAILED", "INVALID", "DUPLICATE"} else "NOT_EVALUATED"
-    eligibility_reason = (
-        trial.error or "This trial did not produce admissible result evidence."
-        if eligibility_state == "INELIGIBLE"
-        else "Candidate hard gates and ranking have not been evaluated in this workspace."
-    )
+    if trial.finalist and trial.hard_gate_state == "PASSED" and result_id is not None:
+        eligibility_state = "ELIGIBLE"
+        eligibility_reason = trial.finalist_rationale or "Frozen finalist passed development hard gates."
+    elif trial.hard_gate_state == "FAILED" or trial.status in {"FAILED", "INVALID", "DUPLICATE", "REJECTED"}:
+        eligibility_state = "INELIGIBLE"
+        eligibility_reason = trial.error or "This trial did not produce admissible result evidence."
+    else:
+        eligibility_state = "NOT_EVALUATED"
+        eligibility_reason = "This discovery/refinement outcome is retained, but is not a frozen finalist."
     return ResearchResultCandidateSummary(
         ordinal=trial.ordinal,
         configuration_identity=trial.configuration_identity,
@@ -318,6 +321,12 @@ def _candidate_summary(
         eligibility_state=eligibility_state,
         eligibility_reason=eligibility_reason,
         execution_state=trial.execution_state,
+        stage=trial.stage,
+        evidence_level=trial.evidence_level,
+        hard_gate_state=trial.hard_gate_state,
+        ranking_eligible=trial.ranking_eligible,
+        finalist=trial.finalist,
+        finalist_rationale=trial.finalist_rationale,
         net_return=_decimal(metrics.get("total_return")),
         max_drawdown=_decimal(metrics.get("max_drawdown")),
         links=_candidate_links(job.project_id, job.id, trial.ordinal, result_id),
@@ -435,7 +444,16 @@ def _search_catalogue_item(
             execution_mode=job.request.execution_mode,
             fixed_assumptions=job.preview.fixed_parameters,
             benchmark_identity=job.preview.benchmark_identity,
-            candidate_ordering="trial_ordinal_no_ranking",
+            candidate_ordering=(
+                "staged_hard_gated_ranking/v1"
+                if (
+                    job.request.execution_mode == "parameter_search"
+                    and
+                    job.preview.deterministic_policy == "deterministic_staged_search/v1"
+                    and job.preview.stage_policy
+                )
+                else "trial_ordinal_no_ranking"
+            ),
             planned_trials=job.planned_trials,
             evaluated_trials=job.completed_trials + job.failed_trials,
             completed_trials=job.completed_trials,
@@ -445,6 +463,23 @@ def _search_catalogue_item(
             rejected_trials=job.rejected_trials,
             duplicate_trials=job.duplicate_trials,
             invalid_trials=job.invalid_trials,
+            stage_summary={
+                "current_stage": job.stage,
+                "stage_index": job.stage_index,
+                "stage_progress": job.stage_progress,
+                "consumed_budget": job.consumed_budget,
+                "remaining_budget": job.remaining_budget,
+                "neighborhood_decisions": job.neighborhood_decisions,
+            } if (
+                job.request.execution_mode == "parameter_search"
+                and
+                job.preview.deterministic_policy == "deterministic_staged_search/v1"
+                and job.preview.stage_policy
+            ) else {},
+            finalist_count=len(job.finalist_ordinals),
+            finalist_identities=list(job.finalist_identities),
+            finalist_rationale=list(job.finalist_rationale),
+            holdout_exposed=False,
         ),
         candidates=candidates,
         links=ResearchResultLinks(
@@ -949,18 +984,30 @@ def build_search_trial_result(
     completed_cycles = paired_cycles.get("completed_cycle_count")
     if not isinstance(completed_cycles, int) or completed_cycles < 0:
         completed_cycles = None
-    hard_gate = ResearchResultGateState(
-        outcome="NOT_EVALUATED",
-        reason=(
-            "No backend candidate hard-gate artifact is bound to this result. "
-            "Return evidence cannot establish eligibility or ranking."
-        ),
-        blocking=True,
-    )
+    if trial.hard_gate_state == "PASSED":
+        hard_gate = ResearchResultGateState(
+            outcome="PASSED",
+            reason="Backend hard gates passed on the sealed development evidence.",
+            blocking=False,
+        )
+    elif trial.hard_gate_state == "FAILED":
+        hard_gate = ResearchResultGateState(
+            outcome="FAILED",
+            reason=trial.error or "Backend hard gates failed on the sealed development evidence.",
+            blocking=True,
+        )
+    else:
+        hard_gate = ResearchResultGateState(
+            outcome="NOT_EVALUATED",
+            reason=(
+                "This discovery/refinement result is retained for audit but was not frozen as a finalist."
+            ),
+            blocking=True,
+        )
     warnings = _list_of_strings(result.get("warnings"))
     limitations = [
         *warnings,
-        "Candidate eligibility and ranking are not evaluated by Ticket 57.",
+        "Candidate eligibility is backend-owned; this record is only a finalist when its sealed trial says so.",
         "Interactive grid/trade exploration and composed robustness evidence are unavailable until later tickets.",
     ]
     comparison = _benchmark_comparison(job, net_return, store)
@@ -1062,6 +1109,9 @@ def build_search_trial_result(
         source_status=job.status,
         lifecycle=_search_lifecycle(job),
         candidate_ordinal=trial.ordinal,
+        evidence_level=trial.evidence_level,
+        finalist=trial.finalist,
+        hard_gate_state=trial.hard_gate_state,
         identities=ResearchResultIdentities(
             project=project.id,
             job=job.id,

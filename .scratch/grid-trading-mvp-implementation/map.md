@@ -320,7 +320,7 @@ pathological workload.
 - [Ticket 75 — Reuse preprocessing and exact trial results](issues/75-reuse-preprocessing-and-exact-trial-results.md) — resolved; exact content-identified preprocessing and immutable trial-artifact reuse are verified.
 - [Ticket 76 — Run bounded process-parallel research search](issues/76-run-bounded-process-parallel-search.md) — resolved; bounded deterministic process execution, artifact handoff, cancellation, restart, failure, parity, and Windows-spawn evidence are recorded above.
 - [Ticket 77 — Add a parity-proven compiled GridLab kernel](issues/77-add-parity-proven-compiled-gridlab-kernel.md) — blocked by 69 and 70.
-- [Ticket 78 — Stage deterministic parameter search](issues/78-stage-deterministic-parameter-search.md) — blocked by 71, 75, 76, and 77.
+- [Ticket 78 — Stage deterministic parameter search](issues/78-stage-deterministic-parameter-search.md) — resolved; deterministic staged generation, hard-gated neighborhood refinement, holdout isolation, compact trial outcomes, durable reuse, finalist evidence boundaries, and V2 stage visibility are verified above.
 - [Ticket 79 — Qualify multi-year research capacity](issues/79-qualify-multi-year-research-capacity.md) — blocked by 74, 76, 77, and 78.
 
 For one-by-one Luna execution, use this safe serial order:
