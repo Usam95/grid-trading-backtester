@@ -428,6 +428,8 @@ function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job
         const active = ACTIVE_JOB_STATUSES.includes(job.status);
         const activityState = jobActivityState(job);
         const stale = activityState === "STALE";
+        const executedTrials = job.executed_trials ?? job.completed_trials;
+        const reusedTrials = job.reused_trials ?? 0;
         const lastActivity = formatActivityTime(job.last_activity_at ?? job.updated_at);
         const hasWork = job.work_total > 0;
         const durationLabel = job.status === "COMPLETED"
@@ -448,7 +450,7 @@ function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job
                 <span className="badge">{activityLabel(job)}</span>
               </div>
               <div className="execution-job__status muted tnum">
-                {job.status} · {job.progress}% · {job.attempted_trials}/{plannedTrials} attempted · {job.completed_trials} completed · {job.failed_trials} failed · {job.invalid_trials} invalid · {job.duplicate_trials} duplicate · {job.rejected_trials ?? 0} rejected before replay
+                {job.status} · {job.progress}% · {job.attempted_trials}/{plannedTrials} attempted · {job.completed_trials} completed ({executedTrials} executed · {reusedTrials} reused) · {job.failed_trials} failed · {job.invalid_trials} invalid · {job.duplicate_trials} duplicate · {job.rejected_trials ?? 0} rejected before replay
               </div>
               <div className="execution-job__progress" role="progressbar" aria-label={`Research progress ${job.progress}%`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress}>
                 <span style={{ width: `${Math.max(0, Math.min(100, job.progress))}%` }} />

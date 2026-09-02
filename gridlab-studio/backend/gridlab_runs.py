@@ -7,6 +7,7 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Callable, Literal, cast
 
 from fastapi import HTTPException
@@ -59,6 +60,15 @@ from gridlab.results.metrics import compute_metrics
 from gridlab.research.transition_posture import (
     COMPACTION_SCHEMA_VERSION,
     compact_transition_posture_evidence,
+)
+from gridlab.indicators.regime import REGIME_CLASSIFIER_VERSION, classify_regime_snapshots
+from backend.research_cache import (
+    ImmutableCandle,
+    PreparedMarketData,
+    RESEARCH_CACHE,
+    freeze_raw_market,
+    preprocessing_identity,
+    raw_market_identity,
 )
 
 
@@ -892,6 +902,115 @@ def _projection_accounting_for_gridlab(
     )
 
 
+def _prepared_market_data(
+    selection: GridLabDatasetSelectionResponse,
+    repository_root: Path,
+    execution_spec: Any,
+) -> PreparedMarketData:
+    """Resolve immutable market/preprocessing values once per exact input key."""
+    dataset = selection.dataset.model_dump(exclude_none=True) if selection.dataset else {}
+    root = str(repository_root.resolve())
+    raw_key = raw_market_identity(
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        interval=selection.interval,
+        repository_root=root,
+    )
+    raw = RESEARCH_CACHE.get_raw(raw_key)
+    if raw is None:
+        snapshot, loaded = _load_snapshot(selection, repository_root)
+        RESEARCH_CACHE.record("archive_loads")
+        RESEARCH_CACHE.record("normalization_passes")
+        raw = freeze_raw_market(
+            raw_key,
+            snapshot,
+            loaded.as_list(),
+            symbol=str(dataset.get("symbol", selection.symbol)),
+        )
+        RESEARCH_CACHE.put_raw(raw)
+
+    grid_block = getattr(execution_spec, "grid", None)
+    if isinstance(grid_block, dict):
+        regime = grid_block.get("regime")
+        if isinstance(regime, dict):
+            regime = RegimeAdaptationConfig(**regime)
+    else:
+        regime = getattr(grid_block, "regime", None)
+    indicator_inputs = asdict(regime.indicators) if regime is not None else {}
+    prepared_key = preprocessing_identity(
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        interval=selection.interval,
+        classifier_version=(REGIME_CLASSIFIER_VERSION if regime is not None else "none"),
+        indicator_inputs=indicator_inputs,
+        range_lookback_bars=(int(regime.range_lookback_bars) if regime is not None else None),
+        repository_root=root,
+    )
+    prepared = RESEARCH_CACHE.get_indicators(prepared_key)
+    if prepared is not None:
+        return prepared
+
+    if regime is None:
+        prepared = PreparedMarketData(
+            key=prepared_key,
+            symbol=raw.symbol,
+            snapshot=raw.snapshot,
+            candles=raw.candles,
+            indicator_snapshots=(),
+            byte_size=raw.byte_size,
+        )
+        RESEARCH_CACHE.put_indicators(prepared)
+        return prepared
+
+    snapshots = tuple(classify_regime_snapshots(raw.candles, regime.indicators))
+    RESEARCH_CACHE.record("indicator_calculations")
+    prepared_candles: list[ImmutableCandle] = []
+    closes: list[float] = []
+    lookback = max(1, int(regime.range_lookback_bars))
+    for candle, snapshot in zip(raw.candles, snapshots):
+        closes.append(float(candle.close))
+        window = closes[-lookback:]
+        extra = dict(candle.extra)
+        extra.update(
+            {
+                "regime_state": snapshot.state,
+                "regime_reason": snapshot.reason,
+                "regime_warmup": snapshot.warmup,
+                "regime_missing_values": snapshot.missing_values,
+                "regime_classifier_version": snapshot.classifier_version,
+                "atr": float(snapshot.atr or 0.0),
+                "center": float(snapshot.fast_ema or candle.close),
+                "trend_ema": float(snapshot.fast_ema or candle.close),
+                "adx": float(snapshot.adx or 0.0),
+                "rsi": float(snapshot.rsi or 0.0),
+                "roll_low": min(window) if window else float(candle.close),
+                "roll_high": max(window) if window else float(candle.close),
+            }
+        )
+        prepared_candles.append(
+            ImmutableCandle(
+                timestamp=candle.timestamp,
+                open=candle.open,
+                high=candle.high,
+                low=candle.low,
+                close=candle.close,
+                volume=candle.volume,
+                index=candle.index,
+                extra=MappingProxyType(extra),
+            )
+        )
+    prepared = PreparedMarketData(
+        key=prepared_key,
+        symbol=raw.symbol,
+        snapshot=raw.snapshot,
+        candles=tuple(prepared_candles),
+        indicator_snapshots=snapshots,
+        byte_size=raw.byte_size + sum(32 + len(candle.extra) * 16 for candle in prepared_candles),
+    )
+    RESEARCH_CACHE.put_indicators(prepared)
+    return prepared
+
+
 def _run_engine(
     request: GridLabRunRequest,
     selection: GridLabDatasetSelectionResponse,
@@ -900,7 +1019,6 @@ def _run_engine(
     *,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> GridLabRunEvidence:
-    snapshot, data = _load_snapshot(selection, repository_root)
     dataset = (
         selection.dataset.model_dump(exclude_none=True)
         if selection.dataset is not None
@@ -910,27 +1028,14 @@ def _run_engine(
     effective = _effective_grid_config(request, configuration)
     effective["symbol"] = cast(str, dataset["symbol"])
 
-    run_spec = BacktestSpec.from_dict(
-        {
-            **effective,
-            "data": {
-                "kind": "dataframe",
-                "records": [
-                    {
-                        "timestamp": candle.timestamp.isoformat(),
-                        "open": candle.open,
-                        "high": candle.high,
-                        "low": candle.low,
-                        "close": candle.close,
-                        "volume": candle.volume,
-                    }
-                    for candle in data.as_list()
-                ],
-            },
-        }
-    )
+    # The canonical run receives a fresh strategy/engine, while its market
+    # array and past-only indicator traces are immutable process-scope values.
+    run_spec = BacktestSpec.from_dict({**effective})
     config = _build_config(run_spec)
     strategy = _build_strategy(run_spec)
+    prepared = _prepared_market_data(selection, repository_root, run_spec)
+    snapshot = prepared.snapshot_copy()
+    data = prepared.data_source()
     engine = BacktestEngine(config)
     submitted_identity = _canonical_identity("gridlab-submitted/v1", submitted)
     accounting, accounting_unavailable_reason = _projection_accounting_for_gridlab(
@@ -940,6 +1045,7 @@ def _run_engine(
         request_identity=submitted_identity,
         dataset_identity=selection.dataset_identity,
     )
+    RESEARCH_CACHE.record("engine_executions")
     result = engine.run(
         data,
         strategy,

@@ -941,6 +941,13 @@ class ResearchSearchTrial(_Block):
     status: Literal[
         "PENDING", "RUNNING", "COMPLETED", "CANCELLED", "FAILED", "INVALID", "DUPLICATE", "REJECTED"
     ]
+    execution_state: Literal[
+        "not_attempted", "executed", "reused", "rejected", "failed",
+        "duplicate", "invalid", "cancelled",
+    ] = "not_attempted"
+    trial_cache_key: Optional[str] = None
+    reused_from_job_id: Optional[str] = None
+    reused_from_trial_ordinal: Optional[int] = Field(default=None, ge=0)
     static_feasibility: Optional[ResearchStaticFeasibility] = None
     rejection_reasons: list[str] = Field(default_factory=list)
     result: Optional[dict[str, Any]] = None
@@ -1005,6 +1012,9 @@ class ResearchSearchJob(_Block):
     invalid_trials: int = Field(default=0, ge=0)
     duplicate_trials: int = Field(default=0, ge=0)
     rejected_trials: int = Field(default=0, ge=0)
+    executed_trials: int = Field(default=0, ge=0)
+    reused_trials: int = Field(default=0, ge=0)
+    cache_diagnostics: dict[str, int] = Field(default_factory=dict)
     cache_hit: bool = False
     cached_from_job_id: Optional[str] = None
     winner_eligible: bool = False
@@ -1445,6 +1455,10 @@ class ResearchResultCandidateSummary(_Block):
     lifecycle: ResearchResultLifecycle
     eligibility_state: Literal["ELIGIBLE", "INELIGIBLE", "NOT_EVALUATED"]
     eligibility_reason: str
+    execution_state: Literal[
+        "not_attempted", "executed", "reused", "rejected", "failed",
+        "duplicate", "invalid", "cancelled",
+    ] = "not_attempted"
     net_return: Optional[ApiDecimal] = None
     max_drawdown: Optional[ApiDecimal] = None
     links: ResearchResultLinks
@@ -1459,6 +1473,11 @@ class ResearchResultSearchSummary(_Block):
     evaluated_trials: int = Field(ge=0)
     completed_trials: int = Field(ge=0)
     failed_trials: int = Field(ge=0)
+    executed_trials: int = Field(default=0, ge=0)
+    reused_trials: int = Field(default=0, ge=0)
+    rejected_trials: int = Field(default=0, ge=0)
+    duplicate_trials: int = Field(default=0, ge=0)
+    invalid_trials: int = Field(default=0, ge=0)
 
 
 class ResearchResultCatalogueItem(_Block):

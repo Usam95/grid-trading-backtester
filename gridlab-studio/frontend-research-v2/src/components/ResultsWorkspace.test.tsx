@@ -59,6 +59,11 @@ function catalogue(): ResearchResultsCatalogue {
           evaluated_trials: 2,
           completed_trials: 2,
           failed_trials: 0,
+          executed_trials: 2,
+          reused_trials: 0,
+          rejected_trials: 0,
+          duplicate_trials: 0,
+          invalid_trials: 0,
         },
         candidates: [{
           ordinal: 0,
@@ -67,6 +72,7 @@ function catalogue(): ResearchResultsCatalogue {
           lifecycle: "completed",
           eligibility_state: "NOT_EVALUATED",
           eligibility_reason: "Candidate hard gates and ranking have not been evaluated.",
+          execution_state: "executed",
           net_return: 0.1,
           max_drawdown: -0.04,
           links: {

@@ -502,14 +502,32 @@ class SqliteStudioRunStore:
                 benchmark_identity TEXT,
                 engine_identity TEXT NOT NULL,
                 build_identity TEXT NOT NULL,
+                trial_cache_key TEXT,
                 PRIMARY KEY (job_id, trial_ordinal)
             )
             """
         )
+        binding_columns = {
+            str(row[1])
+            for row in self._connection.execute(
+                "PRAGMA table_info(studio_research_trial_artifact_bindings)"
+            ).fetchall()
+        }
+        if "trial_cache_key" not in binding_columns:
+            self._connection.execute(
+                "ALTER TABLE studio_research_trial_artifact_bindings "
+                "ADD COLUMN trial_cache_key TEXT"
+            )
         self._connection.execute(
             """
             CREATE INDEX IF NOT EXISTS studio_research_trial_artifact_bindings_scope_idx
             ON studio_research_trial_artifact_bindings (project_id, job_id)
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_trial_artifact_bindings_trial_cache_idx
+            ON studio_research_trial_artifact_bindings (project_id, trial_cache_key, job_id)
             """
         )
         self._connection.execute(
@@ -1131,6 +1149,10 @@ class SqliteStudioRunStore:
                         "planned_engine_configuration_identity": compact.planned_engine_configuration_identity,
                         "engine_configuration_identity": compact.engine_configuration_identity,
                         "status": compact.status,
+                        "execution_state": compact.execution_state,
+                        "trial_cache_key": compact.trial_cache_key,
+                        "reused_from_job_id": compact.reused_from_job_id,
+                        "reused_from_trial_ordinal": compact.reused_from_trial_ordinal,
                         "static_feasibility": compact.static_feasibility,
                         "rejection_reasons": compact.rejection_reasons,
                         "result_id": compact.result_id,
@@ -1625,6 +1647,12 @@ class SqliteStudioRunStore:
             "invalid_trials": sum(status == "INVALID" for status in statuses),
             "duplicate_trials": sum(status == "DUPLICATE" for status in statuses),
             "rejected_trials": sum(status == "REJECTED" for status in statuses),
+            "executed_trials": sum(
+                trial.execution_state == "executed" for trial in job.trials
+            ),
+            "reused_trials": sum(
+                trial.execution_state == "reused" for trial in job.trials
+            ),
         }
 
     @staticmethod
@@ -1635,6 +1663,7 @@ class SqliteStudioRunStore:
                 trial.model_copy(
                     update={
                         "status": "CANCELLED",
+                        "execution_state": "cancelled",
                         "error": trial.error or "trial cancelled before completion",
                         "result": None,
                     }
@@ -2283,11 +2312,12 @@ class SqliteStudioRunStore:
             job.identity.benchmark,
             job.identity.engine_identity,
             job.identity.build_identity,
+            trial.trial_cache_key,
         )
         existing_binding = self._connection.execute(
             "SELECT job_id, trial_ordinal, project_id, artifact_id, result_id, "
             "configuration_identity, engine_configuration_identity, dataset_identity, "
-            "range_identity, benchmark_identity, engine_identity, build_identity "
+            "range_identity, benchmark_identity, engine_identity, build_identity, trial_cache_key "
             "FROM studio_research_trial_artifact_bindings "
             "WHERE job_id = ? AND trial_ordinal = ?",
             (job.id, trial.ordinal),
@@ -2299,8 +2329,8 @@ class SqliteStudioRunStore:
                     job_id, trial_ordinal, project_id, artifact_id, result_id,
                     configuration_identity, engine_configuration_identity,
                     dataset_identity, range_identity, benchmark_identity,
-                    engine_identity, build_identity
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    engine_identity, build_identity, trial_cache_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 binding,
             )
@@ -2311,6 +2341,71 @@ class SqliteStudioRunStore:
                 f"immutable artifact binding changed: {job.id}:{trial.ordinal}"
             )
         return record
+
+    def _copy_one_research_trial_artifact_binding_in_transaction(
+        self,
+        job: ResearchSearchJob,
+        trial: Any,
+        source_job_id: str,
+        source_ordinal: int,
+    ) -> None:
+        """Copy one verified immutable binding without copying its sections."""
+        metadata = self._connection.execute(
+            "SELECT project_id, artifact_id, result_id, configuration_identity, "
+            "engine_configuration_identity, dataset_identity, range_identity, "
+            "benchmark_identity, engine_identity, build_identity, trial_cache_key "
+            "FROM studio_research_trial_artifact_bindings "
+            "WHERE job_id = ? AND trial_ordinal = ?",
+            (source_job_id, source_ordinal),
+        ).fetchone()
+        if metadata is None:
+            raise ResultArtifactIntegrityError(
+                f"source trial artifact binding is missing: {source_job_id}:{source_ordinal}"
+            )
+        if (
+            metadata[0] != job.project_id
+            or metadata[2] != trial.result_id
+            or metadata[3] != trial.configuration_identity
+            or metadata[4] != trial.engine_configuration_identity
+            or metadata[5] != job.identity.dataset
+            or metadata[6] != job.identity.range
+            or metadata[7] != job.identity.benchmark
+            or metadata[8] != job.identity.engine_identity
+            or metadata[9] != job.identity.build_identity
+            or metadata[10] != trial.trial_cache_key
+        ):
+            raise ResultArtifactIntegrityError(
+                f"source trial artifact identity changed: {source_job_id}:{source_ordinal}"
+            )
+        binding = (
+            job.id,
+            trial.ordinal,
+            *metadata,
+        )
+        existing = self._connection.execute(
+            "SELECT project_id, artifact_id, result_id, configuration_identity, "
+            "engine_configuration_identity, dataset_identity, range_identity, "
+            "benchmark_identity, engine_identity, build_identity, trial_cache_key "
+            "FROM studio_research_trial_artifact_bindings "
+            "WHERE job_id = ? AND trial_ordinal = ?",
+            (job.id, trial.ordinal),
+        ).fetchone()
+        if existing is None:
+            self._connection.execute(
+                """
+                INSERT INTO studio_research_trial_artifact_bindings (
+                    job_id, trial_ordinal, project_id, artifact_id, result_id,
+                    configuration_identity, engine_configuration_identity,
+                    dataset_identity, range_identity, benchmark_identity,
+                    engine_identity, build_identity, trial_cache_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                binding,
+            )
+        elif tuple(existing) != binding[2:]:
+            raise ResultArtifactIntegrityError(
+                f"cached artifact binding changed: {job.id}:{trial.ordinal}"
+            )
 
     def _copy_research_trial_artifact_bindings_in_transaction(
         self, job: ResearchSearchJob
@@ -2331,7 +2426,7 @@ class SqliteStudioRunStore:
             metadata = self._connection.execute(
                 "SELECT project_id, result_id, configuration_identity, "
                 "engine_configuration_identity, dataset_identity, range_identity, "
-                "benchmark_identity, engine_identity, build_identity "
+                "benchmark_identity, engine_identity, build_identity, trial_cache_key "
                 "FROM studio_research_trial_artifact_bindings "
                 "WHERE job_id = ? AND trial_ordinal = ?",
                 (job.cached_from_job_id, trial.ordinal),
@@ -2340,7 +2435,18 @@ class SqliteStudioRunStore:
                 raise ResultArtifactIntegrityError(
                     f"cached trial artifact metadata is missing: {job.id}:{trial.ordinal}"
                 )
-            if metadata[0] != job.project_id or metadata[1] != trial.result_id:
+            if (
+                metadata[0] != job.project_id
+                or metadata[1] != trial.result_id
+                or metadata[2] != trial.configuration_identity
+                or metadata[3] != trial.engine_configuration_identity
+                or metadata[4] != job.identity.dataset
+                or metadata[5] != job.identity.range
+                or metadata[6] != job.identity.benchmark
+                or metadata[7] != job.identity.engine_identity
+                or metadata[8] != job.identity.build_identity
+                or metadata[9] != trial.trial_cache_key
+            ):
                 raise ResultArtifactIntegrityError(
                     f"cached trial artifact identity changed: {job.id}:{trial.ordinal}"
                 )
@@ -2358,7 +2464,7 @@ class SqliteStudioRunStore:
                 "SELECT project_id, artifact_id, result_id, "
                 "configuration_identity, engine_configuration_identity, "
                 "dataset_identity, range_identity, benchmark_identity, "
-                "engine_identity, build_identity "
+                "engine_identity, build_identity, trial_cache_key "
                 "FROM studio_research_trial_artifact_bindings "
                 "WHERE job_id = ? AND trial_ordinal = ?",
                 (job.id, trial.ordinal),
@@ -2370,8 +2476,8 @@ class SqliteStudioRunStore:
                         job_id, trial_ordinal, project_id, artifact_id, result_id,
                         configuration_identity, engine_configuration_identity,
                         dataset_identity, range_identity, benchmark_identity,
-                        engine_identity, build_identity
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        engine_identity, build_identity, trial_cache_key
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     binding,
                 )
@@ -2539,6 +2645,64 @@ class SqliteStudioRunStore:
                 "build": build_identity,
             },
         }
+
+    def find_reusable_research_trial(
+        self,
+        project_id: str,
+        trial_cache_key: str,
+    ) -> dict[str, Any] | None:
+        """Find the newest verified completed artifact for an exact trial key."""
+        rows = self._connection.execute(
+            """
+            SELECT b.job_id, b.trial_ordinal, b.artifact_id, b.result_id,
+                   b.trial_cache_key, j.updated_at
+            FROM studio_research_trial_artifact_bindings AS b
+            JOIN studio_research_search_jobs AS j ON j.job_id = b.job_id
+            WHERE b.project_id = ? AND b.trial_cache_key = ?
+            ORDER BY j.updated_at DESC, b.job_id DESC
+            """,
+            (project_id, trial_cache_key),
+        ).fetchall()
+        for row in rows:
+            source_job_id, source_ordinal, artifact_id, result_id, source_key, _ = row
+            source_job = self.get_research_search_job_status(str(source_job_id))
+            if source_job is None or source_job.project_id != project_id:
+                continue
+            source_trial = next(
+                (item for item in source_job.trials if item.ordinal == int(source_ordinal)),
+                None,
+            )
+            if (
+                source_trial is None
+                or source_trial.status != "COMPLETED"
+                or source_trial.execution_state not in {"executed", "reused"}
+                or source_trial.trial_cache_key != trial_cache_key
+                or source_trial.result_id != result_id
+                or source_trial.artifact_id != artifact_id
+            ):
+                continue
+            try:
+                artifact = self.get_research_search_trial_artifact(
+                    project_id,
+                    str(source_job_id),
+                    int(source_ordinal),
+                    "overview",
+                    expected_result_id=str(result_id),
+                )
+            except ResultArtifactIntegrityError:
+                continue
+            return {
+                "job_id": str(source_job_id),
+                "trial_ordinal": int(source_ordinal),
+                "artifact_id": str(artifact_id),
+                "result_id": str(result_id),
+                "artifact_digest": source_trial.artifact_digest,
+                "artifact_byte_length": source_trial.artifact_byte_length,
+                "artifact_sections": list(source_trial.artifact_sections),
+                "result_summary": dict(source_trial.result_summary),
+                "verified_section": artifact["section"],
+            }
+        return None
 
     def get_research_search_trial_artifact_reachability(
         self, job_id: str
@@ -2859,6 +3023,7 @@ class SqliteStudioRunStore:
         worker_id: str,
         now: datetime | None = None,
         allow_legacy_embedded: bool = True,
+        reuse_source: tuple[str, int] | None = None,
     ) -> ResearchSearchJob | None:
         """Seal a trial and atomically honour a concurrent cancellation."""
         now = now or datetime.now(timezone.utc)
@@ -2895,6 +3060,14 @@ class SqliteStudioRunStore:
                     persisted_trial = trial.model_copy(
                         update=artifact_trial_fields(artifact_record)
                     )
+                elif reuse_source is not None:
+                    self._copy_one_research_trial_artifact_binding_in_transaction(
+                        current,
+                        trial,
+                        reuse_source[0],
+                        reuse_source[1],
+                    )
+                    persisted_trial = trial.model_copy(update={"result": None})
                 else:
                     # A failed/rejected/cancelled outcome still has a compact
                     # terminal ledger entry, but never a null/partial result
@@ -2949,7 +3122,7 @@ class SqliteStudioRunStore:
                 ),
             })
             summary_updated = self._merge_search_lifecycle(
-                current.model_copy(update={"trials": trials}), lifecycle_updated
+                current.model_copy(update={"trials": trials, **counts}), lifecycle_updated
             )
             if current.result_storage == "artifacts":
                 self._write_search_summary_in_transaction(summary_updated)

@@ -11899,6 +11899,21 @@
             "title": "Eligibility State",
             "type": "string"
           },
+          "execution_state": {
+            "default": "not_attempted",
+            "enum": [
+              "not_attempted",
+              "executed",
+              "reused",
+              "rejected",
+              "failed",
+              "duplicate",
+              "invalid",
+              "cancelled"
+            ],
+            "title": "Execution State",
+            "type": "string"
+          },
           "lifecycle": {
             "enum": [
               "running",
@@ -12521,9 +12536,21 @@
             "title": "Completed Trials",
             "type": "integer"
           },
+          "duplicate_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Duplicate Trials",
+            "type": "integer"
+          },
           "evaluated_trials": {
             "minimum": 0.0,
             "title": "Evaluated Trials",
+            "type": "integer"
+          },
+          "executed_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Executed Trials",
             "type": "integer"
           },
           "execution_mode": {
@@ -12544,9 +12571,27 @@
             "title": "Fixed Assumptions",
             "type": "object"
           },
+          "invalid_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Invalid Trials",
+            "type": "integer"
+          },
           "planned_trials": {
             "minimum": 0.0,
             "title": "Planned Trials",
+            "type": "integer"
+          },
+          "rejected_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Rejected Trials",
+            "type": "integer"
+          },
+          "reused_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Reused Trials",
             "type": "integer"
           }
         },
@@ -13003,6 +13048,13 @@
             "title": "Attempted Trials",
             "type": "integer"
           },
+          "cache_diagnostics": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Cache Diagnostics",
+            "type": "object"
+          },
           "cache_hit": {
             "default": false,
             "title": "Cache Hit",
@@ -13100,6 +13152,12 @@
             ],
             "title": "Estimated Remaining Seconds"
           },
+          "executed_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Executed Trials",
+            "type": "integer"
+          },
           "failed_trials": {
             "default": 0,
             "minimum": 0.0,
@@ -13171,6 +13229,12 @@
             ],
             "title": "Result Storage",
             "type": "string"
+          },
+          "reused_trials": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Reused Trials",
+            "type": "integer"
           },
           "started_at": {
             "anyOf": [
@@ -13614,6 +13678,21 @@
             ],
             "title": "Error"
           },
+          "execution_state": {
+            "default": "not_attempted",
+            "enum": [
+              "not_attempted",
+              "executed",
+              "reused",
+              "rejected",
+              "failed",
+              "duplicate",
+              "invalid",
+              "cancelled"
+            ],
+            "title": "Execution State",
+            "type": "string"
+          },
           "ordinal": {
             "minimum": 0.0,
             "title": "Ordinal",
@@ -13670,6 +13749,29 @@
             "title": "Result Summary",
             "type": "object"
           },
+          "reused_from_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reused From Job Id"
+          },
+          "reused_from_trial_ordinal": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reused From Trial Ordinal"
+          },
           "static_feasibility": {
             "anyOf": [
               {
@@ -13693,6 +13795,17 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "trial_cache_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Cache Key"
           }
         },
         "required": [

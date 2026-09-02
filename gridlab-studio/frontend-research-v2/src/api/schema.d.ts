@@ -5555,6 +5555,12 @@ export interface components {
              */
             eligibility_state: "ELIGIBLE" | "INELIGIBLE" | "NOT_EVALUATED";
             /**
+             * Execution State
+             * @default not_attempted
+             * @enum {string}
+             */
+            execution_state: "not_attempted" | "executed" | "reused" | "rejected" | "failed" | "duplicate" | "invalid" | "cancelled";
+            /**
              * Lifecycle
              * @enum {string}
              */
@@ -5735,8 +5741,18 @@ export interface components {
             candidate_ordering: "trial_ordinal_no_ranking";
             /** Completed Trials */
             completed_trials: number;
+            /**
+             * Duplicate Trials
+             * @default 0
+             */
+            duplicate_trials: number;
             /** Evaluated Trials */
             evaluated_trials: number;
+            /**
+             * Executed Trials
+             * @default 0
+             */
+            executed_trials: number;
             /**
              * Execution Mode
              * @enum {string}
@@ -5748,8 +5764,23 @@ export interface components {
             fixed_assumptions: {
                 [key: string]: unknown;
             };
+            /**
+             * Invalid Trials
+             * @default 0
+             */
+            invalid_trials: number;
             /** Planned Trials */
             planned_trials: number;
+            /**
+             * Rejected Trials
+             * @default 0
+             */
+            rejected_trials: number;
+            /**
+             * Reused Trials
+             * @default 0
+             */
+            reused_trials: number;
         };
         /**
          * ResearchResultSectionResponse
@@ -5904,6 +5935,10 @@ export interface components {
              * @default 0
              */
             attempted_trials: number;
+            /** Cache Diagnostics */
+            cache_diagnostics?: {
+                [key: string]: number;
+            };
             /**
              * Cache Hit
              * @default false
@@ -5941,6 +5976,11 @@ export interface components {
             error?: string | null;
             /** Estimated Remaining Seconds */
             estimated_remaining_seconds?: number | null;
+            /**
+             * Executed Trials
+             * @default 0
+             */
+            executed_trials: number;
             /**
              * Failed Trials
              * @default 0
@@ -5980,6 +6020,11 @@ export interface components {
              * @enum {string}
              */
             result_storage: "embedded" | "artifacts";
+            /**
+             * Reused Trials
+             * @default 0
+             */
+            reused_trials: number;
             /** Started At */
             started_at?: string | null;
             /**
@@ -6142,6 +6187,12 @@ export interface components {
             engine_configuration_identity?: string | null;
             /** Error */
             error?: string | null;
+            /**
+             * Execution State
+             * @default not_attempted
+             * @enum {string}
+             */
+            execution_state: "not_attempted" | "executed" | "reused" | "rejected" | "failed" | "duplicate" | "invalid" | "cancelled";
             /** Ordinal */
             ordinal: number;
             /** Parameters */
@@ -6162,12 +6213,18 @@ export interface components {
             result_summary?: {
                 [key: string]: unknown;
             };
+            /** Reused From Job Id */
+            reused_from_job_id?: string | null;
+            /** Reused From Trial Ordinal */
+            reused_from_trial_ordinal?: number | null;
             static_feasibility?: components["schemas"]["ResearchStaticFeasibility"] | null;
             /**
              * Status
              * @enum {string}
              */
             status: "PENDING" | "RUNNING" | "COMPLETED" | "CANCELLED" | "FAILED" | "INVALID" | "DUPLICATE" | "REJECTED";
+            /** Trial Cache Key */
+            trial_cache_key?: string | null;
         };
         /** ResearchSelectedResult */
         ResearchSelectedResult: {
