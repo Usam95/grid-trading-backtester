@@ -909,11 +909,17 @@ def _prepared_market_data(
 ) -> PreparedMarketData:
     """Resolve immutable market/preprocessing values once per exact input key."""
     dataset = selection.dataset.model_dump(exclude_none=True) if selection.dataset else {}
+    interval = str(
+        getattr(selection, "interval", None) or dataset.get("interval") or "1m"
+    )
+    symbol = str(
+        dataset.get("symbol") or getattr(selection, "symbol", None) or ""
+    )
     root = str(repository_root.resolve())
     raw_key = raw_market_identity(
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
-        interval=selection.interval,
+        interval=interval,
         repository_root=root,
     )
     raw = RESEARCH_CACHE.get_raw(raw_key)
@@ -925,7 +931,7 @@ def _prepared_market_data(
             raw_key,
             snapshot,
             loaded.as_list(),
-            symbol=str(dataset.get("symbol", selection.symbol)),
+            symbol=symbol,
         )
         RESEARCH_CACHE.put_raw(raw)
 
@@ -940,7 +946,7 @@ def _prepared_market_data(
     prepared_key = preprocessing_identity(
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
-        interval=selection.interval,
+        interval=interval,
         classifier_version=(REGIME_CLASSIFIER_VERSION if regime is not None else "none"),
         indicator_inputs=indicator_inputs,
         range_lookback_bars=(int(regime.range_lookback_bars) if regime is not None else None),
