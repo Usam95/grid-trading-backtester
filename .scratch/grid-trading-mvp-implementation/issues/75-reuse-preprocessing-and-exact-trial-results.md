@@ -124,3 +124,17 @@ matching, production archive mutation, or real-funds authority was added.
 
 The required feature commit SHA and final no-ff merge SHA are recorded in the
 completion addendum after the feature commit and merge.
+
+## Answer — final merge addendum
+
+The required feature commit is
+`f0abccbe07d0855b0d4d6b9bab094f02e472ae61` with message
+`perf(research): reuse preprocessing and exact trials`. It was authored and
+committed as `usam.sersultanov@gmail.com` on
+`codex/ticket-75-research-preprocessing-cache`.
+
+That feature tip was merged with `--no-ff` into
+`codex/regime-aware-research-studio-migration` at merge commit
+`c022d643e65d1945a571e5456422e00944bb2bc8`. The merge commit author and
+committer are both `usam.sersultanov@gmail.com`; Ticket 73 remains confirmed
+in the merged ancestry.
