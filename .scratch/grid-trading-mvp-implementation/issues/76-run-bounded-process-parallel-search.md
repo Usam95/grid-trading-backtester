@@ -128,3 +128,18 @@ financial-semantic change, or real-funds authority was added.
 
 The required feature commit SHA and final no-ff merge SHA are recorded in the
 completion addendum after the feature commit and merge.
+
+## Answer — final merge addendum
+
+The required feature commit is
+`a525557751161fae8cdc2d3e16e0184eceff73cc` with message
+`perf(research): execute trials in bounded processes`. It was authored and
+committed as `usam.sersultanov@gmail.com` on
+`codex/ticket-76-parallel-research-search`.
+
+That feature tip was merged with `--no-ff` into
+`codex/regime-aware-research-studio-migration` at merge commit
+`0653d7cafa6164d4283dcb62c4c3385e1d3e0420`. The merge commit author and
+committer are both `usam.sersultanov@gmail.com`; Tickets 72 and 75 remain
+confirmed in the merged ancestry. The integration worktree was clean before
+the merge.
