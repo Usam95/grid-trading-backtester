@@ -111,8 +111,8 @@ earlier outcomes remain auditable.
   `dca91d7814c6a6b0f3cfa7927c08283256d4cc77`
   (`feat(research): stage deterministic parameter search`), authored and
   committed as `usam.sersultanov@gmail.com`. The required `--no-ff` merge into
-  `codex/regime-aware-research-studio-migration` is the final integration step;
-  its SHA is recorded in the final handoff.
+  `codex/regime-aware-research-studio-migration` completed as
+  `adfb586bb71c2466aab075b0d6a7df2a2d77f0ee`.
 - Warning/risk: this is bounded development search evidence only. It does not
   open promotion holdout data, grant Paper/Testnet/live authority, or claim
   profitability/Bayesian optimality. The legacy typed frontend still has an
