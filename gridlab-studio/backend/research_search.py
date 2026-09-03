@@ -46,6 +46,7 @@ from backend.schemas import (
     ResearchStaticFeasibility,
 )
 from backend.research_static_feasibility import review_static_grid_feasibility
+from backend.research_capacity import capacity_calibration_for_plan
 
 from gridlab.canonical._identity import content_identity
 from gridlab._version import __version__ as GRIDLAB_VERSION
@@ -1244,6 +1245,15 @@ def build_search_plan(
             "Statically infeasible trial points are preserved in the family but "
             "consume no replay work."
         )
+    capacity_calibration = capacity_calibration_for_plan(
+        available_bars=available_bars,
+        trial_count=replayable_count,
+    )
+    planner_warnings.extend(
+        warning
+        for warning in capacity_calibration.warnings
+        if warning not in planner_warnings
+    )
     preview = ResearchSearchPreview(
         valid=not errors and any(trial.status == "PENDING" for trial in trials),
         project_id=project.id,
@@ -1287,6 +1297,7 @@ def build_search_plan(
                 "conservative replayable-trials x max(10 seconds, "
                 "ceil(admitted one-minute bars / 100)) baseline"
             ),
+            "capacity_calibration": capacity_calibration.model_dump(mode="json"),
         },
         seed=seed,
         holdout_exposed=False,
@@ -1297,11 +1308,14 @@ def build_search_plan(
         # deliberately conservative estimate scales with the selected range
         # instead of presenting every job as a ten-second run.
         estimated_runtime_seconds=(
-            max(10, replayable_count * max(10, math.ceil(available_bars / 100)))
+            capacity_calibration.estimated_runtime_seconds
+            if capacity_calibration.estimated_runtime_seconds is not None
+            else max(10, replayable_count * max(10, math.ceil(available_bars / 100)))
             if replayable_count
             else 0
         ),
         storage_estimate_bytes=replayable_count * max(20_000, available_bars * 256),
+        capacity_calibration=capacity_calibration,
         warnings=planner_warnings,
         errors=errors,
     )

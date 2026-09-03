@@ -89,6 +89,30 @@ describe("ResearchExecution", () => {
     expect(screen.getByText("42s")).toBeTruthy();
   });
 
+  it("renders workstation capacity and calibration warnings from the backend plan", async () => {
+    const preview = {
+      ...validPreview,
+      capacity_calibration: {
+        schema_version: "research-capacity-calibration/v1",
+        workload_version: "research-capacity-workloads/v1",
+        report_identity: "capacity-report",
+        workstation_identity: "workstation",
+        status: "QUALIFIED",
+        estimated_runtime_seconds: 7,
+        eta_confidence: "high",
+        eta_model: {},
+        limits: [],
+        warnings: ["Limits are measured on the declared workstation."],
+      },
+    } as unknown as ResearchSearchPreview;
+    const port = makePort(vi.fn(async () => []), undefined, preview);
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review execution plan" }));
+    expect(await screen.findByText(/QUALIFIED · high ETA confidence · ~7s/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Capacity qualification"));
+    expect(screen.getByText("Limits are measured on the declared workstation.")).toBeTruthy();
+  });
+
   it("distinguishes a stale worker from a resumable job", async () => {
     const stale = {
       ...runningJob,

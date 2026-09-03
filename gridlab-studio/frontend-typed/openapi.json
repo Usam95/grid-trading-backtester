@@ -9978,6 +9978,212 @@
         "title": "ResearchBenchmarkVenue",
         "type": "object"
       },
+      "ResearchCapacityCalibration": {
+        "description": "The latest workstation-bound qualification available to a plan.",
+        "properties": {
+          "estimated_runtime_seconds": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Runtime Seconds"
+          },
+          "eta_confidence": {
+            "default": "not_available",
+            "enum": [
+              "not_available",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Eta Confidence",
+            "type": "string"
+          },
+          "eta_model": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Eta Model",
+            "type": "object"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCapacityLimit"
+            },
+            "title": "Limits",
+            "type": "array"
+          },
+          "report_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Identity"
+          },
+          "schema_version": {
+            "const": "research-capacity-calibration/v1",
+            "default": "research-capacity-calibration/v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Revision"
+          },
+          "status": {
+            "enum": [
+              "QUALIFIED",
+              "PARTIALLY_QUALIFIED",
+              "ENVIRONMENT_SPECIFIC",
+              "UNQUALIFIED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          },
+          "workload_version": {
+            "minLength": 1,
+            "title": "Workload Version",
+            "type": "string"
+          },
+          "workstation_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workstation Identity"
+          }
+        },
+        "required": [
+          "workload_version",
+          "status"
+        ],
+        "title": "ResearchCapacityCalibration",
+        "type": "object"
+      },
+      "ResearchCapacityLimit": {
+        "description": "One measured capacity claim exposed by the backend plan contract.",
+        "properties": {
+          "budget": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget"
+          },
+          "evidence_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Ref"
+          },
+          "median": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median"
+          },
+          "observed": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed"
+          },
+          "samples": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Samples",
+            "type": "integer"
+          },
+          "spread": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spread"
+          },
+          "status": {
+            "enum": [
+              "PROVEN",
+              "MISSED",
+              "ENVIRONMENT_SPECIFIC",
+              "UNQUALIFIED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "unit": {
+            "minLength": 1,
+            "title": "Unit",
+            "type": "string"
+          },
+          "workload_id": {
+            "minLength": 1,
+            "title": "Workload Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload_id",
+          "status",
+          "unit"
+        ],
+        "title": "ResearchCapacityLimit",
+        "type": "object"
+      },
       "ResearchConfigurationActivationRule": {
         "description": "A backend-owned predicate controlling whether a catalogue field applies.",
         "properties": {
@@ -13621,6 +13827,16 @@
           "build_identity": {
             "title": "Build Identity",
             "type": "string"
+          },
+          "capacity_calibration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchCapacityCalibration"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "configuration_identity": {
             "title": "Configuration Identity",

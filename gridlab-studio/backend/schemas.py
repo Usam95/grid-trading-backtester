@@ -903,6 +903,44 @@ class ResearchSearchRequest(_Block):
         return self
 
 
+class ResearchCapacityLimit(_Block):
+    """One measured capacity claim exposed by the backend plan contract."""
+
+    workload_id: str = Field(min_length=1)
+    status: Literal[
+        "PROVEN", "MISSED", "ENVIRONMENT_SPECIFIC", "UNQUALIFIED"
+    ]
+    observed: Optional[float] = Field(default=None, ge=0)
+    budget: Optional[float] = Field(default=None, ge=0)
+    unit: str = Field(min_length=1)
+    samples: int = Field(default=0, ge=0)
+    median: Optional[float] = Field(default=None, ge=0)
+    spread: Optional[float] = Field(default=None, ge=0)
+    evidence_ref: Optional[str] = None
+
+
+class ResearchCapacityCalibration(_Block):
+    """The latest workstation-bound qualification available to a plan."""
+
+    schema_version: Literal["research-capacity-calibration/v1"] = (
+        "research-capacity-calibration/v1"
+    )
+    workload_version: str = Field(min_length=1)
+    report_identity: Optional[str] = None
+    workstation_identity: Optional[str] = None
+    source_revision: Optional[str] = None
+    status: Literal[
+        "QUALIFIED", "PARTIALLY_QUALIFIED", "ENVIRONMENT_SPECIFIC", "UNQUALIFIED"
+    ]
+    estimated_runtime_seconds: Optional[int] = Field(default=None, ge=0)
+    eta_confidence: Literal["not_available", "low", "medium", "high"] = (
+        "not_available"
+    )
+    eta_model: dict[str, float] = Field(default_factory=dict)
+    limits: list[ResearchCapacityLimit] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class ResearchSearchPreview(_Block):
     """Immutable, backend-owned execution plan shown before submission."""
 
@@ -939,6 +977,7 @@ class ResearchSearchPreview(_Block):
     estimated_work: str = "small"
     estimated_runtime_seconds: Optional[int] = Field(default=None, ge=0)
     storage_estimate_bytes: Optional[int] = Field(default=None, ge=0)
+    capacity_calibration: Optional[ResearchCapacityCalibration] = None
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
 
