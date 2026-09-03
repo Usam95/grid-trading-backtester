@@ -2,6 +2,15 @@
 
 ## Decisions so far
 
+- Ticket 79 — resolved (2026-09-03). The declared multi-year and staged search
+  capacity qualification completed on the declared workstation and is
+  **PARTIALLY_QUALIFIED**. Linear scaling, 93,000/525,600-bar warm replay,
+  the 512-trial family, staged compact-outcome/finalist persistence, cache,
+  retry/restart, and navigation evidence are proven. Heartbeat latency and
+  representative job metadata missed budget, and full canonical replay of all
+  10,000 staged trials remains unqualified. Evidence is recorded in
+  `analysis-reports/research-capacity-qualification.json` and `.md`.
+
 - Ticket 68 — resolved (2026-08-30). Long canonical replays now emit durable
   heartbeat/progress facts, retain honest trial counters, use range-scaled
   baseline estimates, and expose active/slow/stale/resumable/terminal states
@@ -316,12 +325,12 @@ pathological workload.
 - [Ticket 71 — Reject statically infeasible trials before replay](issues/71-reject-statically-infeasible-trials.md) — resolved; static feasibility rejection and focused regression evidence are recorded; merged as `fbb1c56`.
 - [Ticket 72 — Expand a lightweight durable research-progress seam](issues/72-expand-lightweight-research-progress-seam.md) — resolved; compact lifecycle persistence, legacy backfill, restart/cancellation/heartbeat races, and timing evidence are recorded above.
 - [Ticket 73 — Migrate trials to immutable result artifacts](issues/73-migrate-trials-to-immutable-result-artifacts.md) — ready-for-agent; blockers 70 and 72 are resolved.
-- [Ticket 74 — Contract embedded research-result payloads](issues/74-contract-embedded-research-result-payloads.md) — blocked by 73.
+- [Ticket 74 — Contract embedded research-result payloads](issues/74-contract-embedded-research-result-payloads.md) — resolved; merged as `f41f4ae`.
 - [Ticket 75 — Reuse preprocessing and exact trial results](issues/75-reuse-preprocessing-and-exact-trial-results.md) — resolved; exact content-identified preprocessing and immutable trial-artifact reuse are verified.
-- [Ticket 76 — Run bounded process-parallel research search](issues/76-run-bounded-process-parallel-search.md) — resolved; bounded deterministic process execution, artifact handoff, cancellation, restart, failure, parity, and Windows-spawn evidence are recorded above.
-- [Ticket 77 — Add a parity-proven compiled GridLab kernel](issues/77-add-parity-proven-compiled-gridlab-kernel.md) — blocked by 69 and 70.
+- [Ticket 76 — Run bounded process-parallel research search](issues/76-run-bounded-process-parallel-search.md) — resolved; bounded deterministic process execution, artifact handoff, cancellation, restart, failure, parity, and Windows-spawn evidence are recorded above; merged as `0653d7c`.
+- [Ticket 77 — Add a parity-proven compiled GridLab kernel](issues/77-add-parity-proven-compiled-gridlab-kernel.md) — resolved; merged as `723e8f1`.
 - [Ticket 78 — Stage deterministic parameter search](issues/78-stage-deterministic-parameter-search.md) — resolved; deterministic staged generation, hard-gated neighborhood refinement, holdout isolation, compact trial outcomes, durable reuse, finalist evidence boundaries, and V2 stage visibility are verified above.
-- [Ticket 79 — Qualify multi-year research capacity](issues/79-qualify-multi-year-research-capacity.md) — blocked by 74, 76, 77, and 78.
+- [Ticket 79 — Qualify multi-year research capacity](issues/79-qualify-multi-year-research-capacity.md) — resolved; implementation `d7bb61f`, no-ff merge `c292464`; capacity is partially qualified with missed heartbeat/metadata budgets and unqualified full staged canonical replay.
 
 For one-by-one Luna execution, use this safe serial order:
 
