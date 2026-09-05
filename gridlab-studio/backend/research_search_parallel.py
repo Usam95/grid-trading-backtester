@@ -537,6 +537,48 @@ class BoundedProcessPool:
             slot.process.exitcode,
         )
 
+    def _get_message_or_replace_dead(
+        self, pending: deque[SearchWorkerTask]
+    ) -> dict[str, Any] | None:
+        """Drain queued worker messages before declaring a process dead.
+
+        ``multiprocessing.Queue`` can deliver a worker's final result just
+        before the child exits.  A dead-process check that runs immediately
+        after a queue timeout must therefore give the queue a short priority
+        window; otherwise a valid result is retried (or raised as a crash).
+        """
+        assert self._result_queue is not None
+        try:
+            return self._result_queue.get(timeout=0.05)
+        except queue.Empty:
+            pass
+
+        try:
+            return self._result_queue.get_nowait()
+        except queue.Empty:
+            pass
+
+        dead_slots = [
+            slot
+            for slot in self._slots
+            if slot.task is not None and not slot.process.is_alive()
+        ]
+        if not dead_slots:
+            return None
+
+        # Let the queue feeder finish the result put before retrying.  This is
+        # deliberately bounded and only runs after a worker has exited.
+        for _ in range(3):
+            time.sleep(0.005)
+            try:
+                return self._result_queue.get_nowait()
+            except queue.Empty:
+                continue
+        for slot in dead_slots:
+            if slot.task is not None and not slot.process.is_alive():
+                self._replace_dead_slot(slot, pending)
+        return None
+
     def run(
         self,
         tasks: list[SearchWorkerTask],
@@ -574,12 +616,8 @@ class BoundedProcessPool:
                         slot.task = task
                         slot.task_queue.put(task)
                         self._message_bytes += self._serialised_size(task)
-                try:
-                    message = self._result_queue.get(timeout=0.05)
-                except queue.Empty:
-                    for slot in list(self._slots):
-                        if slot.task is not None and not slot.process.is_alive():
-                            self._replace_dead_slot(slot, pending)
+                message = self._get_message_or_replace_dead(pending)
+                if message is None:
                     continue
                 self._consume_message(message)
                 kind = message.get("kind")
@@ -621,9 +659,6 @@ class BoundedProcessPool:
                         on_result(result, self._snapshot(len(pending)))
                 elif kind not in {"ready", "started"}:
                     raise ValueError(f"unknown research process message: {kind!r}")
-                for slot in list(self._slots):
-                    if slot.task is not None and not slot.process.is_alive():
-                        self._replace_dead_slot(slot, pending)
             if cancelled:
                 for slot in self._slots:
                     slot.task = None

@@ -60,6 +60,10 @@ export type GridLabRunRequest = components["schemas"]["GridLabRunRequest"];
 export type GridLabRunJob = components["schemas"]["GridLabRunJob"];
 export type GridLabRunConfigurationEvidence = components["schemas"]["GridLabRunConfigurationEvidence"];
 export type GridLabRunEvidence = components["schemas"]["GridLabRunEvidence"];
+export type GridLabBlockedPostureInterval =
+  components["schemas"]["GridLabBlockedPostureInterval"];
+export type GridLabTransitionPostureEvidence =
+  components["schemas"]["GridLabTransitionPostureEvidence"];
 export type GridLabEpochEvidence = components["schemas"]["GridLabEpochEvidence"];
 export type GridLabIndicatorSnapshotEvidence = components["schemas"]["GridLabIndicatorSnapshotEvidence"];
 export type GridSpec = components["schemas"]["GridSpec"];

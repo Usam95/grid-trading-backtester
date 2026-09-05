@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from types import SimpleNamespace
+from unittest.mock import patch
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "gridlab" / "src"))
@@ -59,6 +61,8 @@ from backend.research_search_parallel import (  # noqa: E402
     WorkerResult,
     _process_memory_bytes,
 )
+from backend.research_cache import RESEARCH_CACHE  # noqa: E402
+from backend import research_search_service as research_search_service_module  # noqa: E402
 from backend.studio_runs import SqliteStudioRunStore  # noqa: E402
 from backend.schemas import (  # noqa: E402
     ResearchSearchIdentity,
@@ -501,7 +505,10 @@ def _capacity_job(
         trials=trials,
         result_storage="artifacts",
         planned_trials=trial_count,
-        attempted_trials=sum(trial.status in {"COMPLETED", "FAILED"} for trial in trials),
+        attempted_trials=sum(
+            trial.status in {"RUNNING", "COMPLETED", "FAILED", "REJECTED"}
+            for trial in trials
+        ),
         completed_trials=sum(trial.status == "COMPLETED" for trial in trials),
         rejected_trials=sum(trial.status == "REJECTED" for trial in trials),
         executed_trials=sum(trial.execution_state == "executed" for trial in trials),
@@ -819,8 +826,169 @@ def _probe_controls(tmp: Path, workers: int) -> dict[str, Any]:
     }
 
 
+def _production_staged_capacity_probe(tmp: Path) -> dict[str, Any]:
+    """Measure the real staged service/store/cache seam on a bounded family.
+
+    The 10,000-trial declaration is intentionally not passed to the canonical
+    replay executor.  This probe runs the production durable staged service for
+    32 compact trials, including one finalist artifact, then repeats it from a
+    new store instance with a cold process cache.  The separate 10,000-row
+    persistence probe below remains a compact-orchestration measurement only.
+    """
+    bounded_count = 32
+    family_identity = content_identity(
+        "ticket-81-production-staged-family/v1",
+        {"trial_count": bounded_count, "seed": 81},
+    )
+    trials = [
+        ResearchSearchTrial(
+            ordinal=ordinal,
+            parameters={"ordinal": ordinal},
+            configuration_identity=content_identity(
+                "ticket-81-production-staged-config/v1",
+                {"family": family_identity, "ordinal": ordinal},
+            ),
+            planned_engine_configuration_identity=f"ticket-81-engine-config/{ordinal}",
+            status="PENDING",
+            stage="FINALIST_REPLAY" if ordinal == 0 else "BROAD_EXPLORATION",
+            evidence_level="finalist" if ordinal == 0 else "discovery",
+            finalist=ordinal == 0,
+            finalist_rationale=("bounded production-path finalist" if ordinal == 0 else None),
+            evidence_stage_identity=(
+                content_identity(
+                    "ticket-81-finalist-stage/v1",
+                    {"family": family_identity, "ordinal": ordinal},
+                )
+                if ordinal == 0
+                else None
+            ),
+            finalist_source_ordinal=0 if ordinal == 0 else None,
+            trial_cache_key=content_identity(
+                "ticket-81-production-trial-cache/v1",
+                {"family": family_identity, "ordinal": ordinal},
+            ),
+        )
+        for ordinal in range(bounded_count)
+    ]
+    base = _capacity_job("ticket-81-production-staged-first", family_identity, trials)
+    base = base.model_copy(
+        update={
+            "status": "QUEUED",
+            "progress": 0,
+            "phase": "QUEUED",
+            "stage": "FINALIST_REPLAY",
+            "stage_index": 4,
+            "stage_budget": 1,
+            "stage_remaining": bounded_count,
+            "remaining_budget": bounded_count,
+            "finalist_ordinals": [0],
+            "finalist_identities": [trials[0].configuration_identity],
+            "finalist_rationale": ["bounded production-path finalist"],
+            "winner_eligible": False,
+        }
+    )
+    database = tmp / "ticket-81-production-staged.sqlite3"
+    with SqliteStudioRunStore(database) as store:
+        store.save_research_search_job(base, allow_legacy_embedded=False)
+
+    fake_project = SimpleNamespace(id=base.project_id, revision=1)
+    fake_selection = SimpleNamespace(symbol="QUALIFICATION")
+    fake_configuration = SimpleNamespace()
+
+    def fake_trial_request(_project, _selection, _configuration, trial):
+        return SimpleNamespace(expected_engine_identity=trial.planned_engine_configuration_identity)
+
+    def fake_executor(request, _browser, _panel, _root, _defaults):
+        return SimpleNamespace(
+            submitted_configuration=SimpleNamespace(
+                effective_identity=request.expected_engine_identity
+            ),
+            model_dump=lambda **_kwargs: {
+                "schema_version": "gridlab-run-evidence/v3",
+                "provenance": {"computed": True},
+                "hard_gates": {"all_passed": True},
+                "submitted_configuration": {
+                    "effective_identity": request.expected_engine_identity
+                },
+                "dataset": {"qualification": True},
+                "engine": {
+                    "metrics": {"total_return": "0.01", "max_drawdown": "-0.01"}
+                },
+            },
+        )
+
+    with patch.object(
+        research_search_service_module,
+        "_dependencies",
+        return_value=(fake_project, fake_selection, fake_configuration, None),
+    ), patch.object(
+        research_search_service_module, "_benchmark_admission_errors", return_value=[]
+    ), patch.object(
+        research_search_service_module,
+        "build_search_plan",
+        return_value=(base.preview, trials),
+    ), patch.object(
+        research_search_service_module, "_trial_request", side_effect=fake_trial_request
+    ), patch.object(
+        research_search_service_module,
+        "DatasetAnalysisService",
+        return_value=SimpleNamespace(datasets=lambda: {}),
+    ), patch.object(
+        research_search_service_module,
+        "read_synchronized_production_archive",
+        return_value={},
+    ):
+        started = time.perf_counter()
+        research_search_service_module.execute_research_search_job(
+            base.id, database, tmp, trial_executor=fake_executor
+        )
+        first_elapsed = time.perf_counter() - started
+        with SqliteStudioRunStore(database) as store:
+            first = store.get_research_search_job_status(base.id)
+            first_operator = store.get_research_search_job_operator_status(base.id)
+            artifact_ordinals = store.get_research_search_trial_artifact_reachability(base.id)
+
+        RESEARCH_CACHE.clear()
+        second = base.model_copy(update={"id": "ticket-81-production-staged-second"})
+        with SqliteStudioRunStore(database) as store:
+            store.save_research_search_job(second, allow_legacy_embedded=False)
+        restarted = time.perf_counter()
+        research_search_service_module.execute_research_search_job(
+            second.id, database, tmp, trial_executor=fake_executor
+        )
+        second_elapsed = time.perf_counter() - restarted
+        with SqliteStudioRunStore(database) as store:
+            second_done = store.get_research_search_job_status(second.id)
+
+    if first is None or second_done is None or first_operator is None:
+        raise RuntimeError("production staged capacity probe did not seal both jobs")
+    return {
+        "production_path": "research_search_service.execute_research_search_job",
+        "bounded_trial_count": bounded_count,
+        "first_elapsed_seconds": first_elapsed,
+        "restart_reuse_elapsed_seconds": second_elapsed,
+        "first_status": first.status,
+        "second_status": second_done.status,
+        "first_executed_trials": first.executed_trials,
+        "second_executed_trials": second_done.executed_trials,
+        "second_reused_trials": second_done.reused_trials,
+        "finalist_ordinals": first.finalist_ordinals,
+        "winner_eligible": first.winner_eligible,
+        "immutable_artifact_bindings": len(artifact_ordinals),
+        "full_status_bytes": len(first.model_dump_json().encode("utf-8")),
+        "operator_status_bytes": len(first_operator.model_dump_json().encode("utf-8")),
+        "status_trial_preview_count": len(first_operator.trials),
+        "cache_reused_after_restart": (
+            second_done.reused_trials == bounded_count
+            and second_done.executed_trials == 0
+        ),
+        "canonical_replay_capacity": "UNQUALIFIED",
+    }
+
+
 def _staged_family(tmp: Path) -> dict[str, Any]:
     started = time.perf_counter()
+    production = _production_staged_capacity_probe(tmp / "production-path")
     family_identity = content_identity(
         "ticket-79-staged-capacity-family/v1",
         {"declared_trials": STAGED_TRIAL_COUNT, "seed": 79},
@@ -913,7 +1081,6 @@ def _staged_family(tmp: Path) -> dict[str, Any]:
             )
         )
     job = _capacity_job("ticket79-staged-family", family_identity, trials)
-    job_metadata_bytes = len(job.model_dump_json().encode("utf-8"))
     for trial in trials:
         if not trial.finalist or trial.result is None:
             continue
@@ -937,6 +1104,7 @@ def _staged_family(tmp: Path) -> dict[str, Any]:
     persistence_seconds = time.perf_counter() - persistence_started
     first_size = database.stat().st_size
     with SqliteStudioRunStore(database) as store:
+        operator_status = store.get_research_search_job_operator_status(job.id)
         restarted = store.get_research_search_job_status(job.id)
         if restarted is None:
             raise RuntimeError("store-backed staged checkpoint could not be reopened")
@@ -968,8 +1136,23 @@ def _staged_family(tmp: Path) -> dict[str, Any]:
         "finalist_evidence": finalist_artifacts,
         "finalist_evidence_count": len(finalist_artifacts),
         "database_growth_bytes": first_size,
-        "job_metadata_bytes": job_metadata_bytes,
-        "metadata_scope": "staged_10000_job_snapshot",
+        "full_status_bytes": (
+            len(restarted.model_dump_json().encode("utf-8"))
+            if restarted is not None
+            else 0
+        ),
+        "operator_status_bytes": (
+            len(operator_status.model_dump_json().encode("utf-8"))
+            if operator_status is not None
+            else 0
+        ),
+        "job_metadata_bytes": (
+            len(operator_status.model_dump_json().encode("utf-8"))
+            if operator_status is not None
+            else 0
+        ),
+        "metadata_scope": "bounded_operator_status_projection",
+        "production_path": production,
         "full_canonical_replay_capacity": "UNQUALIFIED",
         "restart_safe": (
             checkpoint_count == STAGED_TRIAL_COUNT
@@ -1085,6 +1268,7 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
         _limit("trial-32-family", "PROVEN", float(families["32"]["elapsed_seconds"]["median"]), None, "seconds", args.trial_repeats, float(families["32"]["elapsed_seconds"]["median"]), float(families["32"]["elapsed_seconds"]["spread"]), "trial_families.32"),
         _limit("trial-512-90-day", _status(float(trial_512["median"]), 900.0), float(trial_512["median"]), 900.0, "seconds", int(trial_512["samples"]), float(trial_512["median"]), float(trial_512["spread"]), "trial_families.512"),
         _limit("staged-10000-family", _status(staged_elapsed, STAGED_FAMILY_BUDGET_SECONDS), staged_elapsed, STAGED_FAMILY_BUDGET_SECONDS, "seconds", 1, staged_elapsed, 0.0, "staged_family"),
+        _limit("staged-production-bounded-family", _status(float(staged["production_path"]["first_elapsed_seconds"]), STAGED_FAMILY_BUDGET_SECONDS), float(staged["production_path"]["first_elapsed_seconds"]), STAGED_FAMILY_BUDGET_SECONDS, "seconds", 1, float(staged["production_path"]["first_elapsed_seconds"]), 0.0, "staged_family.production_path"),
         _limit("staged-10000-full-canonical-replay", "UNQUALIFIED", None, None, "not_measured", 0, None, None, "staged_family.full_canonical_replay"),
         _limit("heartbeat-latency", _status(float(heartbeat["max_milliseconds"]), HEARTBEAT_BUDGET_MILLISECONDS), float(heartbeat["max_milliseconds"]), HEARTBEAT_BUDGET_MILLISECONDS, "milliseconds", int(heartbeat["sample_count"]) * 2, float(heartbeat["max_milliseconds"]), float(heartbeat["large_completed_trials"]["spread"]), "controls.heartbeat"),
         _limit("heartbeat-scaling", heartbeat_scaling_status, float(heartbeat["scaling_ratio"]), HEARTBEAT_SCALING_MAX_RATIO, "ratio", int(heartbeat["sample_count"]), float(heartbeat["scaling_ratio"]), 0.0, "controls.heartbeat.scaling_ratio"),
@@ -1093,7 +1277,7 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
     ]
     warnings = [
         "The declared archive input is a deterministic synthetic qualification fixture, not a Binance production archive.",
-        "The 10,000-trial staged family qualifies compact-outcome generation/persistence plus eight canonical finalist replays; it is not a claim that 10,000 full 90-day replays fit the workstation.",
+        "The production staged service was measured on one bounded 32-trial family with durable status, cache reuse, and one finalist artifact. The separate 10,000-row probe measures compact persistence only; it is not a claim that 10,000 full canonical replays fit the workstation.",
         "Absolute wall-clock and resource measurements are workstation-specific and must be requalified after material host, dependency, engine, or workload changes.",
     ]
     if not controls["cache_reuse"]["reused"]:
@@ -1265,7 +1449,7 @@ def _render_report(payload: dict[str, Any]) -> str:
             "",
             "## Staged 10,000-trial family",
             "",
-            f"The family retained `{staged['compact_outcomes_retained']:,}` compact outcomes, including `{staged['finalist_evidence_count']}` finalist artifacts with all declared sections. It completed in `{staged['elapsed_seconds']:.3f}s` against a published `{staged['budget_seconds']:.1f}s` workstation budget. Restart checkpoint: `{staged['restart_safe']}`. Full 10,000-trial canonical replay capacity remains **{staged['full_canonical_replay_capacity']}**.",
+            f"The production staged service completed `{staged['production_path']['bounded_trial_count']}` bounded trials in `{staged['production_path']['first_elapsed_seconds']:.3f}s`, then reused `{staged['production_path']['second_reused_trials']}` immutable artifacts after a cache/process restart; finalist eligibility was `{staged['production_path']['winner_eligible']}`. The separate compact probe retained `{staged['compact_outcomes_retained']:,}` rows and `{staged['finalist_evidence_count']}` finalist artifacts in `{staged['elapsed_seconds']:.3f}s`. Restart checkpoint: `{staged['restart_safe']}`. Full 10,000-trial canonical replay capacity remains **{staged['full_canonical_replay_capacity']}**.",
             "",
             "## Controls and honest limits",
             "",

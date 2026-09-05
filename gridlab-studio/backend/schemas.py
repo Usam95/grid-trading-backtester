@@ -1161,9 +1161,10 @@ class ResearchSearchJobLifecycle(_Block):
     """Compact durable lifecycle state for one search job.
 
     This is an internal persistence/read-model contract.  It intentionally
-    contains no request, preview, identity, trial parameters, or immutable
-    result bodies; trial outcomes and artifact references live in the compact
-    search summary, while legacy payloads remain readable for compatibility.
+    contains no trial parameters or immutable result bodies.  The bounded
+    metadata projection is used to reconstruct operator status without opening
+    the trial summary; trial outcomes and artifact references remain available
+    through ordinal-scoped reads.
     """
 
     schema_version: Literal["research-search-lifecycle/v1"] = "research-search-lifecycle/v1"
@@ -1211,6 +1212,7 @@ class ResearchSearchJobLifecycle(_Block):
     worker_id: Optional[str] = None
     claimed_at: Optional[datetime] = None
     terminal_summary: Optional[ResearchSearchTerminalSummary] = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 # --- Research benchmark registry (Ticket 55) -------------------------------

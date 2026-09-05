@@ -29,6 +29,7 @@ from backend.schemas import (
     ResearchBenchmarkSelection,
     ResearchSearchJob,
     ResearchSearchJobLifecycle,
+    ResearchSearchTrial,
     ResearchSearchTerminalSummary,
     ResearchSearchWorkerHistoryEntry,
     StudioBacktestRun,
@@ -136,16 +137,27 @@ _SEARCH_LIFECYCLE_PARALLEL_COLUMNS = (
     "memory_high_water_bytes",
     "process_message_bytes",
 )
+_SEARCH_LIFECYCLE_STATUS_COLUMNS = (
+    "metadata_json",
+)
 _SEARCH_LIFECYCLE_COLUMNS = (
+    *_SEARCH_LIFECYCLE_LEGACY_COLUMNS,
+    *_SEARCH_LIFECYCLE_PARALLEL_COLUMNS,
+    *_SEARCH_LIFECYCLE_STATUS_COLUMNS,
+)
+_SEARCH_LIFECYCLE_PRE_METADATA_COLUMNS = (
     *_SEARCH_LIFECYCLE_LEGACY_COLUMNS,
     *_SEARCH_LIFECYCLE_PARALLEL_COLUMNS,
 )
 _SEARCH_LIFECYCLE_COMPATIBLE_SHAPES = (
     _SEARCH_LIFECYCLE_LEGACY_COLUMNS,
     ("schema_version", *_SEARCH_LIFECYCLE_LEGACY_COLUMNS),
+    _SEARCH_LIFECYCLE_PRE_METADATA_COLUMNS,
+    ("schema_version", *_SEARCH_LIFECYCLE_PRE_METADATA_COLUMNS),
     _SEARCH_LIFECYCLE_COLUMNS,
     ("schema_version", *_SEARCH_LIFECYCLE_COLUMNS),
 )
+SEARCH_STATUS_TRIAL_PREVIEW_LIMIT = 32
 _SEARCH_RESULT_MIGRATION_STAGES = frozenset(
     {
         "SOURCE_PRESERVED",
@@ -376,7 +388,8 @@ class SqliteStudioRunStore:
                 parallel_efficiency REAL,
                 cpu_utilization_percent REAL,
                 memory_high_water_bytes INTEGER NOT NULL DEFAULT 0,
-                process_message_bytes INTEGER NOT NULL DEFAULT 0
+                process_message_bytes INTEGER NOT NULL DEFAULT 0,
+                metadata_json TEXT NOT NULL DEFAULT '{}'
             )
             """
         )
@@ -721,6 +734,20 @@ class SqliteStudioRunStore:
                     f"PRAGMA table_info({_SEARCH_LIFECYCLE_TABLE})"
                 ).fetchall()
             )
+        if lifecycle_columns in (
+            _SEARCH_LIFECYCLE_PRE_METADATA_COLUMNS,
+            ("schema_version", *_SEARCH_LIFECYCLE_PRE_METADATA_COLUMNS),
+        ):
+            self._connection.execute(
+                f"ALTER TABLE {_SEARCH_LIFECYCLE_TABLE} "
+                "ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'"
+            )
+            lifecycle_columns = tuple(
+                str(info[1])
+                for info in self._connection.execute(
+                    f"PRAGMA table_info({_SEARCH_LIFECYCLE_TABLE})"
+                ).fetchall()
+            )
         if lifecycle_columns not in (
             _SEARCH_LIFECYCLE_COLUMNS,
             ("schema_version", *_SEARCH_LIFECYCLE_COLUMNS),
@@ -928,7 +955,7 @@ class SqliteStudioRunStore:
                 configured_workers, active_workers, queued_trials,
                 completed_throughput_per_second, parallel_efficiency,
                 cpu_utilization_percent, memory_high_water_bytes,
-                process_message_bytes
+                process_message_bytes, metadata_json
             )
             SELECT
                 job_id,
@@ -989,6 +1016,7 @@ class SqliteStudioRunStore:
                 ,json_extract(payload_json, '$.cpu_utilization_percent')
                 ,CAST(COALESCE(json_extract(payload_json, '$.memory_high_water_bytes'), 0) AS INTEGER)
                 ,CAST(COALESCE(json_extract(payload_json, '$.process_message_bytes'), 0) AS INTEGER)
+                ,'{{}}'
             FROM studio_research_search_jobs AS source{where}
             """,
             parameters,
@@ -1015,6 +1043,33 @@ class SqliteStudioRunStore:
         return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
     @staticmethod
+    def _search_status_metadata(job: ResearchSearchJob) -> dict[str, Any]:
+        """Keep operator reconstruction independent from the trial ledger."""
+        return {
+            "stage": job.stage,
+            "stage_index": job.stage_index,
+            "stage_progress": job.stage_progress,
+            "stage_budget": job.stage_budget,
+            "stage_consumed": job.stage_consumed,
+            "stage_remaining": job.stage_remaining,
+            "consumed_budget": job.consumed_budget,
+            "remaining_budget": job.remaining_budget,
+            "eta_confidence": job.eta_confidence,
+            "neighborhood_decisions": job.neighborhood_decisions[-64:],
+            "finalist_ordinals": job.finalist_ordinals[-128:],
+            "finalist_identities": job.finalist_identities[-128:],
+            "finalist_rationale": job.finalist_rationale[-128:],
+            "holdout_exposed": job.holdout_exposed,
+            "request": job.request.model_dump(mode="json"),
+            "preview": job.preview.model_dump(mode="json"),
+            "identity": job.identity.model_dump(mode="json"),
+            "result_storage": job.result_storage,
+            "executed_trials": job.executed_trials,
+            "reused_trials": job.reused_trials,
+            "cache_diagnostics": dict(job.cache_diagnostics),
+        }
+
+    @staticmethod
     def _lifecycle_from_job(job: ResearchSearchJob) -> ResearchSearchJobLifecycle:
         terminal = job.status in {"COMPLETED", "CANCELLED", "FAILED"}
         terminal_summary = (
@@ -1024,6 +1079,10 @@ class SqliteStudioRunStore:
                 "checkpoint": job.checkpoint,
                 "completed_trials": job.completed_trials,
                 "failed_trials": job.failed_trials,
+                "planned_trials": job.planned_trials,
+                "invalid_trials": job.invalid_trials,
+                "duplicate_trials": job.duplicate_trials,
+                "rejected_trials": job.rejected_trials,
                 "winner_eligible": job.winner_eligible,
             }
             if terminal
@@ -1072,6 +1131,7 @@ class SqliteStudioRunStore:
             worker_id=job.worker_id,
             claimed_at=job.claimed_at,
             terminal_summary=terminal_summary or None,
+            metadata=SqliteStudioRunStore._search_status_metadata(job),
         )
 
     @classmethod
@@ -1087,6 +1147,12 @@ class SqliteStudioRunStore:
             if not terminal_payload
             else ResearchSearchTerminalSummary.model_validate(terminal_payload)
         )
+        try:
+            metadata = json.loads(values.get("metadata_json") or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
         return ResearchSearchJobLifecycle(
             id=str(values["job_id"]),
             project_id=str(values["project_id"]),
@@ -1154,6 +1220,7 @@ class SqliteStudioRunStore:
             worker_id=values["worker_id"],
             claimed_at=cls._lifecycle_datetime(values["claimed_at"]),
             terminal_summary=terminal_summary,
+            metadata=metadata,
         )
 
     def _read_search_lifecycle_in_transaction(
@@ -1218,7 +1285,10 @@ class SqliteStudioRunStore:
             "cached_from_job_id": lifecycle.cached_from_job_id,
             "winner_eligible": int(lifecycle.winner_eligible),
             "worker_history_json": json.dumps(
-                [entry.model_dump(mode="python") for entry in lifecycle.worker_history],
+                [
+                    entry.model_dump(mode="python")
+                    for entry in lifecycle.worker_history[-64:]
+                ],
                 default=_exact_json_default,
                 separators=(",", ":"),
             ),
@@ -1231,6 +1301,11 @@ class SqliteStudioRunStore:
                     )
                     else lifecycle.terminal_summary
                 ),
+                default=_exact_json_default,
+                separators=(",", ":"),
+            ),
+            "metadata_json": json.dumps(
+                lifecycle.metadata,
                 default=_exact_json_default,
                 separators=(",", ":"),
             ),
@@ -1815,7 +1890,10 @@ class SqliteStudioRunStore:
         statuses = [trial.status for trial in job.trials]
         return {
             "planned_trials": len(statuses) or job.preview.generated_trial_count,
-            "attempted_trials": sum(status in {"RUNNING", "COMPLETED", "FAILED"} for status in statuses),
+            "attempted_trials": sum(
+                status in {"RUNNING", "COMPLETED", "FAILED", "REJECTED"}
+                for status in statuses
+            ),
             "completed_trials": sum(status == "COMPLETED" for status in statuses),
             "failed_trials": sum(status == "FAILED" for status in statuses),
             "invalid_trials": sum(status == "INVALID" for status in statuses),
@@ -1904,6 +1982,199 @@ class SqliteStudioRunStore:
         if summary is None:
             return None
         return self._merge_search_lifecycle(summary, lifecycle)
+
+    def _legacy_search_status_metadata_in_transaction(
+        self, job_id: str
+    ) -> dict[str, Any]:
+        """Project only top-level status metadata from a pre-Ticket 81 row."""
+        row = self._connection.execute(
+            """
+            SELECT json_extract(
+                payload_json, '$.request', '$.preview', '$.identity',
+                '$.stage', '$.stage_index', '$.stage_progress',
+                '$.stage_budget', '$.stage_consumed', '$.stage_remaining',
+                '$.consumed_budget', '$.remaining_budget', '$.eta_confidence',
+                '$.neighborhood_decisions', '$.finalist_ordinals',
+                '$.finalist_identities', '$.finalist_rationale',
+                '$.holdout_exposed', '$.result_storage', '$.executed_trials',
+                '$.reused_trials', '$.cache_diagnostics'
+            )
+            FROM studio_research_search_jobs WHERE job_id = ?
+            """,
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return {}
+        try:
+            values = json.loads(row[0])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return {}
+        if not isinstance(values, list):
+            return {}
+        keys = (
+            "request",
+            "preview",
+            "identity",
+            "stage",
+            "stage_index",
+            "stage_progress",
+            "stage_budget",
+            "stage_consumed",
+            "stage_remaining",
+            "consumed_budget",
+            "remaining_budget",
+            "eta_confidence",
+            "neighborhood_decisions",
+            "finalist_ordinals",
+            "finalist_identities",
+            "finalist_rationale",
+            "holdout_exposed",
+            "result_storage",
+            "executed_trials",
+            "reused_trials",
+            "cache_diagnostics",
+        )
+        return {
+            key: value
+            for key, value in zip(keys, values, strict=True)
+            if value is not None
+        }
+
+    def _read_search_trial_page_in_transaction(
+        self, job_id: str, *, offset: int = 0, limit: int = SEARCH_STATUS_TRIAL_PREVIEW_LIMIT
+    ) -> tuple[list[Any], int]:
+        """Read only one compact ordinal page; never validates the full ledger."""
+        offset = max(0, int(offset))
+        limit = max(0, min(int(limit), SEARCH_STATUS_TRIAL_PREVIEW_LIMIT))
+        summary_table = self._connection.execute(
+            "SELECT summary_json FROM studio_research_search_job_summaries "
+            "WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if summary_table is not None:
+            source_table = "studio_research_search_job_summaries"
+            source_json = "summary_json"
+        else:
+            source_table = "studio_research_search_jobs"
+            source_json = "payload_json"
+        count_row = self._connection.execute(
+            f"SELECT json_array_length({source_json}, '$.trials') "
+            f"FROM {source_table} WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        count = int(count_row[0] or 0) if count_row is not None else 0
+        if limit == 0 or count == 0:
+            return [], count
+        rows = self._connection.execute(
+            f"""
+            SELECT json_remove(trial.value, '$.result')
+            FROM {source_table} AS source
+            JOIN json_each(source.{source_json}, '$.trials') AS trial
+            WHERE source.job_id = ?
+              AND CAST(json_extract(trial.value, '$.ordinal') AS INTEGER) >= ?
+            ORDER BY CAST(json_extract(trial.value, '$.ordinal') AS INTEGER)
+            LIMIT ?
+            """,
+            (job_id, offset, limit),
+        ).fetchall()
+        return [
+            ResearchSearchTrial.model_validate_json(row[0])
+            for row in rows
+        ], count
+
+    def _read_search_trial_in_transaction(
+        self, job_id: str, ordinal: int
+    ) -> Any | None:
+        """Read one compact trial by ordinal for result navigation."""
+        summary_table = self._connection.execute(
+            "SELECT summary_json FROM studio_research_search_job_summaries "
+            "WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if summary_table is not None:
+            source_table = "studio_research_search_job_summaries"
+            source_json = "summary_json"
+        else:
+            source_table = "studio_research_search_jobs"
+            source_json = "payload_json"
+        row = self._connection.execute(
+            f"""
+            SELECT json_remove(trial.value, '$.result')
+            FROM {source_table} AS source
+            JOIN json_each(source.{source_json}, '$.trials') AS trial
+            WHERE source.job_id = ?
+              AND CAST(json_extract(trial.value, '$.ordinal') AS INTEGER) = ?
+            LIMIT 1
+            """,
+            (job_id, ordinal),
+        ).fetchone()
+        if row is None:
+            return None
+        return ResearchSearchTrial.model_validate_json(row[0])
+
+    def get_research_search_trial(
+        self, job_id: str, ordinal: int
+    ) -> Any | None:
+        """Public ordinal-scoped compact trial read for Results navigation."""
+        trial = self._read_search_trial_in_transaction(job_id, ordinal)
+        self._connection.commit()
+        return trial
+
+    def get_research_search_job_operator_status(
+        self,
+        job_id: str,
+        *,
+        trial_offset: int = 0,
+        trial_limit: int = SEARCH_STATUS_TRIAL_PREVIEW_LIMIT,
+    ) -> ResearchSearchJob | None:
+        """Read bounded operator metadata plus a small compact trial preview."""
+        lifecycle = self._read_search_lifecycle_in_transaction(job_id)
+        if lifecycle is None:
+            self._connection.commit()
+            return None
+        metadata = lifecycle.metadata or self._legacy_search_status_metadata_in_transaction(
+            job_id
+        )
+        trials, _trial_count = self._read_search_trial_page_in_transaction(
+            job_id, offset=trial_offset, limit=trial_limit
+        )
+        if not metadata:
+            self._connection.commit()
+            return None
+        payload = dict(metadata)
+        payload.update(
+            lifecycle.model_dump(
+                mode="json", exclude={"schema_version", "terminal_summary", "metadata"}
+            )
+        )
+        payload["worker_history"] = [
+            entry.model_dump(mode="json") for entry in lifecycle.worker_history
+        ]
+        payload["trials"] = trials
+        result = ResearchSearchJob.model_validate(payload)
+        self._connection.commit()
+        return result
+
+    def list_research_search_job_operator_statuses(
+        self, project_id: str | None = None
+    ) -> list[ResearchSearchJob]:
+        """List bounded status projections without opening summary JSON rows."""
+        if project_id is None:
+            rows = self._connection.execute(
+                f"SELECT job_id FROM {_SEARCH_LIFECYCLE_TABLE} ORDER BY updated_at DESC"
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                f"SELECT job_id FROM {_SEARCH_LIFECYCLE_TABLE} "
+                "WHERE project_id = ? ORDER BY updated_at DESC",
+                (project_id,),
+            ).fetchall()
+        return [
+            status
+            for row in rows
+            if (status := self.get_research_search_job_operator_status(str(row[0])))
+            is not None
+        ]
 
     def _write_search_job_in_transaction(self, job: ResearchSearchJob) -> None:
         self._connection.execute(
@@ -2834,14 +3105,14 @@ class SqliteStudioRunStore:
             "engine_identity": engine_identity,
             "build_identity": build_identity,
         }
-        expected_job = self.get_research_search_job_status(job_id)
+        expected_job = self.get_research_search_job_operator_status(
+            job_id, trial_limit=0
+        )
         if expected_job is None or expected_job.project_id != project_id:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact job identity is missing: {job_id}"
             )
-        expected_trial = next(
-            (item for item in expected_job.trials if item.ordinal == ordinal), None
-        )
+        expected_trial = self.get_research_search_trial(job_id, ordinal)
         if expected_trial is None:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact trial identity is missing: {job_id}:{ordinal}"
@@ -2854,12 +3125,24 @@ class SqliteStudioRunStore:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact source job is missing: {job_id}"
             )
+        detailed_trial_row = self._connection.execute(
+            """
+            SELECT trial.value
+            FROM studio_research_search_jobs AS source
+            JOIN json_each(source.payload_json, '$.trials') AS trial
+            WHERE source.job_id = ?
+              AND CAST(json_extract(trial.value, '$.ordinal') AS INTEGER) = ?
+            LIMIT 1
+            """,
+            (job_id, ordinal),
+        ).fetchone()
         try:
-            detailed_job = ResearchSearchJob.model_validate_json(detailed_row[0])
-            detailed_trial = next(
-                item for item in detailed_job.trials if item.ordinal == ordinal
+            if detailed_trial_row is None:
+                raise ValueError("trial is missing")
+            detailed_trial = ResearchSearchTrial.model_validate_json(
+                detailed_trial_row[0]
             )
-        except (StopIteration, TypeError, ValueError) as exc:
+        except (TypeError, ValueError) as exc:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact source ledger is invalid: {job_id}:{ordinal}"
             ) from exc
@@ -2879,7 +3162,7 @@ class SqliteStudioRunStore:
                 f"immutable result artifact summary disagrees with source ledger: {job_id}:{ordinal}"
             )
         if isinstance(detailed_trial.result, dict) and detailed_trial.result:
-            if expected_trial.result_summary != compact_result_summary(detailed_trial.result):
+            if record["summary"] != compact_result_summary(detailed_trial.result):
                 raise ResultArtifactIntegrityError(
                     f"immutable result artifact summary disagrees with source result: {job_id}:{ordinal}"
                 )
@@ -3446,7 +3729,9 @@ class SqliteStudioRunStore:
             cancelling = lifecycle.status == "CANCELLING"
             planned_count = max(1, counts["planned_trials"])
             sealed_count = sum(
-                item.status in {"COMPLETED", "FAILED", "INVALID", "DUPLICATE"}
+                item.status in {
+                    "COMPLETED", "FAILED", "INVALID", "DUPLICATE", "REJECTED"
+                }
                 for item in trials
             )
             lifecycle_updated = lifecycle.model_copy(update={
