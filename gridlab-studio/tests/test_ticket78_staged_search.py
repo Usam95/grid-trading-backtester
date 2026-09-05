@@ -312,6 +312,9 @@ def test_staged_job_appends_refinement_outcomes_without_opening_holdout(
             model_dump=lambda **_kwargs: {
                 "schema_version": "gridlab-run-evidence/v3",
                 "provenance": {"computed": True},
+                "hard_gates": {"all_passed": True},
+                "submitted_configuration": {"effective_identity": expected[levels]},
+                "dataset": {},
                 "engine": {"metrics": {"total_return": str(levels / 1000), "max_drawdown": "-0.01"}},
             },
         )
@@ -384,6 +387,9 @@ def test_staged_job_resumes_after_an_interrupted_durable_prefix(
             model_dump=lambda **_kwargs: {
                 "schema_version": "gridlab-run-evidence/v3",
                 "provenance": {"computed": True},
+                "hard_gates": {"all_passed": True},
+                "submitted_configuration": {"effective_identity": expected[level]},
+                "dataset": {},
                 "engine": {"metrics": {"total_return": "0.1", "max_drawdown": "-0.01"}},
             },
         )
@@ -529,7 +535,9 @@ def test_bounded_real_engine_staged_family_reports_evidence_and_reuse(
     with SqliteStudioRunStore(database) as store:
         first_done = store.get_research_search_job_status(first.id)
         second_done = store.get_research_search_job_status(second.id)
-    assert first_done is not None and first_done.status == "COMPLETED", first_done
+    assert first_done is not None and first_done.status == "COMPLETED", (
+        first_done.error if first_done is not None else first_done
+    )
     assert second_done is not None and second_done.status == "COMPLETED", second_done
     assert first_done.holdout_exposed is False
     assert second_done.holdout_exposed is False

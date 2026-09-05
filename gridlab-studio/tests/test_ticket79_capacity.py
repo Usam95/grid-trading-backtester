@@ -16,7 +16,9 @@ from backend.research_capacity import (
     REPRESENTATIVE_TRIAL_COUNTS,
     STAGED_TRIAL_COUNT,
     capacity_calibration_for_plan,
+    capacity_report_identity,
     declared_capacity_workloads,
+    dependency_identity,
     load_capacity_calibration,
     workstation_identity,
 )
@@ -24,27 +26,54 @@ from test_ticket56_parameter_search import _persisted_client
 
 
 def _report(path: Path, *, workstation: str | None = None) -> None:
-    calibration = {
-        "schema_version": CAPACITY_CALIBRATION_SCHEMA_VERSION,
-        "workload_version": CAPACITY_WORKLOAD_VERSION,
-        "report_identity": "ticket79-report",
-        "workstation_identity": workstation or workstation_identity(),
-        "source_revision": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"],
-            cwd=Path(__file__).resolve().parents[2],
-            text=True,
-        ).strip(),
-        "status": "QUALIFIED",
-        "eta_confidence": "high",
-        "eta_model": {
-            "warm_replay_seconds_per_bar": 0.0001,
-            "trial_throughput_per_second": 2.0,
-            "qualified_workers": 2.0,
-        },
-        "limits": [],
-        "warnings": [],
-    }
-    path.write_text(json.dumps({"calibration": calibration}), encoding="utf-8")
+    root = Path(__file__).resolve().parents[2]
+    payload = json.loads(
+        (root / "analysis-reports/research-capacity-qualification.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    source_revision = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, text=True
+    ).strip()
+    payload["workstation_identity"] = workstation or workstation_identity()
+    payload["environment"].update(
+        {
+            "identity": payload["workstation_identity"],
+            "dependency_identity": dependency_identity(),
+            "source_revision": source_revision,
+            "git_status": "clean",
+            "git_dirty_at_start": False,
+        }
+    )
+    for limit in payload["limits"]:
+        limit.update(
+            {
+                "status": "PROVEN",
+                "observed": limit.get("observed") or 0.0,
+                "samples": max(1, int(limit.get("samples") or 0)),
+                "median": limit.get("median") or 0.0,
+                "spread": limit.get("spread") or 0.0,
+            }
+        )
+    payload["calibration"].update(
+        {
+            "schema_version": CAPACITY_CALIBRATION_SCHEMA_VERSION,
+            "workload_version": CAPACITY_WORKLOAD_VERSION,
+            "report_identity": capacity_report_identity(payload),
+            "workstation_identity": payload["workstation_identity"],
+            "source_revision": source_revision,
+            "status": "QUALIFIED",
+            "eta_confidence": "high",
+            "eta_model": {
+                "warm_replay_seconds_per_bar": 0.0001,
+                "trial_throughput_per_second": 2.0,
+                "qualified_workers": 2.0,
+            },
+            "limits": payload["limits"],
+            "warnings": payload["warnings"],
+        }
+    )
+    path.write_text(json.dumps(payload), encoding="utf-8")
 
 
 def test_capacity_declaration_is_versioned_and_complete() -> None:
@@ -86,19 +115,21 @@ def test_missed_512_trial_capacity_withholds_plan_eta(tmp_path: Path) -> None:
     _report(report)
     payload = json.loads(report.read_text(encoding="utf-8"))
     payload["calibration"]["status"] = "PARTIALLY_QUALIFIED"
-    payload["calibration"]["limits"] = [
+    missed = next(
+        limit for limit in payload["limits"]
+        if limit["workload_id"] == "trial-512-90-day"
+    )
+    missed.update(
         {
-            "workload_id": "trial-512-90-day",
             "status": "MISSED",
             "observed": 901.0,
             "budget": 900.0,
-            "unit": "seconds",
-            "samples": 3,
             "median": 901.0,
             "spread": 2.0,
-            "evidence_ref": "trial_families.512",
         }
-    ]
+    )
+    payload["calibration"]["limits"] = payload["limits"]
+    payload["calibration"]["report_identity"] = capacity_report_identity(payload)
     report.write_text(json.dumps(payload), encoding="utf-8")
 
     calibration = capacity_calibration_for_plan(
@@ -107,6 +138,7 @@ def test_missed_512_trial_capacity_withholds_plan_eta(tmp_path: Path) -> None:
         path=report,
     )
 
+    assert calibration.status == "PARTIALLY_QUALIFIED"
     assert calibration.estimated_runtime_seconds is None
     assert calibration.eta_confidence == "not_available"
     assert any("ETA is withheld" in warning for warning in calibration.warnings)

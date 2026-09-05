@@ -12116,6 +12116,17 @@
             "title": "Evidence Level",
             "type": "string"
           },
+          "evidence_stage_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Stage Identity"
+          },
           "execution_state": {
             "default": "not_attempted",
             "enum": [
@@ -12146,6 +12157,18 @@
               }
             ],
             "title": "Finalist Rationale"
+          },
+          "finalist_source_ordinal": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finalist Source Ordinal"
           },
           "hard_gate_state": {
             "default": "NOT_EVALUATED",
@@ -14194,6 +14217,17 @@
             "title": "Evidence Level",
             "type": "string"
           },
+          "evidence_stage_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Stage Identity"
+          },
           "execution_state": {
             "default": "not_attempted",
             "enum": [
@@ -14224,6 +14258,18 @@
               }
             ],
             "title": "Finalist Rationale"
+          },
+          "finalist_source_ordinal": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finalist Source Ordinal"
           },
           "hard_gate_state": {
             "default": "NOT_EVALUATED",
@@ -14438,10 +14484,33 @@
             ],
             "title": "Evidence Level"
           },
+          "evidence_stage_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Stage Identity"
+          },
           "finalist": {
             "default": false,
             "title": "Finalist",
             "type": "boolean"
+          },
+          "finalist_source_ordinal": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finalist Source Ordinal"
           },
           "fixed_assumptions": {
             "additionalProperties": true,

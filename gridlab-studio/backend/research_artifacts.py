@@ -160,6 +160,15 @@ def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
             result.get("provenance"),
             ("computed", "source", "schema_identity", "required_sections", "unverified_sections", "limitations"),
         ),
+        "hard_gates": _compact_mapping(
+            result.get("hard_gates", result.get("gates")),
+            (
+                "all_passed",
+                "provenance_computed",
+                "unverified_sections_empty",
+                "required_evidence_sections_present",
+            ),
+        ),
         "submitted_configuration": _compact_mapping(
             result.get("submitted_configuration"),
             ("submitted_identity", "effective_identity", "summary"),
@@ -172,10 +181,12 @@ def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
             "selection": _compact_mapping(
                 selected_dataset,
                 ("dataset_id", "symbol", "quote_asset", "base_asset", "range_identity"),
-            ),
+            )
+            | _compact_mapping(selection, ("dataset_identity", "range_identity")),
             "snapshot": _compact_mapping(
                 snapshot,
                 (
+                    "dataset_id",
                     "dataset_identity",
                     "range_identity",
                     "symbol",
@@ -202,6 +213,15 @@ def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
         "warnings": list(result.get("warnings", []))
         if isinstance(result.get("warnings"), list)
         else [],
+        "staged_search": _compact_mapping(
+            result.get("staged_search"),
+            (
+                "stage",
+                "evidence_level",
+                "evidence_stage_identity",
+                "replayed_from_ordinal",
+            ),
+        ),
         "available_sections": list(ARTIFACT_SECTIONS),
         "has_regime_evidence": bool(
             result.get("epochs")
@@ -250,10 +270,12 @@ def partition_payloads(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
         "evidence_and_audit": {
             "schema_version": result.get("schema_version"),
             "provenance": result.get("provenance", {}),
+            "hard_gates": result.get("hard_gates", result.get("gates", {})),
             "submitted_configuration": result.get("submitted_configuration", {}),
             "dataset": result.get("dataset", {}),
             "engine_identity": engine.get("effective_identity"),
             "warnings": result.get("warnings", []),
+            "staged_search": result.get("staged_search", {}),
         },
         "compare": {
             "status": "backend_projection",
@@ -281,7 +303,7 @@ def build_artifact_record(job: Any, trial: Any, result: dict[str, Any]) -> dict[
     manifest_digest = hashlib.sha256(manifest).hexdigest()
     artifact_byte_length = sum(len(data) for data in section_bytes.values())
     artifact_id = artifact_identity(result_id, result_digest, len(result_bytes))
-    return {
+    record = {
         "artifact_id": artifact_id,
         "result_id": result_id,
         "schema_version": RESULT_ARTIFACT_SCHEMA,
@@ -294,7 +316,247 @@ def build_artifact_record(job: Any, trial: Any, result: dict[str, Any]) -> dict[
         "sections": section_records,
         "section_bytes": section_bytes,
         "summary": compact_result_summary(result),
+        "project_id": job.project_id,
+        "source_job_id": job.id,
+        "source_trial_ordinal": trial.ordinal,
+        "configuration_identity": trial.configuration_identity,
+        "engine_configuration_identity": trial.engine_configuration_identity,
+        "dataset_identity": job.identity.dataset,
+        "range_identity": job.identity.range,
+        "benchmark_identity": job.identity.benchmark,
+        "engine_identity": job.identity.engine_identity,
+        "build_identity": job.identity.build_identity,
+        "stage": getattr(trial, "stage", None),
+        "evidence_level": getattr(trial, "evidence_level", None),
+        "evidence_stage_identity": getattr(trial, "evidence_stage_identity", None),
+        "finalist_source_ordinal": getattr(trial, "finalist_source_ordinal", None),
     }
+    verify_artifact_record(record, result=result)
+    return record
+
+
+def verify_artifact_record(
+    record: dict[str, Any],
+    *,
+    expected_job: Any | None = None,
+    expected_trial: Any | None = None,
+    result: dict[str, Any] | None = None,
+) -> None:
+    """Verify the complete artifact envelope before publication or reuse.
+
+    The artifact is intentionally partitioned, but partitioning must not turn
+    the summary or manifest into a second, independently mutable source of
+    truth.  Every section is decoded and cross-checked here, even when a
+    caller asks for only one lazy section.
+    """
+
+    def fail(message: str) -> None:
+        raise ResultArtifactIntegrityError(message)
+
+    sections = record.get("sections")
+    section_bytes = record.get("section_bytes")
+    if not isinstance(sections, dict) or set(sections) != set(ARTIFACT_SECTIONS):
+        fail(f"research artifact sections are incomplete: {record.get('artifact_id')}")
+    if not isinstance(section_bytes, dict) or set(section_bytes) != set(ARTIFACT_SECTIONS):
+        missing = set(ARTIFACT_SECTIONS) - set(section_bytes or {})
+        if missing:
+            fail(
+                f"research artifact section is missing: {record.get('artifact_id')}:{sorted(missing)[0]}"
+            )
+        fail(f"research artifact section payloads are incomplete: {record.get('artifact_id')}")
+
+    decoded: dict[str, dict[str, Any]] = {}
+    for section in ARTIFACT_SECTIONS:
+        descriptor = sections.get(section)
+        payload = section_bytes.get(section)
+        if (
+            not isinstance(descriptor, dict)
+            or set(descriptor) != {"digest", "byte_length"}
+            or not isinstance(descriptor.get("digest"), str)
+            or type(descriptor.get("byte_length")) is not int
+            or descriptor["byte_length"] < 0
+            or not isinstance(payload, bytes)
+        ):
+            fail(f"research artifact section descriptor is invalid: {record.get('artifact_id')}:{section}")
+        if (
+            len(payload) != descriptor["byte_length"]
+            or hashlib.sha256(payload).hexdigest() != descriptor["digest"]
+        ):
+            fail(f"research artifact section failed integrity check: {record.get('artifact_id')}:{section}")
+        try:
+            decoded_payload = decompress_json(payload)
+        except (OSError, EOFError, ValueError, json.JSONDecodeError) as exc:
+            fail(f"research artifact section cannot be decoded: {record.get('artifact_id')}:{section}")
+            raise AssertionError from exc
+        if not isinstance(decoded_payload, dict):
+            fail(f"research artifact section is not an object: {record.get('artifact_id')}:{section}")
+        decoded[section] = decoded_payload
+
+    summary = record.get("summary")
+    if (
+        not isinstance(summary, dict)
+        or decoded["overview"] != summary
+        or summary.get("schema_version") != record.get("result_schema_identity")
+        or summary.get("available_sections") != list(ARTIFACT_SECTIONS)
+    ):
+        fail(f"research artifact summary disagrees with overview: {record.get('artifact_id')}")
+    audit = decoded["evidence_and_audit"]
+    if (
+        not isinstance(audit.get("provenance"), dict)
+        or not isinstance(audit.get("submitted_configuration"), dict)
+        or not isinstance(audit.get("dataset"), dict)
+        or audit.get("schema_version") != summary.get("schema_version")
+        or _compact_mapping(
+            audit.get("provenance"),
+            ("computed", "source", "schema_identity", "required_sections", "unverified_sections", "limitations"),
+        )
+        != summary.get("provenance")
+        or _compact_mapping(
+            audit.get("hard_gates"),
+            (
+                "all_passed",
+                "provenance_computed",
+                "unverified_sections_empty",
+                "required_evidence_sections_present",
+            ),
+        )
+        != summary.get("hard_gates")
+        or _compact_mapping(
+            audit.get("submitted_configuration"),
+            ("submitted_identity", "effective_identity", "summary"),
+        )
+        != summary.get("submitted_configuration")
+        or compact_result_summary({"dataset": audit.get("dataset", {})}).get("dataset")
+        != summary.get("dataset")
+        or audit.get("warnings", []) != summary.get("warnings")
+        or _compact_mapping(
+            audit.get("staged_search"),
+            ("stage", "evidence_level", "evidence_stage_identity", "replayed_from_ordinal"),
+        )
+        != summary.get("staged_search")
+    ):
+        fail(f"research artifact evidence section disagrees with summary: {record.get('artifact_id')}")
+    manifest = canonical_json(sections)
+    if (
+        record.get("schema_version") != RESULT_ARTIFACT_SCHEMA
+        or not isinstance(record.get("artifact_id"), str)
+        or not isinstance(record.get("result_id"), str)
+        or not isinstance(record.get("result_digest"), str)
+        or len(record["result_digest"]) != 64
+        or not isinstance(record.get("manifest_digest"), str)
+        or len(record["manifest_digest"]) != 64
+        or not isinstance(record.get("result_schema_identity"), str)
+        or type(record.get("result_byte_length")) is not int
+        or record["result_byte_length"] < 0
+        or type(record.get("artifact_byte_length")) is not int
+        or record["artifact_byte_length"] < 0
+        or type(record.get("manifest_byte_length")) is not int
+        or record["manifest_byte_length"] < 0
+        or hashlib.sha256(manifest).hexdigest() != record.get("manifest_digest")
+        or len(manifest) != record.get("manifest_byte_length")
+        or sum(len(payload) for payload in section_bytes.values()) != record.get("artifact_byte_length")
+        or artifact_identity(
+            str(record.get("result_id")),
+            str(record.get("result_digest")),
+            int(record.get("result_byte_length", -1)),
+        )
+        != record.get("artifact_id")
+    ):
+        fail(f"research artifact manifest failed integrity check: {record.get('artifact_id')}")
+
+    if result is not None:
+        expected_bytes = canonical_json(result)
+        expected_digest = hashlib.sha256(expected_bytes).hexdigest()
+        if (
+            record.get("result_schema_identity") != result.get("schema_version")
+            or record.get("result_digest") != expected_digest
+            or record.get("result_byte_length") != len(expected_bytes)
+            or summary != compact_result_summary(result)
+        ):
+            fail(f"research artifact result envelope disagrees with result: {record.get('artifact_id')}")
+        if expected_job is not None and expected_trial is not None:
+            try:
+                expected_result_id = trial_result_id(expected_job, expected_trial, result)
+            except ResultArtifactIntegrityError:
+                raise
+            if record.get("result_id") != expected_result_id:
+                fail(f"research artifact result identity disagrees with result: {record.get('artifact_id')}")
+
+    if expected_job is not None and expected_trial is not None:
+        expected_identities = {
+            "project_id": expected_job.project_id,
+            "configuration_identity": expected_trial.configuration_identity,
+            "dataset_identity": expected_job.identity.dataset,
+            "range_identity": expected_job.identity.range,
+            "benchmark_identity": expected_job.identity.benchmark,
+            "engine_identity": expected_job.identity.engine_identity,
+            "build_identity": expected_job.identity.build_identity,
+        }
+        for key, value in expected_identities.items():
+            if record.get(key) != value:
+                fail(f"research artifact {key} identity disagrees: {record.get('artifact_id')}")
+        submitted = summary.get("submitted_configuration")
+        if isinstance(submitted, dict) and submitted.get("effective_identity") is not None:
+            if submitted.get("effective_identity") != record.get(
+                "engine_configuration_identity"
+            ):
+                fail(f"research artifact submitted configuration identity disagrees: {record.get('artifact_id')}")
+        dataset = summary.get("dataset")
+        if isinstance(dataset, dict):
+            if dataset.get("dataset_identity") not in {None, record.get("dataset_identity")}:
+                fail(f"research artifact dataset identity disagrees: {record.get('artifact_id')}")
+            if dataset.get("range_identity") not in {None, record.get("range_identity")}:
+                fail(f"research artifact range identity disagrees: {record.get('artifact_id')}")
+            selection_summary = dataset.get("selection")
+            if isinstance(selection_summary, dict):
+                if selection_summary.get("dataset_identity") not in {
+                    None,
+                    record.get("dataset_identity"),
+                }:
+                    fail(f"research artifact selected dataset identity disagrees: {record.get('artifact_id')}")
+                if selection_summary.get("range_identity") not in {
+                    None,
+                    record.get("range_identity"),
+                }:
+                    fail(f"research artifact selected range identity disagrees: {record.get('artifact_id')}")
+            snapshot_summary = dataset.get("snapshot")
+            if isinstance(selection_summary, dict) and isinstance(snapshot_summary, dict):
+                selection_dataset_id = selection_summary.get("dataset_id")
+                snapshot_dataset_id = snapshot_summary.get(
+                    "dataset_id", snapshot_summary.get("dataset_identity")
+                )
+                if (
+                    selection_dataset_id is not None
+                    and snapshot_dataset_id is not None
+                    and selection_dataset_id != snapshot_dataset_id
+                ):
+                    fail(f"research artifact nested dataset identity disagrees: {record.get('artifact_id')}")
+        if expected_trial.engine_configuration_identity is not None and record.get(
+            "engine_configuration_identity"
+        ) != expected_trial.engine_configuration_identity:
+            fail(f"research artifact engine configuration identity disagrees: {record.get('artifact_id')}")
+        for key in ("result_id", "artifact_id", "artifact_byte_length"):
+            expected = getattr(expected_trial, key, None)
+            if expected is not None and record.get(key) != expected:
+                fail(f"research artifact {key} disagrees with trial ledger: {record.get('artifact_id')}")
+        if expected_trial.artifact_digest is not None and record.get("manifest_digest") != expected_trial.artifact_digest:
+            fail(f"research artifact digest disagrees with trial ledger: {record.get('artifact_id')}")
+        if expected_trial.artifact_sections and set(sections) != set(expected_trial.artifact_sections):
+            fail(f"research artifact sections disagree with trial ledger: {record.get('artifact_id')}")
+        if expected_trial.result_summary and expected_trial.result_summary != summary:
+            fail(f"research artifact summary disagrees with trial ledger: {record.get('artifact_id')}")
+        if expected_trial.evidence_stage_identity != record.get("evidence_stage_identity"):
+            fail(f"research artifact evidence stage identity disagrees: {record.get('artifact_id')}")
+        staged = summary.get("staged_search")
+        if expected_trial.evidence_stage_identity:
+            if (
+                not isinstance(staged, dict)
+                or staged.get("stage") != expected_trial.stage
+                or staged.get("evidence_level") != expected_trial.evidence_level
+                or staged.get("evidence_stage_identity") != expected_trial.evidence_stage_identity
+                or staged.get("replayed_from_ordinal") != expected_trial.finalist_source_ordinal
+            ):
+                fail(f"research artifact staged evidence identity disagrees: {record.get('artifact_id')}")
 
 
 def artifact_trial_fields(record: dict[str, Any]) -> dict[str, Any]:

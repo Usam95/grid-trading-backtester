@@ -5631,6 +5631,8 @@ export interface components {
              * @enum {string}
              */
             evidence_level: "admission" | "discovery" | "refinement" | "finalist";
+            /** Evidence Stage Identity */
+            evidence_stage_identity?: string | null;
             /**
              * Execution State
              * @default not_attempted
@@ -5644,6 +5646,8 @@ export interface components {
             finalist: boolean;
             /** Finalist Rationale */
             finalist_rationale?: string | null;
+            /** Finalist Source Ordinal */
+            finalist_source_ordinal?: number | null;
             /**
              * Hard Gate State
              * @default NOT_EVALUATED
@@ -6430,6 +6434,8 @@ export interface components {
              * @enum {string}
              */
             evidence_level: "admission" | "discovery" | "refinement" | "finalist";
+            /** Evidence Stage Identity */
+            evidence_stage_identity?: string | null;
             /**
              * Execution State
              * @default not_attempted
@@ -6443,6 +6449,8 @@ export interface components {
             finalist: boolean;
             /** Finalist Rationale */
             finalist_rationale?: string | null;
+            /** Finalist Source Ordinal */
+            finalist_source_ordinal?: number | null;
             /**
              * Hard Gate State
              * @default NOT_EVALUATED
@@ -6508,11 +6516,15 @@ export interface components {
             };
             /** Evidence Level */
             evidence_level?: ("admission" | "discovery" | "refinement" | "finalist") | null;
+            /** Evidence Stage Identity */
+            evidence_stage_identity?: string | null;
             /**
              * Finalist
              * @default false
              */
             finalist: boolean;
+            /** Finalist Source Ordinal */
+            finalist_source_ordinal?: number | null;
             /** Fixed Assumptions */
             fixed_assumptions?: {
                 [key: string]: unknown;

@@ -327,6 +327,8 @@ def _candidate_summary(
         ranking_eligible=trial.ranking_eligible,
         finalist=trial.finalist,
         finalist_rationale=trial.finalist_rationale,
+        evidence_stage_identity=trial.evidence_stage_identity,
+        finalist_source_ordinal=trial.finalist_source_ordinal,
         net_return=_decimal(metrics.get("total_return")),
         max_drawdown=_decimal(metrics.get("max_drawdown")),
         links=_candidate_links(job.project_id, job.id, trial.ordinal, result_id),
@@ -1111,6 +1113,8 @@ def build_search_trial_result(
         candidate_ordinal=trial.ordinal,
         evidence_level=trial.evidence_level,
         finalist=trial.finalist,
+        evidence_stage_identity=trial.evidence_stage_identity,
+        finalist_source_ordinal=trial.finalist_source_ordinal,
         hard_gate_state=trial.hard_gate_state,
         identities=ResearchResultIdentities(
             project=project.id,

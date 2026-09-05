@@ -102,6 +102,22 @@ def trial_cache_key_for(
         engine_identity=SEARCH_ENGINE_IDENTITY,
         build_identity=SEARCH_BUILD_IDENTITY,
         evidence_schema_identity=GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
+        evidence_stage_identity=trial.evidence_stage_identity,
+    )
+
+
+def finalist_replay_identity(
+    family_identity: str, trial: ResearchSearchTrial
+) -> str:
+    """Identify a finalist replay independently from discovery evidence."""
+    return content_identity(
+        "research-search-finalist-replay/v1",
+        {
+            "family_identity": family_identity,
+            "source_ordinal": trial.ordinal,
+            "configuration_identity": trial.configuration_identity,
+            "planned_engine_configuration_identity": trial.planned_engine_configuration_identity,
+        },
     )
 
 
@@ -206,18 +222,75 @@ def _hard_gate_passes(trial: ResearchSearchTrial) -> bool:
         return False
     result = trial.result_summary
     provenance = result.get("provenance") if isinstance(result, dict) else None
-    if not isinstance(provenance, dict) or not provenance.get("computed", False):
+    if not isinstance(provenance, dict) or provenance.get("computed") is not True:
         return False
     if provenance.get("unverified_sections"):
         return False
     if trial.hard_gate_state == "FAILED":
         return False
+    has_gate_payload = isinstance(result, dict) and (
+        "hard_gates" in result or "gates" in result
+    )
+    gates = result.get("hard_gates", result.get("gates"))
+    if has_gate_payload:
+        return (
+            isinstance(gates, dict)
+            and type(gates.get("all_passed")) is bool
+            and gates["all_passed"] is True
+        )
     if trial.hard_gate_state == "PASSED":
         return True
-    gates = result.get("hard_gates", result.get("gates"))
-    if isinstance(gates, dict) and "all_passed" in gates:
-        return bool(gates["all_passed"])
-    return True
+    return False
+
+
+def _hard_gate_state(trial: ResearchSearchTrial) -> str:
+    """Return only an explicit gate decision; missing evidence stays unevaluated."""
+    if trial.hard_gate_state in {"PASSED", "FAILED"}:
+        return trial.hard_gate_state
+    result = trial.result_summary
+    gates = result.get("hard_gates", result.get("gates")) if isinstance(result, dict) else None
+    if isinstance(gates, dict) and type(gates.get("all_passed")) is bool:
+        return "PASSED" if gates["all_passed"] else "FAILED"
+    return "NOT_EVALUATED"
+
+
+def decorate_staged_evidence(
+    trial: ResearchSearchTrial, result: dict[str, Any]
+) -> dict[str, Any]:
+    """Attach an auditable identity to finalist evidence without mutating input."""
+    if not trial.evidence_stage_identity:
+        return result
+    decorated = copy.deepcopy(result)
+    decorated["staged_search"] = {
+        "stage": trial.stage,
+        "evidence_level": trial.evidence_level,
+        "evidence_stage_identity": trial.evidence_stage_identity,
+        "replayed_from_ordinal": trial.finalist_source_ordinal,
+    }
+    return decorated
+
+
+def evaluate_hard_gates(result: dict[str, Any]) -> dict[str, Any]:
+    """Materialize an explicit development-evidence gate decision."""
+    gate_payload_present = "hard_gates" in result or "gates" in result
+    existing = result.get("hard_gates", result.get("gates"))
+    if isinstance(existing, dict) and "all_passed" in existing:
+        return result
+    provenance = result.get("provenance")
+    computed = isinstance(provenance, dict) and provenance.get("computed") is True
+    unverified = isinstance(provenance, dict) and not provenance.get("unverified_sections")
+    evaluated = not gate_payload_present and computed and unverified and all(
+        isinstance(result.get(key), dict)
+        for key in ("submitted_configuration", "dataset", "engine")
+    )
+    gated = copy.deepcopy(result)
+    gated["hard_gates"] = {
+        "all_passed": evaluated,
+        "provenance_computed": computed,
+        "unverified_sections_empty": unverified,
+        "required_evidence_sections_present": evaluated,
+    }
+    return gated
 
 
 def rank_search_trials(trials: list[ResearchSearchTrial]) -> list[ResearchSearchTrial]:
@@ -830,6 +903,8 @@ def _compact_outcome(trial: ResearchSearchTrial) -> dict[str, Any]:
         "hard_gate_state": trial.hard_gate_state,
         "ranking_eligible": trial.ranking_eligible,
         "finalist": trial.finalist,
+        "evidence_stage_identity": trial.evidence_stage_identity,
+        "finalist_source_ordinal": trial.finalist_source_ordinal,
         "reason": (
             trial.error
             or trial.neighborhood_decision
