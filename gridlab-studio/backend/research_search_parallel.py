@@ -34,7 +34,9 @@ from backend.research_artifacts import (
     artifact_identity,
     build_artifact_record,
     canonical_json,
+    verify_artifact_record,
 )
+from backend.research_search import decorate_staged_evidence, evaluate_hard_gates
 from backend.research_cache import RESEARCH_CACHE
 from backend.schemas import GridLabRunRequest, ResearchSearchTrial
 from backend.studio_analysis import DatasetAnalysisService
@@ -211,9 +213,18 @@ def _stage_worker_artifact(
             "ordinal": task.ordinal,
             "project_id": task.project_id,
             "configuration_identity": task.trial["configuration_identity"],
+            "dataset_identity": task.dataset_identity,
+            "range_identity": task.range_identity,
+            "benchmark_identity": task.benchmark_identity,
+            "engine_identity": task.engine_identity,
+            "build_identity": task.build_identity,
             "engine_configuration_identity": record.get(
                 "engine_configuration_identity"
             ),
+            "stage": record.get("stage"),
+            "evidence_level": record.get("evidence_level"),
+            "evidence_stage_identity": record.get("evidence_stage_identity"),
+            "finalist_source_ordinal": record.get("finalist_source_ordinal"),
             "artifact_id": record["artifact_id"],
             "result_id": record["result_id"],
             "schema_version": record["schema_version"],
@@ -304,7 +315,9 @@ def run_canonical_search_trial(
         build_gridlab_studio_configuration(),
         progress_callback=report,
     )
-    result = evidence.model_dump(mode="json")
+    result = decorate_staged_evidence(
+        trial, evaluate_hard_gates(evidence.model_dump(mode="json"))
+    )
     trial = trial.model_copy(
         update={
             "engine_configuration_identity": evidence.submitted_configuration.effective_identity
@@ -694,7 +707,7 @@ def read_staged_artifact(
         != int(manifest["artifact_byte_length"])
     ):
         raise ValueError("staged research artifact manifest is corrupt")
-    return {
+    record = {
         "artifact_id": manifest["artifact_id"],
         "result_id": manifest["result_id"],
         "schema_version": manifest["schema_version"],
@@ -707,7 +720,26 @@ def read_staged_artifact(
         "sections": sections,
         "section_bytes": section_bytes,
         "summary": manifest["summary"],
+        "project_id": manifest.get("project_id"),
+        "source_job_id": manifest.get("job_id"),
+        "source_trial_ordinal": int(manifest.get("ordinal", -1)),
+        "configuration_identity": manifest.get("configuration_identity"),
+        "dataset_identity": manifest.get("dataset_identity"),
+        "range_identity": manifest.get("range_identity"),
+        "benchmark_identity": manifest.get("benchmark_identity"),
+        "engine_identity": manifest.get("engine_identity"),
+        "build_identity": manifest.get("build_identity"),
+        "engine_configuration_identity": manifest.get("engine_configuration_identity"),
+        "stage": manifest.get("stage"),
+        "evidence_level": manifest.get("evidence_level"),
+        "evidence_stage_identity": manifest.get("evidence_stage_identity"),
+        "finalist_source_ordinal": manifest.get("finalist_source_ordinal"),
     }
+    try:
+        verify_artifact_record(record)
+    except Exception as exc:
+        raise ValueError(f"staged research artifact envelope is inconsistent: {exc}") from exc
+    return record
 
 
 def discard_staged_artifact(reference: dict[str, Any]) -> None:

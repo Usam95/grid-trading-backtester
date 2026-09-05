@@ -200,6 +200,7 @@ def trial_cache_identity(
     engine_identity: str,
     build_identity: str,
     evidence_schema_identity: str,
+    evidence_stage_identity: str | None = None,
 ) -> str:
     """Identify an exact, economically reusable completed trial.
 
@@ -207,22 +208,25 @@ def trial_cache_identity(
     canonical engine configuration identities.  They are repeated explicitly
     here so a future identity implementation cannot accidentally omit them.
     """
-    return content_identity(
-        "research-exact-trial/v1",
-        {
-            "dataset": dataset_identity,
-            "range": range_identity,
-            "benchmark": benchmark_identity,
+    payload = {
+        "dataset": dataset_identity,
+        "range": range_identity,
+        "benchmark": benchmark_identity,
+        "configuration": configuration_identity,
+        "engine_configuration": engine_configuration_identity,
+        "execution_assumptions": {
             "configuration": configuration_identity,
             "engine_configuration": engine_configuration_identity,
-            "execution_assumptions": {
-                "configuration": configuration_identity,
-                "engine_configuration": engine_configuration_identity,
-            },
-            "engine": engine_identity,
-            "build": build_identity,
-            "evidence_schema": evidence_schema_identity,
         },
+        "engine": engine_identity,
+        "build": build_identity,
+        "evidence_schema": evidence_schema_identity,
+    }
+    if evidence_stage_identity is not None:
+        payload["evidence_stage_identity"] = evidence_stage_identity
+    return content_identity(
+        "research-exact-trial/v1",
+        payload,
     )
 
 

@@ -1025,6 +1025,8 @@ class ResearchSearchTrial(_Block):
     ranking_eligible: bool = False
     finalist: bool = False
     finalist_rationale: Optional[str] = None
+    evidence_stage_identity: Optional[str] = None
+    finalist_source_ordinal: Optional[int] = Field(default=None, ge=0)
     execution_state: Literal[
         "not_attempted", "executed", "reused", "rejected", "failed",
         "duplicate", "invalid", "cancelled",
@@ -1579,6 +1581,8 @@ class ResearchResultCandidateSummary(_Block):
     ranking_eligible: bool = False
     finalist: bool = False
     finalist_rationale: Optional[str] = None
+    evidence_stage_identity: Optional[str] = None
+    finalist_source_ordinal: Optional[int] = Field(default=None, ge=0)
     net_return: Optional[ApiDecimal] = None
     max_drawdown: Optional[ApiDecimal] = None
     links: ResearchResultLinks
@@ -1705,6 +1709,8 @@ class ResearchSelectedResult(_Block):
     candidate_ordinal: Optional[int] = Field(default=None, ge=0)
     evidence_level: Optional[ResearchSearchEvidenceLevel] = None
     finalist: bool = False
+    evidence_stage_identity: Optional[str] = None
+    finalist_source_ordinal: Optional[int] = Field(default=None, ge=0)
     hard_gate_state: Literal["PASSED", "FAILED", "NOT_EVALUATED"] = "NOT_EVALUATED"
     identities: ResearchResultIdentities
     search_parameters: dict[str, Any] = Field(default_factory=dict)

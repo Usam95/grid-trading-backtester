@@ -37,13 +37,13 @@ from backend.research_artifacts import (
     ARTIFACT_SECTIONS,
     LEGACY_RESULT_COMPATIBILITY_POLICY,
     ResultArtifactIntegrityError,
-    artifact_identity,
     artifact_trial_fields,
     build_artifact_record,
     canonical_json,
     compact_result_summary,
     decompress_json,
     result_identity,
+    verify_artifact_record,
 )
 
 
@@ -1322,6 +1322,8 @@ class SqliteStudioRunStore:
                         "ranking_eligible": compact.ranking_eligible,
                         "finalist": compact.finalist,
                         "finalist_rationale": compact.finalist_rationale,
+                        "evidence_stage_identity": compact.evidence_stage_identity,
+                        "finalist_source_ordinal": compact.finalist_source_ordinal,
                         "trial_cache_key": compact.trial_cache_key,
                         "reused_from_job_id": compact.reused_from_job_id,
                         "reused_from_trial_ordinal": compact.reused_from_trial_ordinal,
@@ -2417,17 +2419,12 @@ class SqliteStudioRunStore:
             if artifact_record is None
             else artifact_record
         )
-        if set(record.get("sections", {})) != set(ARTIFACT_SECTIONS):
-            raise ResultArtifactIntegrityError(
-                f"research artifact sections are incomplete: {record.get('artifact_id')}"
-            )
-        section_bytes = record.get("section_bytes")
-        if not isinstance(section_bytes, dict) or set(section_bytes) != set(
-            record["sections"]
-        ):
-            raise ResultArtifactIntegrityError(
-                f"research artifact section payloads are incomplete: {record.get('artifact_id')}"
-            )
+        verify_artifact_record(
+            record,
+            expected_job=job,
+            expected_trial=trial,
+            result=result,
+        )
         metadata = {
             "artifact_id": record["artifact_id"],
             "source_job_id": job.id,
@@ -2578,6 +2575,13 @@ class SqliteStudioRunStore:
             raise ResultArtifactIntegrityError(
                 f"source trial artifact identity changed: {source_job_id}:{source_ordinal}"
             )
+        self.get_research_search_trial_artifact(
+            job.project_id,
+            source_job_id,
+            source_ordinal,
+            "overview",
+            expected_result_id=str(trial.result_id),
+        )
         binding = (
             job.id,
             trial.ordinal,
@@ -2651,6 +2655,13 @@ class SqliteStudioRunStore:
                 raise ResultArtifactIntegrityError(
                     f"cached trial artifact identity changed: {job.id}:{trial.ordinal}"
                 )
+            self.get_research_search_trial_artifact(
+                job.project_id,
+                job.cached_from_job_id,
+                trial.ordinal,
+                "overview",
+                expected_result_id=str(trial.result_id),
+            )
             binding = (
                 job.id,
                 trial.ordinal,
@@ -2715,26 +2726,28 @@ class SqliteStudioRunStore:
         *,
         expected_result_id: str | None = None,
     ) -> dict[str, Any]:
-        """Read and verify only one compressed artifact partition."""
+        """Read one partition only after verifying the complete artifact envelope."""
+        if section not in ARTIFACT_SECTIONS:
+            raise ResultArtifactIntegrityError(
+                f"unknown immutable result artifact section: {section}"
+            )
         row = self._connection.execute(
             """
             SELECT b.project_id, b.job_id, b.trial_ordinal, b.artifact_id,
                    b.result_id, b.configuration_identity,
                    b.engine_configuration_identity, b.dataset_identity,
                    b.range_identity, b.benchmark_identity, b.engine_identity,
-                   b.build_identity, a.result_id, a.schema_version, a.result_schema_identity,
+                   b.build_identity, a.source_job_id, a.source_trial_ordinal,
+                   a.result_id, a.schema_version, a.result_schema_identity,
                    a.result_digest, a.result_byte_length, a.artifact_byte_length,
                    a.manifest_digest,
-            a.manifest_byte_length, a.sections_json, s.digest,
-                   s.byte_length, s.payload_blob
+            a.manifest_byte_length, a.sections_json
             FROM studio_research_trial_artifact_bindings AS b
             JOIN studio_research_trial_artifacts AS a
               ON a.artifact_id = b.artifact_id
-            LEFT JOIN studio_research_trial_artifact_sections AS s
-              ON s.artifact_id = b.artifact_id AND s.section_key = ?
             WHERE b.project_id = ? AND b.job_id = ? AND b.trial_ordinal = ?
             """,
-            (section, project_id, job_id, ordinal),
+            (project_id, job_id, ordinal),
         ).fetchone()
         if row is None:
             raise ResultArtifactIntegrityError(
@@ -2753,6 +2766,8 @@ class SqliteStudioRunStore:
             benchmark_identity,
             engine_identity,
             build_identity,
+            source_job_id,
+            source_trial_ordinal,
             artifact_result_id,
             schema_version,
             result_schema_identity,
@@ -2762,9 +2777,6 @@ class SqliteStudioRunStore:
             manifest_digest,
             manifest_byte_length,
             sections_json,
-            section_digest,
-            section_byte_length,
-            payload_blob,
         ) = row
         if (
             bound_project != project_id
@@ -2778,50 +2790,122 @@ class SqliteStudioRunStore:
             )
         try:
             sections = json.loads(sections_json)
-            manifest = canonical_json(sections)
         except (TypeError, ValueError, json.JSONDecodeError) as exc:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact manifest is invalid: {artifact_id}"
             ) from exc
-        if (
-            schema_version != _SEARCH_ARTIFACT_SCHEMA_VERSION
-            or hashlib.sha256(manifest).hexdigest() != manifest_digest
-            or len(manifest) != int(manifest_byte_length)
-            or artifact_identity(result_id, result_digest, int(result_byte_length))
-            != artifact_id
-            or sum(
-                int(value.get("byte_length", -1))
-                for value in sections.values()
-                if isinstance(value, dict)
-            ) != int(artifact_byte_length)
-        ):
+        section_rows = self._connection.execute(
+            "SELECT section_key, digest, byte_length, payload_blob "
+            "FROM studio_research_trial_artifact_sections WHERE artifact_id = ?",
+            (artifact_id,),
+        ).fetchall()
+        section_bytes = {
+            str(item[0]): bytes(item[3])
+            for item in section_rows
+            if item[3] is not None
+        }
+        try:
+            overview_payload = decompress_json(section_bytes["overview"])
+        except (KeyError, OSError, EOFError, ValueError, json.JSONDecodeError) as exc:
             raise ResultArtifactIntegrityError(
-                f"immutable result artifact manifest failed integrity check: {artifact_id}"
+                f"immutable result artifact overview cannot be decoded: {artifact_id}"
+            ) from exc
+        record = {
+            "artifact_id": artifact_id,
+            "result_id": result_id,
+            "schema_version": schema_version,
+            "result_schema_identity": result_schema_identity,
+            "result_digest": result_digest,
+            "result_byte_length": int(result_byte_length),
+            "artifact_byte_length": int(artifact_byte_length),
+            "manifest_digest": manifest_digest,
+            "manifest_byte_length": int(manifest_byte_length),
+            "sections": sections,
+            "section_bytes": section_bytes,
+            "summary": overview_payload,
+            "project_id": bound_project,
+            "source_job_id": source_job_id,
+            "source_trial_ordinal": int(source_trial_ordinal),
+            "configuration_identity": configuration_identity,
+            "engine_configuration_identity": engine_configuration_identity,
+            "dataset_identity": dataset_identity,
+            "range_identity": range_identity,
+            "benchmark_identity": benchmark_identity,
+            "engine_identity": engine_identity,
+            "build_identity": build_identity,
+        }
+        expected_job = self.get_research_search_job_status(job_id)
+        if expected_job is None or expected_job.project_id != project_id:
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact job identity is missing: {job_id}"
             )
-        descriptor = sections.get(section)
-        if not isinstance(descriptor, dict) or section_digest is None or payload_blob is None:
+        expected_trial = next(
+            (item for item in expected_job.trials if item.ordinal == ordinal), None
+        )
+        if expected_trial is None:
             raise ResultArtifactIntegrityError(
-                f"immutable result artifact section is missing: {artifact_id}:{section}"
+                f"immutable result artifact trial identity is missing: {job_id}:{ordinal}"
             )
-        if (
-            descriptor.get("digest") != section_digest
-            or int(descriptor.get("byte_length", -1)) != int(section_byte_length)
-            or len(payload_blob) != int(section_byte_length)
-            or hashlib.sha256(payload_blob).hexdigest() != section_digest
-        ):
+        detailed_row = self._connection.execute(
+            "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if detailed_row is None:
             raise ResultArtifactIntegrityError(
-                f"immutable result artifact section failed integrity check: {artifact_id}:{section}"
+                f"immutable result artifact source job is missing: {job_id}"
             )
         try:
-            payload = decompress_json(payload_blob)
-        except (OSError, EOFError, ValueError, json.JSONDecodeError) as exc:
+            detailed_job = ResearchSearchJob.model_validate_json(detailed_row[0])
+            detailed_trial = next(
+                item for item in detailed_job.trials if item.ordinal == ordinal
+            )
+        except (StopIteration, TypeError, ValueError) as exc:
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact source ledger is invalid: {job_id}:{ordinal}"
+            ) from exc
+        derived_fields = {
+            "result",
+            "result_id",
+            "artifact_id",
+            "artifact_digest",
+            "artifact_byte_length",
+            "artifact_sections",
+            "result_summary",
+        }
+        detailed_compare = detailed_trial.model_dump(exclude=derived_fields)
+        expected_compare = expected_trial.model_dump(exclude=derived_fields)
+        if detailed_compare != expected_compare:
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact summary disagrees with source ledger: {job_id}:{ordinal}"
+            )
+        if isinstance(detailed_trial.result, dict) and detailed_trial.result:
+            if expected_trial.result_summary != compact_result_summary(detailed_trial.result):
+                raise ResultArtifactIntegrityError(
+                    f"immutable result artifact summary disagrees with source result: {job_id}:{ordinal}"
+                )
+        elif detailed_trial.result_summary != expected_trial.result_summary:
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact summary disagrees with source ledger: {job_id}:{ordinal}"
+            )
+        record["stage"] = expected_trial.stage
+        record["evidence_level"] = expected_trial.evidence_level
+        record["evidence_stage_identity"] = expected_trial.evidence_stage_identity
+        record["finalist_source_ordinal"] = expected_trial.finalist_source_ordinal
+        verify_artifact_record(
+            record,
+            expected_job=expected_job,
+            expected_trial=expected_trial,
+        )
+        try:
+            payload = (
+                overview_payload
+                if section == "overview"
+                else decompress_json(section_bytes[section])
+            )
+        except (KeyError, OSError, EOFError, ValueError, json.JSONDecodeError) as exc:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact section cannot be decoded: {artifact_id}:{section}"
             ) from exc
-        if not isinstance(payload, dict):
-            raise ResultArtifactIntegrityError(
-                f"immutable result artifact section is not an object: {artifact_id}:{section}"
-            )
         return {
             "artifact_id": artifact_id,
             "result_id": result_id,
@@ -3468,10 +3552,19 @@ class SqliteStudioRunStore:
                     any(
                         trial.ordinal == ordinal
                         and trial.status == "COMPLETED"
+                        and trial.execution_state in {"executed", "reused"}
                         and trial.finalist
                         and trial.artifact_id
                         and trial.evidence_level == "finalist"
                         and trial.hard_gate_state == "PASSED"
+                        and trial.ranking_eligible
+                        and trial.evidence_stage_identity
+                        and trial.finalist_source_ordinal is not None
+                        and isinstance(trial.result_summary.get("staged_search"), dict)
+                        and trial.result_summary["staged_search"].get(
+                            "evidence_stage_identity"
+                        )
+                        == trial.evidence_stage_identity
                         for trial in summary.trials
                     )
                     for ordinal in summary.finalist_ordinals

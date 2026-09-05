@@ -47,6 +47,7 @@ from backend.research_capacity import (  # noqa: E402
     REPRESENTATIVE_TRIAL_COUNTS,
     STAGED_TRIAL_COUNT,
     STAGED_FAMILY_BUDGET_SECONDS,
+    dependency_identity,
     declared_capacity_workloads,
     workstation_identity,
     workstation_identity_payload,
@@ -1185,6 +1186,7 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
         "environment": {
             **workstation_identity_payload(),
             "identity": workstation_identity(),
+            "dependency_identity": dependency_identity(),
             "source_revision": source_revision,
             "git_status": "dirty" if source_dirty else "clean",
             "git_dirty_at_start": source_dirty,

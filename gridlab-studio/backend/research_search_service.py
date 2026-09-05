@@ -27,6 +27,7 @@ from backend.research_configurations import (
 )
 from backend.research_search import (
     _compact_outcome,
+    _hard_gate_state,
     _hard_gate_passes,
     _trial_for_parameters,
     MAX_FINALISTS,
@@ -34,10 +35,14 @@ from backend.research_search import (
     build_local_refinement_parameters,
     build_search_identity,
     build_search_plan,
+    decorate_staged_evidence,
+    evaluate_hard_gates,
     evaluate_search_plateau,
+    finalist_replay_identity,
     materialize_job,
     rank_search_trials,
     select_distinct_neighborhoods,
+    trial_cache_key_for,
 )
 from backend.research_cache import RESEARCH_CACHE, TrialOutcomeReference
 from backend import research_search_parallel
@@ -676,17 +681,24 @@ class ResearchSearchApplicationService:
                         f"worker artifact reference does not match trial {result.ordinal}"
                     )
                 expected_identity = planned.planned_engine_configuration_identity
-                if result.engine_configuration_identity != expected_identity:
+                if (
+                    result.engine_configuration_identity != expected_identity
+                    or record.get("configuration_identity")
+                    != planned.configuration_identity
+                    or record.get("stage") != planned.stage
+                    or record.get("evidence_level") != planned.evidence_level
+                    or record.get("evidence_stage_identity")
+                    != planned.evidence_stage_identity
+                    or record.get("finalist_source_ordinal")
+                    != planned.finalist_source_ordinal
+                ):
                     discard_staged_artifact(reference)
                     failed = planned.model_copy(
                         update={
                             "status": "FAILED",
                             "engine_configuration_identity": result.engine_configuration_identity,
                             "execution_state": "failed",
-                            "error": (
-                                "executed configuration identity mismatch: "
-                                f"expected {expected_identity}; got {result.engine_configuration_identity}"
-                            ),
+                            "error": "worker artifact identity mismatch",
                         }
                     )
                     with SqliteStudioRunStore(database) as store:
@@ -802,9 +814,12 @@ class ResearchSearchApplicationService:
         for trial in job.trials:
             if trial.status == "COMPLETED":
                 passed = _hard_gate_passes(trial)
+                gate_state = _hard_gate_state(trial)
+                if gate_state == "PASSED" and not passed:
+                    gate_state = "FAILED"
                 trial = trial.model_copy(
                     update={
-                        "hard_gate_state": "PASSED" if passed else "FAILED",
+                        "hard_gate_state": gate_state,
                         "ranking_eligible": passed,
                     }
                 )
@@ -897,7 +912,10 @@ class ResearchSearchApplicationService:
                             "status": "COMPLETED",
                             "execution_state": "executed",
                             "engine_configuration_identity": actual_identity,
-                            "result": evidence.model_dump(mode="json"),
+                            "result": decorate_staged_evidence(
+                                planned,
+                                evaluate_hard_gates(evidence.model_dump(mode="json")),
+                            ),
                         }
                     )
                 with SqliteStudioRunStore(database) as store:
@@ -1076,40 +1094,82 @@ class ResearchSearchApplicationService:
                     if trial.ordinal not in finalists:
                         finalists.append(trial.ordinal)
             finalist_set = set(finalists[:MAX_FINALISTS])
-            updated_trials = []
-            for trial in current.trials:
-                if trial.ordinal in finalist_set:
-                    trial = trial.model_copy(
+            source_trials = [
+                trial for trial in current.trials if trial.ordinal in finalist_set
+            ]
+            finalist_trials: list[ResearchSearchTrial] = []
+            for offset, source in enumerate(source_trials):
+                stage_identity = finalist_replay_identity(
+                    current.identity.family, source
+                )
+                replay = source.model_copy(
+                    update={
+                        "ordinal": len(current.trials) + offset,
+                        "stage": "FINALIST_REPLAY",
+                        "evidence_level": "finalist",
+                        "evidence_stage_identity": stage_identity,
+                        "finalist_source_ordinal": source.ordinal,
+                        "finalist": True,
+                        "finalist_rationale": "full canonical development evidence replayed after hard-gated plateau freeze",
+                        "status": "PENDING",
+                        "execution_state": "not_attempted",
+                        "hard_gate_state": "NOT_EVALUATED",
+                        "ranking_eligible": False,
+                        "engine_configuration_identity": None,
+                        "trial_cache_key": None,
+                        "reused_from_job_id": None,
+                        "reused_from_trial_ordinal": None,
+                        "result": None,
+                        "result_id": None,
+                        "artifact_id": None,
+                        "artifact_digest": None,
+                        "artifact_byte_length": None,
+                        "artifact_sections": [],
+                        "result_summary": {},
+                        "error": None,
+                    }
+                )
+                finalist_trials.append(
+                    replay.model_copy(
                         update={
-                            "stage": "FINALIST_REPLAY",
-                            "evidence_level": "finalist",
-                            "finalist": True,
-                            "finalist_rationale": "full canonical development evidence retained after hard-gated plateau freeze",
+                            "trial_cache_key": trial_cache_key_for(
+                                selection=selection,
+                                benchmark=benchmark,
+                                trial=replay,
+                            )
                         }
                     )
-                updated_trials.append(
-                    trial.model_copy(update={"compact_outcome": _compact_outcome(trial)})
                 )
+            updated_trials = [
+                trial.model_copy(update={"compact_outcome": _compact_outcome(trial)})
+                for trial in [*current.trials, *finalist_trials]
+            ]
+            finalist_ordinals = [trial.ordinal for trial in finalist_trials]
             current = current.model_copy(
                 update={
                     "trials": updated_trials,
                     "neighborhood_decisions": decisions,
-                    "finalist_ordinals": sorted(finalist_set),
+                    "finalist_ordinals": finalist_ordinals,
                     "finalist_identities": [
-                        trial.configuration_identity
-                        for trial in updated_trials
-                        if trial.ordinal in finalist_set
+                        trial.configuration_identity for trial in finalist_trials
                     ],
                     "finalist_rationale": rationales,
                     "stage": "FINALIST_REPLAY",
                     "stage_index": 4,
-                    "stage_progress": 100,
+                    "stage_progress": 0 if finalist_trials else 100,
                     "stage_budget": current.preview.stage_budgets.get("finalist_replay", MAX_FINALISTS),
-                    "stage_consumed": len(finalist_set),
-                    "stage_remaining": 0,
+                    "stage_consumed": 0,
+                    "stage_remaining": len(finalist_trials),
                     "phase": "FINALIST_REPLAY",
-                    "checkpoint": "finalists-frozen",
-                    "winner_eligible": bool(finalist_set),
+                    "checkpoint": "finalists-declared" if finalist_trials else "no-qualified-finalists",
+                    "planned_trials": len(updated_trials),
+                    "consumed_budget": sum(
+                        trial.status != "PENDING" for trial in updated_trials
+                    ),
+                    "remaining_budget": sum(
+                        trial.status == "PENDING" for trial in updated_trials
+                    ),
+                    "winner_eligible": False,
                 }
             )
         elif current.stage != "FINALIST_REPLAY":
@@ -1128,7 +1188,10 @@ class ResearchSearchApplicationService:
                 current.model_copy(update={"updated_at": datetime.now(timezone.utc)}),
                 allow_legacy_embedded=legacy_compatibility,
             )
-        return False
+        return current.stage == "FINALIST_REPLAY" and any(
+            trial.status == "PENDING" and trial.stage == "FINALIST_REPLAY"
+            for trial in current.trials
+        )
 
     def _execute_staged(
         self,
