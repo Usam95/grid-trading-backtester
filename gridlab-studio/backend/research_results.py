@@ -888,7 +888,7 @@ def build_search_trial_result(
     the preserved legacy source adapter.
     """
     project = _project_or_error(project_id, store)
-    job = store.get_research_search_job_status(job_id)
+    job = store.get_research_search_job_operator_status(job_id)
     if job is None or job.project_id != project.id:
         raise KeyError("research search job not found")
     compatibility_detail = None
@@ -897,9 +897,15 @@ def build_search_trial_result(
             compatibility_detail = _legacy_detail_trial(job_id, ordinal, store)
         else:
             job = _ensure_search_job_artifacts(job, store)
-    trial = next((item for item in job.trials if item.ordinal == ordinal), None)
+    trial = (
+        next((item for item in job.trials if item.ordinal == ordinal), None)
+        if compatibility_detail is not None
+        else store.get_research_search_trial(job_id, ordinal)
+    )
     if trial is None:
         raise KeyError("research search trial not found")
+    if compatibility_detail is None:
+        job = job.model_copy(update={"trials": [trial]})
     result_id = trial.result_id or (
         _trial_result_id(*compatibility_detail)
         if compatibility_detail is not None
@@ -1180,7 +1186,7 @@ def build_search_trial_section(
     if section not in RESULT_SECTIONS:
         raise KeyError(f"unknown result section: {section}")
     project = _project_or_error(project_id, store)
-    job = store.get_research_search_job_status(job_id)
+    job = store.get_research_search_job_operator_status(job_id)
     if job is None or job.project_id != project.id:
         raise KeyError("research search job not found")
     compatibility_detail = None
@@ -1189,9 +1195,15 @@ def build_search_trial_section(
             compatibility_detail = _legacy_detail_trial(job_id, ordinal, store)
         else:
             job = _ensure_search_job_artifacts(job, store)
-    trial = next((item for item in job.trials if item.ordinal == ordinal), None)
+    trial = (
+        next((item for item in job.trials if item.ordinal == ordinal), None)
+        if compatibility_detail is not None
+        else store.get_research_search_trial(job_id, ordinal)
+    )
     if trial is None:
         raise KeyError("research search trial not found")
+    if compatibility_detail is None:
+        job = job.model_copy(update={"trials": [trial]})
     result_id = trial.result_id or (
         _trial_result_id(*compatibility_detail)
         if compatibility_detail is not None

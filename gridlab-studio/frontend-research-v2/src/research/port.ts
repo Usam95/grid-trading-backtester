@@ -58,6 +58,10 @@ export type ResearchSearchRequest = components["schemas"]["ResearchSearchRequest
 export type ResearchSearchPreview = components["schemas"]["ResearchSearchPreview"];
 export type ResearchSearchTrial = components["schemas"]["ResearchSearchTrial"];
 export type ResearchSearchJob = components["schemas"]["ResearchSearchJob"];
+export type GridLabBlockedPostureInterval =
+  components["schemas"]["GridLabBlockedPostureInterval"];
+export type GridLabTransitionPostureEvidence =
+  components["schemas"]["GridLabTransitionPostureEvidence"];
 
 /** Ticket 57 backend-owned catalogue and immutable selected-result projection. */
 export type ResearchResultsCatalogue = components["schemas"]["ResearchResultsCatalogue"];

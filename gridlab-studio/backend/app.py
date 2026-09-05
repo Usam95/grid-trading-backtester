@@ -2703,7 +2703,9 @@ def _legacy_execute_research_search_job(
                             "checkpoint": f"trial-{index}-sealed",
                             "trials": trials,
                             "attempted_trials": sum(
-                                item.status in {"RUNNING", "COMPLETED", "FAILED"}
+                                item.status in {
+                                    "RUNNING", "COMPLETED", "FAILED", "REJECTED"
+                                }
                                 for item in trials
                             ),
                             "completed_trials": completed_count,
@@ -2762,7 +2764,9 @@ def _legacy_execute_research_search_job(
                         "updated_at": now,
                         "checkpoint": "search-family-sealed",
                         "attempted_trials": sum(
-                            item.status in {"RUNNING", "COMPLETED", "FAILED"}
+                            item.status in {
+                                "RUNNING", "COMPLETED", "FAILED", "REJECTED"
+                            }
                             for item in current.trials
                         ),
                         "completed_trials": completed_count,
@@ -2854,7 +2858,7 @@ def list_research_search_jobs(
     _project_or_404(project_id, store)
     return [
         materialize_research_search_job(job)
-        for job in store.list_research_search_job_summaries(project_id)
+        for job in store.list_research_search_job_operator_statuses(project_id)
     ]
 
 
@@ -2868,7 +2872,7 @@ def get_research_search_job(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchSearchJob:
     _project_or_404(project_id, store)
-    job = store.get_research_search_job_status(job_id)
+    job = store.get_research_search_job_operator_status(job_id)
     if job is None or job.project_id != project_id:
         raise HTTPException(status_code=404, detail="Research search job not found")
     return materialize_research_search_job(job)
@@ -2884,9 +2888,11 @@ def cancel_research_search_job(
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchSearchJob:
     try:
-        return materialize_research_search_job(
-            research_search_service.cancel(project_id, job_id, store)
-        )
+        research_search_service.cancel(project_id, job_id, store)
+        updated = store.get_research_search_job_operator_status(job_id)
+        if updated is None or updated.project_id != project_id:
+            raise KeyError("research search job not found")
+        return materialize_research_search_job(updated)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

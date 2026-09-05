@@ -332,7 +332,7 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
         <div><dt>State action policy</dt><dd>{formatNestedFact(preview.effective ?? {}, ["grid", "regime", "action_policy"])}</dd></div>
         <div><dt>Engine / build</dt><dd className="tnum">{preview.engine_identity} / {preview.build_identity}</dd></div>
       </dl>
-      {capacity && <details><summary>Capacity qualification</summary><p className="muted">Limits are measured on the declared workstation and do not transfer to another host.</p>{capacity.warnings.length > 0 && <ul>{capacity.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}</details>}
+      {capacity && <details><summary>Capacity qualification</summary><p className="muted">Limits are measured on the declared workstation and do not transfer to another host.</p>{capacity.warnings?.length ? <ul>{capacity.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul> : null}</details>}
       <details><summary>Fixed assumptions and normalized domains</summary><pre>{JSON.stringify({ fixed: preview.fixed_parameters, search: preview.search_parameters, domains: preview.normalized_domains, warnings: preview.warnings }, null, 2)}</pre></details>
     </div>
   );

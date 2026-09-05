@@ -191,7 +191,8 @@ def _counts(job: ResearchSearchJob) -> dict[str, int]:
     return {
         "planned_trials": len(statuses) or job.preview.generated_trial_count,
         "attempted_trials": sum(
-            status in {"RUNNING", "COMPLETED", "FAILED"} for status in statuses
+            status in {"RUNNING", "COMPLETED", "FAILED", "REJECTED"}
+            for status in statuses
         ),
         "completed_trials": sum(status == "COMPLETED" for status in statuses),
         "failed_trials": sum(status == "FAILED" for status in statuses),
