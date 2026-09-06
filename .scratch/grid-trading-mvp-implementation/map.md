@@ -2,6 +2,18 @@
 
 ## Decisions so far
 
+- Ticket 83 — resolved (2026-09-06). Search identity mismatches now preserve one
+  durable failed attempted trial with the expected/actual identity and stable
+  error in both serial and process-parallel execution; parallel abort cleanup
+  and cancellation races cannot leave restart-unsafe running trials. One
+  backend-owned admissibility decision now drives ranking, finalist/selected
+  Results projections, reuse, and Research V2 rendering. It fails closed for
+  non-executed or failed trials, malformed/contradictory gate or provenance
+  evidence, stale or corrupted artifacts, and contradictory persisted
+  eligibility. Focused Ticket 83/66/80/57 backend regressions and the affected
+  V2 component/typecheck verification passed, with the pre-existing malformed
+  Ticket 66 legacy-cache fixture failure recorded in the ticket Answer.
+
 - Ticket 79 — resolved (2026-09-03). The declared multi-year and staged search
   capacity qualification completed on the declared workstation and is
   **PARTIALLY_QUALIFIED**. Linear scaling, 93,000/525,600-bar warm replay,

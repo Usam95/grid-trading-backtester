@@ -140,6 +140,9 @@ function selectedResult(compatible = true): ResearchSelectedResult {
     candidate_ordinal: 0,
     finalist: false,
     hard_gate_state: "NOT_EVALUATED",
+    eligibility_state: "NOT_EVALUATED",
+    eligibility_reason: "Backend admissibility has not been evaluated.",
+    ranking_eligible: false,
     identities: {
       project: PROJECT.id,
       job: "search-57",
@@ -288,6 +291,15 @@ describe("ResultsWorkspace", () => {
     expect(screen.queryByRole("link", { name: /Open search-stale/i })).toBeNull();
   });
 
+  it("renders the backend candidate refusal reason without recomputing eligibility", async () => {
+    render(<ResultsWorkspace port={resultsPort()} project={PROJECT} />);
+
+    expect(
+      await screen.findByText("Candidate hard gates and ranking have not been evaluated."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/computed by the browser/i)).toBeNull();
+  });
+
   it("loads the exact deep-linked candidate and renders backend display values", async () => {
     const port = resultsPort();
     const selection: ResultSelectionRoute = {
@@ -308,7 +320,8 @@ describe("ResultsWorkspace", () => {
     expect(screen.getByText("10.00%")).toBeTruthy();
     expect(screen.getByText("-4.00%")).toBeTruthy();
     expect(screen.getByText("2.5 EUR")).toBeTruthy();
-    expect(screen.getByText("NOT EVALUATED")).toBeTruthy();
+    expect(screen.getAllByText("NOT EVALUATED")).toHaveLength(2);
+    expect(screen.getByText("Backend admissibility has not been evaluated.")).toBeTruthy();
     expect(screen.getAllByText("+2.00 percentage points")).toHaveLength(1);
 
     const navigation = screen.getByRole("navigation", { name: "Result sections" });

@@ -14889,6 +14889,21 @@
             "title": "Configuration Summary",
             "type": "object"
           },
+          "eligibility_reason": {
+            "default": "Backend admissibility has not been evaluated.",
+            "title": "Eligibility Reason",
+            "type": "string"
+          },
+          "eligibility_state": {
+            "default": "NOT_EVALUATED",
+            "enum": [
+              "ELIGIBLE",
+              "INELIGIBLE",
+              "NOT_EVALUATED"
+            ],
+            "title": "Eligibility State",
+            "type": "string"
+          },
           "evidence_level": {
             "anyOf": [
               {
@@ -14997,6 +15012,11 @@
           },
           "provenance": {
             "$ref": "#/components/schemas/ResearchResultProvenance"
+          },
+          "ranking_eligible": {
+            "default": false,
+            "title": "Ranking Eligible",
+            "type": "boolean"
           },
           "result_id": {
             "title": "Result Id",
