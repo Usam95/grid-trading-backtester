@@ -1714,6 +1714,9 @@ class ResearchSelectedResult(_Block):
     evidence_stage_identity: Optional[str] = None
     finalist_source_ordinal: Optional[int] = Field(default=None, ge=0)
     hard_gate_state: Literal["PASSED", "FAILED", "NOT_EVALUATED"] = "NOT_EVALUATED"
+    eligibility_state: Literal["ELIGIBLE", "INELIGIBLE", "NOT_EVALUATED"] = "NOT_EVALUATED"
+    eligibility_reason: str = "Backend admissibility has not been evaluated."
+    ranking_eligible: bool = False
     identities: ResearchResultIdentities
     search_parameters: dict[str, Any] = Field(default_factory=dict)
     fixed_assumptions: dict[str, Any] = Field(default_factory=dict)

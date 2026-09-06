@@ -46,6 +46,7 @@ from backend.research_artifacts import (
     result_identity,
     verify_artifact_record,
 )
+from backend.research_admissibility import evaluate_search_trial_admissibility
 
 
 _SEARCH_LIFECYCLE_TABLE = "studio_research_search_job_lifecycle"
@@ -3259,6 +3260,11 @@ class SqliteStudioRunStore:
                 )
             except ResultArtifactIntegrityError:
                 continue
+            admissibility = evaluate_search_trial_admissibility(
+                source_trial, artifact_reachable=True
+            )
+            if not source_trial.ranking_eligible or not admissibility.ranking_admissible:
+                continue
             return {
                 "job_id": str(source_job_id),
                 "trial_ordinal": int(source_ordinal),
@@ -3268,23 +3274,103 @@ class SqliteStudioRunStore:
                 "artifact_byte_length": source_trial.artifact_byte_length,
                 "artifact_sections": list(source_trial.artifact_sections),
                 "result_summary": dict(source_trial.result_summary),
+                "hard_gate_state": admissibility.hard_gate_state,
+                "ranking_eligible": True,
                 "verified_section": artifact["section"],
             }
         return None
 
     def get_research_search_trial_artifact_reachability(
-        self, job_id: str
+        self, job_id: str, *, verify_payloads: bool = False
     ) -> set[int]:
-        """Return artifact-bound trial ordinals without reading section blobs."""
+        """Return identity-valid artifact-bound trial ordinals.
+
+        Catalogue reads intentionally avoid section blobs and use the compact
+        ledger/envelope identity boundary.  Finalization may opt into complete
+        section verification before granting a staged finalist authority.
+        """
+        job = self.get_research_search_job_status(job_id)
+        if job is None or job.result_storage != "artifacts":
+            return set()
+        trials = {trial.ordinal: trial for trial in job.trials}
         rows = self._connection.execute(
-            "SELECT b.trial_ordinal "
+            "SELECT b.trial_ordinal, b.project_id, b.job_id, b.artifact_id, "
+            "b.result_id, b.configuration_identity, "
+            "b.engine_configuration_identity, b.dataset_identity, "
+            "b.range_identity, b.benchmark_identity, b.engine_identity, "
+            "b.build_identity, b.trial_cache_key, a.result_id, "
+            "a.artifact_byte_length, a.manifest_digest, a.sections_json "
             "FROM studio_research_trial_artifact_bindings AS b "
             "JOIN studio_research_trial_artifacts AS a "
             "ON a.artifact_id = b.artifact_id AND a.result_id = b.result_id "
             "WHERE b.job_id = ?",
             (job_id,),
         ).fetchall()
-        return {int(row[0]) for row in rows}
+        reachable: set[int] = set()
+        for row in rows:
+            (
+                ordinal,
+                project_id,
+                bound_job_id,
+                artifact_id,
+                result_id,
+                configuration_identity,
+                engine_configuration_identity,
+                dataset_identity,
+                range_identity,
+                benchmark_identity,
+                engine_identity,
+                build_identity,
+                trial_cache_key,
+                artifact_result_id,
+                artifact_byte_length,
+                artifact_digest,
+                sections_json,
+            ) = row
+            trial = trials.get(int(ordinal))
+            try:
+                sections = json.loads(sections_json)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(sections, dict):
+                continue
+            if (
+                project_id != job.project_id
+                or bound_job_id != job_id
+                or trial is None
+                or trial.artifact_id != artifact_id
+                or trial.result_id != result_id
+                or trial.configuration_identity != configuration_identity
+                or trial.engine_configuration_identity
+                != engine_configuration_identity
+                or trial.artifact_digest != artifact_digest
+                or trial.artifact_byte_length != artifact_byte_length
+                or set(trial.artifact_sections) != set(sections)
+                or trial.trial_cache_key != trial_cache_key
+                or artifact_result_id != result_id
+                or dataset_identity != job.identity.dataset
+                or range_identity != job.identity.range
+                or benchmark_identity != job.identity.benchmark
+                or engine_identity != job.identity.engine_identity
+                or build_identity != job.identity.build_identity
+            ):
+                continue
+            if verify_payloads:
+                try:
+                    # The existing artifact reader verifies every partition
+                    # before it returns the requested overview, so finalizer
+                    # admission can opt into the complete integrity boundary.
+                    self.get_research_search_trial_artifact(
+                        job.project_id,
+                        job_id,
+                        int(ordinal),
+                        "overview",
+                        expected_result_id=str(result_id),
+                    )
+                except ResultArtifactIntegrityError:
+                    continue
+            reachable.add(int(ordinal))
+        return reachable
 
     def measure_research_trial_artifact_storage(
         self, job_id: str | None = None
@@ -3822,6 +3908,13 @@ class SqliteStudioRunStore:
             if summary is None:
                 self._connection.commit()
                 return None
+            reachable_artifact_ordinals = (
+                self.get_research_search_trial_artifact_reachability(
+                    job_id, verify_payloads=True
+                )
+                if summary.result_storage == "artifacts"
+                else set()
+            )
             should_cancel = cancelled or current.status == "CANCELLING"
             if should_cancel:
                 summary = self._cancel_unfinished_search_trials(summary)
@@ -3850,6 +3943,14 @@ class SqliteStudioRunStore:
                             "evidence_stage_identity"
                         )
                         == trial.evidence_stage_identity
+                        and evaluate_search_trial_admissibility(
+                            trial,
+                            artifact_reachable=(
+                                trial.ordinal in reachable_artifact_ordinals
+                                if summary.result_storage == "artifacts"
+                                else None
+                            ),
+                        ).ranking_admissible
                         for trial in summary.trials
                     )
                     for ordinal in summary.finalist_ordinals
@@ -3983,13 +4084,18 @@ class SqliteStudioRunStore:
             if current is None:
                 self._connection.commit()
                 return None
-            if current.status != "CANCELLING":
+            if current.status not in {"CANCELLING", "CANCELLED"}:
                 self._connection.commit()
                 return self.get_research_search_job_status(job_id)
             summary = self._read_search_summary_in_transaction(job_id)
             if summary is None:
                 self._connection.commit()
                 return None
+            if current.status == "CANCELLED" and not any(
+                trial.status in {"PENDING", "RUNNING"} for trial in summary.trials
+            ):
+                self._connection.commit()
+                return self.get_research_search_job_status(job_id)
             summary = self._cancel_unfinished_search_trials(summary)
             updated = current.model_copy(update={
                 **self._search_counts(summary),

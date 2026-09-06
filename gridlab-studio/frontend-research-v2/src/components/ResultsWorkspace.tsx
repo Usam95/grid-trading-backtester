@@ -436,6 +436,7 @@ function ResultCatalogueCard({ item }: { item: ResearchResultCatalogueItem }) {
                 <a href={candidate.links.result}>
                   Open candidate {candidate.ordinal + 1}
                   <span>{candidate.stage.replaceAll("_", " ")} · {candidate.evidence_level} · {candidate.execution_state.replaceAll("_", " ")} · {candidate.eligibility_state.replaceAll("_", " ")}</span>
+                  <small>{candidate.eligibility_reason}</small>
                 </a>
               ) : (
                 <span className="result-candidate__unavailable">
@@ -541,6 +542,9 @@ function SelectedResultView({
             <strong>{result.overview.hard_gate_state.outcome.replaceAll("_", " ")}</strong>
             <span>Hard-gate state</span>
             <p>{result.overview.hard_gate_state.reason}</p>
+            <strong>{result.eligibility_state.replaceAll("_", " ")}</strong>
+            <span>Backend admissibility</span>
+            <p>{result.eligibility_reason}</p>
           </div>
           <dl className="result-accounting">
             <div><dt>Assets</dt><dd>{[result.overview.inventory.base_asset, result.overview.inventory.quote_asset].filter(Boolean).join(" / ") || "Unavailable"}</dd></div>

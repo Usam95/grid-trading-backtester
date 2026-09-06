@@ -27,8 +27,6 @@ from backend.research_configurations import (
 )
 from backend.research_search import (
     _compact_outcome,
-    _hard_gate_state,
-    _hard_gate_passes,
     _trial_for_parameters,
     MAX_FINALISTS,
     MAX_PLATEAU_SEEDS,
@@ -45,6 +43,10 @@ from backend.research_search import (
     trial_cache_key_for,
 )
 from backend.research_cache import RESEARCH_CACHE, TrialOutcomeReference
+from backend.research_admissibility import (
+    evaluate_search_trial_admissibility,
+    executed_identity_mismatch_reason,
+)
 from backend import research_search_parallel
 from backend.research_search_parallel import (
     BoundedProcessPool,
@@ -496,6 +498,8 @@ class ResearchSearchApplicationService:
                                 "result_summary": copy.deepcopy(reusable["result_summary"]),
                                 "reused_from_job_id": reusable["job_id"],
                                 "reused_from_trial_ordinal": reusable["trial_ordinal"],
+                                "hard_gate_state": reusable["hard_gate_state"],
+                                "ranking_eligible": reusable["ranking_eligible"],
                             }
                         )
                         with SqliteStudioRunStore(database) as reuse_store:
@@ -694,12 +698,21 @@ class ResearchSearchApplicationService:
                     != planned.finalist_source_ordinal
                 ):
                     discard_staged_artifact(reference)
+                    error = (
+                        executed_identity_mismatch_reason(
+                            expected_identity,
+                            result.engine_configuration_identity,
+                        )
+                        if result.engine_configuration_identity != expected_identity
+                        else "worker artifact identity mismatch"
+                    )
                     failed = planned.model_copy(
                         update={
                             "status": "FAILED",
                             "engine_configuration_identity": result.engine_configuration_identity,
                             "execution_state": "failed",
-                            "error": "worker artifact identity mismatch",
+                            "result_summary": copy.deepcopy(record.get("summary", {})),
+                            "error": error,
                         }
                     )
                     with SqliteStudioRunStore(database) as store:
@@ -785,12 +798,64 @@ class ResearchSearchApplicationService:
             heartbeat(snapshot)
 
         pool = BoundedProcessPool(worker_count)
-        report = pool.run(
-            tasks,
-            should_cancel=cancelled,
-            on_progress=on_worker_progress,
-            on_result=on_result,
-        )
+        try:
+            report = pool.run(
+                tasks,
+                should_cancel=cancelled,
+                on_progress=on_worker_progress,
+                on_result=on_result,
+            )
+        except ResearchSearchIdentityMismatch:
+            # The pool admits all queued work as RUNNING before the first
+            # result returns.  If identity failure aborts the pool, close any
+            # remaining coordinator-owned leases as failed rather than
+            # leaving restart-unsafe RUNNING rows behind.
+            with SqliteStudioRunStore(database) as store:
+                current = store.get_research_search_job_status(job_id)
+                if current is not None:
+                    if current.status in {"CANCELLING", "CANCELLED"}:
+                        # ``seal_research_search_trial`` may have observed a
+                        # cancellation between the mismatch and this cleanup;
+                        # it then clears the lease while sealing only the
+                        # mismatched trial.  Finalize the terminal cancellation
+                        # to materialize cancellation for every remaining
+                        # pending/running trial.
+                        store.finalize_cancelling_research_search_job(job_id)
+                    for trial in current.trials:
+                        if trial.status != "RUNNING":
+                            continue
+                        latest = store.get_research_search_job_status(job_id)
+                        if latest is None:
+                            break
+                        if latest.status in {"CANCELLING", "CANCELLED"}:
+                            store.finalize_cancelling_research_search_job(job_id)
+                            break
+                        if latest.worker_id != owner_worker_id:
+                            break
+                        aborted = trial.model_copy(
+                            update={
+                                "status": "FAILED",
+                                "execution_state": "failed",
+                                "error": (
+                                    "process-parallel search aborted after an "
+                                    "executed configuration identity mismatch"
+                                ),
+                            }
+                        )
+                        updated = store.seal_research_search_trial(
+                            job_id,
+                            trial.ordinal,
+                            aborted,
+                            worker_id=owner_worker_id,
+                            allow_legacy_embedded=legacy_compatibility,
+                        )
+                        if updated is not None and updated.status in {
+                            "CANCELLING",
+                            "CANCELLED",
+                        }:
+                            store.finalize_cancelling_research_search_job(job_id)
+                            break
+            raise
         if report.cancelled:
             with SqliteStudioRunStore(database) as store:
                 store.finalize_cancelling_research_search_job(job_id)
@@ -814,8 +879,9 @@ class ResearchSearchApplicationService:
         refreshed: list[ResearchSearchTrial] = []
         for trial in job.trials:
             if trial.status == "COMPLETED":
-                passed = _hard_gate_passes(trial)
-                gate_state = _hard_gate_state(trial)
+                decision = evaluate_search_trial_admissibility(trial)
+                passed = decision.ranking_admissible
+                gate_state = decision.hard_gate_state
                 if gate_state == "PASSED" and not passed:
                     gate_state = "FAILED"
                 trial = trial.model_copy(
@@ -904,10 +970,29 @@ class ResearchSearchApplicationService:
                     actual_identity = evidence.submitted_configuration.effective_identity
                     expected_identity = planned.planned_engine_configuration_identity
                     if actual_identity != expected_identity:
-                        raise ResearchSearchIdentityMismatch(
-                            "executed configuration identity mismatch: "
-                            f"expected {expected_identity}; got {actual_identity}"
+                        mismatch = executed_identity_mismatch_reason(
+                            expected_identity, actual_identity
                         )
+                        sealed = planned.model_copy(
+                            update={
+                                "status": "FAILED",
+                                "engine_configuration_identity": actual_identity,
+                                "execution_state": "failed",
+                                "result": evidence.model_dump(mode="json"),
+                                "error": mismatch,
+                            }
+                        )
+                        with SqliteStudioRunStore(database) as store:
+                            updated = store.seal_research_search_trial(
+                                job_id,
+                                planned.ordinal,
+                                sealed,
+                                worker_id=owner_worker_id,
+                                allow_legacy_embedded=legacy_compatibility,
+                            )
+                        if updated is None or updated.status == "CANCELLED":
+                            return
+                        raise ResearchSearchIdentityMismatch(mismatch)
                     sealed = planned.model_copy(
                         update={
                             "status": "COMPLETED",
@@ -1626,15 +1711,14 @@ class ResearchSearchApplicationService:
                             ).effective_identity
                         )
                     if actual_engine_identity != expected_engine_identity:
-                        mismatch = (
-                            "executed configuration identity mismatch: "
-                            f"expected {expected_engine_identity}; "
-                            f"got {actual_engine_identity}"
+                        mismatch = executed_identity_mismatch_reason(
+                            expected_engine_identity, actual_engine_identity
                         )
                         sealed = planned.model_copy(
                             update={
                                 "status": "FAILED",
                                 "engine_configuration_identity": actual_engine_identity,
+                                "execution_state": "failed",
                                 "result": evidence.model_dump(mode="json"),
                                 "error": mismatch,
                             }

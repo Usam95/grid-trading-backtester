@@ -6514,6 +6514,17 @@ export interface components {
             configuration_summary?: {
                 [key: string]: string;
             };
+            /**
+             * Eligibility Reason
+             * @default Backend admissibility has not been evaluated.
+             */
+            eligibility_reason: string;
+            /**
+             * Eligibility State
+             * @default NOT_EVALUATED
+             * @enum {string}
+             */
+            eligibility_state: "ELIGIBLE" | "INELIGIBLE" | "NOT_EVALUATED";
             /** Evidence Level */
             evidence_level?: ("admission" | "discovery" | "refinement" | "finalist") | null;
             /** Evidence Stage Identity */
@@ -6555,6 +6566,11 @@ export interface components {
             /** Project Id */
             project_id: string;
             provenance: components["schemas"]["ResearchResultProvenance"];
+            /**
+             * Ranking Eligible
+             * @default false
+             */
+            ranking_eligible: boolean;
             /** Result Id */
             result_id: string;
             /** Search Parameters */

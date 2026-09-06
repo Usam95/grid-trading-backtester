@@ -42,6 +42,10 @@ from backend.research_artifacts import (
     partition_payloads,
     trial_result_id,
 )
+from backend.research_admissibility import (
+    SearchTrialAdmissibility,
+    evaluate_search_trial_admissibility,
+)
 from backend.studio_runs import SqliteStudioRunStore
 
 
@@ -279,6 +283,50 @@ def _cached_selected_result(
     return selected
 
 
+def _project_trial_eligibility(
+    trial: ResearchSearchTrial,
+    admissibility: SearchTrialAdmissibility,
+    *,
+    result_id: str | None,
+) -> tuple[str, str, bool]:
+    """Project one durable admissibility decision without strengthening it."""
+    ranking_eligible = bool(
+        trial.ranking_eligible and admissibility.ranking_admissible
+    )
+    if trial.finalist and ranking_eligible and result_id is not None:
+        return (
+            "ELIGIBLE",
+            trial.finalist_rationale
+            or "Frozen finalist passed development hard gates.",
+            ranking_eligible,
+        )
+    if trial.finalist:
+        reason = (
+            admissibility.eligibility_reason
+            if not admissibility.ranking_admissible
+            else "Backend ranking_eligible is false or exact result evidence is unavailable; this finalist is not admissible."
+        )
+        return "INELIGIBLE", reason, ranking_eligible
+    if not admissibility.ranking_admissible:
+        return "INELIGIBLE", admissibility.eligibility_reason, ranking_eligible
+    if trial.hard_gate_state == "FAILED" or trial.status in {
+        "FAILED",
+        "INVALID",
+        "DUPLICATE",
+        "REJECTED",
+    }:
+        return (
+            "INELIGIBLE",
+            trial.error or "This trial did not produce admissible result evidence.",
+            ranking_eligible,
+        )
+    return (
+        "NOT_EVALUATED",
+        "This discovery/refinement outcome is retained, but is not a frozen finalist.",
+        ranking_eligible,
+    )
+
+
 def _candidate_summary(
     job: ResearchSearchJob,
     trial: ResearchSearchTrial,
@@ -294,6 +342,9 @@ def _candidate_summary(
         if has_evidence
         else None
     )
+    admissibility = evaluate_search_trial_admissibility(
+        trial, artifact_reachable=artifact_reachable and has_evidence
+    )
     if trial.status == "COMPLETED" and result_id is not None:
         lifecycle: ResearchResultLifecycle = "completed"
     elif trial.status == "COMPLETED":
@@ -304,15 +355,11 @@ def _candidate_summary(
         lifecycle = "running"
     else:
         lifecycle = "failed"
-    if trial.finalist and trial.hard_gate_state == "PASSED" and result_id is not None:
-        eligibility_state = "ELIGIBLE"
-        eligibility_reason = trial.finalist_rationale or "Frozen finalist passed development hard gates."
-    elif trial.hard_gate_state == "FAILED" or trial.status in {"FAILED", "INVALID", "DUPLICATE", "REJECTED"}:
-        eligibility_state = "INELIGIBLE"
-        eligibility_reason = trial.error or "This trial did not produce admissible result evidence."
-    else:
-        eligibility_state = "NOT_EVALUATED"
-        eligibility_reason = "This discovery/refinement outcome is retained, but is not a frozen finalist."
+    eligibility_state, eligibility_reason, projected_ranking_eligible = (
+        _project_trial_eligibility(
+            trial, admissibility, result_id=result_id
+        )
+    )
     return ResearchResultCandidateSummary(
         ordinal=trial.ordinal,
         configuration_identity=trial.configuration_identity,
@@ -323,8 +370,8 @@ def _candidate_summary(
         execution_state=trial.execution_state,
         stage=trial.stage,
         evidence_level=trial.evidence_level,
-        hard_gate_state=trial.hard_gate_state,
-        ranking_eligible=trial.ranking_eligible,
+        hard_gate_state=admissibility.hard_gate_state,
+        ranking_eligible=projected_ranking_eligible,
         finalist=trial.finalist,
         finalist_rationale=trial.finalist_rationale,
         evidence_stage_identity=trial.evidence_stage_identity,
@@ -829,6 +876,11 @@ def build_benchmark_result(
         source_status=job.status,
         lifecycle=_benchmark_lifecycle(job),
         candidate_ordinal=None,
+        eligibility_state="NOT_EVALUATED",
+        eligibility_reason=(
+            "Benchmark artifacts are not search candidates and have no search "
+            "admissibility decision."
+        ),
         identities=ResearchResultIdentities(
             project=project.id,
             job=job.id,
@@ -950,6 +1002,17 @@ def build_search_trial_result(
             raise ResultArtifactIntegrityError(
                 "immutable result artifact summary does not match its manifest"
             )
+    admissibility = evaluate_search_trial_admissibility(
+        trial,
+        artifact_reachable=(
+            artifact_envelope is not None or compatibility_detail is not None
+        ),
+    )
+    eligibility_state, eligibility_reason, projected_ranking_eligible = (
+        _project_trial_eligibility(
+            trial, admissibility, result_id=result_id
+        )
+    )
     if expected_result_id is not None:
         cached = _cached_selected_result(
             project_id,
@@ -961,7 +1024,14 @@ def build_search_trial_result(
             result_id=expected_result_id,
             candidate_ordinal=ordinal,
         )
-        if cached is not None:
+        if cached is not None and trial.status == "COMPLETED" and (
+            artifact_envelope is not None or compatibility_detail is not None
+        ) and (
+            cached.hard_gate_state == admissibility.hard_gate_state
+            and cached.eligibility_state == eligibility_state
+            and cached.eligibility_reason == eligibility_reason
+            and cached.ranking_eligible == projected_ranking_eligible
+        ):
             return cached
 
     if trial.status != "COMPLETED" or (
@@ -992,24 +1062,22 @@ def build_search_trial_result(
     completed_cycles = paired_cycles.get("completed_cycle_count")
     if not isinstance(completed_cycles, int) or completed_cycles < 0:
         completed_cycles = None
-    if trial.hard_gate_state == "PASSED":
+    if admissibility.hard_gate_state == "PASSED":
         hard_gate = ResearchResultGateState(
             outcome="PASSED",
             reason="Backend hard gates passed on the sealed development evidence.",
             blocking=False,
         )
-    elif trial.hard_gate_state == "FAILED":
+    elif admissibility.hard_gate_state == "FAILED":
         hard_gate = ResearchResultGateState(
             outcome="FAILED",
-            reason=trial.error or "Backend hard gates failed on the sealed development evidence.",
+            reason=admissibility.eligibility_reason,
             blocking=True,
         )
     else:
         hard_gate = ResearchResultGateState(
             outcome="NOT_EVALUATED",
-            reason=(
-                "This discovery/refinement result is retained for audit but was not frozen as a finalist."
-            ),
+            reason=admissibility.eligibility_reason,
             blocking=True,
         )
     warnings = _list_of_strings(result.get("warnings"))
@@ -1121,7 +1189,10 @@ def build_search_trial_result(
         finalist=trial.finalist,
         evidence_stage_identity=trial.evidence_stage_identity,
         finalist_source_ordinal=trial.finalist_source_ordinal,
-        hard_gate_state=trial.hard_gate_state,
+        hard_gate_state=admissibility.hard_gate_state,
+        eligibility_state=eligibility_state,
+        eligibility_reason=eligibility_reason,
+        ranking_eligible=projected_ranking_eligible,
         identities=ResearchResultIdentities(
             project=project.id,
             job=job.id,

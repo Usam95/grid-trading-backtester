@@ -30,6 +30,7 @@ from backend.gridlab_runs import (
     build_gridlab_studio_configuration,
 )
 from backend.research_cache import trial_cache_identity
+from backend.research_admissibility import evaluate_search_trial_admissibility
 from backend import __version__ as STUDIO_VERSION
 from backend.schemas import (
     ResearchBenchmarkSelection,
@@ -218,40 +219,12 @@ def _metric_value(trial: ResearchSearchTrial, *keys: str) -> Decimal | None:
 
 
 def _hard_gate_passes(trial: ResearchSearchTrial) -> bool:
-    if trial.status != "COMPLETED" or trial.execution_state not in {"executed", "reused"}:
-        return False
-    result = trial.result_summary
-    provenance = result.get("provenance") if isinstance(result, dict) else None
-    if not isinstance(provenance, dict) or provenance.get("computed") is not True:
-        return False
-    if provenance.get("unverified_sections"):
-        return False
-    if trial.hard_gate_state == "FAILED":
-        return False
-    has_gate_payload = isinstance(result, dict) and (
-        "hard_gates" in result or "gates" in result
-    )
-    gates = result.get("hard_gates", result.get("gates"))
-    if has_gate_payload:
-        return (
-            isinstance(gates, dict)
-            and type(gates.get("all_passed")) is bool
-            and gates["all_passed"] is True
-        )
-    if trial.hard_gate_state == "PASSED":
-        return True
-    return False
+    return evaluate_search_trial_admissibility(trial).ranking_admissible
 
 
 def _hard_gate_state(trial: ResearchSearchTrial) -> str:
     """Return only an explicit gate decision; missing evidence stays unevaluated."""
-    if trial.hard_gate_state in {"PASSED", "FAILED"}:
-        return trial.hard_gate_state
-    result = trial.result_summary
-    gates = result.get("hard_gates", result.get("gates")) if isinstance(result, dict) else None
-    if isinstance(gates, dict) and type(gates.get("all_passed")) is bool:
-        return "PASSED" if gates["all_passed"] else "FAILED"
-    return "NOT_EVALUATED"
+    return evaluate_search_trial_admissibility(trial).hard_gate_state
 
 
 def decorate_staged_evidence(
