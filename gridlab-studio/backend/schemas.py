@@ -518,6 +518,19 @@ class ResearchJobResult(_Block):
     capital_note: str
 
 
+class StudioJobCapacity(_Block):
+    """Backend-owned admission facts for one durable Studio job."""
+
+    job_id: str
+    family: str
+    capacity_class: Literal["HEAVY", "SMALL"]
+    state: Literal["QUEUED", "RUNNING", "INTERRUPTED", "RELEASED", "CANCELLED"]
+    queue_position: Optional[int] = Field(default=None, ge=1)
+    blocking_job_id: Optional[str] = None
+    admission_sequence: Optional[int] = Field(default=None, ge=1)
+    lease_expires_at: Optional[datetime] = None
+
+
 class ResearchJob(_Block):
     id: str
     status: Literal[
@@ -533,6 +546,7 @@ class ResearchJob(_Block):
     request: ResearchJobRequest
     identity: ResearchJobIdentity
     result: Optional[ResearchJobResult] = None
+    capacity: Optional[StudioJobCapacity] = None
 
 
 # --- Research project spine (Ticket 52) -------------------------------------
@@ -1172,6 +1186,7 @@ class ResearchSearchJob(_Block):
     # it.
     worker_id: Optional[str] = None
     claimed_at: Optional[datetime] = None
+    capacity: Optional[StudioJobCapacity] = None
 
 
 class ResearchSearchWorkerHistoryEntry(_Block):
@@ -1530,6 +1545,7 @@ class ResearchBenchmarkJob(_Block):
     cache_hit: bool = False
     cached_from_job_id: Optional[str] = None
     artifact: Optional[ResearchBenchmarkArtifact] = None
+    capacity: Optional[StudioJobCapacity] = None
 
 
 class ResearchBenchmarkBindRequest(_Block):
@@ -1885,6 +1901,7 @@ class ExperimentsJob(_Block):
     cache_hit: bool = False
     cached_from_job_id: Optional[str] = None
     result: Optional[StudioBacktestRun] = None
+    capacity: Optional[StudioJobCapacity] = None
 
 
 class PanelRobustnessJobRequest(_Block):
@@ -1935,6 +1952,7 @@ class PanelRobustnessJob(_Block):
     cache_hit: bool = False
     cached_from_job_id: Optional[str] = None
     result: Optional[dict[str, Any]] = None
+    capacity: Optional[StudioJobCapacity] = None
 
 
 class ArchiveSyncJob(_Block):
@@ -1954,6 +1972,7 @@ class ArchiveSyncJob(_Block):
     progress: int = Field(ge=0, le=100)
     phase: str
     error: Optional[str] = None
+    capacity: Optional[StudioJobCapacity] = None
 
 
 class GridLabActionOption(_Block):
@@ -3416,6 +3435,7 @@ class GridLabRunJob(_Block):
     cache_hit: bool = False
     cached_from_job_id: Optional[str] = None
     result: Optional[GridLabRunEvidence] = None
+    capacity: Optional[StudioJobCapacity] = None
 
 
 class DatasetAnalysisResponse(_Block):

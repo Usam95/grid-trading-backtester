@@ -105,6 +105,16 @@
       "ArchiveSyncJob": {
         "description": "A durable archive acquisition job independent of the browser page.",
         "properties": {
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioJobCapacity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "completed_partitions": {
             "minimum": 0.0,
             "title": "Completed Partitions",
@@ -3806,6 +3816,16 @@
             ],
             "title": "Cached From Job Id"
           },
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioJobCapacity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "checkpoint": {
             "anyOf": [
               {
@@ -6105,6 +6125,16 @@
             ],
             "title": "Cached From Job Id"
           },
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioJobCapacity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "checkpoint": {
             "anyOf": [
               {
@@ -7386,6 +7416,16 @@
               }
             ],
             "title": "Cached From Job Id"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioJobCapacity"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "checkpoint": {
             "anyOf": [
@@ -9268,6 +9308,16 @@
               }
             ],
             "title": "Cached From Job Id"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioJobCapacity"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "checkpoint": {
             "anyOf": [
@@ -11594,6 +11644,16 @@
       },
       "ResearchJob": {
         "properties": {
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioJobCapacity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "checkpoint": {
             "anyOf": [
               {
@@ -13773,6 +13833,16 @@
             ],
             "title": "Cached From Job Id"
           },
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioJobCapacity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "checkpoint": {
             "anyOf": [
               {
@@ -15926,6 +15996,93 @@
           "freshness"
         ],
         "title": "StudioDatasetBrowserEntry",
+        "type": "object"
+      },
+      "StudioJobCapacity": {
+        "description": "Backend-owned admission facts for one durable Studio job.",
+        "properties": {
+          "admission_sequence": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admission Sequence"
+          },
+          "blocking_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocking Job Id"
+          },
+          "capacity_class": {
+            "enum": [
+              "HEAVY",
+              "SMALL"
+            ],
+            "title": "Capacity Class",
+            "type": "string"
+          },
+          "family": {
+            "title": "Family",
+            "type": "string"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "lease_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease Expires At"
+          },
+          "queue_position": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Position"
+          },
+          "state": {
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "INTERRUPTED",
+              "RELEASED",
+              "CANCELLED"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "family",
+          "capacity_class",
+          "state"
+        ],
+        "title": "StudioJobCapacity",
         "type": "object"
       },
       "StudioMetrics": {

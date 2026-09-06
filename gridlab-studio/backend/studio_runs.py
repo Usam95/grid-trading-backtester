@@ -8,6 +8,7 @@ import math
 import os
 import sqlite3
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
@@ -33,6 +34,7 @@ from backend.schemas import (
     ResearchSearchTerminalSummary,
     ResearchSearchWorkerHistoryEntry,
     StudioBacktestRun,
+    StudioJobCapacity,
 )
 from backend.research_artifacts import (
     ARTIFACT_SECTIONS,
@@ -157,6 +159,45 @@ _SEARCH_LIFECYCLE_COMPATIBLE_SHAPES = (
     ("schema_version", *_SEARCH_LIFECYCLE_COLUMNS),
 )
 SEARCH_STATUS_TRIAL_PREVIEW_LIMIT = 32
+HEAVY_STUDIO_JOB_FAMILIES = (
+    "research",
+    "experiments",
+    "archive_sync",
+    "panel_robustness",
+    "gridlab_runs",
+    "benchmarks",
+    "research_search",
+)
+_HEAVY_CAPACITY_TABLE = "studio_heavy_job_admissions"
+_HEAVY_CAPACITY_QUEUED_STATES = ("QUEUED", "INTERRUPTED")
+_HEAVY_CAPACITY_TERMINAL_STATES = ("RELEASED", "CANCELLED")
+_HEAVY_FAMILY_TABLES = {
+    "research": ("studio_research_jobs", "payload_json"),
+    "experiments": ("studio_experiments_jobs", "payload_json"),
+    "archive_sync": ("studio_archive_sync_jobs", "payload_json"),
+    "panel_robustness": ("studio_panel_robustness_jobs", "payload_json"),
+    "gridlab_runs": ("studio_gridlab_run_jobs", "payload_json"),
+    "benchmarks": ("studio_research_benchmark_jobs", "payload_json"),
+    "research_search": (
+        "studio_research_search_job_lifecycle",
+        "metadata_json",
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class HeavyJobAdmission:
+    """Durable cross-family capacity decision returned by the store."""
+
+    job_id: str
+    family: str
+    state: str
+    acquired: bool
+    admission_sequence: int
+    queue_position: int | None
+    blocking_job_id: str | None
+    lease_token: str | None
+    lease_expires_at: datetime | None
 _SEARCH_RESULT_MIGRATION_STAGES = frozenset(
     {
         "SOURCE_PRESERVED",
@@ -456,6 +497,36 @@ class SqliteStudioRunStore:
             ON studio_panel_robustness_jobs (cache_key, updated_at DESC)
             """
         )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_heavy_job_admissions (
+                admission_sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL UNIQUE,
+                family TEXT NOT NULL,
+                state TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                lease_token TEXT,
+                lease_acquired_at TEXT,
+                lease_heartbeat_at TEXT,
+                lease_expires_at TEXT,
+                reason TEXT
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS studio_heavy_job_one_owner_idx
+            ON studio_heavy_job_admissions (state)
+            WHERE state = 'RUNNING'
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_heavy_job_queue_idx
+            ON studio_heavy_job_admissions (state, admission_sequence)
+            """
+        )
         # Lightweight summary rows (full `result` stripped) held in a *separate*
         # table so listing durable jobs never reads the multi-hundred-MB per-bar
         # evidence stored in the main tables' `payload_json` blobs. Keeping the
@@ -622,6 +693,10 @@ class SqliteStudioRunStore:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'studio_research_trial_result_migrations'"
         ).fetchone()
+        capacity = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (_HEAVY_CAPACITY_TABLE,),
+        ).fetchone()
         if (
             artifacts is None
             or artifact_sections is None
@@ -629,6 +704,7 @@ class SqliteStudioRunStore:
             or legacy_payloads is None
             or result_migrations is None
             or trial_result_migrations is None
+            or capacity is None
         ):
             return False
         lifecycle_columns = tuple(
@@ -1487,6 +1563,436 @@ class SqliteStudioRunStore:
         )
         self._connection.commit()
 
+    @staticmethod
+    def _capacity_datetime(value: str | None) -> datetime | None:
+        if not value:
+            return None
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return None
+
+    def _capacity_job_status_in_transaction(self, family: str, job_id: str) -> str | None:
+        if family == "research_search":
+            row = self._connection.execute(
+                f"SELECT status FROM {_SEARCH_LIFECYCLE_TABLE} WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+        else:
+            table, payload_column = _HEAVY_FAMILY_TABLES[family]
+            if family in {"research", "archive_sync"}:
+                row = self._connection.execute(
+                    f"SELECT json_extract({payload_column}, '$.status') "
+                    f"FROM {table} WHERE job_id = ?",
+                    (job_id,),
+                ).fetchone()
+            else:
+                row = self._connection.execute(
+                    f"SELECT status FROM {table} WHERE job_id = ?",
+                    (job_id,),
+                ).fetchone()
+        return None if row is None else str(row[0])
+
+    def _capacity_model_in_transaction(
+        self, row: tuple[Any, ...]
+    ) -> StudioJobCapacity:
+        (
+            sequence,
+            job_id,
+            family,
+            state,
+            _created,
+            _updated,
+            _token,
+            _acquired,
+            _heartbeat,
+            expires,
+            _reason,
+        ) = row
+        queue_position = None
+        blocking_job_id = None
+        if state in _HEAVY_CAPACITY_QUEUED_STATES:
+            queue_position = max(
+                1,
+                int(
+                    self._connection.execute(
+                        f"SELECT COUNT(*) FROM {_HEAVY_CAPACITY_TABLE} "
+                        "WHERE state IN ('QUEUED', 'INTERRUPTED') "
+                        "AND admission_sequence <= ?",
+                        (sequence,),
+                    ).fetchone()[0]
+                ),
+            )
+            owner = self._connection.execute(
+                f"SELECT job_id FROM {_HEAVY_CAPACITY_TABLE} "
+                "WHERE state = 'RUNNING' LIMIT 1"
+            ).fetchone()
+            blocking_job_id = None if owner is None else str(owner[0])
+        return StudioJobCapacity(
+            job_id=str(job_id),
+            family=str(family),
+            capacity_class="HEAVY",
+            state=str(state),
+            queue_position=queue_position,
+            blocking_job_id=blocking_job_id,
+            admission_sequence=int(sequence),
+            lease_expires_at=self._capacity_datetime(expires),
+        )
+
+    def _capacity_row_in_transaction(self, job_id: str) -> tuple[Any, ...] | None:
+        return self._connection.execute(
+            f"SELECT admission_sequence, job_id, family, state, created_at, "
+            f"updated_at, lease_token, lease_acquired_at, lease_heartbeat_at, "
+            f"lease_expires_at, reason FROM {_HEAVY_CAPACITY_TABLE} "
+            "WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+
+    def get_heavy_job_capacity(self, job_id: str) -> StudioJobCapacity | None:
+        """Read queue/lease facts without opening any job result payload."""
+        row = self._capacity_row_in_transaction(job_id)
+        return None if row is None else self._capacity_model_in_transaction(row)
+
+    def attach_heavy_job_capacity(self, job: Any, family: str) -> Any:
+        """Attach the durable capacity projection to an API job model."""
+        if family not in HEAVY_STUDIO_JOB_FAMILIES:
+            raise ValueError(f"unclassified Studio job family: {family}")
+        return job.model_copy(
+            update={"capacity": self.get_heavy_job_capacity(job.id)}
+        )
+
+    def register_heavy_job(
+        self, family: str, job_id: str, *, created_at: datetime
+    ) -> StudioJobCapacity:
+        """Idempotently enqueue a known heavy family in the shared store."""
+        if family not in HEAVY_STUDIO_JOB_FAMILIES:
+            raise ValueError(f"unclassified Studio job family: {family}")
+        now = datetime.now(timezone.utc)
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            existing = self._capacity_row_in_transaction(job_id)
+            if existing is None:
+                self._connection.execute(
+                    f"INSERT INTO {_HEAVY_CAPACITY_TABLE} "
+                    "(job_id, family, state, created_at, updated_at) "
+                    "VALUES (?, ?, 'QUEUED', ?, ?)",
+                    (job_id, family, created_at.isoformat(), now.isoformat()),
+                )
+            elif str(existing[2]) != family:
+                raise ValueError(
+                    f"job {job_id} is already admitted as family {existing[2]}"
+                )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+        row = self._capacity_row_in_transaction(job_id)
+        if row is None:
+            raise RuntimeError(f"capacity admission disappeared for {job_id}")
+        return self._capacity_model_in_transaction(row)
+
+    def _unfinished_heavy_job_rows_in_transaction(self) -> list[tuple[str, str, str]]:
+        rows: list[tuple[str, str, str]] = []
+        for family in HEAVY_STUDIO_JOB_FAMILIES:
+            if family == "research_search":
+                found = self._connection.execute(
+                    f"SELECT job_id, created_at, status FROM {_SEARCH_LIFECYCLE_TABLE}"
+                ).fetchall()
+            else:
+                table, payload_column = _HEAVY_FAMILY_TABLES[family]
+                if family in {"research", "archive_sync"}:
+                    found = self._connection.execute(
+                        f"SELECT job_id, json_extract({payload_column}, '$.created_at'), "
+                        f"json_extract({payload_column}, '$.status') FROM {table}"
+                    ).fetchall()
+                else:
+                    found = self._connection.execute(
+                        f"SELECT job_id, json_extract({payload_column}, '$.created_at'), "
+                        f"status FROM {table}"
+                    ).fetchall()
+            for job_id, created_at, status in found:
+                if str(status) in {
+                    "QUEUED",
+                    "RUNNING",
+                    "RESUMABLE",
+                    "CANCELLING",
+                }:
+                    rows.append((str(job_id), family, str(created_at)))
+        return sorted(rows, key=lambda item: (item[2], item[0], item[1]))
+
+    def recover_heavy_job_admissions(
+        self, *, now: datetime | None = None
+    ) -> list[StudioJobCapacity]:
+        """Reconcile unfinished families after process exit, deterministically."""
+        now = now or datetime.now(timezone.utc)
+        now_text = now.isoformat()
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            existing = {
+                str(row[1]): row
+                for row in self._connection.execute(
+                    f"SELECT admission_sequence, job_id, family, state, created_at, "
+                    f"updated_at, lease_token, lease_acquired_at, lease_heartbeat_at, "
+                    f"lease_expires_at, reason FROM {_HEAVY_CAPACITY_TABLE}"
+                ).fetchall()
+            }
+            for row in existing.values():
+                if row[3] == "RUNNING":
+                    self._connection.execute(
+                        f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'INTERRUPTED', "
+                        "lease_token = NULL, lease_acquired_at = NULL, "
+                        "lease_heartbeat_at = NULL, lease_expires_at = NULL, "
+                        "updated_at = ?, reason = ? WHERE job_id = ?",
+                        (now_text, "owner interrupted during restart", row[1]),
+                    )
+            for job_id, family, created_at in self._unfinished_heavy_job_rows_in_transaction():
+                row = existing.get(job_id)
+                if row is None:
+                    self._connection.execute(
+                        f"INSERT INTO {_HEAVY_CAPACITY_TABLE} "
+                        "(job_id, family, state, created_at, updated_at) "
+                        "VALUES (?, ?, 'QUEUED', ?, ?)",
+                        (job_id, family, created_at, now_text),
+                    )
+                    continue
+                status = self._capacity_job_status_in_transaction(family, job_id)
+                if status in {"CANCELLED", "COMPLETED", "FAILED"}:
+                    if row[3] in (*_HEAVY_CAPACITY_QUEUED_STATES, "RUNNING"):
+                        self._connection.execute(
+                            f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = ?, "
+                            "updated_at = ?, reason = ? WHERE job_id = ?",
+                            (
+                                "CANCELLED" if status == "CANCELLED" else "RELEASED",
+                                now_text,
+                                f"job is {status.lower()}",
+                                job_id,
+                            ),
+                        )
+                elif row[3] == "RELEASED":
+                    self._connection.execute(
+                        f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'QUEUED', "
+                        "updated_at = ?, reason = ? WHERE job_id = ?",
+                        (now_text, "eligible job recovered after release", job_id),
+                    )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+        return self.list_heavy_job_admissions()
+
+    def list_heavy_job_admissions(self) -> list[StudioJobCapacity]:
+        rows = self._connection.execute(
+            f"SELECT admission_sequence, job_id, family, state, created_at, "
+            f"updated_at, lease_token, lease_acquired_at, lease_heartbeat_at, "
+            f"lease_expires_at, reason FROM {_HEAVY_CAPACITY_TABLE} "
+            "ORDER BY admission_sequence"
+        ).fetchall()
+        return [self._capacity_model_in_transaction(row) for row in rows]
+
+    def claim_heavy_job(
+        self,
+        family: str,
+        job_id: str,
+        *,
+        lease_token: str,
+        now: datetime | None = None,
+        lease_seconds: int = 60,
+    ) -> HeavyJobAdmission | None:
+        """Atomically claim the first queued family across the whole Studio."""
+        if family not in HEAVY_STUDIO_JOB_FAMILIES:
+            raise ValueError(f"unclassified Studio job family: {family}")
+        now = now or datetime.now(timezone.utc)
+        expires = now + timedelta(seconds=lease_seconds)
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._capacity_row_in_transaction(job_id)
+            if row is None or row[2] != family:
+                self._connection.commit()
+                return None
+            owner = self._connection.execute(
+                f"SELECT admission_sequence, job_id, family, state, created_at, "
+                f"updated_at, lease_token, lease_acquired_at, lease_heartbeat_at, "
+                f"lease_expires_at, reason FROM {_HEAVY_CAPACITY_TABLE} "
+                "WHERE state = 'RUNNING' LIMIT 1"
+            ).fetchone()
+            if owner is not None and owner[1] != job_id:
+                owner_expiry = self._capacity_datetime(owner[9])
+                if owner_expiry is None or owner_expiry <= now:
+                    self._connection.execute(
+                        f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'INTERRUPTED', "
+                        "lease_token = NULL, lease_acquired_at = NULL, "
+                        "lease_heartbeat_at = NULL, lease_expires_at = NULL, "
+                        "updated_at = ?, reason = ? WHERE job_id = ?",
+                        (now.isoformat(), "stale owner reclaimed", owner[1]),
+                    )
+                else:
+                    capacity = self._capacity_model_in_transaction(row)
+                    self._connection.commit()
+                    return HeavyJobAdmission(
+                        job_id, family, capacity.state, False,
+                        capacity.admission_sequence or 0, capacity.queue_position,
+                        str(owner[1]), None, owner_expiry
+                    )
+            if row[3] == "RUNNING":
+                if row[6] == lease_token:
+                    self._connection.commit()
+                    return HeavyJobAdmission(
+                        job_id, family, "RUNNING", True, int(row[0]), None, None,
+                        lease_token, self._capacity_datetime(row[9])
+                    )
+                current_expiry = self._capacity_datetime(row[9])
+                if current_expiry is None or current_expiry <= now:
+                    self._connection.execute(
+                        f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'INTERRUPTED', "
+                        "lease_token = NULL, lease_acquired_at = NULL, "
+                        "lease_heartbeat_at = NULL, lease_expires_at = NULL, "
+                        "updated_at = ?, reason = ? WHERE job_id = ?",
+                        (now.isoformat(), "stale owner reclaimed", job_id),
+                    )
+                    row = self._capacity_row_in_transaction(job_id)
+                else:
+                    self._connection.commit()
+                    capacity = self._capacity_model_in_transaction(row)
+                    return HeavyJobAdmission(
+                        job_id, family, capacity.state, False,
+                        capacity.admission_sequence or 0, capacity.queue_position,
+                        capacity.blocking_job_id, None, capacity.lease_expires_at
+                    )
+            status = self._capacity_job_status_in_transaction(family, job_id)
+            if status in {"CANCELLED", "COMPLETED", "FAILED"}:
+                self._connection.execute(
+                    f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = ?, updated_at = ?, "
+                    "reason = ? WHERE job_id = ?",
+                    (
+                        "CANCELLED" if status == "CANCELLED" else "RELEASED",
+                        now.isoformat(),
+                        "job is not executable",
+                        job_id,
+                    ),
+                )
+                self._connection.commit()
+                return None
+            first = self._connection.execute(
+                f"SELECT admission_sequence, job_id, family FROM {_HEAVY_CAPACITY_TABLE} "
+                "WHERE state IN ('QUEUED', 'INTERRUPTED') "
+                "ORDER BY admission_sequence LIMIT 1"
+            ).fetchone()
+            if first is None or first[1] != job_id:
+                capacity = self._capacity_model_in_transaction(row)
+                self._connection.commit()
+                return HeavyJobAdmission(
+                    job_id, family, capacity.state, False,
+                    capacity.admission_sequence or 0, capacity.queue_position,
+                    capacity.blocking_job_id, None, capacity.lease_expires_at
+                )
+            self._connection.execute(
+                f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'RUNNING', "
+                "lease_token = ?, lease_acquired_at = ?, lease_heartbeat_at = ?, "
+                "lease_expires_at = ?, updated_at = ?, reason = NULL WHERE job_id = ?",
+                (
+                    lease_token,
+                    now.isoformat(),
+                    now.isoformat(),
+                    expires.isoformat(),
+                    now.isoformat(),
+                    job_id,
+                ),
+            )
+            self._connection.commit()
+            return HeavyJobAdmission(
+                job_id, family, "RUNNING", True, int(row[0]), None, None,
+                lease_token, expires
+            )
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def renew_heavy_job(
+        self,
+        job_id: str,
+        *,
+        lease_token: str,
+        now: datetime | None = None,
+        lease_seconds: int = 60,
+    ) -> bool:
+        now = now or datetime.now(timezone.utc)
+        updated = self._connection.execute(
+            f"UPDATE {_HEAVY_CAPACITY_TABLE} SET lease_heartbeat_at = ?, "
+            "lease_expires_at = ?, updated_at = ? "
+            "WHERE job_id = ? AND state = 'RUNNING' AND lease_token = ?",
+            (
+                now.isoformat(),
+                (now + timedelta(seconds=lease_seconds)).isoformat(),
+                now.isoformat(),
+                job_id,
+                lease_token,
+            ),
+        ).rowcount
+        self._connection.commit()
+        return updated == 1
+
+    def release_heavy_job(
+        self,
+        job_id: str,
+        *,
+        lease_token: str,
+        now: datetime | None = None,
+        reason: str = "executor released capacity",
+    ) -> bool:
+        """Release one owner exactly once; a stale/double release is a no-op."""
+        now = now or datetime.now(timezone.utc)
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            updated = self._connection.execute(
+                f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'RELEASED', "
+                "lease_token = NULL, lease_acquired_at = NULL, "
+                "lease_heartbeat_at = NULL, lease_expires_at = NULL, "
+                "updated_at = ?, reason = ? "
+                "WHERE job_id = ? AND state = 'RUNNING' AND lease_token = ?",
+                (now.isoformat(), reason, job_id, lease_token),
+            ).rowcount
+            self._connection.commit()
+            return updated == 1
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def cancel_heavy_job(
+        self, job_id: str, *, now: datetime | None = None
+    ) -> StudioJobCapacity | None:
+        """Cancel queued capacity without touching an active owner."""
+        now = now or datetime.now(timezone.utc)
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._capacity_row_in_transaction(job_id)
+            if row is not None and row[3] in _HEAVY_CAPACITY_QUEUED_STATES:
+                self._connection.execute(
+                    f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'CANCELLED', "
+                    "updated_at = ?, reason = ? WHERE job_id = ?",
+                    (now.isoformat(), "queued cancellation", job_id),
+                )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+        return self.get_heavy_job_capacity(job_id)
+
+    def next_heavy_job(self) -> tuple[str, str] | None:
+        rows = self._connection.execute(
+            f"SELECT job_id, family FROM {_HEAVY_CAPACITY_TABLE} "
+            "WHERE state IN ('QUEUED', 'INTERRUPTED') ORDER BY admission_sequence"
+        ).fetchall()
+        for job_id, family in rows:
+            status = self._capacity_job_status_in_transaction(str(family), str(job_id))
+            if status is None or status in {
+                "QUEUED",
+                "RUNNING",
+                "RESUMABLE",
+                "CANCELLING",
+            }:
+                return str(family), str(job_id)
+        return None
+
     def get(self, run_id: str) -> StudioBacktestRun | None:
         row = self._connection.execute(
             "SELECT payload_json FROM studio_backtest_runs WHERE run_id = ?",
@@ -1507,13 +2013,19 @@ class SqliteStudioRunStore:
         row = self._connection.execute(
             "SELECT payload_json FROM studio_research_jobs WHERE job_id = ?", (job_id,)
         ).fetchone()
-        return None if row is None else ResearchJob.model_validate(json.loads(row[0]))
+        job = None if row is None else ResearchJob.model_validate(json.loads(row[0]))
+        return None if job is None else self.attach_heavy_job_capacity(job, "research")
 
     def list_jobs(self) -> list[ResearchJob]:
         rows = self._connection.execute(
             "SELECT payload_json FROM studio_research_jobs ORDER BY updated_at DESC"
         ).fetchall()
-        return [ResearchJob.model_validate(json.loads(row[0])) for row in rows]
+        return [
+            self.attach_heavy_job_capacity(
+                ResearchJob.model_validate(json.loads(row[0])), "research"
+            )
+            for row in rows
+        ]
 
     def save_project(self, project: ResearchProject) -> None:
         self._connection.execute(
@@ -1739,13 +2251,19 @@ class SqliteStudioRunStore:
             "SELECT payload_json FROM studio_research_benchmark_jobs WHERE job_id = ?",
             (job_id,),
         ).fetchone()
-        return None if row is None else ResearchBenchmarkJob.model_validate_json(row[0])
+        job = None if row is None else ResearchBenchmarkJob.model_validate_json(row[0])
+        return None if job is None else self.attach_heavy_job_capacity(job, "benchmarks")
 
     def list_benchmark_jobs(self) -> list[ResearchBenchmarkJob]:
         rows = self._connection.execute(
             "SELECT payload_json FROM studio_research_benchmark_jobs ORDER BY updated_at DESC"
         ).fetchall()
-        return [ResearchBenchmarkJob.model_validate_json(row[0]) for row in rows]
+        return [
+            self.attach_heavy_job_capacity(
+                ResearchBenchmarkJob.model_validate_json(row[0]), "benchmarks"
+            )
+            for row in rows
+        ]
 
     def latest_benchmark_job_by_cache_key(
         self, cache_key: str, project_id: str | None = None
@@ -2223,7 +2741,7 @@ class SqliteStudioRunStore:
         payload["trials"] = trials
         result = ResearchSearchJob.model_validate(payload)
         self._connection.commit()
-        return result
+        return self.attach_heavy_job_capacity(result, "research_search")
 
     def list_research_search_job_operator_statuses(
         self, project_id: str | None = None
@@ -2240,7 +2758,7 @@ class SqliteStudioRunStore:
                 (project_id,),
             ).fetchall()
         return [
-            status
+            self.attach_heavy_job_capacity(status, "research_search")
             for row in rows
             if (status := self.get_research_search_job_operator_status(str(row[0])))
             is not None
@@ -4474,10 +4992,11 @@ class SqliteStudioRunStore:
             return None
         summary = self._read_search_summary_in_transaction(job_id)
         self._connection.commit()
+        result = None if summary is None else self._merge_search_lifecycle(summary, lifecycle)
         return (
             None
-            if summary is None
-            else self._merge_search_lifecycle(summary, lifecycle)
+            if result is None
+            else self.attach_heavy_job_capacity(result, "research_search")
         )
 
     def list_research_search_jobs(
@@ -4562,10 +5081,15 @@ class SqliteStudioRunStore:
             ).fetchall()
         summaries = [ResearchSearchJob.model_validate_json(row[0]) for row in rows]
         return [
-            self._merge_search_lifecycle(summary, lifecycle)
-            if (lifecycle := self._read_search_lifecycle_in_transaction(summary.id))
-            is not None
-            else summary
+            self.attach_heavy_job_capacity(
+                (
+                    self._merge_search_lifecycle(summary, lifecycle)
+                    if (lifecycle := self._read_search_lifecycle_in_transaction(summary.id))
+                    is not None
+                    else summary
+                ),
+                "research_search",
+            )
             for summary in summaries
         ]
 
@@ -4743,15 +5267,19 @@ class SqliteStudioRunStore:
             "SELECT payload_json FROM studio_experiments_jobs WHERE job_id = ?",
             (job_id,),
         ).fetchone()
-        return (
-            None if row is None else ExperimentsJob.model_validate(json.loads(row[0]))
-        )
+        job = None if row is None else ExperimentsJob.model_validate(json.loads(row[0]))
+        return None if job is None else self.attach_heavy_job_capacity(job, "experiments")
 
     def list_experiments_jobs(self) -> list[ExperimentsJob]:
         rows = self._connection.execute(
             "SELECT payload_json FROM studio_experiments_jobs ORDER BY updated_at DESC"
         ).fetchall()
-        return [ExperimentsJob.model_validate(json.loads(row[0])) for row in rows]
+        return [
+            self.attach_heavy_job_capacity(
+                ExperimentsJob.model_validate(json.loads(row[0])), "experiments"
+            )
+            for row in rows
+        ]
 
     def list_experiments_job_summaries(self) -> list[ExperimentsJob]:
         """List experiments jobs without their heavy ``result`` payloads.
@@ -4810,7 +5338,11 @@ class SqliteStudioRunStore:
             "ORDER BY s.updated_at DESC",
             scope_params,
         ).fetchall()
-        return [model.model_validate_json(row[0]) for row in rows]
+        family = "experiments" if model is ExperimentsJob else "gridlab_runs"
+        return [
+            self.attach_heavy_job_capacity(model.model_validate_json(row[0]), family)
+            for row in rows
+        ]
 
     def latest_experiments_job_by_cache_key(
         self, cache_key: str
@@ -4847,17 +5379,20 @@ class SqliteStudioRunStore:
             "SELECT payload_json FROM studio_panel_robustness_jobs WHERE job_id = ?",
             (job_id,),
         ).fetchone()
-        return (
-            None
-            if row is None
-            else PanelRobustnessJob.model_validate(json.loads(row[0]))
-        )
+        job = None if row is None else PanelRobustnessJob.model_validate(json.loads(row[0]))
+        return None if job is None else self.attach_heavy_job_capacity(job, "panel_robustness")
 
     def list_panel_robustness_jobs(self) -> list[PanelRobustnessJob]:
         rows = self._connection.execute(
             "SELECT payload_json FROM studio_panel_robustness_jobs ORDER BY updated_at DESC"
         ).fetchall()
-        return [PanelRobustnessJob.model_validate(json.loads(row[0])) for row in rows]
+        return [
+            self.attach_heavy_job_capacity(
+                PanelRobustnessJob.model_validate(json.loads(row[0])),
+                "panel_robustness",
+            )
+            for row in rows
+        ]
 
     def latest_panel_robustness_job_by_cache_key(
         self, cache_key: str
@@ -4905,21 +5440,25 @@ class SqliteStudioRunStore:
             "SELECT payload_json FROM studio_gridlab_run_jobs WHERE job_id = ?",
             (job_id,),
         ).fetchone()
-        return (
+        job = (
             None
             if row is None
             else GridLabRunJob.model_validate(
                 _migrate_gridlab_run_job_payload(json.loads(row[0]))
             )
         )
+        return None if job is None else self.attach_heavy_job_capacity(job, "gridlab_runs")
 
     def list_gridlab_run_jobs(self) -> list[GridLabRunJob]:
         rows = self._connection.execute(
             "SELECT payload_json FROM studio_gridlab_run_jobs ORDER BY updated_at DESC"
         ).fetchall()
         return [
-            GridLabRunJob.model_validate(
-                _migrate_gridlab_run_job_payload(json.loads(row[0]))
+            self.attach_heavy_job_capacity(
+                GridLabRunJob.model_validate(
+                    _migrate_gridlab_run_job_payload(json.loads(row[0]))
+                ),
+                "gridlab_runs",
             )
             for row in rows
         ]
@@ -5058,15 +5597,19 @@ class SqliteStudioRunStore:
             "SELECT payload_json FROM studio_archive_sync_jobs WHERE job_id = ?",
             (job_id,),
         ).fetchone()
-        return (
-            None if row is None else ArchiveSyncJob.model_validate(json.loads(row[0]))
-        )
+        job = None if row is None else ArchiveSyncJob.model_validate(json.loads(row[0]))
+        return None if job is None else self.attach_heavy_job_capacity(job, "archive_sync")
 
     def list_archive_jobs(self) -> list[ArchiveSyncJob]:
         rows = self._connection.execute(
             "SELECT payload_json FROM studio_archive_sync_jobs ORDER BY updated_at DESC"
         ).fetchall()
-        return [ArchiveSyncJob.model_validate(json.loads(row[0])) for row in rows]
+        return [
+            self.attach_heavy_job_capacity(
+                ArchiveSyncJob.model_validate(json.loads(row[0])), "archive_sync"
+            )
+            for row in rows
+        ]
 
     def close(self) -> None:
         self._connection.close()

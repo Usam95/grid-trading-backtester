@@ -153,6 +153,7 @@ from backend.studio_panels import (
 from backend.studio_analysis import DatasetAnalysisService
 from backend.studio_runs import (
     ArchiveJobOverlapError,
+    HEAVY_STUDIO_JOB_FAMILIES,
     ProjectRevisionConflictError,
     SqliteStudioRunStore,
     studio_run_store,
@@ -302,6 +303,164 @@ _JOB_CREATION_LOCK = threading.Lock()
 _PROJECT_MUTATION_LOCK = threading.Lock()
 
 
+def _heavy_job_record(
+    store: SqliteStudioRunStore, family: str, job_id: str
+) -> Any | None:
+    """Read only the family's status projection needed before dispatch."""
+    readers = {
+        "research": store.get_job,
+        "experiments": store.get_experiments_job,
+        "archive_sync": store.get_archive_job,
+        "panel_robustness": store.get_panel_robustness_job,
+        "gridlab_runs": store.get_gridlab_run_job,
+        "benchmarks": store.get_benchmark_job,
+        "research_search": store.get_research_search_job_status,
+    }
+    reader = readers.get(family)
+    if reader is None:
+        raise ValueError(f"unclassified Studio job family: {family}")
+    return reader(job_id)
+
+
+def _finalize_queued_heavy_cancellation(
+    family: str, job_id: str, database: Path
+) -> None:
+    """Materialize a queued cancellation without entering a heavy executor."""
+    now = datetime.now(timezone.utc)
+    with SqliteStudioRunStore(database) as store:
+        current = _heavy_job_record(store, family, job_id)
+        if current is None or current.status in {"CANCELLED", "COMPLETED", "FAILED"}:
+            return
+        if family == "research_search":
+            store.finalize_cancelling_research_search_job(job_id, now=now)
+            return
+        if family == "archive_sync":
+            store.update_archive_job_atomic(
+                job_id,
+                updates={
+                    "status": "CANCELLED",
+                    "phase": "CANCELLED",
+                    "updated_at": now,
+                },
+            )
+            return
+        if family == "benchmarks":
+            store.save_benchmark_job(_finalize_benchmark_cancellation(current))
+            return
+        store_method = {
+            "research": store.save_job,
+            "experiments": store.save_experiments_job,
+            "panel_robustness": store.save_panel_robustness_job,
+            "gridlab_runs": store.save_gridlab_run_job,
+        }[family]
+        store_method(
+            current.model_copy(
+                update={
+                    "status": "CANCELLED",
+                    "updated_at": now,
+                    "phase": "CANCELLED",
+                    "checkpoint": "cancelled-before-admission",
+                    "error": "cancelled while queued for heavy capacity",
+                }
+            )
+        )
+
+
+def _execute_admitted_heavy_job(
+    family: str, job_id: str, database: Path
+) -> None:
+    with SqliteStudioRunStore(database) as store:
+        job = _heavy_job_record(store, family, job_id)
+    if job is None:
+        return
+    if family == "research":
+        _execute_research_job(job_id, job.request, database)
+    elif family == "experiments":
+        _execute_experiments_job(job_id, job.request, database)
+    elif family == "archive_sync":
+        _execute_archive_sync_job(job_id, database)
+    elif family == "panel_robustness":
+        _execute_panel_robustness_job(job_id, job.request, database)
+    elif family == "gridlab_runs":
+        repository = studio_production_panel_repository()
+        root = getattr(repository, "root", DEFAULT_ARCHIVE)
+        run_gridlab_job(job_id, job.request, database, root)
+    elif family == "benchmarks":
+        _execute_benchmark_job(job_id, job.request, database)
+    elif family == "research_search":
+        repository = studio_production_panel_repository()
+        root = getattr(repository, "root", DEFAULT_ARCHIVE)
+        _execute_research_search_job(job_id, database, root)
+    else:
+        raise ValueError(f"unclassified Studio job family: {family}")
+
+
+def _run_admitted_heavy_job(family: str, job_id: str, database: Path) -> None:
+    lease_token = str(uuid4())
+    with SqliteStudioRunStore(database) as store:
+        admission = store.claim_heavy_job(
+            family, job_id, lease_token=lease_token
+        )
+    if admission is None or not admission.acquired:
+        if admission is not None and admission.state == "CANCELLED":
+            _finalize_queued_heavy_cancellation(family, job_id, database)
+        elif (
+            admission is not None
+            and admission.state in {"QUEUED", "INTERRUPTED"}
+            and admission.blocking_job_id is None
+        ):
+            # A contender may be the first worker to notice an expired owner.
+            # Wake the deterministically requeued owner so stale recovery does
+            # not leave the queue stranded behind a dead executor.
+            with SqliteStudioRunStore(database) as store:
+                next_job = store.next_heavy_job()
+            if next_job is not None:
+                _dispatch_heavy_job(next_job[0], next_job[1], database)
+        return
+    stop_heartbeat = threading.Event()
+
+    def heartbeat() -> None:
+        while not stop_heartbeat.wait(5.0):
+            with SqliteStudioRunStore(database) as heartbeat_store:
+                if not heartbeat_store.renew_heavy_job(
+                    job_id, lease_token=lease_token
+                ):
+                    return
+
+    heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
+    heartbeat_thread.start()
+    try:
+        _execute_admitted_heavy_job(family, job_id, database)
+    finally:
+        stop_heartbeat.set()
+        heartbeat_thread.join(timeout=1.0)
+        with SqliteStudioRunStore(database) as store:
+            released = store.release_heavy_job(
+                job_id,
+                lease_token=lease_token,
+                reason=f"{family} executor finished",
+            )
+            next_job = store.next_heavy_job() if released else None
+        if released and next_job is not None:
+            _dispatch_heavy_job(next_job[0], next_job[1], database)
+
+
+def _dispatch_heavy_job(family: str, job_id: str, database: Path) -> None:
+    """Register and attempt one durable shared-capacity dispatch."""
+    if family not in HEAVY_STUDIO_JOB_FAMILIES:
+        raise ValueError(f"unclassified Studio job family: {family}")
+    with SqliteStudioRunStore(database) as store:
+        job = _heavy_job_record(store, family, job_id)
+        if job is None:
+            return
+        store.register_heavy_job(family, job_id, created_at=job.created_at)
+    threading.Thread(
+        target=_run_admitted_heavy_job,
+        args=(family, job_id, database),
+        daemon=True,
+    ).start()
+
+
 @app.on_event("startup")
 def resume_local_research_jobs() -> None:
     """Reconnect unfinished local jobs after a Studio service restart."""
@@ -312,79 +471,6 @@ def resume_local_research_jobs() -> None:
         # legacy source; a partial checkpoint therefore remains readable by
         # the explicit compatibility adapter while the next startup retries.
         store.migrate_research_result_payloads()
-        unfinished = [
-            job
-            for job in store.list_jobs()
-            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["research"]
-        ]
-    for research_job in unfinished:
-        threading.Thread(
-            target=_execute_research_job,
-            args=(research_job.id, research_job.request, database),
-            daemon=True,
-        ).start()
-    with SqliteStudioRunStore(database) as store:
-        experiments_jobs = [
-            job
-            for job in store.list_experiments_job_summaries()
-            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["experiments"]
-        ]
-    for experiments_job in experiments_jobs:
-        threading.Thread(
-            target=_execute_experiments_job,
-            args=(experiments_job.id, experiments_job.request, database),
-            daemon=True,
-        ).start()
-    with SqliteStudioRunStore(database) as store:
-        archive_jobs = [
-            job
-            for job in store.list_archive_jobs()
-            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["archive_sync"]
-        ]
-    for archive_job in archive_jobs:
-        threading.Thread(
-            target=_execute_archive_sync_job,
-            args=(archive_job.id, database),
-            daemon=True,
-        ).start()
-    with SqliteStudioRunStore(database) as store:
-        panel_jobs = [
-            job
-            for job in store.list_panel_robustness_jobs()
-            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["panel_robustness"]
-        ]
-    for panel_job in panel_jobs:
-        threading.Thread(
-            target=_execute_panel_robustness_job,
-            args=(panel_job.id, panel_job.request, database),
-            daemon=True,
-        ).start()
-    with SqliteStudioRunStore(database) as store:
-        gridlab_jobs = [
-            job
-            for job in store.list_gridlab_run_job_summaries()
-            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["gridlab_runs"]
-        ]
-    gridlab_repository = studio_production_panel_repository()
-    gridlab_root = getattr(gridlab_repository, "root", DEFAULT_ARCHIVE)
-    for gridlab_job in gridlab_jobs:
-        threading.Thread(
-            target=run_gridlab_job,
-            args=(gridlab_job.id, gridlab_job.request, database, gridlab_root),
-            daemon=True,
-        ).start()
-    with SqliteStudioRunStore(database) as store:
-        benchmark_jobs = [
-            job
-            for job in store.list_benchmark_jobs()
-            if job.status in _JOB_RESUME_ELIGIBLE_STATUSES["benchmarks"]
-        ]
-    for benchmark_job in benchmark_jobs:
-        threading.Thread(
-            target=_execute_benchmark_job,
-            args=(benchmark_job.id, benchmark_job.request, database),
-            daemon=True,
-        ).start()
     with SqliteStudioRunStore(database) as store:
         search_job_statuses = store.list_research_search_job_statuses()
         # A cancellation is a durable one-way transition. Startup finalises
@@ -393,19 +479,11 @@ def resume_local_research_jobs() -> None:
         for job_id, status in search_job_statuses:
             if status == "CANCELLING":
                 store.finalize_cancelling_research_search_job(job_id)
-        search_job_ids = [
-            job_id
-            for job_id, status in search_job_statuses
-            if status in _JOB_RESUME_ELIGIBLE_STATUSES["research_search"]
-        ]
-    search_repository = studio_production_panel_repository()
-    search_root = getattr(search_repository, "root", DEFAULT_ARCHIVE)
-    for search_job_id in search_job_ids:
-        threading.Thread(
-            target=_execute_research_search_job,
-            args=(search_job_id, database, search_root),
-            daemon=True,
-        ).start()
+        store.recover_heavy_job_admissions()
+        admissions = store.list_heavy_job_admissions()
+    for capacity in admissions:
+        if capacity.state in {"QUEUED", "INTERRUPTED"}:
+            _dispatch_heavy_job(capacity.family, capacity.job_id, database)
 
 
 def _guard(fn, *args, **kwargs):
@@ -709,11 +787,9 @@ def create_archive_sync_job(
     except ArchiveJobOverlapError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not created:
-        return job
-    threading.Thread(
-        target=_execute_archive_sync_job, args=(job.id, store.database), daemon=True
-    ).start()
-    return job
+        return store.attach_heavy_job_capacity(job, "archive_sync")
+    _dispatch_heavy_job("archive_sync", job.id, store.database)
+    return store.attach_heavy_job_capacity(job, "archive_sync")
 
 
 @app.post(
@@ -742,6 +818,7 @@ def cancel_archive_sync_job(
         raise HTTPException(
             status_code=404, detail="Archive synchronization job not found"
         )
+    store.cancel_heavy_job(job_id)
     return cancelling
 
 
@@ -2316,11 +2393,8 @@ def bind_research_benchmarks(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
     for job in jobs:
         if job.status == "QUEUED":
-            threading.Thread(
-                target=_execute_benchmark_job,
-                args=(job.id, job.request, store.database),
-                daemon=True,
-            ).start()
+            _dispatch_heavy_job("benchmarks", job.id, store.database)
+    jobs = [store.attach_heavy_job_capacity(job, "benchmarks") for job in jobs]
     return ResearchBenchmarkBindResponse(
         project=updated, selection=selection, jobs=jobs, artifacts=artifacts
     )
@@ -2406,6 +2480,8 @@ def cancel_research_benchmark_job(
         }
     )
     store.save_benchmark_job(cancelled)
+    if not running:
+        store.cancel_heavy_job(job_id)
     return cancelled
 
 
@@ -2842,10 +2918,10 @@ def create_research_search_job(
                 detail={"message": "Invalid research execution plan", "errors": errors},
             ) from exc
         raise HTTPException(status_code=400, detail=detail) from exc
-    threading.Thread(
-        target=_execute_research_search_job, args=(job.id, store.database), daemon=True
-    ).start()
-    return materialize_research_search_job(job)
+    _dispatch_heavy_job("research_search", job.id, store.database)
+    return materialize_research_search_job(
+        store.attach_heavy_job_capacity(job, "research_search")
+    )
 
 
 @app.get(
@@ -2889,6 +2965,7 @@ def cancel_research_search_job(
 ) -> ResearchSearchJob:
     try:
         research_search_service.cancel(project_id, job_id, store)
+        store.cancel_heavy_job(job_id)
         updated = store.get_research_search_job_operator_status(job_id)
         if updated is None or updated.project_id != project_id:
             raise KeyError("research search job not found")
@@ -3276,10 +3353,8 @@ def create_research_job(
         identity=identity,
     )
     store.save_job(job)
-    threading.Thread(
-        target=_execute_research_job, args=(job.id, body, store.database), daemon=True
-    ).start()
-    return job
+    _dispatch_heavy_job("research", job.id, store.database)
+    return store.attach_heavy_job_capacity(job, "research")
 
 
 @app.get("/api/studio/research/jobs", response_model=list[ResearchJob])
@@ -3317,6 +3392,7 @@ def cancel_research_job(
         }
     )
     store.save_job(cancelled)
+    store.cancel_heavy_job(job_id)
     return cancelled
 
 
@@ -3380,12 +3456,8 @@ def create_panel_robustness_job(
             identity=identity,
         )
         store.save_panel_robustness_job(job)
-    threading.Thread(
-        target=_execute_panel_robustness_job,
-        args=(job.id, body, store.database),
-        daemon=True,
-    ).start()
-    return job
+    _dispatch_heavy_job("panel_robustness", job.id, store.database)
+    return store.attach_heavy_job_capacity(job, "panel_robustness")
 
 
 @app.get("/api/studio/panel-robustness/jobs", response_model=list[PanelRobustnessJob])
@@ -3434,6 +3506,7 @@ def cancel_panel_robustness_job(
         ],
     )
     store.save_panel_robustness_job(cancelled)
+    store.cancel_heavy_job(job_id)
     return _materialize_panel_robustness_job(cancelled)
 
 
@@ -3501,12 +3574,8 @@ def create_experiments_job(
             performance_budget=budget,
         )
         store.save_experiments_job(job)
-    threading.Thread(
-        target=_execute_experiments_job,
-        args=(job.id, body, store.database),
-        daemon=True,
-    ).start()
-    return job
+    _dispatch_heavy_job("experiments", job.id, store.database)
+    return store.attach_heavy_job_capacity(job, "experiments")
 
 
 @app.get("/api/studio/experiments/jobs", response_model=list[ExperimentsJob])
@@ -3549,6 +3618,7 @@ def cancel_experiments_job(
         ],
     )
     store.save_experiments_job(cancelled)
+    store.cancel_heavy_job(job_id)
     return _materialize_experiments_job(cancelled)
 
 
@@ -3638,12 +3708,8 @@ def create_gridlab_run_job(
             identity=identity,
         )
         store.save_gridlab_run_job(job)
-    threading.Thread(
-        target=run_gridlab_job,
-        args=(job.id, body, store.database, repository.root, configuration),
-        daemon=True,
-    ).start()
-    return job
+    _dispatch_heavy_job("gridlab_runs", job.id, store.database)
+    return store.attach_heavy_job_capacity(job, "gridlab_runs")
 
 
 @app.get("/api/studio/gridlab/runs", response_model=list[GridLabRunJob])
@@ -3688,6 +3754,7 @@ def cancel_gridlab_run_job(
         }
     )
     store.save_gridlab_run_job(cancelled)
+    store.cancel_heavy_job(job_id)
     return materialize_gridlab_run_job(cancelled)
 
 

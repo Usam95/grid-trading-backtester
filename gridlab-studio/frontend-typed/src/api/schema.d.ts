@@ -1354,6 +1354,7 @@ export interface components {
          * @description A durable archive acquisition job independent of the browser page.
          */
         ArchiveSyncJob: {
+            capacity?: components["schemas"]["StudioJobCapacity"] | null;
             /** Completed Partitions */
             completed_partitions: number;
             /**
@@ -2778,6 +2779,7 @@ export interface components {
             cache_hit: boolean;
             /** Cached From Job Id */
             cached_from_job_id?: string | null;
+            capacity?: components["schemas"]["StudioJobCapacity"] | null;
             /** Checkpoint */
             checkpoint?: string | null;
             /** Completed At */
@@ -3424,6 +3426,7 @@ export interface components {
             cache_hit: boolean;
             /** Cached From Job Id */
             cached_from_job_id?: string | null;
+            capacity?: components["schemas"]["StudioJobCapacity"] | null;
             /** Checkpoint */
             checkpoint?: string | null;
             /** Completed At */
@@ -3850,6 +3853,7 @@ export interface components {
             cache_hit: boolean;
             /** Cached From Job Id */
             cached_from_job_id?: string | null;
+            capacity?: components["schemas"]["StudioJobCapacity"] | null;
             /** Checkpoint */
             checkpoint?: string | null;
             /** Completed At */
@@ -4554,6 +4558,7 @@ export interface components {
             cache_hit: boolean;
             /** Cached From Job Id */
             cached_from_job_id?: string | null;
+            capacity?: components["schemas"]["StudioJobCapacity"] | null;
             /** Checkpoint */
             checkpoint?: string | null;
             /** Completed At */
@@ -5415,6 +5420,7 @@ export interface components {
         };
         /** ResearchJob */
         ResearchJob: {
+            capacity?: components["schemas"]["StudioJobCapacity"] | null;
             /** Checkpoint */
             checkpoint?: string | null;
             /**
@@ -5818,9 +5824,7 @@ export interface components {
             /** Engine */
             engine?: string | null;
             /** Execution */
-            execution?: {
-                [key: string]: unknown;
-            } | null;
+            execution?: string | null;
             /** Execution Identity */
             execution_identity?: string | null;
             /** Family */
@@ -6169,6 +6173,7 @@ export interface components {
             cache_hit: boolean;
             /** Cached From Job Id */
             cached_from_job_id?: string | null;
+            capacity?: components["schemas"]["StudioJobCapacity"] | null;
             /** Checkpoint */
             checkpoint?: string | null;
             /** Claimed At */
@@ -6985,6 +6990,34 @@ export interface components {
             validation: components["schemas"]["DatasetValidationSummary"];
             /** Verified Ranges */
             verified_ranges: components["schemas"]["StudioVerifiedRange"][];
+        };
+        /**
+         * StudioJobCapacity
+         * @description Backend-owned admission facts for one durable Studio job.
+         */
+        StudioJobCapacity: {
+            /** Admission Sequence */
+            admission_sequence?: number | null;
+            /** Blocking Job Id */
+            blocking_job_id?: string | null;
+            /**
+             * Capacity Class
+             * @enum {string}
+             */
+            capacity_class: "HEAVY" | "SMALL";
+            /** Family */
+            family: string;
+            /** Job Id */
+            job_id: string;
+            /** Lease Expires At */
+            lease_expires_at?: string | null;
+            /** Queue Position */
+            queue_position?: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "QUEUED" | "RUNNING" | "INTERRUPTED" | "RELEASED" | "CANCELLED";
         };
         /** StudioMetrics */
         StudioMetrics: {
