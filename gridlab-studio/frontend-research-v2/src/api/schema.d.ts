@@ -3195,10 +3195,26 @@ export interface components {
         };
         /** GridLabEvidenceProvenance */
         GridLabEvidenceProvenance: {
+            /** Build Identity */
+            build_identity?: string | null;
             /** Computed */
             computed: boolean;
+            /** Dependency Lock Identity */
+            dependency_lock_identity?: string | null;
+            /** Evidence Schema Identity */
+            evidence_schema_identity?: string | null;
+            /** Execution Identity */
+            execution_identity?: string | null;
+            /** Portable Reuse */
+            portable_reuse?: boolean | null;
             /** Required Sections */
             required_sections?: string[];
+            /** Source Revision */
+            source_revision?: string | null;
+            /** Source Status */
+            source_status?: ("clean" | "dirty" | "unavailable") | null;
+            /** Source Tree Identity */
+            source_tree_identity?: string | null;
             /** Unverified Sections */
             unverified_sections?: string[];
         };
@@ -3347,6 +3363,10 @@ export interface components {
             end?: string | null;
             /** Equity Curve */
             equity_curve: number[];
+            /** Execution Provenance */
+            execution_provenance?: {
+                [key: string]: unknown;
+            };
             /** Fees Paid */
             fees_paid: number;
             /** Final Equity */
@@ -4789,6 +4809,47 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ResearchBuildProvenance
+         * @description Exact source/build/execution identity for reusable evidence.
+         */
+        ResearchBuildProvenance: {
+            /** Build Identity */
+            build_identity: string;
+            /** Dependency Lock Identity */
+            dependency_lock_identity?: string | null;
+            /** Evidence Schema Identity */
+            evidence_schema_identity: string;
+            /** Execution */
+            execution?: {
+                [key: string]: unknown;
+            };
+            /** Execution Identity */
+            execution_identity?: string | null;
+            /** Limitations */
+            limitations?: string[];
+            /**
+             * Portable Reuse
+             * @default false
+             */
+            portable_reuse: boolean;
+            /**
+             * Schema Version
+             * @default research-build-provenance/v1
+             * @constant
+             */
+            schema_version: "research-build-provenance/v1";
+            /** Source Revision */
+            source_revision?: string | null;
+            /**
+             * Source Status
+             * @default unavailable
+             * @enum {string}
+             */
+            source_status: "clean" | "dirty" | "unavailable";
+            /** Source Tree Identity */
+            source_tree_identity?: string | null;
+        };
+        /**
          * ResearchCapacityCalibration
          * @description The latest workstation-bound qualification available to a plan.
          */
@@ -5752,12 +5813,20 @@ export interface components {
             configuration?: string | null;
             /** Dataset */
             dataset?: string | null;
+            /** Dependency Lock Identity */
+            dependency_lock_identity?: string | null;
             /** Engine */
             engine?: string | null;
+            /** Execution */
+            execution?: string | null;
+            /** Execution Identity */
+            execution_identity?: string | null;
             /** Family */
             family?: string | null;
             /** Job */
             job: string;
+            /** Portable Reuse */
+            portable_reuse?: boolean | null;
             /** Project */
             project: string;
             /** Range */
@@ -5766,6 +5835,12 @@ export interface components {
             result?: string | null;
             /** Schema Identity */
             schema_identity?: string | null;
+            /** Source Revision */
+            source_revision?: string | null;
+            /** Source Status */
+            source_status?: ("clean" | "dirty" | "unavailable") | null;
+            /** Source Tree Identity */
+            source_tree_identity?: string | null;
         };
         /** ResearchResultInventoryContext */
         ResearchResultInventoryContext: {
@@ -5815,13 +5890,23 @@ export interface components {
         };
         /** ResearchResultProvenance */
         ResearchResultProvenance: {
+            /** Build Identity */
+            build_identity?: string | null;
             /**
              * Computed
              * @default false
              */
             computed: boolean;
+            /** Dependency Lock Identity */
+            dependency_lock_identity?: string | null;
+            /** Evidence Schema Identity */
+            evidence_schema_identity?: string | null;
+            /** Execution Identity */
+            execution_identity?: string | null;
             /** Limitations */
             limitations?: string[];
+            /** Portable Reuse */
+            portable_reuse?: boolean | null;
             /** Required Sections */
             required_sections?: string[];
             /** Schema Identity */
@@ -5831,6 +5916,12 @@ export interface components {
              * @default unknown
              */
             source: string;
+            /** Source Revision */
+            source_revision?: string | null;
+            /** Source Status */
+            source_status?: ("clean" | "dirty" | "unavailable") | null;
+            /** Source Tree Identity */
+            source_tree_identity?: string | null;
             /** Unverified Sections */
             unverified_sections?: string[];
         };
@@ -6027,6 +6118,7 @@ export interface components {
             benchmark?: string | null;
             /** Build Identity */
             build_identity: string;
+            build_provenance?: components["schemas"]["ResearchBuildProvenance"] | null;
             /** Cache Key */
             cache_key: string;
             /** Code */
@@ -6292,6 +6384,7 @@ export interface components {
             benchmark_identity?: string | null;
             /** Build Identity */
             build_identity: string;
+            build_provenance?: components["schemas"]["ResearchBuildProvenance"] | null;
             capacity_calibration?: components["schemas"]["ResearchCapacityCalibration"] | null;
             /** Configuration Identity */
             configuration_identity: string;
@@ -6436,6 +6529,8 @@ export interface components {
             evidence_level: "admission" | "discovery" | "refinement" | "finalist";
             /** Evidence Stage Identity */
             evidence_stage_identity?: string | null;
+            /** Execution Identity */
+            execution_identity?: string | null;
             /**
              * Execution State
              * @default not_attempted
@@ -6467,8 +6562,12 @@ export interface components {
             parameters?: {
                 [key: string]: unknown;
             };
+            /** Planned Build Identity */
+            planned_build_identity?: string | null;
             /** Planned Engine Configuration Identity */
             planned_engine_configuration_identity?: string | null;
+            /** Planned Execution Identity */
+            planned_execution_identity?: string | null;
             /**
              * Ranking Eligible
              * @default false

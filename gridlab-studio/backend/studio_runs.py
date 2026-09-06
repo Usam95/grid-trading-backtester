@@ -37,6 +37,7 @@ from backend.schemas import (
 from backend.research_artifacts import (
     ARTIFACT_SECTIONS,
     LEGACY_RESULT_COMPATIBILITY_POLICY,
+    LEGACY_RESULT_SCHEMA_IDENTITY,
     ResultArtifactIntegrityError,
     artifact_trial_fields,
     build_artifact_record,
@@ -137,9 +138,7 @@ _SEARCH_LIFECYCLE_PARALLEL_COLUMNS = (
     "memory_high_water_bytes",
     "process_message_bytes",
 )
-_SEARCH_LIFECYCLE_STATUS_COLUMNS = (
-    "metadata_json",
-)
+_SEARCH_LIFECYCLE_STATUS_COLUMNS = ("metadata_json",)
 _SEARCH_LIFECYCLE_COLUMNS = (
     *_SEARCH_LIFECYCLE_LEGACY_COLUMNS,
     *_SEARCH_LIFECYCLE_PARALLEL_COLUMNS,
@@ -594,8 +593,7 @@ class SqliteStudioRunStore:
             "AND name = 'studio_research_selected_result_projections'"
         ).fetchone()
         lifecycle = self._connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-            "AND name = ?",
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
             (_SEARCH_LIFECYCLE_TABLE,),
         ).fetchone()
         if row is None or lifecycle is None:
@@ -763,7 +761,9 @@ class SqliteStudioRunStore:
             raise RuntimeError("schema migration ledger shape is incompatible")
         integrity = self._connection.execute("PRAGMA integrity_check").fetchone()
         if integrity != ("ok",):
-            raise RuntimeError("research-search lifecycle migration requires an intact database")
+            raise RuntimeError(
+                "research-search lifecycle migration requires an intact database"
+            )
         migration = self._connection.execute(
             f"SELECT source_version, target_version, checksum "
             f"FROM {_SCHEMA_MIGRATIONS_TABLE} WHERE migration_id = ?",
@@ -1038,9 +1038,15 @@ class SqliteStudioRunStore:
         if value is None:
             return None
         if isinstance(value, datetime):
-            return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+            return (
+                value
+                if value.tzinfo is not None
+                else value.replace(tzinfo=timezone.utc)
+            )
         parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+        return (
+            parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+        )
 
     @staticmethod
     def _search_status_metadata(job: ResearchSearchJob) -> dict[str, Any]:
@@ -1207,12 +1213,8 @@ class SqliteStudioRunStore:
                 if values["cpu_utilization_percent"] is not None
                 else None
             ),
-            memory_high_water_bytes=max(
-                0, int(values["memory_high_water_bytes"] or 0)
-            ),
-            process_message_bytes=max(
-                0, int(values["process_message_bytes"] or 0)
-            ),
+            memory_high_water_bytes=max(0, int(values["memory_high_water_bytes"] or 0)),
+            process_message_bytes=max(0, int(values["process_message_bytes"] or 0)),
             cancellation_requested=bool(values["cancellation_requested"]),
             cache_hit=bool(values["cache_hit"]),
             cached_from_job_id=values["cached_from_job_id"],
@@ -1252,10 +1254,18 @@ class SqliteStudioRunStore:
             "phase": lifecycle.phase,
             "checkpoint": lifecycle.checkpoint,
             "worker_id": lifecycle.worker_id,
-            "claimed_at": lifecycle.claimed_at.isoformat() if lifecycle.claimed_at else None,
-            "started_at": lifecycle.started_at.isoformat() if lifecycle.started_at else None,
-            "completed_at": lifecycle.completed_at.isoformat() if lifecycle.completed_at else None,
-            "last_activity_at": lifecycle.last_activity_at.isoformat() if lifecycle.last_activity_at else None,
+            "claimed_at": lifecycle.claimed_at.isoformat()
+            if lifecycle.claimed_at
+            else None,
+            "started_at": lifecycle.started_at.isoformat()
+            if lifecycle.started_at
+            else None,
+            "completed_at": lifecycle.completed_at.isoformat()
+            if lifecycle.completed_at
+            else None,
+            "last_activity_at": lifecycle.last_activity_at.isoformat()
+            if lifecycle.last_activity_at
+            else None,
             "elapsed_seconds": lifecycle.elapsed_seconds,
             "activity_state": lifecycle.activity_state,
             "work_completed": lifecycle.work_completed,
@@ -1439,9 +1449,7 @@ class SqliteStudioRunStore:
         self._upsert_summary("studio_research_search_job_summaries", summary)
         return summary
 
-    def _result_free_search_job_payload_in_transaction(
-        self, job_id: str
-    ) -> str | None:
+    def _result_free_search_job_payload_in_transaction(self, job_id: str) -> str | None:
         """Remove only trial result members inside SQLite for legacy reads.
 
         The compatibility path must keep status/list/heartbeat reads bounded
@@ -1469,9 +1477,7 @@ class SqliteStudioRunStore:
         ).fetchone()
         return None if result is None else str(result[0])
 
-    def _write_search_summary_in_transaction(
-        self, job: ResearchSearchJob
-    ) -> None:
+    def _write_search_summary_in_transaction(self, job: ResearchSearchJob) -> None:
         self._upsert_summary("studio_research_search_job_summaries", job)
 
     def save(self, run: StudioBacktestRun) -> None:
@@ -1598,14 +1604,22 @@ class SqliteStudioRunStore:
         )
         self._connection.commit()
 
-    def get_configuration(self, configuration_id: str) -> ResearchConfigurationRecord | None:
+    def get_configuration(
+        self, configuration_id: str
+    ) -> ResearchConfigurationRecord | None:
         row = self._connection.execute(
             "SELECT payload_json FROM studio_research_configurations WHERE configuration_id = ?",
             (configuration_id,),
         ).fetchone()
-        return None if row is None else ResearchConfigurationRecord.model_validate(json.loads(row[0]))
+        return (
+            None
+            if row is None
+            else ResearchConfigurationRecord.model_validate(json.loads(row[0]))
+        )
 
-    def list_configurations(self, project_id: str | None = None) -> list[ResearchConfigurationRecord]:
+    def list_configurations(
+        self, project_id: str | None = None
+    ) -> list[ResearchConfigurationRecord]:
         if project_id is None:
             rows = self._connection.execute(
                 "SELECT payload_json FROM studio_research_configurations ORDER BY created_at DESC"
@@ -1615,7 +1629,10 @@ class SqliteStudioRunStore:
                 "SELECT payload_json FROM studio_research_configurations WHERE project_id = ? ORDER BY created_at DESC",
                 (project_id,),
             ).fetchall()
-        return [ResearchConfigurationRecord.model_validate(json.loads(row[0])) for row in rows]
+        return [
+            ResearchConfigurationRecord.model_validate(json.loads(row[0]))
+            for row in rows
+        ]
 
     def bind_configuration_atomic(
         self,
@@ -1668,13 +1685,19 @@ class SqliteStudioRunStore:
         )
         self._connection.commit()
 
-    def get_benchmark_artifact(self, artifact_id: str) -> ResearchBenchmarkArtifact | None:
+    def get_benchmark_artifact(
+        self, artifact_id: str
+    ) -> ResearchBenchmarkArtifact | None:
         row = self._connection.execute(
             "SELECT payload_json FROM studio_research_benchmark_artifacts "
             "WHERE artifact_id = ?",
             (artifact_id,),
         ).fetchone()
-        return None if row is None else ResearchBenchmarkArtifact.model_validate_json(row[0])
+        return (
+            None
+            if row is None
+            else ResearchBenchmarkArtifact.model_validate_json(row[0])
+        )
 
     def latest_benchmark_artifact_by_cache_key(
         self, cache_key: str
@@ -1684,7 +1707,11 @@ class SqliteStudioRunStore:
             "WHERE cache_key = ? ORDER BY created_at DESC LIMIT 1",
             (cache_key,),
         ).fetchone()
-        return None if row is None else ResearchBenchmarkArtifact.model_validate_json(row[0])
+        return (
+            None
+            if row is None
+            else ResearchBenchmarkArtifact.model_validate_json(row[0])
+        )
 
     def list_benchmark_artifacts(self) -> list[ResearchBenchmarkArtifact]:
         rows = self._connection.execute(
@@ -1697,8 +1724,13 @@ class SqliteStudioRunStore:
         self._connection.execute(
             "INSERT OR REPLACE INTO studio_research_benchmark_jobs "
             "(job_id, updated_at, status, cache_key, payload_json) VALUES (?, ?, ?, ?, ?)",
-            (job.id, job.updated_at.isoformat(), job.status,
-             job.identity.cache_key, _exact_model_json(job)),
+            (
+                job.id,
+                job.updated_at.isoformat(),
+                job.status,
+                job.identity.cache_key,
+                _exact_model_json(job),
+            ),
         )
         self._connection.commit()
 
@@ -1728,7 +1760,9 @@ class SqliteStudioRunStore:
                 candidate
                 for candidate in rows
                 if project_id is None
-                or ResearchBenchmarkJob.model_validate_json(candidate[0]).request.project_id
+                or ResearchBenchmarkJob.model_validate_json(
+                    candidate[0]
+                ).request.project_id
                 == project_id
             ),
             None,
@@ -1739,16 +1773,27 @@ class SqliteStudioRunStore:
         self._connection.execute(
             "INSERT INTO studio_research_benchmark_selections "
             "(selection_id, project_id, created_at, payload_json) VALUES (?, ?, ?, ?)",
-            (selection.selection_id, selection.project_id, selection.created_at.isoformat(), selection.model_dump_json()),
+            (
+                selection.selection_id,
+                selection.project_id,
+                selection.created_at.isoformat(),
+                selection.model_dump_json(),
+            ),
         )
         self._connection.commit()
 
-    def get_benchmark_selection(self, selection_id: str) -> ResearchBenchmarkSelection | None:
+    def get_benchmark_selection(
+        self, selection_id: str
+    ) -> ResearchBenchmarkSelection | None:
         row = self._connection.execute(
             "SELECT payload_json FROM studio_research_benchmark_selections WHERE selection_id = ?",
             (selection_id,),
         ).fetchone()
-        return None if row is None else ResearchBenchmarkSelection.model_validate_json(row[0])
+        return (
+            None
+            if row is None
+            else ResearchBenchmarkSelection.model_validate_json(row[0])
+        )
 
     def bind_benchmark_selection_atomic(
         self,
@@ -1779,21 +1824,34 @@ class SqliteStudioRunStore:
                 self._connection.execute(
                     "INSERT OR IGNORE INTO studio_research_benchmark_artifacts "
                     "(artifact_id, cache_key, created_at, payload_json) VALUES (?, ?, ?, ?)",
-                    (artifact.artifact_id, artifact.identity.cache_key,
-                     artifact.created_at.isoformat(), _exact_model_json(artifact)),
+                    (
+                        artifact.artifact_id,
+                        artifact.identity.cache_key,
+                        artifact.created_at.isoformat(),
+                        _exact_model_json(artifact),
+                    ),
                 )
             for job in jobs:
                 self._connection.execute(
                     "INSERT OR REPLACE INTO studio_research_benchmark_jobs "
                     "(job_id, updated_at, status, cache_key, payload_json) VALUES (?, ?, ?, ?, ?)",
-                    (job.id, job.updated_at.isoformat(), job.status,
-                     job.identity.cache_key, _exact_model_json(job)),
+                    (
+                        job.id,
+                        job.updated_at.isoformat(),
+                        job.status,
+                        job.identity.cache_key,
+                        _exact_model_json(job),
+                    ),
                 )
             self._connection.execute(
                 "INSERT OR IGNORE INTO studio_research_benchmark_selections "
                 "(selection_id, project_id, created_at, payload_json) VALUES (?, ?, ?, ?)",
-                (selection.selection_id, selection.project_id,
-                 selection.created_at.isoformat(), selection.model_dump_json()),
+                (
+                    selection.selection_id,
+                    selection.project_id,
+                    selection.created_at.isoformat(),
+                    selection.model_dump_json(),
+                ),
             )
             self._connection.execute(
                 "UPDATE studio_research_projects SET updated_at = ?, payload_json = ? WHERE project_id = ?",
@@ -1826,8 +1884,7 @@ class SqliteStudioRunStore:
             current = self._read_search_lifecycle_in_transaction(job.id)
             if current is not None:
                 owner_mismatch = (
-                    current.worker_id is not None
-                    and job.worker_id != current.worker_id
+                    current.worker_id is not None and job.worker_id != current.worker_id
                 )
                 recovery_release = (
                     current.status == "RUNNING" and job.status == "RESUMABLE"
@@ -1874,8 +1931,14 @@ class SqliteStudioRunStore:
                 "INSERT OR REPLACE INTO studio_research_search_jobs "
                 "(job_id, project_id, updated_at, status, cache_key, payload_json) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (job.id, job.project_id, job.updated_at.isoformat(), job.status,
-                 job.identity.cache_key, job.model_dump_json()),
+                (
+                    job.id,
+                    job.project_id,
+                    job.updated_at.isoformat(),
+                    job.status,
+                    job.identity.cache_key,
+                    job.model_dump_json(),
+                ),
             )
             self._upsert_summary("studio_research_search_job_summaries", job)
             self._write_search_lifecycle_in_transaction(self._lifecycle_from_job(job))
@@ -1924,18 +1987,18 @@ class SqliteStudioRunStore:
                 }
             )
             trials.append(
-                cancelled.model_copy(update={
-                    "compact_outcome": {
-                        **trial.compact_outcome,
-                        "status": "CANCELLED",
-                        "execution_state": "cancelled",
-                        "reason": cancelled.error,
+                cancelled.model_copy(
+                    update={
+                        "compact_outcome": {
+                            **trial.compact_outcome,
+                            "status": "CANCELLED",
+                            "execution_state": "cancelled",
+                            "reason": cancelled.error,
+                        }
                     }
-                })
+                )
             )
-        return job.model_copy(update={
-            "trials": trials
-        })
+        return job.model_copy(update={"trials": trials})
 
     @staticmethod
     def _parse_claimed_at(value: datetime | None) -> datetime | None:
@@ -1956,7 +2019,14 @@ class SqliteStudioRunStore:
             return True
         allowed = {
             "QUEUED": {"RUNNING", "CANCELLED"},
-            "RUNNING": {"RUNNING", "RESUMABLE", "CANCELLING", "CANCELLED", "COMPLETED", "FAILED"},
+            "RUNNING": {
+                "RUNNING",
+                "RESUMABLE",
+                "CANCELLING",
+                "CANCELLED",
+                "COMPLETED",
+                "FAILED",
+            },
             "RESUMABLE": {"RUNNING", "CANCELLED", "FAILED"},
             "CANCELLING": {"CANCELLED"},
             "CANCELLED": set(),
@@ -2041,7 +2111,11 @@ class SqliteStudioRunStore:
         }
 
     def _read_search_trial_page_in_transaction(
-        self, job_id: str, *, offset: int = 0, limit: int = SEARCH_STATUS_TRIAL_PREVIEW_LIMIT
+        self,
+        job_id: str,
+        *,
+        offset: int = 0,
+        limit: int = SEARCH_STATUS_TRIAL_PREVIEW_LIMIT,
     ) -> tuple[list[Any], int]:
         """Read only one compact ordinal page; never validates the full ledger."""
         offset = max(0, int(offset))
@@ -2077,10 +2151,7 @@ class SqliteStudioRunStore:
             """,
             (job_id, offset, limit),
         ).fetchall()
-        return [
-            ResearchSearchTrial.model_validate_json(row[0])
-            for row in rows
-        ], count
+        return [ResearchSearchTrial.model_validate_json(row[0]) for row in rows], count
 
     def _read_search_trial_in_transaction(
         self, job_id: str, ordinal: int
@@ -2112,9 +2183,7 @@ class SqliteStudioRunStore:
             return None
         return ResearchSearchTrial.model_validate_json(row[0])
 
-    def get_research_search_trial(
-        self, job_id: str, ordinal: int
-    ) -> Any | None:
+    def get_research_search_trial(self, job_id: str, ordinal: int) -> Any | None:
         """Public ordinal-scoped compact trial read for Results navigation."""
         trial = self._read_search_trial_in_transaction(job_id, ordinal)
         self._connection.commit()
@@ -2132,8 +2201,9 @@ class SqliteStudioRunStore:
         if lifecycle is None:
             self._connection.commit()
             return None
-        metadata = lifecycle.metadata or self._legacy_search_status_metadata_in_transaction(
-            job_id
+        metadata = (
+            lifecycle.metadata
+            or self._legacy_search_status_metadata_in_transaction(job_id)
         )
         trials, _trial_count = self._read_search_trial_page_in_transaction(
             job_id, offset=trial_offset, limit=trial_limit
@@ -2181,8 +2251,14 @@ class SqliteStudioRunStore:
             "INSERT OR REPLACE INTO studio_research_search_jobs "
             "(job_id, project_id, updated_at, status, cache_key, payload_json) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            (job.id, job.project_id, job.updated_at.isoformat(), job.status,
-             job.identity.cache_key, job.model_dump_json()),
+            (
+                job.id,
+                job.project_id,
+                job.updated_at.isoformat(),
+                job.status,
+                job.identity.cache_key,
+                job.model_dump_json(),
+            ),
         )
         self._upsert_summary("studio_research_search_job_summaries", job)
 
@@ -2419,7 +2495,11 @@ class SqliteStudioRunStore:
         compact_trials = []
         migrated_trials = 0
         for trial in source_job.trials:
-            result = trial.result if isinstance(trial.result, dict) and trial.result else None
+            result = (
+                trial.result
+                if isinstance(trial.result, dict) and trial.result
+                else None
+            )
             if result is None:
                 compact_trials.append(trial.model_copy(update={"result": None}))
                 try:
@@ -2441,7 +2521,47 @@ class SqliteStudioRunStore:
                     raise
                 continue
 
-            record = build_artifact_record(artifact_job, trial, result)
+            # Some pre-Ticket-73 embedded projections have no evidence schema
+            # at all.  Keep their exact source JSON in the preservation table,
+            # while giving the immutable projection an explicit unqualified
+            # schema marker so it remains auditable without becoming eligible
+            # for exact-identity candidate reuse.
+            artifact_result = result
+            if not isinstance(result.get("schema_version"), str):
+                legacy_provenance = (
+                    dict(result["provenance"])
+                    if isinstance(result.get("provenance"), dict)
+                    else {}
+                )
+                expected_build_provenance = getattr(
+                    artifact_job.identity, "build_provenance", None
+                )
+                if expected_build_provenance is not None:
+                    expected_build_payload = (
+                        expected_build_provenance.model_dump(mode="json")
+                        if hasattr(expected_build_provenance, "model_dump")
+                        else dict(expected_build_provenance)
+                    )
+                    legacy_provenance.update(expected_build_payload)
+                legacy_provenance.update(
+                    {
+                        "computed": False,
+                        "source": "legacy_unqualified_search_trial",
+                        "schema_identity": LEGACY_RESULT_SCHEMA_IDENTITY,
+                        "required_sections": [],
+                        "unverified_sections": [],
+                        "limitations": [
+                            "Legacy embedded result had no reconstructible evidence schema."
+                        ],
+                        "portable_reuse": False,
+                    }
+                )
+                artifact_result = {
+                    **result,
+                    "schema_version": LEGACY_RESULT_SCHEMA_IDENTITY,
+                    "provenance": legacy_provenance,
+                }
+            record = build_artifact_record(artifact_job, trial, artifact_result)
             migration = self._legacy_result_migration_record(job.id, trial.ordinal)
             stage = migration[6] if migration is not None else None
             if stage not in {"ARTIFACT_VERIFIED", "JOB_COMPACTED"}:
@@ -2450,7 +2570,7 @@ class SqliteStudioRunStore:
                     self._publish_research_trial_artifact_in_transaction(
                         artifact_job,
                         trial,
-                        result,
+                        artifact_result,
                         created_at=job.updated_at,
                     )
                     self._write_trial_result_migration_in_transaction(
@@ -2472,7 +2592,7 @@ class SqliteStudioRunStore:
                     "artifact-sealed", job.id, trial.ordinal
                 )
                 self._verify_migrated_trial_artifact(
-                    artifact_job, trial, result, record
+                    artifact_job, trial, artifact_result, record
                 )
                 try:
                     self._connection.execute("BEGIN IMMEDIATE")
@@ -2507,7 +2627,7 @@ class SqliteStudioRunStore:
                         f"migrated trial checkpoint changed: {job.id}:{trial.ordinal}"
                     )
                 self._verify_migrated_trial_artifact(
-                    artifact_job, trial, result, record
+                    artifact_job, trial, artifact_result, record
                 )
             compact_trials.append(
                 trial.model_copy(update=artifact_trial_fields(record))
@@ -2534,8 +2654,7 @@ class SqliteStudioRunStore:
         try:
             self._connection.execute("BEGIN IMMEDIATE")
             current_row = self._connection.execute(
-                "SELECT payload_json FROM studio_research_search_jobs "
-                "WHERE job_id = ?",
+                "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
                 (job.id,),
             ).fetchone()
             if current_row is None:
@@ -2629,7 +2748,9 @@ class SqliteStudioRunStore:
                     "WHERE job_id = ?",
                     (raw_job_id,),
                 ).fetchone()
-                report["compact_job_bytes"] += int(compact_row[0] or 0) if compact_row else 0
+                report["compact_job_bytes"] += (
+                    int(compact_row[0] or 0) if compact_row else 0
+                )
                 report["checkpoints"][str(raw_job_id)] = {
                     "stage": "JOB_COMPACTED",
                     "trial_count": trial_count,
@@ -2718,11 +2839,22 @@ class SqliteStudioRunStore:
             "FROM studio_research_trial_artifacts WHERE artifact_id = ?",
             (record["artifact_id"],),
         ).fetchone()
-        immutable_values = tuple(metadata[key] for key in (
-            "source_job_id", "source_trial_ordinal", "schema_version", "result_id",
-            "result_schema_identity", "result_digest", "result_byte_length",
-            "artifact_byte_length", "manifest_digest", "manifest_byte_length", "sections_json",
-        ))
+        immutable_values = tuple(
+            metadata[key]
+            for key in (
+                "source_job_id",
+                "source_trial_ordinal",
+                "schema_version",
+                "result_id",
+                "result_schema_identity",
+                "result_digest",
+                "result_byte_length",
+                "artifact_byte_length",
+                "manifest_digest",
+                "manifest_byte_length",
+                "sections_json",
+            )
+        )
         if existing is None:
             self._connection.execute(
                 """
@@ -2846,13 +2978,23 @@ class SqliteStudioRunStore:
             raise ResultArtifactIntegrityError(
                 f"source trial artifact identity changed: {source_job_id}:{source_ordinal}"
             )
-        self.get_research_search_trial_artifact(
+        source_artifact = self.get_research_search_trial_artifact(
             job.project_id,
             source_job_id,
             source_ordinal,
             "overview",
             expected_result_id=str(trial.result_id),
         )
+        expected_build_provenance = getattr(job.identity, "build_provenance", None)
+        if expected_build_provenance is not None:
+            expected_build_payload = expected_build_provenance.model_dump(mode="json")
+            if (
+                source_artifact["identities"].get("build_provenance")
+                != expected_build_payload
+            ):
+                raise ResultArtifactIntegrityError(
+                    f"source trial build provenance changed: {source_job_id}:{source_ordinal}"
+                )
         binding = (
             job.id,
             trial.ordinal,
@@ -2926,13 +3068,25 @@ class SqliteStudioRunStore:
                 raise ResultArtifactIntegrityError(
                     f"cached trial artifact identity changed: {job.id}:{trial.ordinal}"
                 )
-            self.get_research_search_trial_artifact(
+            source_artifact = self.get_research_search_trial_artifact(
                 job.project_id,
                 job.cached_from_job_id,
                 trial.ordinal,
                 "overview",
                 expected_result_id=str(trial.result_id),
             )
+            expected_build_provenance = getattr(job.identity, "build_provenance", None)
+            if expected_build_provenance is not None:
+                expected_build_payload = expected_build_provenance.model_dump(
+                    mode="json"
+                )
+                if (
+                    source_artifact["identities"].get("build_provenance")
+                    != expected_build_payload
+                ):
+                    raise ResultArtifactIntegrityError(
+                        f"cached trial build provenance changed: {job.cached_from_job_id}:{trial.ordinal}"
+                    )
             binding = (
                 job.id,
                 trial.ordinal,
@@ -3054,7 +3208,8 @@ class SqliteStudioRunStore:
             or bound_job != job_id
             or int(bound_ordinal) != ordinal
             or result_id != artifact_result_id
-            or expected_result_id is not None and result_id != expected_result_id
+            or expected_result_id is not None
+            and result_id != expected_result_id
         ):
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact identity mismatch: {job_id}:{ordinal}"
@@ -3071,9 +3226,7 @@ class SqliteStudioRunStore:
             (artifact_id,),
         ).fetchall()
         section_bytes = {
-            str(item[0]): bytes(item[3])
-            for item in section_rows
-            if item[3] is not None
+            str(item[0]): bytes(item[3]) for item in section_rows if item[3] is not None
         }
         try:
             overview_payload = decompress_json(section_bytes["overview"])
@@ -3112,6 +3265,15 @@ class SqliteStudioRunStore:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact job identity is missing: {job_id}"
             )
+        build_provenance = getattr(expected_job.identity, "build_provenance", None)
+        if build_provenance is not None:
+            record["build_provenance"] = build_provenance.model_dump(mode="json")
+        overview_provenance = overview_payload.get("provenance", {})
+        record["execution_identity"] = (
+            overview_provenance.get("execution_identity")
+            if isinstance(overview_provenance, dict)
+            else None
+        )
         expected_trial = self.get_research_search_trial(job_id, ordinal)
         if expected_trial is None:
             raise ResultArtifactIntegrityError(
@@ -3146,6 +3308,13 @@ class SqliteStudioRunStore:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact source ledger is invalid: {job_id}:{ordinal}"
             ) from exc
+        if isinstance(detailed_trial.result, dict) and detailed_trial.result:
+            # During expand/migrate, the compact summary table can still
+            # describe the pre-migration trial while the detailed source row
+            # remains the authoritative ledger.  Validate the just-published
+            # artifact against that source trial; compaction updates the
+            # derived summary only after all artifact checks succeed.
+            expected_trial = detailed_trial
         derived_fields = {
             "result",
             "result_id",
@@ -3162,7 +3331,23 @@ class SqliteStudioRunStore:
                 f"immutable result artifact summary disagrees with source ledger: {job_id}:{ordinal}"
             )
         if isinstance(detailed_trial.result, dict) and detailed_trial.result:
-            if record["summary"] != compact_result_summary(detailed_trial.result):
+            source_result = detailed_trial.result
+            if record[
+                "result_schema_identity"
+            ] == LEGACY_RESULT_SCHEMA_IDENTITY and not isinstance(
+                source_result.get("schema_version"), str
+            ):
+                # The preservation row is byte-for-byte legacy JSON.  The
+                # artifact projection carries the explicit unqualified marker
+                # and the requesting job's bound provenance, so compare the
+                # economic/source fields through that projection without
+                # rewriting the preserved source ledger.
+                source_result = {
+                    **source_result,
+                    "schema_version": LEGACY_RESULT_SCHEMA_IDENTITY,
+                    "provenance": record["summary"].get("provenance", {}),
+                }
+            if record["summary"] != compact_result_summary(source_result):
                 raise ResultArtifactIntegrityError(
                     f"immutable result artifact summary disagrees with source result: {job_id}:{ordinal}"
                 )
@@ -3211,6 +3396,8 @@ class SqliteStudioRunStore:
                 "benchmark": benchmark_identity,
                 "engine": engine_identity,
                 "build": build_identity,
+                "build_provenance": record.get("build_provenance"),
+                "execution_identity": record.get("execution_identity"),
             },
         }
 
@@ -3237,7 +3424,11 @@ class SqliteStudioRunStore:
             if source_job is None or source_job.project_id != project_id:
                 continue
             source_trial = next(
-                (item for item in source_job.trials if item.ordinal == int(source_ordinal)),
+                (
+                    item
+                    for item in source_job.trials
+                    if item.ordinal == int(source_ordinal)
+                ),
                 None,
             )
             if (
@@ -3272,9 +3463,7 @@ class SqliteStudioRunStore:
             }
         return None
 
-    def get_research_search_trial_artifact_reachability(
-        self, job_id: str
-    ) -> set[int]:
+    def get_research_search_trial_artifact_reachability(self, job_id: str) -> set[int]:
         """Return artifact-bound trial ordinals without reading section blobs."""
         rows = self._connection.execute(
             "SELECT b.trial_ordinal "
@@ -3335,6 +3524,7 @@ class SqliteStudioRunStore:
                 "AND pagetype IN ('internal', 'leaf')"
             ).fetchone()[0]
         except sqlite3.DatabaseError:
+
             def identifier(value: str) -> str:
                 return '"' + value.replace('"', '""') + '"'
 
@@ -3408,7 +3598,9 @@ class SqliteStudioRunStore:
                 return None
             claimed_at = self._parse_claimed_at(current.claimed_at)
             same_worker = current.worker_id == worker_id
-            stale = claimed_at is None or now - claimed_at >= timedelta(seconds=lease_seconds)
+            stale = claimed_at is None or now - claimed_at >= timedelta(
+                seconds=lease_seconds
+            )
             if current.status == "RUNNING" and not same_worker and not stale:
                 self._connection.commit()
                 return None
@@ -3433,20 +3625,22 @@ class SqliteStudioRunStore:
             ]
             recovered_summary = summary.model_copy(update={"trials": recovered_trials})
             recovered_counts = self._search_counts(recovered_summary)
-            claimed = current.model_copy(update={
-                **recovered_counts,
-                "status": "RUNNING",
-                "started_at": current.started_at or now,
-                "updated_at": now,
-                "last_activity_at": now,
-                "activity_state": "ACTIVE",
-                "worker_id": worker_id,
-                "claimed_at": now,
-                "phase": "ADMITTING",
-                "progress": max(current.progress, 5),
-                "error": None,
-                "checkpoint": "dependencies-verified",
-            })
+            claimed = current.model_copy(
+                update={
+                    **recovered_counts,
+                    "status": "RUNNING",
+                    "started_at": current.started_at or now,
+                    "updated_at": now,
+                    "last_activity_at": now,
+                    "activity_state": "ACTIVE",
+                    "worker_id": worker_id,
+                    "claimed_at": now,
+                    "phase": "ADMITTING",
+                    "progress": max(current.progress, 5),
+                    "error": None,
+                    "checkpoint": "dependencies-verified",
+                }
+            )
             self._write_search_lifecycle_in_transaction(claimed)
             self._write_search_summary_in_transaction(
                 self._merge_search_lifecycle(recovered_summary, claimed)
@@ -3493,20 +3687,24 @@ class SqliteStudioRunStore:
                 self._connection.commit()
                 return None
             trials = list(current.trials)
-            trials[ordinal] = trial.model_copy(update={"status": "RUNNING", "error": None})
+            trials[ordinal] = trial.model_copy(
+                update={"status": "RUNNING", "error": None}
+            )
             planned_count = max(1, current.preview.generated_trial_count or len(trials))
-            claimed = current.model_copy(update={
-                "updated_at": now,
-                "last_activity_at": now,
-                "activity_state": "ACTIVE",
-                "checkpoint": f"trial-{ordinal}-started",
-                "phase": "REPLAYING",
-                "progress": max(
-                    current.progress,
-                    min(99, 10 + int(80 * ordinal / planned_count)),
-                ),
-                "trials": trials,
-            })
+            claimed = current.model_copy(
+                update={
+                    "updated_at": now,
+                    "last_activity_at": now,
+                    "activity_state": "ACTIVE",
+                    "checkpoint": f"trial-{ordinal}-started",
+                    "phase": "REPLAYING",
+                    "progress": max(
+                        current.progress,
+                        min(99, 10 + int(80 * ordinal / planned_count)),
+                    ),
+                    "trials": trials,
+                }
+            )
             claimed = claimed.model_copy(update=self._search_counts(claimed))
             self._write_search_summary_in_transaction(claimed)
             self._write_search_lifecycle_in_transaction(
@@ -3572,15 +3770,9 @@ class SqliteStudioRunStore:
                 else None
             )
             derived_progress = (
-                10 + int(80 * completed / total)
-                if total > 0
-                else current.progress
+                10 + int(80 * completed / total) if total > 0 else current.progress
             )
-            activity_state = (
-                "SLOW"
-                if eta is not None and eta >= 300
-                else "ACTIVE"
-            )
+            activity_state = "SLOW" if eta is not None and eta >= 300 else "ACTIVE"
             self._connection.execute(
                 f"""
                 UPDATE {_SEARCH_LIFECYCLE_TABLE}
@@ -3614,7 +3806,9 @@ class SqliteStudioRunStore:
                     rate,
                     eta,
                     now.isoformat(),
-                    max(1, configured_workers) if configured_workers is not None else None,
+                    max(1, configured_workers)
+                    if configured_workers is not None
+                    else None,
                     max(0, active_workers) if active_workers is not None else None,
                     max(0, queued_trials) if queued_trials is not None else None,
                     max(0.0, completed_throughput_per_second)
@@ -3699,8 +3893,10 @@ class SqliteStudioRunStore:
                         update=artifact_trial_fields(published)
                     )
                 elif isinstance(result, dict) and result:
-                    artifact_record = self._publish_research_trial_artifact_in_transaction(
-                        current, trial, result
+                    artifact_record = (
+                        self._publish_research_trial_artifact_in_transaction(
+                            current, trial, result
+                        )
                     )
                     persisted_trial = trial.model_copy(
                         update=artifact_trial_fields(artifact_record)
@@ -3729,47 +3925,53 @@ class SqliteStudioRunStore:
             cancelling = lifecycle.status == "CANCELLING"
             planned_count = max(1, counts["planned_trials"])
             sealed_count = sum(
-                item.status in {
-                    "COMPLETED", "FAILED", "INVALID", "DUPLICATE", "REJECTED"
-                }
+                item.status
+                in {"COMPLETED", "FAILED", "INVALID", "DUPLICATE", "REJECTED"}
                 for item in trials
             )
-            lifecycle_updated = lifecycle.model_copy(update={
-                **counts,
-                "updated_at": now,
-                "last_activity_at": now,
-                "activity_state": "TERMINAL" if cancelling else "ACTIVE",
-                "elapsed_seconds": self._elapsed_seconds(current, now),
-                "checkpoint": f"trial-{ordinal}-sealed",
-                "phase": "CANCELLED" if cancelling else "EXECUTING",
-                "status": "CANCELLED" if cancelling else "RUNNING",
-                "progress": min(
-                    current.progress,
-                    99,
-                ) if cancelling else max(
-                    current.progress,
-                    min(99, 10 + int(80 * sealed_count / planned_count)),
-                ),
-                "completed_at": now if cancelling else current.completed_at,
-                "estimated_remaining_seconds": None if cancelling else current.estimated_remaining_seconds,
-                "winner_eligible": False,
-                "worker_id": None if cancelling else worker_id,
-                "claimed_at": None if cancelling else current.claimed_at,
-                "cancellation_requested": cancelling,
-                "terminal_summary": (
-                    {
-                        "status": "CANCELLED",
-                        "phase": "CANCELLED",
-                        "checkpoint": f"trial-{ordinal}-sealed",
-                        **counts,
-                        "winner_eligible": False,
-                    }
+            lifecycle_updated = lifecycle.model_copy(
+                update={
+                    **counts,
+                    "updated_at": now,
+                    "last_activity_at": now,
+                    "activity_state": "TERMINAL" if cancelling else "ACTIVE",
+                    "elapsed_seconds": self._elapsed_seconds(current, now),
+                    "checkpoint": f"trial-{ordinal}-sealed",
+                    "phase": "CANCELLED" if cancelling else "EXECUTING",
+                    "status": "CANCELLED" if cancelling else "RUNNING",
+                    "progress": min(
+                        current.progress,
+                        99,
+                    )
                     if cancelling
-                    else {}
-                ),
-            })
+                    else max(
+                        current.progress,
+                        min(99, 10 + int(80 * sealed_count / planned_count)),
+                    ),
+                    "completed_at": now if cancelling else current.completed_at,
+                    "estimated_remaining_seconds": None
+                    if cancelling
+                    else current.estimated_remaining_seconds,
+                    "winner_eligible": False,
+                    "worker_id": None if cancelling else worker_id,
+                    "claimed_at": None if cancelling else current.claimed_at,
+                    "cancellation_requested": cancelling,
+                    "terminal_summary": (
+                        {
+                            "status": "CANCELLED",
+                            "phase": "CANCELLED",
+                            "checkpoint": f"trial-{ordinal}-sealed",
+                            **counts,
+                            "winner_eligible": False,
+                        }
+                        if cancelling
+                        else {}
+                    ),
+                }
+            )
             summary_updated = self._merge_search_lifecycle(
-                current.model_copy(update={"trials": trials, **counts}), lifecycle_updated
+                current.model_copy(update={"trials": trials, **counts}),
+                lifecycle_updated,
             )
             if current.result_storage == "artifacts":
                 self._write_search_summary_in_transaction(summary_updated)
@@ -3829,8 +4031,8 @@ class SqliteStudioRunStore:
             status = "CANCELLED" if should_cancel else "COMPLETED"
             staged_finalist_eligible = bool(
                 summary.request.execution_mode == "parameter_search"
-                and
-                summary.preview.deterministic_policy == "deterministic_staged_search/v1"
+                and summary.preview.deterministic_policy
+                == "deterministic_staged_search/v1"
                 and summary.preview.stage_policy
                 and summary.finalist_ordinals
                 and all(
@@ -3855,50 +4057,64 @@ class SqliteStudioRunStore:
                     for ordinal in summary.finalist_ordinals
                 )
             )
-            winner_eligible = False if should_cancel else (
-                staged_finalist_eligible
-                if (
-                    summary.request.execution_mode == "parameter_search"
-                    and
-                    summary.preview.deterministic_policy == "deterministic_staged_search/v1"
-                    and summary.preview.stage_policy
-                )
+            winner_eligible = (
+                False
+                if should_cancel
                 else (
-                    counts["completed_trials"] == counts["planned_trials"]
-                    and counts["failed_trials"] == counts["invalid_trials"] == counts["duplicate_trials"] == counts["rejected_trials"] == 0
+                    staged_finalist_eligible
+                    if (
+                        summary.request.execution_mode == "parameter_search"
+                        and summary.preview.deterministic_policy
+                        == "deterministic_staged_search/v1"
+                        and summary.preview.stage_policy
+                    )
+                    else (
+                        counts["completed_trials"] == counts["planned_trials"]
+                        and counts["failed_trials"]
+                        == counts["invalid_trials"]
+                        == counts["duplicate_trials"]
+                        == counts["rejected_trials"]
+                        == 0
+                    )
                 )
             )
-            updated = current.model_copy(update={
-                **counts,
-                "status": status,
-                "phase": "CANCELLED" if should_cancel else "SEALED",
-                "progress": min(current.progress, 99) if should_cancel else 100,
-                "completed_at": now,
-                "updated_at": now,
-                "last_activity_at": now,
-                "activity_state": "TERMINAL",
-                "elapsed_seconds": self._elapsed_seconds(summary, now),
-                "work_completed": current.work_completed,
-                "estimated_remaining_seconds": (
-                    0
-                    if not should_cancel
-                    and current.work_total > 0
-                    and current.work_completed >= current.work_total
-                    else None
-                ),
-                "checkpoint": "cancelled" if should_cancel else "search-family-sealed",
-                "winner_eligible": winner_eligible,
-                "worker_id": None,
-                "claimed_at": None,
-                "cancellation_requested": should_cancel,
-                "terminal_summary": {
+            updated = current.model_copy(
+                update={
+                    **counts,
                     "status": status,
                     "phase": "CANCELLED" if should_cancel else "SEALED",
-                    "checkpoint": "cancelled" if should_cancel else "search-family-sealed",
-                    **counts,
+                    "progress": min(current.progress, 99) if should_cancel else 100,
+                    "completed_at": now,
+                    "updated_at": now,
+                    "last_activity_at": now,
+                    "activity_state": "TERMINAL",
+                    "elapsed_seconds": self._elapsed_seconds(summary, now),
+                    "work_completed": current.work_completed,
+                    "estimated_remaining_seconds": (
+                        0
+                        if not should_cancel
+                        and current.work_total > 0
+                        and current.work_completed >= current.work_total
+                        else None
+                    ),
+                    "checkpoint": "cancelled"
+                    if should_cancel
+                    else "search-family-sealed",
                     "winner_eligible": winner_eligible,
-                },
-            })
+                    "worker_id": None,
+                    "claimed_at": None,
+                    "cancellation_requested": should_cancel,
+                    "terminal_summary": {
+                        "status": status,
+                        "phase": "CANCELLED" if should_cancel else "SEALED",
+                        "checkpoint": "cancelled"
+                        if should_cancel
+                        else "search-family-sealed",
+                        **counts,
+                        "winner_eligible": winner_eligible,
+                    },
+                }
+            )
             self._write_search_lifecycle_in_transaction(updated)
             self._write_search_summary_in_transaction(
                 self._merge_search_lifecycle(summary, updated)
@@ -3934,29 +4150,33 @@ class SqliteStudioRunStore:
                     else self.get_research_search_job_status(job_id)
                 )
             immediate = current.status in {"QUEUED", "RESUMABLE"}
-            updated = current.model_copy(update={
-                "status": "CANCELLED" if immediate else "CANCELLING",
-                "phase": "CANCELLED" if immediate else "CANCELLING",
-                "checkpoint": "cancelled" if immediate else "cancellation-requested",
-                "updated_at": now,
-                "last_activity_at": now,
-                "activity_state": "TERMINAL" if immediate else "ACTIVE",
-                "elapsed_seconds": self._elapsed_seconds(current, now),
-                "completed_at": now if immediate else current.completed_at,
-                "winner_eligible": False,
-                "worker_id": None if immediate else current.worker_id,
-                "claimed_at": None if immediate else current.claimed_at,
-                "cancellation_requested": True,
-                "terminal_summary": (
-                    {
-                        "status": "CANCELLED",
-                        "phase": "CANCELLED",
-                        "checkpoint": "cancelled",
-                    }
+            updated = current.model_copy(
+                update={
+                    "status": "CANCELLED" if immediate else "CANCELLING",
+                    "phase": "CANCELLED" if immediate else "CANCELLING",
+                    "checkpoint": "cancelled"
                     if immediate
-                    else {}
-                ),
-            })
+                    else "cancellation-requested",
+                    "updated_at": now,
+                    "last_activity_at": now,
+                    "activity_state": "TERMINAL" if immediate else "ACTIVE",
+                    "elapsed_seconds": self._elapsed_seconds(current, now),
+                    "completed_at": now if immediate else current.completed_at,
+                    "winner_eligible": False,
+                    "worker_id": None if immediate else current.worker_id,
+                    "claimed_at": None if immediate else current.claimed_at,
+                    "cancellation_requested": True,
+                    "terminal_summary": (
+                        {
+                            "status": "CANCELLED",
+                            "phase": "CANCELLED",
+                            "checkpoint": "cancelled",
+                        }
+                        if immediate
+                        else {}
+                    ),
+                }
+            )
             summary = self._read_search_summary_in_transaction(job_id)
             if summary is not None:
                 if immediate:
@@ -3991,28 +4211,30 @@ class SqliteStudioRunStore:
                 self._connection.commit()
                 return None
             summary = self._cancel_unfinished_search_trials(summary)
-            updated = current.model_copy(update={
-                **self._search_counts(summary),
-                "status": "CANCELLED",
-                "phase": "CANCELLED",
-                "checkpoint": "cancelled",
-                "completed_at": current.completed_at or now,
-                "updated_at": now,
-                "last_activity_at": now,
-                "activity_state": "TERMINAL",
-                "elapsed_seconds": self._elapsed_seconds(current, now),
-                "winner_eligible": False,
-                "worker_id": None,
-                "claimed_at": None,
-                "cancellation_requested": True,
-                "terminal_summary": {
+            updated = current.model_copy(
+                update={
+                    **self._search_counts(summary),
                     "status": "CANCELLED",
                     "phase": "CANCELLED",
                     "checkpoint": "cancelled",
-                    **self._search_counts(summary),
+                    "completed_at": current.completed_at or now,
+                    "updated_at": now,
+                    "last_activity_at": now,
+                    "activity_state": "TERMINAL",
+                    "elapsed_seconds": self._elapsed_seconds(current, now),
                     "winner_eligible": False,
-                },
-            })
+                    "worker_id": None,
+                    "claimed_at": None,
+                    "cancellation_requested": True,
+                    "terminal_summary": {
+                        "status": "CANCELLED",
+                        "phase": "CANCELLED",
+                        "checkpoint": "cancelled",
+                        **self._search_counts(summary),
+                        "winner_eligible": False,
+                    },
+                }
+            )
             self._write_search_lifecycle_in_transaction(updated)
             self._write_search_summary_in_transaction(
                 self._merge_search_lifecycle(summary, updated)
@@ -4061,12 +4283,16 @@ class SqliteStudioRunStore:
         try:
             self._connection.execute("BEGIN IMMEDIATE")
             current = self._read_search_lifecycle_in_transaction(job_id)
-            if current is None or (worker_id is not None and current.worker_id != worker_id):
+            if current is None or (
+                worker_id is not None and current.worker_id != worker_id
+            ):
                 self._connection.commit()
                 return self.get_research_search_job_status(job_id)
             if not self._search_transition_allowed(current.status, status):
                 self._connection.commit()
-                raise ValueError(f"invalid research-search transition {current.status} -> {status}")
+                raise ValueError(
+                    f"invalid research-search transition {current.status} -> {status}"
+                )
             summary = self._read_search_summary_in_transaction(job_id)
             if summary is None:
                 self._connection.commit()
@@ -4077,34 +4303,38 @@ class SqliteStudioRunStore:
                 for key, value in (updates or {}).items()
                 if key in lifecycle_fields and key not in {"id", "project_id", "status"}
             }
-            merged = current.model_copy(update={
-                **lifecycle_updates,
-                "status": status,
-                "updated_at": now,
-                "last_activity_at": now,
-                "activity_state": (
-                    "TERMINAL"
-                    if status in {"CANCELLED", "COMPLETED", "FAILED"}
-                    else "ACTIVE"
-                    if status == "RUNNING"
-                    else "RESUMABLE"
-                    if status == "RESUMABLE"
-                    else "QUEUED"
-                ),
-                "cancellation_requested": status in {"CANCELLING", "CANCELLED"},
-                "terminal_summary": (
-                    {
-                        "status": status,
-                        "phase": lifecycle_updates.get("phase", current.phase),
-                        "checkpoint": lifecycle_updates.get("checkpoint", current.checkpoint),
-                        "attempted_trials": current.attempted_trials,
-                        "completed_trials": current.completed_trials,
-                        "winner_eligible": current.winner_eligible,
-                    }
-                    if status in {"COMPLETED", "CANCELLED", "FAILED"}
-                    else {}
-                ),
-            })
+            merged = current.model_copy(
+                update={
+                    **lifecycle_updates,
+                    "status": status,
+                    "updated_at": now,
+                    "last_activity_at": now,
+                    "activity_state": (
+                        "TERMINAL"
+                        if status in {"CANCELLED", "COMPLETED", "FAILED"}
+                        else "ACTIVE"
+                        if status == "RUNNING"
+                        else "RESUMABLE"
+                        if status == "RESUMABLE"
+                        else "QUEUED"
+                    ),
+                    "cancellation_requested": status in {"CANCELLING", "CANCELLED"},
+                    "terminal_summary": (
+                        {
+                            "status": status,
+                            "phase": lifecycle_updates.get("phase", current.phase),
+                            "checkpoint": lifecycle_updates.get(
+                                "checkpoint", current.checkpoint
+                            ),
+                            "attempted_trials": current.attempted_trials,
+                            "completed_trials": current.completed_trials,
+                            "winner_eligible": current.winner_eligible,
+                        }
+                        if status in {"COMPLETED", "CANCELLED", "FAILED"}
+                        else {}
+                    ),
+                }
+            )
             merged = merged.model_copy(update=self._search_counts(summary))
             self._write_search_lifecycle_in_transaction(merged)
             self._write_search_summary_in_transaction(
@@ -4169,7 +4399,9 @@ class SqliteStudioRunStore:
             else self._merge_search_lifecycle(summary, lifecycle)
         )
 
-    def list_research_search_jobs(self, project_id: str | None = None) -> list[ResearchSearchJob]:
+    def list_research_search_jobs(
+        self, project_id: str | None = None
+    ) -> list[ResearchSearchJob]:
         """List compact search status records, never detailed result bodies."""
         return self.list_research_search_job_summaries(project_id)
 
@@ -4231,9 +4463,7 @@ class SqliteStudioRunStore:
             if payload is None:
                 continue
             summary = ResearchSearchJob.model_validate_json(payload)
-            self._upsert_summary(
-                "studio_research_search_job_summaries", summary
-            )
+            self._upsert_summary("studio_research_search_job_summaries", summary)
         if missing:
             self._connection.commit()
         if project_id is None:
@@ -4361,11 +4591,7 @@ class SqliteStudioRunStore:
             "ORDER BY lifecycle.updated_at DESC LIMIT 1",
             parameters,
         ).fetchone()
-        return (
-            None
-            if row is None
-            else self.get_research_search_job_status(str(row[0]))
-        )
+        return None if row is None else self.get_research_search_job_status(str(row[0]))
 
     def bind_research_search_job_atomic(
         self,
@@ -4393,8 +4619,14 @@ class SqliteStudioRunStore:
                 "INSERT OR REPLACE INTO studio_research_search_jobs "
                 "(job_id, project_id, updated_at, status, cache_key, payload_json) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (job.id, job.project_id, job.updated_at.isoformat(), job.status,
-                 job.identity.cache_key, job.model_dump_json()),
+                (
+                    job.id,
+                    job.project_id,
+                    job.updated_at.isoformat(),
+                    job.status,
+                    job.identity.cache_key,
+                    job.model_dump_json(),
+                ),
             )
             self._upsert_summary("studio_research_search_job_summaries", job)
             self._write_search_lifecycle_in_transaction(self._lifecycle_from_job(job))
@@ -4488,7 +4720,9 @@ class SqliteStudioRunStore:
             )
         if missing:
             self._connection.commit()
-        join = f" JOIN {table} m ON m.job_id = s.job_id" if project_id is not None else ""
+        join = (
+            f" JOIN {table} m ON m.job_id = s.job_id" if project_id is not None else ""
+        )
         scope = " WHERE m.project_id = ?" if project_id is not None else ""
         rows = self._connection.execute(
             f"SELECT s.summary_json FROM {summary_table} s{join}{scope} "
@@ -4862,12 +5096,11 @@ def _migrate_gridlab_run_job_payload(payload: Any) -> Any:
 def _summary_json(job: Any) -> str:
     """Serialize a job with its heavy ``result`` dropped, for the list view."""
     if isinstance(job, ResearchSearchJob):
-        return job.model_copy(update={
-            "trials": [
-                _compact_search_trial(job, trial)
-                for trial in job.trials
-            ]
-        }).model_dump_json()
+        return job.model_copy(
+            update={
+                "trials": [_compact_search_trial(job, trial) for trial in job.trials]
+            }
+        ).model_dump_json()
     return job.model_copy(update={"result": None}).model_dump_json()
 
 
@@ -4898,7 +5131,9 @@ def _strip_research_search_trial_results(data: Any) -> Any:
                         ),
                     )
                     trial.setdefault("result_summary", summary)
-                    trial.setdefault("artifact_sections", list(summary["available_sections"]))
+                    trial.setdefault(
+                        "artifact_sections", list(summary["available_sections"])
+                    )
                 trial["result"] = None
     return data
 

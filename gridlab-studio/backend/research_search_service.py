@@ -440,6 +440,7 @@ class ResearchSearchApplicationService:
         worker_count = conservative_worker_count(workers)
         tasks: list[SearchWorkerTask] = []
         planned_by_ordinal: dict[int, ResearchSearchTrial] = {}
+        bound_build_provenance: dict[str, Any] | None = None
         staging_root = database.parent / ".research-search-staging"
         # A previous coordinator may have stopped after a worker committed a
         # private file but before its durable trial seal.  Completed durable
@@ -454,6 +455,13 @@ class ResearchSearchApplicationService:
                 current = store.get_research_search_job_status(job_id)
                 if current is None:
                     return {}
+                if (
+                    bound_build_provenance is None
+                    and current.identity.build_provenance is not None
+                ):
+                    bound_build_provenance = (
+                        current.identity.build_provenance.model_dump(mode="json")
+                    )
                 if current.status in {"CANCELLING", "CANCELLED"}:
                     store.finalize_cancelling_research_search_job(job_id)
                     return {}
@@ -487,13 +495,20 @@ class ResearchSearchApplicationService:
                                 "status": "COMPLETED",
                                 "execution_state": "reused",
                                 "engine_configuration_identity": planned.planned_engine_configuration_identity,
+                                "execution_identity": planned.planned_execution_identity,
                                 "result": None,
                                 "result_id": reusable["result_id"],
                                 "artifact_id": reusable["artifact_id"],
                                 "artifact_digest": reusable["artifact_digest"],
-                                "artifact_byte_length": reusable["artifact_byte_length"],
-                                "artifact_sections": list(reusable["artifact_sections"]),
-                                "result_summary": copy.deepcopy(reusable["result_summary"]),
+                                "artifact_byte_length": reusable[
+                                    "artifact_byte_length"
+                                ],
+                                "artifact_sections": list(
+                                    reusable["artifact_sections"]
+                                ),
+                                "result_summary": copy.deepcopy(
+                                    reusable["result_summary"]
+                                ),
                                 "reused_from_job_id": reusable["job_id"],
                                 "reused_from_trial_ordinal": reusable["trial_ordinal"],
                             }
@@ -567,6 +582,11 @@ class ResearchSearchApplicationService:
                     benchmark_identity=claimed.identity.benchmark,
                     engine_identity=claimed.identity.engine_identity,
                     build_identity=claimed.identity.build_identity,
+                    build_provenance=(
+                        claimed.identity.build_provenance.model_dump(mode="json")
+                        if claimed.identity.build_provenance is not None
+                        else None
+                    ),
                     request=request.model_dump(mode="json"),
                     trial=trial_descriptor,
                     repository_root=str(repository_root.resolve()),
@@ -592,7 +612,13 @@ class ResearchSearchApplicationService:
         completed_results = 0
         worker_cache_diagnostics: dict[str, int] = {}
 
-        def heartbeat(snapshot: Any, *, ordinal: int | None = None, completed: int = 0, total: int = 0) -> None:
+        def heartbeat(
+            snapshot: Any,
+            *,
+            ordinal: int | None = None,
+            completed: int = 0,
+            total: int = 0,
+        ) -> None:
             nonlocal bar_total
             bar_total = max(bar_total, total)
             if ordinal is not None:
@@ -603,7 +629,9 @@ class ResearchSearchApplicationService:
                 for done, task_total in progress_by_ordinal.values()
             )
             if snapshot.completed_trials > completed_results:
-                completed_work = max(completed_work, bar_total * snapshot.completed_trials)
+                completed_work = max(
+                    completed_work, bar_total * snapshot.completed_trials
+                )
             with SqliteStudioRunStore(database) as store:
                 updated = store.heartbeat_research_search_job(
                     job_id,
@@ -643,7 +671,9 @@ class ResearchSearchApplicationService:
                 queued_trials=len(tasks),
             )
             if initial is None:
-                raise ResearchSearchProgressError("worker lease lost before process admission")
+                raise ResearchSearchProgressError(
+                    "worker lease lost before process admission"
+                )
 
         def cancelled() -> bool:
             with SqliteStudioRunStore(database) as store:
@@ -652,7 +682,9 @@ class ResearchSearchApplicationService:
 
         # The worker callback carries the real total.  Pool snapshots are
         # intentionally operational and never participate in trial identity.
-        def on_worker_progress(ordinal: int, completed: int, total: int, snapshot: Any) -> None:
+        def on_worker_progress(
+            ordinal: int, completed: int, total: int, snapshot: Any
+        ) -> None:
             heartbeat(snapshot, ordinal=ordinal, completed=completed, total=total)
 
         def on_result(result: WorkerResult, snapshot: Any) -> None:
@@ -663,7 +695,9 @@ class ResearchSearchApplicationService:
                     f"unexpected trial result ordinal {result.ordinal}"
                 )
             for key, value in (result.cache_diagnostics or {}).items():
-                worker_cache_diagnostics[key] = worker_cache_diagnostics.get(key, 0) + int(value)
+                worker_cache_diagnostics[key] = worker_cache_diagnostics.get(
+                    key, 0
+                ) + int(value)
             if result.status == "COMPLETED":
                 reference = result.artifact_reference
                 if reference is None:
@@ -682,8 +716,18 @@ class ResearchSearchApplicationService:
                         f"worker artifact reference does not match trial {result.ordinal}"
                     )
                 expected_identity = planned.planned_engine_configuration_identity
+                expected_build_provenance = bound_build_provenance
                 if (
                     result.engine_configuration_identity != expected_identity
+                    or (
+                        planned.planned_execution_identity is not None
+                        and result.execution_identity
+                        != planned.planned_execution_identity
+                    )
+                    or (
+                        expected_build_provenance is not None
+                        and record.get("build_provenance") != expected_build_provenance
+                    )
                     or record.get("configuration_identity")
                     != planned.configuration_identity
                     or record.get("stage") != planned.stage
@@ -698,6 +742,7 @@ class ResearchSearchApplicationService:
                         update={
                             "status": "FAILED",
                             "engine_configuration_identity": result.engine_configuration_identity,
+                            "execution_identity": result.execution_identity,
                             "execution_state": "failed",
                             "error": "worker artifact identity mismatch",
                         }
@@ -710,12 +755,15 @@ class ResearchSearchApplicationService:
                             worker_id=owner_worker_id,
                             allow_legacy_embedded=legacy_compatibility,
                         )
-                    raise ResearchSearchIdentityMismatch(failed.error or "identity mismatch")
+                    raise ResearchSearchIdentityMismatch(
+                        failed.error or "identity mismatch"
+                    )
                 completed = planned.model_copy(
                     update={
                         "status": "COMPLETED",
                         "execution_state": "executed",
                         "engine_configuration_identity": result.engine_configuration_identity,
+                        "execution_identity": result.execution_identity,
                         "result": None,
                         "result_summary": copy.deepcopy(record["summary"]),
                     }
@@ -731,12 +779,16 @@ class ResearchSearchApplicationService:
                     )
                 discard_staged_artifact(reference)
                 if updated is None:
-                    raise ResearchSearchProgressError("worker lease lost while sealing artifact")
+                    raise ResearchSearchProgressError(
+                        "worker lease lost while sealing artifact"
+                    )
                 if updated.status == "CANCELLED":
                     return
                 if completed.trial_cache_key:
                     stored_trial = next(
-                        item for item in updated.trials if item.ordinal == result.ordinal
+                        item
+                        for item in updated.trials
+                        if item.ordinal == result.ordinal
                     )
                     RESEARCH_CACHE.put_trial(
                         TrialOutcomeReference(
@@ -744,7 +796,8 @@ class ResearchSearchApplicationService:
                             source_job_id=job_id,
                             source_trial_ordinal=result.ordinal,
                             result_id=stored_trial.result_id or record["result_id"],
-                            artifact_id=stored_trial.artifact_id or record["artifact_id"],
+                            artifact_id=stored_trial.artifact_id
+                            or record["artifact_id"],
                             artifact_digest=stored_trial.artifact_digest
                             or record["manifest_digest"],
                             artifact_byte_length=(
@@ -777,7 +830,9 @@ class ResearchSearchApplicationService:
                         allow_legacy_embedded=legacy_compatibility,
                     )
                 if updated is None:
-                    raise ResearchSearchProgressError("worker lease lost while sealing failure")
+                    raise ResearchSearchProgressError(
+                        "worker lease lost while sealing failure"
+                    )
             elif result.status != "CANCELLED":
                 raise ResearchSearchProgressError(
                     f"worker returned unsupported status {result.status!r}"
@@ -881,6 +936,7 @@ class ResearchSearchApplicationService:
                             "status": "COMPLETED",
                             "execution_state": "reused",
                             "engine_configuration_identity": planned.planned_engine_configuration_identity,
+                            "execution_identity": planned.planned_execution_identity,
                             "result": None,
                             "result_id": reusable["result_id"],
                             "artifact_id": reusable["artifact_id"],
@@ -896,26 +952,73 @@ class ResearchSearchApplicationService:
                     RESEARCH_CACHE.record("engine_executions")
                     evidence = (
                         compute_gridlab_run_evidence(
-                            request, browser, panel, repository_root, defaults
+                            request,
+                            browser,
+                            panel,
+                            repository_root,
+                            defaults,
+                            build_provenance=(
+                                claimed.preview.build_provenance.model_dump(mode="json")
+                                if claimed.preview.build_provenance is not None
+                                else None
+                            ),
                         )
                         if trial_executor is None
-                        else trial_executor(request, browser, panel, repository_root, defaults)
+                        else trial_executor(
+                            request, browser, panel, repository_root, defaults
+                        )
                     )
-                    actual_identity = evidence.submitted_configuration.effective_identity
+                    actual_identity = (
+                        evidence.submitted_configuration.effective_identity
+                    )
                     expected_identity = planned.planned_engine_configuration_identity
                     if actual_identity != expected_identity:
                         raise ResearchSearchIdentityMismatch(
                             "executed configuration identity mismatch: "
                             f"expected {expected_identity}; got {actual_identity}"
                         )
+                    evidence_payload = evidence.model_dump(mode="json")
+                    evidence_provenance = evidence_payload.setdefault("provenance", {})
+                    if (
+                        trial_executor is None
+                        and evidence_provenance.get("execution_identity")
+                        != planned.planned_execution_identity
+                    ):
+                        raise ResearchSearchIdentityMismatch(
+                            "executed implementation identity mismatch: "
+                            f"expected {planned.planned_execution_identity}; got "
+                            f"{evidence_provenance.get('execution_identity')}"
+                        )
+                    if claimed.preview.build_provenance is not None:
+                        admitted = claimed.preview.build_provenance.model_dump(
+                            mode="json"
+                        )
+                        # Compatibility executors from before Ticket 82 may not
+                        # expose provenance.  Bind their result to the planned
+                        # identity while explicitly keeping it non-portable.
+                        for key in (
+                            "build_identity",
+                            "source_revision",
+                            "source_status",
+                            "source_tree_identity",
+                            "dependency_lock_identity",
+                            "evidence_schema_identity",
+                        ):
+                            evidence_provenance.setdefault(key, admitted.get(key))
+                        evidence_provenance.setdefault(
+                            "execution_identity", planned.planned_execution_identity
+                        )
                     sealed = planned.model_copy(
                         update={
                             "status": "COMPLETED",
                             "execution_state": "executed",
                             "engine_configuration_identity": actual_identity,
+                            "execution_identity": evidence_provenance.get(
+                                "execution_identity"
+                            ),
                             "result": decorate_staged_evidence(
                                 planned,
-                                evaluate_hard_gates(evidence.model_dump(mode="json")),
+                                evaluate_hard_gates(evidence_payload),
                             ),
                         }
                     )
@@ -935,13 +1038,23 @@ class ResearchSearchApplicationService:
                 if updated is None or updated.status == "CANCELLED":
                     return
                 if sealed.trial_cache_key and sealed.status == "COMPLETED":
-                    stored = next(item for item in updated.trials if item.ordinal == planned.ordinal)
+                    stored = next(
+                        item
+                        for item in updated.trials
+                        if item.ordinal == planned.ordinal
+                    )
                     if stored.result_id and stored.artifact_id:
                         RESEARCH_CACHE.put_trial(
                             TrialOutcomeReference(
                                 cache_key=sealed.trial_cache_key,
-                                source_job_id=(reusable["job_id"] if reusable else job_id),
-                                source_trial_ordinal=(reusable["trial_ordinal"] if reusable else planned.ordinal),
+                                source_job_id=(
+                                    reusable["job_id"] if reusable else job_id
+                                ),
+                                source_trial_ordinal=(
+                                    reusable["trial_ordinal"]
+                                    if reusable
+                                    else planned.ordinal
+                                ),
                                 result_id=stored.result_id,
                                 artifact_id=stored.artifact_id,
                                 artifact_digest=stored.artifact_digest or "",
@@ -1000,7 +1113,11 @@ class ResearchSearchApplicationService:
                 if not decision.get("entered") or len(local_trials) >= local_budget:
                     continue
                 center = next(
-                    (trial for trial in current.trials if trial.ordinal == decision.get("seed_ordinal")),
+                    (
+                        trial
+                        for trial in current.trials
+                        if trial.ordinal == decision.get("seed_ordinal")
+                    ),
                     None,
                 )
                 if center is None:
@@ -1021,6 +1138,7 @@ class ResearchSearchApplicationService:
                             configuration=configuration,
                             benchmark=benchmark,
                             execution_defaults=defaults,
+                            build_provenance=current.preview.build_provenance,
                             seen_identities=seen_identities,
                             neighborhood_id=decision.get("neighborhood_id"),
                             neighborhood_decision="entered from hard-gated development seed",
@@ -1069,7 +1187,11 @@ class ResearchSearchApplicationService:
                 if not decision.get("entered"):
                     continue
                 center = next(
-                    (trial for trial in current.trials if trial.ordinal == decision.get("seed_ordinal")),
+                    (
+                        trial
+                        for trial in current.trials
+                        if trial.ordinal == decision.get("seed_ordinal")
+                    ),
                     None,
                 )
                 if center is None:
@@ -1078,20 +1200,26 @@ class ResearchSearchApplicationService:
                     center, current.preview.normalized_domains
                 )
                 plateau = evaluate_search_plateau(
-                    center, current.trials, neighborhood_parameters,
+                    center,
+                    current.trials,
+                    neighborhood_parameters,
                     current.preview.normalized_domains,
                 )
                 decision.update({"plateau": plateau})
-                rationales.append(
-                    f"seed {center.ordinal}: {plateau['reason']}"
-                )
+                rationales.append(f"seed {center.ordinal}: {plateau['reason']}")
                 if not plateau["qualified"]:
                     continue
                 members = [
-                    trial for trial in current.trials
-                    if trial.parameters in neighborhood_parameters or trial.ordinal == center.ordinal
+                    trial
+                    for trial in current.trials
+                    if trial.parameters in neighborhood_parameters
+                    or trial.ordinal == center.ordinal
                 ]
-                for trial in rank_search_trials(members)[: current.preview.stage_budgets.get("finalist_replay", MAX_FINALISTS)]:
+                for trial in rank_search_trials(members)[
+                    : current.preview.stage_budgets.get(
+                        "finalist_replay", MAX_FINALISTS
+                    )
+                ]:
                     if trial.ordinal not in finalists:
                         finalists.append(trial.ordinal)
             finalist_set = set(finalists[:MAX_FINALISTS])
@@ -1158,11 +1286,15 @@ class ResearchSearchApplicationService:
                     "stage": "FINALIST_REPLAY",
                     "stage_index": 4,
                     "stage_progress": 0 if finalist_trials else 100,
-                    "stage_budget": current.preview.stage_budgets.get("finalist_replay", MAX_FINALISTS),
+                    "stage_budget": current.preview.stage_budgets.get(
+                        "finalist_replay", MAX_FINALISTS
+                    ),
                     "stage_consumed": 0,
                     "stage_remaining": len(finalist_trials),
                     "phase": "FINALIST_REPLAY",
-                    "checkpoint": "finalists-declared" if finalist_trials else "no-qualified-finalists",
+                    "checkpoint": "finalists-declared"
+                    if finalist_trials
+                    else "no-qualified-finalists",
                     "planned_trials": len(updated_trials),
                     "consumed_budget": sum(
                         trial.status != "PENDING" for trial in updated_trials
@@ -1178,7 +1310,8 @@ class ResearchSearchApplicationService:
                 update={
                     "finalist_ordinals": [],
                     "finalist_identities": [],
-                    "finalist_rationale": current.finalist_rationale or [
+                    "finalist_rationale": current.finalist_rationale
+                    or [
                         "No hard-gated development plateau qualified for finalist evidence."
                     ],
                     "winner_eligible": False,
@@ -1220,24 +1353,32 @@ class ResearchSearchApplicationService:
                 + "; ".join(admission_errors)
             )
         if selection is None or configuration is None:
-            raise ResearchSearchServiceError("project search dependencies are unavailable")
+            raise ResearchSearchServiceError(
+                "project search dependencies are unavailable"
+            )
         verified_preview, broad_trials = build_search_plan(
             project, selection, configuration, benchmark, claimed.request
         )
-        if not verified_preview.valid or verified_preview.family_identity != claimed.identity.family:
+        if (
+            not verified_preview.valid
+            or verified_preview.family_identity != claimed.identity.family
+        ):
             raise ResearchSearchServiceError(
                 "search family identity is no longer compatible with the reviewed plan"
             )
         with SqliteStudioRunStore(database) as store:
             current = store.get_research_search_job_status(job_id)
         if current is None or len(current.trials) < len(broad_trials):
-            raise ResearchSearchServiceError("persisted broad trial family is incomplete")
+            raise ResearchSearchServiceError(
+                "persisted broad trial family is incomplete"
+            )
         for expected, actual in zip(broad_trials, current.trials):
             if (
                 expected.ordinal != actual.ordinal
                 or expected.parameters != actual.parameters
                 or expected.configuration_identity != actual.configuration_identity
-                or expected.planned_engine_configuration_identity != actual.planned_engine_configuration_identity
+                or expected.planned_engine_configuration_identity
+                != actual.planned_engine_configuration_identity
                 or expected.static_feasibility != actual.static_feasibility
             ):
                 raise ResearchSearchServiceError(
@@ -1252,13 +1393,16 @@ class ResearchSearchApplicationService:
                 return
             if current.status in {"CANCELLING", "CANCELLED"}:
                 with SqliteStudioRunStore(database) as store:
-                    store.finalize_research_search_job(job_id, worker_id=worker_id, cancelled=True)
+                    store.finalize_research_search_job(
+                        job_id, worker_id=worker_id, cancelled=True
+                    )
                 return
             pending = [trial for trial in current.trials if trial.status == "PENDING"]
             if pending:
                 use_parallel = (
                     trial_executor is None
-                    and compute_gridlab_run_evidence is research_search_parallel.compute_gridlab_run_evidence
+                    and compute_gridlab_run_evidence
+                    is research_search_parallel.compute_gridlab_run_evidence
                 )
                 if use_parallel:
                     if repository_root is None:
@@ -1267,18 +1411,35 @@ class ResearchSearchApplicationService:
                     else:
                         root = Path(repository_root)
                     diagnostics = self._execute_parallel_trials(
-                        job_id=job_id, database=database, repository_root=root,
-                        owner_worker_id=worker_id, project=project, selection=selection,
-                        configuration=configuration, benchmark=benchmark,
-                        verified_trials=current.trials, workers=workers,
+                        job_id=job_id,
+                        database=database,
+                        repository_root=root,
+                        owner_worker_id=worker_id,
+                        project=project,
+                        selection=selection,
+                        configuration=configuration,
+                        benchmark=benchmark,
+                        verified_trials=current.trials,
+                        workers=workers,
                         legacy_compatibility=legacy_compatibility,
                     )
-                    aggregate_parallel.update({key: value for key, value in diagnostics.items() if key != "worker_cache_diagnostics"})
+                    aggregate_parallel.update(
+                        {
+                            key: value
+                            for key, value in diagnostics.items()
+                            if key != "worker_cache_diagnostics"
+                        }
+                    )
                 else:
                     self._execute_staged_serial_batch(
-                        job_id=job_id, database=database, repository_root=repository_root,
-                        owner_worker_id=worker_id, project=project, selection=selection,
-                        configuration=configuration, benchmark=benchmark,
+                        job_id=job_id,
+                        database=database,
+                        repository_root=repository_root,
+                        owner_worker_id=worker_id,
+                        project=project,
+                        selection=selection,
+                        configuration=configuration,
+                        benchmark=benchmark,
                         trial_executor=trial_executor,
                         legacy_compatibility=legacy_compatibility,
                     )
@@ -1286,46 +1447,89 @@ class ResearchSearchApplicationService:
                     refreshed = store.get_research_search_job_status(job_id)
                     if refreshed is not None:
                         stage_trials = [
-                            trial for trial in refreshed.trials
+                            trial
+                            for trial in refreshed.trials
                             if trial.stage == refreshed.stage
-                            or (refreshed.stage == "BROAD_EXPLORATION" and trial.stage == "BROAD_EXPLORATION")
+                            or (
+                                refreshed.stage == "BROAD_EXPLORATION"
+                                and trial.stage == "BROAD_EXPLORATION"
+                            )
                         ]
-                        terminal_stage = sum(trial.status != "PENDING" for trial in stage_trials)
+                        terminal_stage = sum(
+                            trial.status != "PENDING" for trial in stage_trials
+                        )
                         stage_budget = refreshed.stage_budget or len(stage_trials)
                         updated = self._refresh_staged_outcomes(
-                            refreshed.model_copy(update={
-                                "stage_consumed": terminal_stage,
-                                "stage_remaining": max(stage_budget - terminal_stage, 0),
-                                "stage_progress": min(100, int(terminal_stage * 100 / max(len(stage_trials), 1))),
-                                "consumed_budget": sum(trial.status in {"COMPLETED", "FAILED", "REJECTED", "INVALID", "DUPLICATE"} for trial in refreshed.trials),
-                                "remaining_budget": sum(trial.status == "PENDING" for trial in refreshed.trials),
-                                "eta_confidence": "medium" if refreshed.status == "RUNNING" else "low",
-                                "updated_at": datetime.now(timezone.utc),
-                            })
+                            refreshed.model_copy(
+                                update={
+                                    "stage_consumed": terminal_stage,
+                                    "stage_remaining": max(
+                                        stage_budget - terminal_stage, 0
+                                    ),
+                                    "stage_progress": min(
+                                        100,
+                                        int(
+                                            terminal_stage
+                                            * 100
+                                            / max(len(stage_trials), 1)
+                                        ),
+                                    ),
+                                    "consumed_budget": sum(
+                                        trial.status
+                                        in {
+                                            "COMPLETED",
+                                            "FAILED",
+                                            "REJECTED",
+                                            "INVALID",
+                                            "DUPLICATE",
+                                        }
+                                        for trial in refreshed.trials
+                                    ),
+                                    "remaining_budget": sum(
+                                        trial.status == "PENDING"
+                                        for trial in refreshed.trials
+                                    ),
+                                    "eta_confidence": "medium"
+                                    if refreshed.status == "RUNNING"
+                                    else "low",
+                                    "updated_at": datetime.now(timezone.utc),
+                                }
+                            )
                         )
-                        store.save_research_search_job(updated, allow_legacy_embedded=legacy_compatibility)
+                        store.save_research_search_job(
+                            updated, allow_legacy_embedded=legacy_compatibility
+                        )
             with SqliteStudioRunStore(database) as store:
                 current = store.get_research_search_job_status(job_id)
             if current is None:
                 return
             if self._advance_staged_search(
-                current=current, database=database, owner_worker_id=worker_id,
-                project=project, selection=selection, configuration=configuration,
-                benchmark=benchmark, legacy_compatibility=legacy_compatibility,
+                current=current,
+                database=database,
+                owner_worker_id=worker_id,
+                project=project,
+                selection=selection,
+                configuration=configuration,
+                benchmark=benchmark,
+                legacy_compatibility=legacy_compatibility,
             ):
                 continue
             with SqliteStudioRunStore(database) as store:
                 final = store.get_research_search_job_status(job_id)
                 if final is not None:
                     store.save_research_search_job(
-                        final.model_copy(update={
-                            "cache_diagnostics": {
-                                **RESEARCH_CACHE.scope_diagnostics(cache_scope),
-                            },
-                            **aggregate_parallel,
-                            "eta_confidence": "high" if final.finalist_ordinals else "medium",
-                            "updated_at": datetime.now(timezone.utc),
-                        }),
+                        final.model_copy(
+                            update={
+                                "cache_diagnostics": {
+                                    **RESEARCH_CACHE.scope_diagnostics(cache_scope),
+                                },
+                                **aggregate_parallel,
+                                "eta_confidence": "high"
+                                if final.finalist_ordinals
+                                else "medium",
+                                "updated_at": datetime.now(timezone.utc),
+                            }
+                        ),
                         allow_legacy_embedded=legacy_compatibility,
                     )
                 store.finalize_research_search_job(job_id, worker_id=worker_id)
@@ -1352,7 +1556,8 @@ class ResearchSearchApplicationService:
         try:
             if (
                 claimed.request.execution_mode == "parameter_search"
-                and claimed.preview.deterministic_policy == "deterministic_staged_search/v1"
+                and claimed.preview.deterministic_policy
+                == "deterministic_staged_search/v1"
             ):
                 self._execute_staged(
                     job_id=job_id,
@@ -1519,17 +1724,24 @@ class ResearchSearchApplicationService:
                                     "engine_configuration_identity": (
                                         planned.planned_engine_configuration_identity
                                     ),
+                                    "execution_identity": planned.planned_execution_identity,
                                     "result": None,
                                     "result_id": reusable["result_id"],
                                     "artifact_id": reusable["artifact_id"],
                                     "artifact_digest": reusable["artifact_digest"],
-                                    "artifact_byte_length": reusable["artifact_byte_length"],
-                                    "artifact_sections": list(reusable["artifact_sections"]),
+                                    "artifact_byte_length": reusable[
+                                        "artifact_byte_length"
+                                    ],
+                                    "artifact_sections": list(
+                                        reusable["artifact_sections"]
+                                    ),
                                     "result_summary": copy.deepcopy(
                                         reusable["result_summary"]
                                     ),
                                     "reused_from_job_id": reusable["job_id"],
-                                    "reused_from_trial_ordinal": reusable["trial_ordinal"],
+                                    "reused_from_trial_ordinal": reusable[
+                                        "trial_ordinal"
+                                    ],
                                 }
                             )
                             with SqliteStudioRunStore(database) as store:
@@ -1557,7 +1769,9 @@ class ResearchSearchApplicationService:
                                     artifact_byte_length=(
                                         reusable["artifact_byte_length"] or 0
                                     ),
-                                    artifact_sections=tuple(reusable["artifact_sections"]),
+                                    artifact_sections=tuple(
+                                        reusable["artifact_sections"]
+                                    ),
                                     result_summary=copy.deepcopy(
                                         reusable["result_summary"]
                                     ),
@@ -1565,14 +1779,14 @@ class ResearchSearchApplicationService:
                                 )
                             )
                             continue
+
                     def report_progress(completed: int, total: int) -> None:
                         """Persist replay progress without changing sealed evidence."""
                         try:
                             planned_work = len(replayable_trials) * max(total, 0)
                             completed_work = min(
                                 planned_work,
-                                completed_before * max(total, 0)
-                                + max(completed, 0),
+                                completed_before * max(total, 0) + max(completed, 0),
                             )
                             with SqliteStudioRunStore(database) as progress_store:
                                 updated_progress = progress_store.heartbeat_research_search_job(
@@ -1605,12 +1819,23 @@ class ResearchSearchApplicationService:
                             repository_root,
                             defaults,
                             progress_callback=report_progress,
+                            build_provenance=(
+                                verified_preview.build_provenance.model_dump(
+                                    mode="json"
+                                )
+                                if verified_preview.build_provenance is not None
+                                else None
+                            ),
                         )
                     else:
                         assert trial_executor is not None
                         evidence = trial_executor(
                             request, browser, panel, repository_root, defaults
                         )
+                    evidence_payload = evidence.model_dump(mode="json")
+                    evidence_provenance = evidence_payload.get("provenance")
+                    if not isinstance(evidence_provenance, dict):
+                        evidence_provenance = {}
                     actual_engine_identity = (
                         evidence.submitted_configuration.effective_identity
                     )
@@ -1635,7 +1860,10 @@ class ResearchSearchApplicationService:
                             update={
                                 "status": "FAILED",
                                 "engine_configuration_identity": actual_engine_identity,
-                                "result": evidence.model_dump(mode="json"),
+                                "execution_identity": evidence_provenance.get(
+                                    "execution_identity"
+                                ),
+                                "result": evidence_payload,
                                 "error": mismatch,
                             }
                         )
@@ -1650,12 +1878,70 @@ class ResearchSearchApplicationService:
                         if updated is None or updated.status == "CANCELLED":
                             return
                         raise ResearchSearchIdentityMismatch(mismatch)
+                    evidence_provenance = evidence_payload.setdefault("provenance", {})
+                    if use_canonical_executor and (
+                        planned.planned_execution_identity is not None
+                        and evidence_provenance.get("execution_identity")
+                        != planned.planned_execution_identity
+                    ):
+                        mismatch = (
+                            "executed implementation identity mismatch: "
+                            f"expected {planned.planned_execution_identity}; got "
+                            f"{evidence_provenance.get('execution_identity')}"
+                        )
+                        sealed = planned.model_copy(
+                            update={
+                                "status": "FAILED",
+                                "engine_configuration_identity": actual_engine_identity,
+                                "execution_identity": evidence_provenance.get(
+                                    "execution_identity"
+                                ),
+                                "result": evidence_payload,
+                                "error": mismatch,
+                            }
+                        )
+                        with SqliteStudioRunStore(database) as store:
+                            updated = store.seal_research_search_trial(
+                                job_id,
+                                ordinal,
+                                sealed,
+                                worker_id=worker_id,
+                                allow_legacy_embedded=legacy_compatibility,
+                            )
+                        if updated is None or updated.status == "CANCELLED":
+                            return
+                        raise ResearchSearchIdentityMismatch(mismatch)
+                    if (
+                        not use_canonical_executor
+                        and verified_preview.build_provenance is not None
+                    ):
+                        admitted = verified_preview.build_provenance.model_dump(
+                            mode="json"
+                        )
+                        # Explicit test/compatibility executors predate the
+                        # provenance envelope.  They remain auditable but are
+                        # deliberately not portable candidate evidence.
+                        for key in (
+                            "build_identity",
+                            "source_revision",
+                            "source_status",
+                            "source_tree_identity",
+                            "dependency_lock_identity",
+                            "evidence_schema_identity",
+                        ):
+                            evidence_provenance.setdefault(key, admitted.get(key))
+                        evidence_provenance.setdefault(
+                            "execution_identity", planned.planned_execution_identity
+                        )
                     sealed = planned.model_copy(
                         update={
                             "status": "COMPLETED",
                             "execution_state": "executed",
                             "engine_configuration_identity": actual_engine_identity,
-                            "result": evidence.model_dump(mode="json"),
+                            "execution_identity": evidence_provenance.get(
+                                "execution_identity"
+                            ),
+                            "result": evidence_payload,
                         }
                     )
                 except ResearchSearchIdentityMismatch:
@@ -1701,7 +1987,9 @@ class ResearchSearchApplicationService:
                                     stored_trial.artifact_byte_length or 0
                                 ),
                                 artifact_sections=tuple(stored_trial.artifact_sections),
-                                result_summary=copy.deepcopy(stored_trial.result_summary),
+                                result_summary=copy.deepcopy(
+                                    stored_trial.result_summary
+                                ),
                                 byte_size=stored_trial.artifact_byte_length or 0,
                             )
                         )

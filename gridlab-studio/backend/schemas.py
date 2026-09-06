@@ -843,7 +843,9 @@ ResearchSearchStage = Literal[
     "LOCAL_REFINEMENT",
     "FINALIST_REPLAY",
 ]
-ResearchSearchEvidenceLevel = Literal["admission", "discovery", "refinement", "finalist"]
+ResearchSearchEvidenceLevel = Literal[
+    "admission", "discovery", "refinement", "finalist"
+]
 
 
 class ResearchSearchDomain(_Block):
@@ -907,9 +909,7 @@ class ResearchCapacityLimit(_Block):
     """One measured capacity claim exposed by the backend plan contract."""
 
     workload_id: str = Field(min_length=1)
-    status: Literal[
-        "PROVEN", "MISSED", "ENVIRONMENT_SPECIFIC", "UNQUALIFIED"
-    ]
+    status: Literal["PROVEN", "MISSED", "ENVIRONMENT_SPECIFIC", "UNQUALIFIED"]
     observed: Optional[float] = Field(default=None, ge=0)
     budget: Optional[float] = Field(default=None, ge=0)
     unit: str = Field(min_length=1)
@@ -933,12 +933,28 @@ class ResearchCapacityCalibration(_Block):
         "QUALIFIED", "PARTIALLY_QUALIFIED", "ENVIRONMENT_SPECIFIC", "UNQUALIFIED"
     ]
     estimated_runtime_seconds: Optional[int] = Field(default=None, ge=0)
-    eta_confidence: Literal["not_available", "low", "medium", "high"] = (
-        "not_available"
-    )
+    eta_confidence: Literal["not_available", "low", "medium", "high"] = "not_available"
     eta_model: dict[str, float] = Field(default_factory=dict)
     limits: list[ResearchCapacityLimit] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+class ResearchBuildProvenance(_Block):
+    """Exact source/build/execution identity for reusable evidence."""
+
+    schema_version: Literal["research-build-provenance/v1"] = (
+        "research-build-provenance/v1"
+    )
+    build_identity: str
+    source_revision: Optional[str] = None
+    source_status: Literal["clean", "dirty", "unavailable"] = "unavailable"
+    source_tree_identity: Optional[str] = None
+    dependency_lock_identity: Optional[str] = None
+    evidence_schema_identity: str
+    execution_identity: Optional[str] = None
+    execution: dict[str, Any] = Field(default_factory=dict)
+    portable_reuse: bool = False
+    limitations: list[str] = Field(default_factory=list)
 
 
 class ResearchSearchPreview(_Block):
@@ -950,6 +966,7 @@ class ResearchSearchPreview(_Block):
     execution_mode: ResearchExecutionMode
     engine_identity: str
     build_identity: str
+    build_provenance: Optional[ResearchBuildProvenance] = None
     dataset_identity: str
     range_identity: str
     configuration_identity: str
@@ -966,9 +983,7 @@ class ResearchSearchPreview(_Block):
     rejected_trial_reasons: dict[str, int] = Field(default_factory=dict)
     deterministic_policy: Literal[
         "lexicographic_bounded_enumeration/v1", "deterministic_staged_search/v1"
-    ] = (
-        "deterministic_staged_search/v1"
-    )
+    ] = "deterministic_staged_search/v1"
     validation_plan: dict[str, Any] = Field(default_factory=dict)
     seed: Optional[int] = None
     holdout_exposed: Literal[False] = False
@@ -1013,8 +1028,18 @@ class ResearchSearchTrial(_Block):
     configuration_identity: str
     planned_engine_configuration_identity: Optional[str] = None
     engine_configuration_identity: Optional[str] = None
+    planned_build_identity: Optional[str] = None
+    planned_execution_identity: Optional[str] = None
+    execution_identity: Optional[str] = None
     status: Literal[
-        "PENDING", "RUNNING", "COMPLETED", "CANCELLED", "FAILED", "INVALID", "DUPLICATE", "REJECTED"
+        "PENDING",
+        "RUNNING",
+        "COMPLETED",
+        "CANCELLED",
+        "FAILED",
+        "INVALID",
+        "DUPLICATE",
+        "REJECTED",
     ]
     stage: ResearchSearchStage = "BROAD_EXPLORATION"
     evidence_level: ResearchSearchEvidenceLevel = "discovery"
@@ -1028,8 +1053,14 @@ class ResearchSearchTrial(_Block):
     evidence_stage_identity: Optional[str] = None
     finalist_source_ordinal: Optional[int] = Field(default=None, ge=0)
     execution_state: Literal[
-        "not_attempted", "executed", "reused", "rejected", "failed",
-        "duplicate", "invalid", "cancelled",
+        "not_attempted",
+        "executed",
+        "reused",
+        "rejected",
+        "failed",
+        "duplicate",
+        "invalid",
+        "cancelled",
     ] = "not_attempted"
     trial_cache_key: Optional[str] = None
     reused_from_job_id: Optional[str] = None
@@ -1053,6 +1084,7 @@ class ResearchSearchIdentity(_Block):
     code: str
     engine_identity: str
     build_identity: str
+    build_provenance: Optional[ResearchBuildProvenance] = None
     project: str
     configuration: str
     dataset: str
@@ -1066,7 +1098,13 @@ class ResearchSearchIdentity(_Block):
 class ResearchSearchJob(_Block):
     id: str
     status: Literal[
-        "QUEUED", "RUNNING", "RESUMABLE", "CANCELLING", "COMPLETED", "CANCELLED", "FAILED"
+        "QUEUED",
+        "RUNNING",
+        "RESUMABLE",
+        "CANCELLING",
+        "COMPLETED",
+        "CANCELLED",
+        "FAILED",
     ]
     created_at: datetime
     updated_at: datetime
@@ -1074,7 +1112,9 @@ class ResearchSearchJob(_Block):
     completed_at: Optional[datetime] = None
     elapsed_seconds: int = Field(default=0, ge=0)
     last_activity_at: Optional[datetime] = None
-    activity_state: Literal["QUEUED", "ACTIVE", "SLOW", "STALE", "RESUMABLE", "TERMINAL"] = "QUEUED"
+    activity_state: Literal[
+        "QUEUED", "ACTIVE", "SLOW", "STALE", "RESUMABLE", "TERMINAL"
+    ] = "QUEUED"
     work_completed: int = Field(default=0, ge=0)
     work_total: int = Field(default=0, ge=0)
     work_unit: Optional[str] = None
@@ -1167,11 +1207,19 @@ class ResearchSearchJobLifecycle(_Block):
     through ordinal-scoped reads.
     """
 
-    schema_version: Literal["research-search-lifecycle/v1"] = "research-search-lifecycle/v1"
+    schema_version: Literal["research-search-lifecycle/v1"] = (
+        "research-search-lifecycle/v1"
+    )
     id: str
     project_id: str
     status: Literal[
-        "QUEUED", "RUNNING", "RESUMABLE", "CANCELLING", "COMPLETED", "CANCELLED", "FAILED"
+        "QUEUED",
+        "RUNNING",
+        "RESUMABLE",
+        "CANCELLING",
+        "COMPLETED",
+        "CANCELLED",
+        "FAILED",
     ]
     created_at: datetime
     updated_at: datetime
@@ -1179,7 +1227,9 @@ class ResearchSearchJobLifecycle(_Block):
     completed_at: Optional[datetime] = None
     elapsed_seconds: int = Field(default=0, ge=0)
     last_activity_at: Optional[datetime] = None
-    activity_state: Literal["QUEUED", "ACTIVE", "SLOW", "STALE", "RESUMABLE", "TERMINAL"] = "QUEUED"
+    activity_state: Literal[
+        "QUEUED", "ACTIVE", "SLOW", "STALE", "RESUMABLE", "TERMINAL"
+    ] = "QUEUED"
     work_completed: int = Field(default=0, ge=0)
     work_total: int = Field(default=0, ge=0)
     work_unit: Optional[str] = None
@@ -1218,9 +1268,7 @@ class ResearchSearchJobLifecycle(_Block):
 # --- Research benchmark registry (Ticket 55) -------------------------------
 
 ResearchBenchmarkKind = Literal["buy_and_hold", "fixed_grid", "legacy_price_drift"]
-ResearchBenchmarkStatus = Literal[
-    "COMPLETED", "HISTORICAL", "UNVERIFIED", "FAILED"
-]
+ResearchBenchmarkStatus = Literal["COMPLETED", "HISTORICAL", "UNVERIFIED", "FAILED"]
 
 
 class ResearchBenchmarkDefinition(_Block):
@@ -1378,7 +1426,9 @@ class ResearchBenchmarkMetrics(_ResearchBenchmarkRecord):
     terminal_disposal_price: Optional[ApiDecimal] = Field(default=None, gt=0)
     terminal_disposal_slippage_frac: Optional[ApiDecimal] = Field(default=None, ge=0)
     terminal_disposal_fee_rate: Optional[ApiDecimal] = Field(default=None, ge=0)
-    terminal_disposal_gross_quote_proceeds: Optional[ApiDecimal] = Field(default=None, ge=0)
+    terminal_disposal_gross_quote_proceeds: Optional[ApiDecimal] = Field(
+        default=None, ge=0
+    )
     terminal_disposal_quote_proceeds: Optional[ApiDecimal] = Field(default=None, ge=0)
     quote_asset: Optional[str] = None
     equity_curve: list[ApiDecimal] = Field(default_factory=list)
@@ -1457,7 +1507,13 @@ class ResearchBenchmarkJob(_Block):
 
     id: str
     status: Literal[
-        "QUEUED", "RUNNING", "RESUMABLE", "CANCELLING", "COMPLETED", "CANCELLED", "FAILED"
+        "QUEUED",
+        "RUNNING",
+        "RESUMABLE",
+        "CANCELLING",
+        "COMPLETED",
+        "CANCELLED",
+        "FAILED",
     ]
     created_at: datetime
     updated_at: datetime
@@ -1549,6 +1605,13 @@ class ResearchResultIdentities(_Block):
     engine: Optional[str] = None
     build: Optional[str] = None
     schema_identity: Optional[str] = None
+    source_revision: Optional[str] = None
+    source_status: Optional[Literal["clean", "dirty", "unavailable"]] = None
+    source_tree_identity: Optional[str] = None
+    dependency_lock_identity: Optional[str] = None
+    execution: Optional[str] = None
+    execution_identity: Optional[str] = None
+    portable_reuse: Optional[bool] = None
 
 
 class ResearchResultProvenance(_Block):
@@ -1558,6 +1621,14 @@ class ResearchResultProvenance(_Block):
     required_sections: list[str] = Field(default_factory=list)
     unverified_sections: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+    build_identity: Optional[str] = None
+    source_revision: Optional[str] = None
+    source_status: Optional[Literal["clean", "dirty", "unavailable"]] = None
+    source_tree_identity: Optional[str] = None
+    dependency_lock_identity: Optional[str] = None
+    evidence_schema_identity: Optional[str] = None
+    execution_identity: Optional[str] = None
+    portable_reuse: Optional[bool] = None
 
 
 class ResearchResultGateState(_Block):
@@ -1574,8 +1645,14 @@ class ResearchResultCandidateSummary(_Block):
     eligibility_state: Literal["ELIGIBLE", "INELIGIBLE", "NOT_EVALUATED"]
     eligibility_reason: str
     execution_state: Literal[
-        "not_attempted", "executed", "reused", "rejected", "failed",
-        "duplicate", "invalid", "cancelled",
+        "not_attempted",
+        "executed",
+        "reused",
+        "rejected",
+        "failed",
+        "duplicate",
+        "invalid",
+        "cancelled",
     ] = "not_attempted"
     stage: ResearchSearchStage = "BROAD_EXPLORATION"
     evidence_level: ResearchSearchEvidenceLevel = "discovery"
@@ -2898,6 +2975,14 @@ class GridLabEvidenceProvenance(_Block):
     computed: bool
     unverified_sections: list[str] = Field(default_factory=list)
     required_sections: list[str] = Field(default_factory=list)
+    build_identity: Optional[str] = None
+    source_revision: Optional[str] = None
+    source_status: Optional[Literal["clean", "dirty", "unavailable"]] = None
+    source_tree_identity: Optional[str] = None
+    dependency_lock_identity: Optional[str] = None
+    evidence_schema_identity: Optional[str] = None
+    execution_identity: Optional[str] = None
+    portable_reuse: Optional[bool] = None
 
 
 class GridLabRunConfigurationEvidence(_Block):
@@ -2964,6 +3049,7 @@ class GridLabRunEngineEvidence(_Block):
     fees_paid: float
     metrics: dict[str, Any]
     benchmarks: dict[str, Any]
+    execution_provenance: dict[str, Any] = Field(default_factory=dict)
     equity_curve: list[float]
     price_curve: list[float]
     indicator_snapshots: list[GridLabIndicatorSnapshotEvidence] = Field(
@@ -3267,7 +3353,9 @@ class GridLabBlockedPostureInterval(_Block):
     occurrence_count: int
     effective_reason: str
     entry_record: GridLabEpochEvidence
-    material_reason_changes: list[GridLabPostureReasonChange] = Field(default_factory=list)
+    material_reason_changes: list[GridLabPostureReasonChange] = Field(
+        default_factory=list
+    )
     exit: GridLabPostureExit
 
 

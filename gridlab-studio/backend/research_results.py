@@ -167,13 +167,24 @@ def _trial_has_evidence(
     )
 
 
+def _build_provenance_fields(job: ResearchSearchJob) -> dict[str, Any]:
+    provenance = job.preview.build_provenance or job.identity.build_provenance
+    if provenance is None:
+        return {}
+    return provenance.model_dump(mode="json")
+
+
+def _execution_path(provenance: dict[str, Any]) -> str | None:
+    execution = provenance.get("execution")
+    return execution.get("selected_path") if isinstance(execution, dict) else None
+
+
 def _search_lifecycle(
     job: ResearchSearchJob,
     artifact_ordinals: set[int] | None = None,
 ) -> ResearchResultLifecycle:
     completed_with_evidence = sum(
-        _trial_has_evidence(job, trial, artifact_ordinals)
-        for trial in job.trials
+        _trial_has_evidence(job, trial, artifact_ordinals) for trial in job.trials
     )
     completed_without_evidence = any(
         trial.status == "COMPLETED"
@@ -289,10 +300,18 @@ def _candidate_summary(
     engine = _mapping(result.get("engine"))
     metrics = _mapping(engine.get("metrics"))
     has_evidence = _trial_has_evidence(job, trial) and artifact_reachable
+    provenance = _mapping(result.get("provenance"))
+    identity_admissible = (
+        trial.planned_build_identity is not None
+        and provenance.get("build_identity") == trial.planned_build_identity
+        and (
+            trial.planned_execution_identity is None
+            or provenance.get("execution_identity") == trial.planned_execution_identity
+        )
+        and provenance.get("portable_reuse") is True
+    )
     result_id = (
-        (trial.result_id or _trial_result_id(job, trial))
-        if has_evidence
-        else None
+        (trial.result_id or _trial_result_id(job, trial)) if has_evidence else None
     )
     if trial.status == "COMPLETED" and result_id is not None:
         lifecycle: ResearchResultLifecycle = "completed"
@@ -304,12 +323,31 @@ def _candidate_summary(
         lifecycle = "running"
     else:
         lifecycle = "failed"
-    if trial.finalist and trial.hard_gate_state == "PASSED" and result_id is not None:
+    if (
+        trial.finalist
+        and trial.hard_gate_state == "PASSED"
+        and identity_admissible
+        and result_id is not None
+    ):
         eligibility_state = "ELIGIBLE"
-        eligibility_reason = trial.finalist_rationale or "Frozen finalist passed development hard gates."
-    elif trial.hard_gate_state == "FAILED" or trial.status in {"FAILED", "INVALID", "DUPLICATE", "REJECTED"}:
+        eligibility_reason = (
+            trial.finalist_rationale or "Frozen finalist passed development hard gates."
+        )
+    elif not identity_admissible:
         eligibility_state = "INELIGIBLE"
-        eligibility_reason = trial.error or "This trial did not produce admissible result evidence."
+        eligibility_reason = (
+            "The result is retained, but its source/build identity is not portable."
+        )
+    elif trial.hard_gate_state == "FAILED" or trial.status in {
+        "FAILED",
+        "INVALID",
+        "DUPLICATE",
+        "REJECTED",
+    }:
+        eligibility_state = "INELIGIBLE"
+        eligibility_reason = (
+            trial.error or "This trial did not produce admissible result evidence."
+        )
     else:
         eligibility_state = "NOT_EVALUATED"
         eligibility_reason = "This discovery/refinement outcome is retained, but is not a frozen finalist."
@@ -324,7 +362,7 @@ def _candidate_summary(
         stage=trial.stage,
         evidence_level=trial.evidence_level,
         hard_gate_state=trial.hard_gate_state,
-        ranking_eligible=trial.ranking_eligible,
+        ranking_eligible=trial.ranking_eligible and identity_admissible,
         finalist=trial.finalist,
         finalist_rationale=trial.finalist_rationale,
         evidence_stage_identity=trial.evidence_stage_identity,
@@ -366,21 +404,68 @@ def _search_provenance(
         ),
         None,
     )
+    build_provenance = _build_provenance_fields(job)
+    first_provenance = provenances[0] if provenances else {}
+    if not build_provenance:
+        limitations.append("Legacy evidence has no reconstructible build provenance.")
+    elif build_provenance.get("portable_reuse") is not True:
+        limitations.extend(
+            item
+            for item in build_provenance.get("limitations", [])
+            if item not in limitations
+        )
     return ResearchResultProvenance(
-        computed=bool(provenances) and all(
-            bool(provenance.get("computed", False)) for provenance in provenances
+        computed=bool(provenances)
+        and all(bool(provenance.get("computed", False)) for provenance in provenances),
+        source=(
+            "canonical_search_trial"
+            if completed_results
+            and build_provenance
+            and all(
+                provenance.get("portable_reuse") is True for provenance in provenances
+            )
+            else "legacy_unqualified_search_trial"
+            if completed_results
+            else "durable_search_job"
         ),
-        source="canonical_search_trial" if completed_results else "durable_search_job",
         schema_identity=schema_identity,
         required_sections=required_sections,
         unverified_sections=unverified_sections,
         limitations=limitations,
+        build_identity=first_provenance.get(
+            "build_identity",
+            build_provenance.get("build_identity", job.identity.build_identity),
+        ),
+        source_revision=first_provenance.get(
+            "source_revision", build_provenance.get("source_revision")
+        ),
+        source_status=first_provenance.get(
+            "source_status", build_provenance.get("source_status")
+        ),
+        source_tree_identity=first_provenance.get(
+            "source_tree_identity", build_provenance.get("source_tree_identity")
+        ),
+        dependency_lock_identity=first_provenance.get(
+            "dependency_lock_identity", build_provenance.get("dependency_lock_identity")
+        ),
+        evidence_schema_identity=first_provenance.get(
+            "evidence_schema_identity", build_provenance.get("evidence_schema_identity")
+        ),
+        execution_identity=first_provenance.get(
+            "execution_identity", build_provenance.get("execution_identity")
+        ),
+        portable_reuse=first_provenance.get(
+            "portable_reuse", build_provenance.get("portable_reuse")
+        ),
     )
 
 
 def _search_catalogue_item(
     job: ResearchSearchJob, store: SqliteStudioRunStore
 ) -> ResearchResultCatalogueItem:
+    # Catalogue reads intentionally remain summary-only.  Artifact envelope
+    # verification happens at publication/reuse and on explicit result reads;
+    # opening partitions here would violate the bounded Results contract.
     artifact_ordinals = (
         store.get_research_search_trial_artifact_reachability(job.id)
         if job.result_storage == "artifacts"
@@ -400,7 +485,9 @@ def _search_catalogue_item(
     lifecycle = _search_lifecycle(job, artifact_ordinals)
     failure_reason = job.error
     if lifecycle == "stale":
-        failure_reason = "Completed search evidence is missing from its immutable trial record."
+        failure_reason = (
+            "Completed search evidence is missing from its immutable trial record."
+        )
     elif job.status == "RESUMABLE" and not failure_reason:
         failure_reason = (
             "This search was interrupted at a durable checkpoint and can be resumed "
@@ -440,6 +527,17 @@ def _search_catalogue_item(
             benchmark=job.identity.benchmark,
             engine=job.identity.engine_identity,
             build=job.identity.build_identity,
+            source_revision=_build_provenance_fields(job).get("source_revision"),
+            source_status=_build_provenance_fields(job).get("source_status"),
+            source_tree_identity=_build_provenance_fields(job).get(
+                "source_tree_identity"
+            ),
+            dependency_lock_identity=_build_provenance_fields(job).get(
+                "dependency_lock_identity"
+            ),
+            execution=_execution_path(_build_provenance_fields(job)),
+            execution_identity=_build_provenance_fields(job).get("execution_identity"),
+            portable_reuse=_build_provenance_fields(job).get("portable_reuse"),
         ),
         provenance=_search_provenance(job, artifact_ordinals),
         search_summary=ResearchResultSearchSummary(
@@ -450,8 +548,8 @@ def _search_catalogue_item(
                 "staged_hard_gated_ranking/v1"
                 if (
                     job.request.execution_mode == "parameter_search"
-                    and
-                    job.preview.deterministic_policy == "deterministic_staged_search/v1"
+                    and job.preview.deterministic_policy
+                    == "deterministic_staged_search/v1"
                     and job.preview.stage_policy
                 )
                 else "trial_ordinal_no_ranking"
@@ -472,12 +570,13 @@ def _search_catalogue_item(
                 "consumed_budget": job.consumed_budget,
                 "remaining_budget": job.remaining_budget,
                 "neighborhood_decisions": job.neighborhood_decisions,
-            } if (
+            }
+            if (
                 job.request.execution_mode == "parameter_search"
-                and
-                job.preview.deterministic_policy == "deterministic_staged_search/v1"
+                and job.preview.deterministic_policy == "deterministic_staged_search/v1"
                 and job.preview.stage_policy
-            ) else {},
+            )
+            else {},
             finalist_count=len(job.finalist_ordinals),
             finalist_identities=list(job.finalist_identities),
             finalist_rationale=list(job.finalist_rationale),
@@ -534,7 +633,9 @@ def _benchmark_catalogue_item(job: ResearchBenchmarkJob) -> ResearchResultCatalo
             computed=bool(provenance and provenance.computed),
             source=provenance.source if provenance else "durable_benchmark_job",
             schema_identity=job.identity.schema_identity,
-            unverified_sections=list(provenance.unverified_sections) if provenance else [],
+            unverified_sections=list(provenance.unverified_sections)
+            if provenance
+            else [],
             limitations=list(provenance.limitations) if provenance else [],
         ),
         links=ResearchResultLinks(
@@ -694,9 +795,7 @@ def build_benchmark_result(
     if expected_artifact_id is not None:
         cached = _cached_selected_result(
             project_id,
-            _selected_result_projection_key(
-                "benchmark", job_id, expected_artifact_id
-            ),
+            _selected_result_projection_key("benchmark", job_id, expected_artifact_id),
             store,
             job_id=job_id,
             result_id=expected_artifact_id,
@@ -793,31 +892,45 @@ def build_benchmark_result(
     )
     section_states = [
         ResearchResultSectionState(
-            key="overview", label="Overview", status="available",
+            key="overview",
+            label="Overview",
+            status="available",
             reason="Backend-produced benchmark metrics and accounting are available.",
         ),
         ResearchResultSectionState(
-            key="grid_and_trades", label="Grid & trades", status="unavailable",
+            key="grid_and_trades",
+            label="Grid & trades",
+            status="unavailable",
             reason="This benchmark artifact has no Ticket 58 interactive candidate explorer.",
         ),
         ResearchResultSectionState(
-            key="performance", label="Performance", status="available",
+            key="performance",
+            label="Performance",
+            status="available",
             reason="Immutable benchmark performance metrics are available.",
         ),
         ResearchResultSectionState(
-            key="regimes_and_adaptation", label="Regimes & adaptation", status="unavailable",
+            key="regimes_and_adaptation",
+            label="Regimes & adaptation",
+            status="unavailable",
             reason="Regime-aware adaptation evidence does not apply to this benchmark artifact.",
         ),
         ResearchResultSectionState(
-            key="robustness", label="Robustness", status="unavailable",
+            key="robustness",
+            label="Robustness",
+            status="unavailable",
             reason="No composed robustness artifact is bound to this benchmark result.",
         ),
         ResearchResultSectionState(
-            key="evidence_and_audit", label="Evidence & audit", status="available",
+            key="evidence_and_audit",
+            label="Evidence & audit",
+            status="available",
             reason="Benchmark identity and provenance are available.",
         ),
         ResearchResultSectionState(
-            key="compare", label="Compare", status="unavailable",
+            key="compare",
+            label="Compare",
+            status="unavailable",
             reason=comparison.reason,
         ),
     ]
@@ -944,8 +1057,7 @@ def build_search_trial_result(
             )
         if (
             trial.artifact_digest != artifact_envelope["manifest_digest"]
-            or trial.artifact_byte_length
-            != artifact_envelope["artifact_byte_length"]
+            or trial.artifact_byte_length != artifact_envelope["artifact_byte_length"]
         ):
             raise ResultArtifactIntegrityError(
                 "immutable result artifact summary does not match its manifest"
@@ -983,6 +1095,7 @@ def build_search_trial_result(
     metrics = _mapping(engine.get("metrics"))
     submitted = _mapping(result.get("submitted_configuration"))
     provenance_value = _mapping(result.get("provenance"))
+    build_provenance = _build_provenance_fields(job)
     paired_cycles = _mapping(result.get("paired_cycles"))
     terminal = _terminal_result(result.get("terminal_disposal"))
     net_return = _decimal(metrics.get("total_return"))
@@ -992,16 +1105,31 @@ def build_search_trial_result(
     completed_cycles = paired_cycles.get("completed_cycle_count")
     if not isinstance(completed_cycles, int) or completed_cycles < 0:
         completed_cycles = None
-    if trial.hard_gate_state == "PASSED":
+    identity_admissible = (
+        trial.planned_build_identity is not None
+        and provenance_value.get("build_identity") == trial.planned_build_identity
+        and (
+            trial.planned_execution_identity is None
+            or provenance_value.get("execution_identity")
+            == trial.planned_execution_identity
+        )
+        and provenance_value.get("portable_reuse") is True
+    )
+    if trial.hard_gate_state == "PASSED" and identity_admissible:
         hard_gate = ResearchResultGateState(
             outcome="PASSED",
             reason="Backend hard gates passed on the sealed development evidence.",
             blocking=False,
         )
-    elif trial.hard_gate_state == "FAILED":
+    elif trial.hard_gate_state == "FAILED" or not identity_admissible:
         hard_gate = ResearchResultGateState(
             outcome="FAILED",
-            reason=trial.error or "Backend hard gates failed on the sealed development evidence.",
+            reason=(
+                "Source/build identity is not portable."
+                if not identity_admissible
+                else trial.error
+                or "Backend hard gates failed on the sealed development evidence."
+            ),
             blocking=True,
         )
     else:
@@ -1018,6 +1146,10 @@ def build_search_trial_result(
         "Candidate eligibility is backend-owned; this record is only a finalist when its sealed trial says so.",
         "Interactive grid/trade exploration and composed robustness evidence are unavailable until later tickets.",
     ]
+    if not identity_admissible:
+        limitations.append(
+            "Source/build identity is legacy, dirty, unavailable, or does not match the requesting trial; candidate authority is withheld."
+        )
     comparison = _benchmark_comparison(job, net_return, store)
     if not comparison.compatible:
         limitations.append(comparison.reason)
@@ -1028,7 +1160,10 @@ def build_search_trial_result(
     quote_asset = next(
         (
             value
-            for value in (sealed_dataset.get("quote_asset"), snapshot.get("quote_asset"))
+            for value in (
+                sealed_dataset.get("quote_asset"),
+                snapshot.get("quote_asset"),
+            )
             if isinstance(value, str) and value
         ),
         None,
@@ -1077,33 +1212,50 @@ def build_search_trial_result(
     )
     section_states = [
         ResearchResultSectionState(
-            key="overview", label="Overview", status="available",
+            key="overview",
+            label="Overview",
+            status="available",
             reason="Backend-produced headline, accounting, gate, and limitation evidence.",
         ),
         ResearchResultSectionState(
-            key="grid_and_trades", label="Grid & trades", status="unavailable",
+            key="grid_and_trades",
+            label="Grid & trades",
+            status="unavailable",
             reason="The interactive evidence explorer is intentionally deferred to Ticket 58.",
         ),
         ResearchResultSectionState(
-            key="performance", label="Performance",
+            key="performance",
+            label="Performance",
             status="available" if metrics else "unavailable",
-            reason="Canonical engine metrics are available." if metrics else "No canonical performance metric block is present.",
+            reason="Canonical engine metrics are available."
+            if metrics
+            else "No canonical performance metric block is present.",
         ),
         ResearchResultSectionState(
-            key="regimes_and_adaptation", label="Regimes & adaptation",
-            status="summary_only" if trial.result_summary.get("has_regime_evidence") or result.get("epochs") else "unavailable",
-            reason="Raw epoch evidence is preserved in a lazy artifact partition." if trial.result_summary.get("has_regime_evidence") or result.get("epochs") else "No epoch evidence is present in this result.",
+            key="regimes_and_adaptation",
+            label="Regimes & adaptation",
+            status="summary_only"
+            if trial.result_summary.get("has_regime_evidence") or result.get("epochs")
+            else "unavailable",
+            reason="Raw epoch evidence is preserved in a lazy artifact partition."
+            if trial.result_summary.get("has_regime_evidence") or result.get("epochs")
+            else "No epoch evidence is present in this result.",
         ),
         ResearchResultSectionState(
-            key="robustness", label="Robustness", status="unavailable",
+            key="robustness",
+            label="Robustness",
+            status="unavailable",
             reason="Robustness composition is intentionally deferred to Ticket 59.",
         ),
         ResearchResultSectionState(
-            key="evidence_and_audit", label="Evidence & audit", status="available",
+            key="evidence_and_audit",
+            label="Evidence & audit",
+            status="available",
             reason="Immutable identities and backend provenance are available.",
         ),
         ResearchResultSectionState(
-            key="compare", label="Compare",
+            key="compare",
+            label="Compare",
             status="available" if comparison.compatible else "unavailable",
             reason=comparison.reason,
         ),
@@ -1134,7 +1286,29 @@ def build_search_trial_result(
             benchmark=job.identity.benchmark,
             engine=job.identity.engine_identity,
             build=job.identity.build_identity,
-            schema_identity=result.get("schema_version") if isinstance(result.get("schema_version"), str) else None,
+            schema_identity=result.get("schema_version")
+            if isinstance(result.get("schema_version"), str)
+            else None,
+            source_revision=provenance_value.get(
+                "source_revision", build_provenance.get("source_revision")
+            ),
+            source_status=provenance_value.get(
+                "source_status", build_provenance.get("source_status")
+            ),
+            source_tree_identity=provenance_value.get(
+                "source_tree_identity", build_provenance.get("source_tree_identity")
+            ),
+            dependency_lock_identity=provenance_value.get(
+                "dependency_lock_identity",
+                build_provenance.get("dependency_lock_identity"),
+            ),
+            execution=_execution_path(build_provenance),
+            execution_identity=provenance_value.get(
+                "execution_identity", build_provenance.get("execution_identity")
+            ),
+            portable_reuse=provenance_value.get(
+                "portable_reuse", build_provenance.get("portable_reuse")
+            ),
         ),
         search_parameters=trial.parameters,
         fixed_assumptions=job.preview.fixed_parameters,
@@ -1146,11 +1320,47 @@ def build_search_trial_result(
         benchmark_comparison=comparison,
         provenance=ResearchResultProvenance(
             computed=bool(provenance_value.get("computed", False)),
-            source="canonical_search_trial",
-            schema_identity=result.get("schema_version") if isinstance(result.get("schema_version"), str) else None,
-            required_sections=_list_of_strings(provenance_value.get("required_sections")),
-            unverified_sections=_list_of_strings(provenance_value.get("unverified_sections")),
+            source=(
+                "canonical_search_trial"
+                if identity_admissible
+                else "legacy_unqualified_search_trial"
+            ),
+            schema_identity=result.get("schema_version")
+            if isinstance(result.get("schema_version"), str)
+            else None,
+            required_sections=_list_of_strings(
+                provenance_value.get("required_sections")
+            ),
+            unverified_sections=_list_of_strings(
+                provenance_value.get("unverified_sections")
+            ),
             limitations=warnings,
+            build_identity=provenance_value.get(
+                "build_identity", build_provenance.get("build_identity")
+            ),
+            source_revision=provenance_value.get(
+                "source_revision", build_provenance.get("source_revision")
+            ),
+            source_status=provenance_value.get(
+                "source_status", build_provenance.get("source_status")
+            ),
+            source_tree_identity=provenance_value.get(
+                "source_tree_identity", build_provenance.get("source_tree_identity")
+            ),
+            dependency_lock_identity=provenance_value.get(
+                "dependency_lock_identity",
+                build_provenance.get("dependency_lock_identity"),
+            ),
+            evidence_schema_identity=provenance_value.get(
+                "evidence_schema_identity",
+                build_provenance.get("evidence_schema_identity"),
+            ),
+            execution_identity=provenance_value.get(
+                "execution_identity", build_provenance.get("execution_identity")
+            ),
+            portable_reuse=provenance_value.get(
+                "portable_reuse", build_provenance.get("portable_reuse")
+            ),
         ),
         sections=RESULT_SECTIONS,
         section_states=section_states,
