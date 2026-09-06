@@ -348,6 +348,39 @@ For one-by-one Luna execution, use this safe serial order:
 
 `69 -> 70 -> 71 -> 72 -> 73 -> 74 -> 75 -> 76 -> 77 -> 78 -> 79`
 
+## Selected-run efficiency continuation — Tickets 85–89
+
+Tickets 85–89 address the measured production-shaped selected-configuration
+path after Tickets 69–84. The motivating 93,000-bar run completed in roughly
+641 seconds, reached approximately 5.55 GiB peak working set, and produced a
+257,665,896-byte canonical result dominated by repeated regime evidence. The
+existing synthetic compiled benchmark remains useful for its narrow kernel but
+does not qualify end-to-end Studio execution.
+
+These tickets must preserve canonical accounting, evidence identity, hard
+gates, deterministic reuse, durable cancellation/restart behavior, and the one
+heavy-job admission boundary. They optimize existing work; they do not add a
+new strategy, scheduler, store, or user workflow. The measured 93,000-bar run is
+only a reproducible regression point: every solution must apply to arbitrary
+backend-admissible strict replay ranges, including short and multi-year ranges,
+without duration-specific branches.
+
+### Ticket sequence and blocking frontier
+
+- [Ticket 85 — Remove production allocation-tracing overhead](issues/85-remove-production-allocation-tracing-overhead.md) — ready-for-agent; no blocker.
+- [Ticket 86 — Preserve end-to-end research phase timings](issues/86-preserve-end-to-end-research-phase-timings.md) — ready-for-agent; blocked by 85.
+- [Ticket 87 — Contract regime evidence before object expansion](issues/87-contract-regime-evidence-before-object-expansion.md) — ready-for-agent; blocked by 86.
+- [Ticket 88 — Build research artifacts section-first](issues/88-build-research-artifacts-section-first.md) — ready-for-agent; blocked by 86 and 87.
+- [Ticket 89 — Optimize the small-order compiled execution adapter](issues/89-optimize-small-order-compiled-execution-adapter.md) — ready-for-agent but conditional; blocked by 86 and proceeds only if its profiling threshold is met after 85–88.
+
+Work the primary frontier in this order:
+
+`85 -> 86 -> 87 -> 88`
+
+Evaluate Ticket 89 from Ticket 86's durable phase evidence after the primary
+sequence. Close it `wontfix` with the measured result if the adapter does not
+meet its declared threshold.
+
 The dependency graph permits Tickets 69, 71, and 72 to begin independently, but
 serial execution avoids integration conflicts and keeps the main agent's
 semantic review focused. Each ticket declares its feature branch, required
