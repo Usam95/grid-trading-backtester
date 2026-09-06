@@ -5306,9 +5306,64 @@
       },
       "GridLabEvidenceProvenance": {
         "properties": {
+          "build_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Identity"
+          },
           "computed": {
             "title": "Computed",
             "type": "boolean"
+          },
+          "dependency_lock_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dependency Lock Identity"
+          },
+          "evidence_schema_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Schema Identity"
+          },
+          "execution_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Identity"
+          },
+          "portable_reuse": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Portable Reuse"
           },
           "required_sections": {
             "items": {
@@ -5316,6 +5371,44 @@
             },
             "title": "Required Sections",
             "type": "array"
+          },
+          "source_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Revision"
+          },
+          "source_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "clean",
+                  "dirty",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Status"
+          },
+          "source_tree_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Tree Identity"
           },
           "unverified_sections": {
             "items": {
@@ -5806,6 +5899,11 @@
             },
             "title": "Equity Curve",
             "type": "array"
+          },
+          "execution_provenance": {
+            "additionalProperties": true,
+            "title": "Execution Provenance",
+            "type": "object"
           },
           "fees_paid": {
             "title": "Fees Paid",
@@ -9978,6 +10076,102 @@
         "title": "ResearchBenchmarkVenue",
         "type": "object"
       },
+      "ResearchBuildProvenance": {
+        "description": "Exact source/build/execution identity for reusable evidence.",
+        "properties": {
+          "build_identity": {
+            "title": "Build Identity",
+            "type": "string"
+          },
+          "dependency_lock_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dependency Lock Identity"
+          },
+          "evidence_schema_identity": {
+            "title": "Evidence Schema Identity",
+            "type": "string"
+          },
+          "execution": {
+            "additionalProperties": true,
+            "title": "Execution",
+            "type": "object"
+          },
+          "execution_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Identity"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "portable_reuse": {
+            "default": false,
+            "title": "Portable Reuse",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": "research-build-provenance/v1",
+            "default": "research-build-provenance/v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Revision"
+          },
+          "source_status": {
+            "default": "unavailable",
+            "enum": [
+              "clean",
+              "dirty",
+              "unavailable"
+            ],
+            "title": "Source Status",
+            "type": "string"
+          },
+          "source_tree_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Tree Identity"
+          }
+        },
+        "required": [
+          "build_identity",
+          "evidence_schema_identity"
+        ],
+        "title": "ResearchBuildProvenance",
+        "type": "object"
+      },
       "ResearchCapacityCalibration": {
         "description": "The latest workstation-bound qualification available to a plan.",
         "properties": {
@@ -12489,6 +12683,17 @@
             ],
             "title": "Dataset"
           },
+          "dependency_lock_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dependency Lock Identity"
+          },
           "engine": {
             "anyOf": [
               {
@@ -12499,6 +12704,28 @@
               }
             ],
             "title": "Engine"
+          },
+          "execution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution"
+          },
+          "execution_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Identity"
           },
           "family": {
             "anyOf": [
@@ -12514,6 +12741,17 @@
           "job": {
             "title": "Job",
             "type": "string"
+          },
+          "portable_reuse": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Portable Reuse"
           },
           "project": {
             "title": "Project",
@@ -12551,6 +12789,44 @@
               }
             ],
             "title": "Schema Identity"
+          },
+          "source_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Revision"
+          },
+          "source_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "clean",
+                  "dirty",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Status"
+          },
+          "source_tree_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Tree Identity"
           }
         },
         "required": [
@@ -12749,10 +13025,54 @@
       },
       "ResearchResultProvenance": {
         "properties": {
+          "build_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Identity"
+          },
           "computed": {
             "default": false,
             "title": "Computed",
             "type": "boolean"
+          },
+          "dependency_lock_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dependency Lock Identity"
+          },
+          "evidence_schema_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Schema Identity"
+          },
+          "execution_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Identity"
           },
           "limitations": {
             "items": {
@@ -12760,6 +13080,17 @@
             },
             "title": "Limitations",
             "type": "array"
+          },
+          "portable_reuse": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Portable Reuse"
           },
           "required_sections": {
             "items": {
@@ -12783,6 +13114,44 @@
             "default": "unknown",
             "title": "Source",
             "type": "string"
+          },
+          "source_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Revision"
+          },
+          "source_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "clean",
+                  "dirty",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Status"
+          },
+          "source_tree_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Tree Identity"
           },
           "unverified_sections": {
             "items": {
@@ -13291,6 +13660,16 @@
           "build_identity": {
             "title": "Build Identity",
             "type": "string"
+          },
+          "build_provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchBuildProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cache_key": {
             "title": "Cache Key",
@@ -13851,6 +14230,16 @@
             "title": "Build Identity",
             "type": "string"
           },
+          "build_provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchBuildProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "capacity_calibration": {
             "anyOf": [
               {
@@ -14228,6 +14617,17 @@
             ],
             "title": "Evidence Stage Identity"
           },
+          "execution_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Identity"
+          },
           "execution_state": {
             "default": "not_attempted",
             "enum": [
@@ -14313,6 +14713,17 @@
             "title": "Parameters",
             "type": "object"
           },
+          "planned_build_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned Build Identity"
+          },
           "planned_engine_configuration_identity": {
             "anyOf": [
               {
@@ -14323,6 +14734,17 @@
               }
             ],
             "title": "Planned Engine Configuration Identity"
+          },
+          "planned_execution_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned Execution Identity"
           },
           "ranking_eligible": {
             "default": false,

@@ -200,6 +200,7 @@ def trial_cache_identity(
     engine_identity: str,
     build_identity: str,
     evidence_schema_identity: str,
+    execution_identity: str | None = None,
     evidence_stage_identity: str | None = None,
 ) -> str:
     """Identify an exact, economically reusable completed trial.
@@ -221,11 +222,12 @@ def trial_cache_identity(
         "engine": engine_identity,
         "build": build_identity,
         "evidence_schema": evidence_schema_identity,
+        "execution_identity": execution_identity,
     }
     if evidence_stage_identity is not None:
         payload["evidence_stage_identity"] = evidence_stage_identity
     return content_identity(
-        "research-exact-trial/v1",
+        "research-exact-trial/v2",
         payload,
     )
 

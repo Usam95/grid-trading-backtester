@@ -51,17 +51,22 @@ from gridlab.data.binance_panel import (
 )
 from gridlab.data.source import InMemoryDataSource
 from gridlab.engine.engine import BacktestEngine, EngineResult
+from gridlab.engine.compiled import ExecutionProvenance, select_execution
 from gridlab.engine.projection_accounting import (
     GridProjectionAccounting,
     GridProjectionAccountingContext,
 )
+from backend.research_identity import build_research_build_provenance
 from gridlab.results.benchmarks import buy_and_hold, dca_benchmark
 from gridlab.results.metrics import compute_metrics
 from gridlab.research.transition_posture import (
     COMPACTION_SCHEMA_VERSION,
     compact_transition_posture_evidence,
 )
-from gridlab.indicators.regime import REGIME_CLASSIFIER_VERSION, classify_regime_snapshots
+from gridlab.indicators.regime import (
+    REGIME_CLASSIFIER_VERSION,
+    classify_regime_snapshots,
+)
 from backend.research_cache import (
     ImmutableCandle,
     PreparedMarketData,
@@ -586,7 +591,11 @@ def _effective_grid_config(
     submitted_spec = request.spec.model_dump(exclude_none=True)
     for key, value in submitted_spec.items():
         if key != "grid":
-            effective[key] = _deep_merge(effective.get(key), value) if isinstance(value, dict) else value
+            effective[key] = (
+                _deep_merge(effective.get(key), value)
+                if isinstance(value, dict)
+                else value
+            )
     effective["grid"] = effective_grid
     effective.pop("data", None)
     return effective
@@ -737,6 +746,19 @@ def build_gridlab_run_configuration_preview(
         ignored_fields=ignored_fields,
         summary=summary,
     )
+
+
+def build_gridlab_execution_provenance(
+    request: GridLabRunRequest,
+    configuration: StudioConfiguration,
+    symbol: str | None = None,
+) -> ExecutionProvenance:
+    """Resolve the selected canonical implementation for a reviewed run."""
+    effective = _effective_grid_config(request, configuration)
+    if symbol is not None:
+        effective = {**effective, "symbol": symbol}
+    spec = BacktestSpec.from_dict(effective)
+    return select_execution(_build_config(spec), spec.execution).provenance
 
 
 def _economic_spacing_warnings(config: Any, strategy: Any) -> list[str]:
@@ -908,13 +930,13 @@ def _prepared_market_data(
     execution_spec: Any,
 ) -> PreparedMarketData:
     """Resolve immutable market/preprocessing values once per exact input key."""
-    dataset = selection.dataset.model_dump(exclude_none=True) if selection.dataset else {}
+    dataset = (
+        selection.dataset.model_dump(exclude_none=True) if selection.dataset else {}
+    )
     interval = str(
         getattr(selection, "interval", None) or dataset.get("interval") or "1m"
     )
-    symbol = str(
-        dataset.get("symbol") or getattr(selection, "symbol", None) or ""
-    )
+    symbol = str(dataset.get("symbol") or getattr(selection, "symbol", None) or "")
     root = str(repository_root.resolve())
     raw_key = raw_market_identity(
         dataset_identity=selection.dataset_identity,
@@ -947,9 +969,13 @@ def _prepared_market_data(
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
         interval=interval,
-        classifier_version=(REGIME_CLASSIFIER_VERSION if regime is not None else "none"),
+        classifier_version=(
+            REGIME_CLASSIFIER_VERSION if regime is not None else "none"
+        ),
         indicator_inputs=indicator_inputs,
-        range_lookback_bars=(int(regime.range_lookback_bars) if regime is not None else None),
+        range_lookback_bars=(
+            int(regime.range_lookback_bars) if regime is not None else None
+        ),
         repository_root=root,
     )
     prepared = RESEARCH_CACHE.get_indicators(prepared_key)
@@ -1011,7 +1037,8 @@ def _prepared_market_data(
         snapshot=raw.snapshot,
         candles=tuple(prepared_candles),
         indicator_snapshots=snapshots,
-        byte_size=raw.byte_size + sum(32 + len(candle.extra) * 16 for candle in prepared_candles),
+        byte_size=raw.byte_size
+        + sum(32 + len(candle.extra) * 16 for candle in prepared_candles),
     )
     RESEARCH_CACHE.put_indicators(prepared)
     return prepared
@@ -1024,6 +1051,7 @@ def _run_engine(
     configuration: StudioConfiguration,
     *,
     progress_callback: Callable[[int, int], None] | None = None,
+    build_provenance: dict[str, Any] | None = None,
 ) -> GridLabRunEvidence:
     dataset = (
         selection.dataset.model_dump(exclude_none=True)
@@ -1057,7 +1085,38 @@ def _run_engine(
         strategy,
         accounting=accounting,
         progress_callback=progress_callback,
+        execution=run_spec.execution,
     )
+    execution_provenance = result.execution_provenance.as_dict()
+    admitted_provenance = dict(build_provenance or {})
+    if admitted_provenance:
+        runtime_provenance = build_research_build_provenance(
+            evidence_schema_identity=admitted_provenance.get(
+                "evidence_schema_identity", GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION
+            ),
+            execution_provenance=result.execution_provenance,
+            engine_identity=str(admitted_provenance.get("engine_identity", "unknown")),
+            base_build_identity=str(
+                admitted_provenance.get("base_build_identity", "unknown")
+            ),
+        ).as_dict()
+        changed_inputs = [
+            key
+            for key in (
+                "source_revision",
+                "source_status",
+                "source_tree_identity",
+                "dependency_lock_identity",
+                "evidence_schema_identity",
+                "execution_identity",
+            )
+            if admitted_provenance.get(key) != runtime_provenance.get(key)
+        ]
+        if changed_inputs:
+            raise ValueError(
+                "admitted research build identity changed before execution: "
+                + ", ".join(changed_inputs)
+            )
     ticket48 = build_gridlab_engine_evidence(
         result,
         quote_asset=cast(str, dataset["quote_asset"]),
@@ -1083,6 +1142,7 @@ def _run_engine(
         fees_paid=result.fees_paid,
         metrics=result_dict["metrics"],
         benchmarks=result_dict["benchmarks"],
+        execution_provenance=execution_provenance,
         equity_curve=result_dict["equity_curve"],
         price_curve=result_dict["price_curve"],
         indicator_snapshots=[
@@ -1119,8 +1179,7 @@ def _run_engine(
     )
     raw_epoch_records = list(getattr(strategy, "epochs", []))
     all_epochs = [
-        GridLabEpochEvidence.model_validate(record)
-        for record in raw_epoch_records
+        GridLabEpochEvidence.model_validate(record) for record in raw_epoch_records
     ]
     epochs = [record for record in all_epochs if record.grid_plan_epoch_id is not None]
     transition_evidence = [
@@ -1159,12 +1218,21 @@ def _run_engine(
         else None
     )
     unverified_sections = (
-        []
-        if run_completed
-        else ["transition_evidence", "transition_posture_evidence"]
+        [] if run_completed else ["transition_evidence", "transition_posture_evidence"]
     )
     if not ticket48.paired_cycles.available:
         unverified_sections.append("paired_cycles")
+    actual_execution_identity = result.execution_provenance.identity
+    if admitted_provenance:
+        limitations = list(admitted_provenance.get("limitations", []))
+        if admitted_provenance.get("execution_identity") != actual_execution_identity:
+            limitations.append(
+                "executed implementation identity differs from the admitted plan"
+            )
+            admitted_provenance["portable_reuse"] = False
+        admitted_provenance["execution_identity"] = actual_execution_identity
+        admitted_provenance["execution"] = execution_provenance
+        admitted_provenance["limitations"] = sorted(set(limitations))
     evidence = GridLabRunEvidence(
         schema_version=GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
         provenance=GridLabEvidenceProvenance(
@@ -1186,6 +1254,18 @@ def _run_engine(
                 "terminal_disposal",
                 "warnings",
             ],
+            build_identity=admitted_provenance.get("build_identity"),
+            source_revision=admitted_provenance.get("source_revision"),
+            source_status=admitted_provenance.get("source_status"),
+            source_tree_identity=admitted_provenance.get("source_tree_identity"),
+            dependency_lock_identity=admitted_provenance.get(
+                "dependency_lock_identity"
+            ),
+            evidence_schema_identity=admitted_provenance.get(
+                "evidence_schema_identity", GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION
+            ),
+            execution_identity=actual_execution_identity,
+            portable_reuse=admitted_provenance.get("portable_reuse"),
         ),
         submitted_configuration=GridLabRunConfigurationEvidence(
             submitted=submitted,
@@ -1220,6 +1300,7 @@ def compute_gridlab_run_evidence(
     configuration: StudioConfiguration | None = None,
     *,
     progress_callback: Callable[[int, int], None] | None = None,
+    build_provenance: dict[str, Any] | None = None,
 ) -> GridLabRunEvidence:
     configuration = configuration or build_gridlab_studio_configuration()
     selection = resolve_gridlab_submission_selection(request, browser, panel)
@@ -1229,6 +1310,7 @@ def compute_gridlab_run_evidence(
         repository_root,
         configuration,
         progress_callback=progress_callback,
+        build_provenance=build_provenance,
     )
 
 

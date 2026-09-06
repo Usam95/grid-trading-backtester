@@ -78,6 +78,7 @@ class SearchWorkerTask:
     trial: dict[str, Any]
     repository_root: str
     staging_root: str
+    build_provenance: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,7 @@ class WorkerResult:
     worker_id: str
     status: str
     engine_configuration_identity: str | None = None
+    execution_identity: str | None = None
     artifact_reference: dict[str, Any] | None = None
     result_summary: dict[str, Any] | None = None
     error: str | None = None
@@ -192,6 +194,7 @@ def _artifact_job_descriptor(task: SearchWorkerTask) -> Any:
             benchmark=task.benchmark_identity,
             engine_identity=task.engine_identity,
             build_identity=task.build_identity,
+            build_provenance=task.build_provenance,
         ),
     )
 
@@ -218,6 +221,8 @@ def _stage_worker_artifact(
             "benchmark_identity": task.benchmark_identity,
             "engine_identity": task.engine_identity,
             "build_identity": task.build_identity,
+            "build_provenance": task.build_provenance,
+            "execution_identity": record.get("execution_identity"),
             "engine_configuration_identity": record.get(
                 "engine_configuration_identity"
             ),
@@ -314,13 +319,15 @@ def run_canonical_search_trial(
         Path(task.repository_root),
         build_gridlab_studio_configuration(),
         progress_callback=report,
+        build_provenance=task.build_provenance,
     )
     result = decorate_staged_evidence(
         trial, evaluate_hard_gates(evidence.model_dump(mode="json"))
     )
     trial = trial.model_copy(
         update={
-            "engine_configuration_identity": evidence.submitted_configuration.effective_identity
+            "engine_configuration_identity": evidence.submitted_configuration.effective_identity,
+            "execution_identity": evidence.provenance.execution_identity,
         }
     )
     artifact_record = build_artifact_record(
@@ -336,6 +343,7 @@ def run_canonical_search_trial(
         engine_configuration_identity=(
             evidence.submitted_configuration.effective_identity
         ),
+        execution_identity=evidence.provenance.execution_identity,
         artifact_reference=artifact_reference,
         result_summary=artifact_record["summary"],
         elapsed_seconds=elapsed,
@@ -443,8 +451,9 @@ class BoundedProcessPool:
         self,
         workers: int | None = None,
         *,
-        worker_fn: Callable[[Any, Any, Callable[[int, int], None]], WorkerResult]
-        = run_canonical_search_trial,
+        worker_fn: Callable[
+            [Any, Any, Callable[[int, int], None]], WorkerResult
+        ] = run_canonical_search_trial,
         max_retries: int = 1,
     ) -> None:
         self.worker_count = conservative_worker_count(workers)
@@ -471,7 +480,13 @@ class BoundedProcessPool:
         task_queue = self._context.Queue(maxsize=1)
         process = self._context.Process(
             target=_worker_loop,
-            args=(task_queue, self._result_queue, worker_id, self.worker_fn, self._cancel_event),
+            args=(
+                task_queue,
+                self._result_queue,
+                worker_id,
+                self.worker_fn,
+                self._cancel_event,
+            ),
             daemon=True,
         )
         process.start()
@@ -764,6 +779,8 @@ def read_staged_artifact(
         "benchmark_identity": manifest.get("benchmark_identity"),
         "engine_identity": manifest.get("engine_identity"),
         "build_identity": manifest.get("build_identity"),
+        "build_provenance": manifest.get("build_provenance"),
+        "execution_identity": manifest.get("execution_identity"),
         "engine_configuration_identity": manifest.get("engine_configuration_identity"),
         "stage": manifest.get("stage"),
         "evidence_level": manifest.get("evidence_level"),
@@ -773,7 +790,9 @@ def read_staged_artifact(
     try:
         verify_artifact_record(record)
     except Exception as exc:
-        raise ValueError(f"staged research artifact envelope is inconsistent: {exc}") from exc
+        raise ValueError(
+            f"staged research artifact envelope is inconsistent: {exc}"
+        ) from exc
     return record
 
 

@@ -26,6 +26,7 @@ from backend.research_configurations import (
 )
 from backend.gridlab_runs import (
     GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
+    build_gridlab_execution_provenance,
     build_gridlab_run_configuration_preview,
     build_gridlab_studio_configuration,
 )
@@ -33,11 +34,14 @@ from backend.research_cache import trial_cache_identity
 from backend import __version__ as STUDIO_VERSION
 from backend.schemas import (
     ResearchBenchmarkSelection,
+    GridLabRunRequest,
+    GridLabRunSubmissionSpec,
     ResearchConfigurationPreviewRequest,
     ResearchConfigurationRecord,
     ResearchDataSelection,
     ResearchProject,
     ResearchSearchDomain,
+    ResearchBuildProvenance,
     ResearchSearchIdentity,
     ResearchSearchJob,
     ResearchSearchPreview,
@@ -47,6 +51,7 @@ from backend.schemas import (
 )
 from backend.research_static_feasibility import review_static_grid_feasibility
 from backend.research_capacity import capacity_calibration_for_plan
+from backend.research_identity import build_research_build_provenance
 
 from gridlab.canonical._identity import content_identity
 from gridlab._version import __version__ as GRIDLAB_VERSION
@@ -91,7 +96,10 @@ def trial_cache_key_for(
     trial: ResearchSearchTrial,
 ) -> str | None:
     """Build the exact reusable-trial identity after engine admission."""
-    if trial.configuration_identity == "invalid" or not trial.planned_engine_configuration_identity:
+    if (
+        trial.configuration_identity == "invalid"
+        or not trial.planned_engine_configuration_identity
+    ):
         return None
     return trial_cache_identity(
         dataset_identity=selection.dataset_identity,
@@ -100,15 +108,14 @@ def trial_cache_key_for(
         configuration_identity=trial.configuration_identity,
         engine_configuration_identity=trial.planned_engine_configuration_identity,
         engine_identity=SEARCH_ENGINE_IDENTITY,
-        build_identity=SEARCH_BUILD_IDENTITY,
+        build_identity=trial.planned_build_identity or SEARCH_BUILD_IDENTITY,
         evidence_schema_identity=GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
+        execution_identity=trial.planned_execution_identity,
         evidence_stage_identity=trial.evidence_stage_identity,
     )
 
 
-def finalist_replay_identity(
-    family_identity: str, trial: ResearchSearchTrial
-) -> str:
+def finalist_replay_identity(family_identity: str, trial: ResearchSearchTrial) -> str:
     """Identify a finalist replay independently from discovery evidence."""
     return content_identity(
         "research-search-finalist-replay/v1",
@@ -218,7 +225,10 @@ def _metric_value(trial: ResearchSearchTrial, *keys: str) -> Decimal | None:
 
 
 def _hard_gate_passes(trial: ResearchSearchTrial) -> bool:
-    if trial.status != "COMPLETED" or trial.execution_state not in {"executed", "reused"}:
+    if trial.status != "COMPLETED" or trial.execution_state not in {
+        "executed",
+        "reused",
+    }:
         return False
     result = trial.result_summary
     provenance = result.get("provenance") if isinstance(result, dict) else None
@@ -226,6 +236,19 @@ def _hard_gate_passes(trial: ResearchSearchTrial) -> bool:
         return False
     if provenance.get("unverified_sections"):
         return False
+    if trial.planned_build_identity is not None:
+        if provenance.get("build_identity") != trial.planned_build_identity:
+            return False
+        if (
+            trial.planned_execution_identity is not None
+            and provenance.get("execution_identity") != trial.planned_execution_identity
+        ):
+            return False
+        if (
+            "portable_reuse" in provenance
+            and provenance.get("portable_reuse") is not True
+        ):
+            return False
     if trial.hard_gate_state == "FAILED":
         return False
     has_gate_payload = isinstance(result, dict) and (
@@ -248,7 +271,11 @@ def _hard_gate_state(trial: ResearchSearchTrial) -> str:
     if trial.hard_gate_state in {"PASSED", "FAILED"}:
         return trial.hard_gate_state
     result = trial.result_summary
-    gates = result.get("hard_gates", result.get("gates")) if isinstance(result, dict) else None
+    gates = (
+        result.get("hard_gates", result.get("gates"))
+        if isinstance(result, dict)
+        else None
+    )
     if isinstance(gates, dict) and type(gates.get("all_passed")) is bool:
         return "PASSED" if gates["all_passed"] else "FAILED"
     return "NOT_EVALUATED"
@@ -278,10 +305,17 @@ def evaluate_hard_gates(result: dict[str, Any]) -> dict[str, Any]:
         return result
     provenance = result.get("provenance")
     computed = isinstance(provenance, dict) and provenance.get("computed") is True
-    unverified = isinstance(provenance, dict) and not provenance.get("unverified_sections")
-    evaluated = not gate_payload_present and computed and unverified and all(
-        isinstance(result.get(key), dict)
-        for key in ("submitted_configuration", "dataset", "engine")
+    unverified = isinstance(provenance, dict) and not provenance.get(
+        "unverified_sections"
+    )
+    evaluated = (
+        not gate_payload_present
+        and computed
+        and unverified
+        and all(
+            isinstance(result.get(key), dict)
+            for key in ("submitted_configuration", "dataset", "engine")
+        )
     )
     gated = copy.deepcopy(result)
     gated["hard_gates"] = {
@@ -302,9 +336,7 @@ def rank_search_trials(trials: list[ResearchSearchTrial]) -> list[ResearchSearch
     eligible = [trial for trial in trials if _hard_gate_passes(trial)]
 
     def key(trial: ResearchSearchTrial) -> tuple[Any, ...]:
-        median_return = _metric_value(
-            trial, "median_quarterly_return", "total_return"
-        )
+        median_return = _metric_value(trial, "median_quarterly_return", "total_return")
         drawdown = _metric_value(trial, "max_drawdown")
         worst_return = _metric_value(trial, "worst_quarterly_return")
         orders = _metric_value(trial, "max_concurrent_effective_orders")
@@ -322,12 +354,20 @@ def rank_search_trials(trials: list[ResearchSearchTrial]) -> list[ResearchSearch
 
 
 def _domain_numeric_step(domain: ResearchSearchDomain) -> Decimal | None:
-    values = [value for value in domain.values if isinstance(value, (int, float)) and not isinstance(value, bool)]
+    values = [
+        value
+        for value in domain.values
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    ]
     if not values:
         return None
     decimals = sorted(_number(value, field=domain.path) for value in values)
     if len(decimals) == 1:
-        return Decimal("1") if decimals[0] == decimals[0].to_integral_value() else abs(decimals[0]) * Decimal("0.1")
+        return (
+            Decimal("1")
+            if decimals[0] == decimals[0].to_integral_value()
+            else abs(decimals[0]) * Decimal("0.1")
+        )
     return min(
         (right - left for left, right in zip(decimals, decimals[1:]) if right > left),
         default=Decimal("1"),
@@ -335,10 +375,16 @@ def _domain_numeric_step(domain: ResearchSearchDomain) -> Decimal | None:
 
 
 def _nearest_domain_value(domain: ResearchSearchDomain, value: Decimal) -> Any:
-    numeric_values = [item for item in domain.values if isinstance(item, (int, float)) and not isinstance(item, bool)]
+    numeric_values = [
+        item
+        for item in domain.values
+        if isinstance(item, (int, float)) and not isinstance(item, bool)
+    ]
     if not numeric_values:
         return None
-    if all(isinstance(item, int) and not isinstance(item, bool) for item in numeric_values):
+    if all(
+        isinstance(item, int) and not isinstance(item, bool) for item in numeric_values
+    ):
         candidate = int(value.to_integral_value(rounding="ROUND_HALF_UP"))
     else:
         candidate = float(value)
@@ -347,7 +393,9 @@ def _nearest_domain_value(domain: ResearchSearchDomain, value: Decimal) -> Any:
     candidate = min(max(candidate, lower), upper)
     if candidate in domain.values:
         return candidate
-    return min(domain.values, key=lambda item: abs(_number(item, field=domain.path) - value))
+    return min(
+        domain.values, key=lambda item: abs(_number(item, field=domain.path) - value)
+    )
 
 
 def _perturb_domain_value(
@@ -358,10 +406,14 @@ def _perturb_domain_value(
     step = _domain_numeric_step(domain) or Decimal("1")
     # Integer rung dimensions use the declared one-rung move; continuous
     # dimensions use a bounded ten-percent move, matching the validation spec.
-    if all(isinstance(item, int) and not isinstance(item, bool) for item in domain.values):
+    if all(
+        isinstance(item, int) and not isinstance(item, bool) for item in domain.values
+    ):
         delta = max(Decimal("1"), step) * Decimal(direction)
     else:
-        delta = max(abs(_number(value, field=domain.path)) * Decimal("0.10"), step) * Decimal(direction)
+        delta = max(
+            abs(_number(value, field=domain.path)) * Decimal("0.10"), step
+        ) * Decimal(direction)
     return _nearest_domain_value(domain, _number(value, field=domain.path) + delta)
 
 
@@ -386,22 +438,30 @@ def build_local_refinement_parameters(
         for direction in (-1, 1):
             add({domain.path: _perturb_domain_value(domain, current, direction)})
     for index, left in enumerate(ordered):
-        for right in ordered[index + 1:]:
+        for right in ordered[index + 1 :]:
             left_value = center_parameters.get(left.path)
             right_value = center_parameters.get(right.path)
             if left_value is None or right_value is None:
                 continue
             for left_direction in (-1, 1):
                 for right_direction in (-1, 1):
-                    add({
-                        left.path: _perturb_domain_value(left, left_value, left_direction),
-                        right.path: _perturb_domain_value(right, right_value, right_direction),
-                    })
+                    add(
+                        {
+                            left.path: _perturb_domain_value(
+                                left, left_value, left_direction
+                            ),
+                            right.path: _perturb_domain_value(
+                                right, right_value, right_direction
+                            ),
+                        }
+                    )
     return candidates[:MAX_LOCAL_NEIGHBORHOOD_SIZE]
 
 
 def _parameter_distance(
-    left: ResearchSearchTrial, right: ResearchSearchTrial, domains: list[ResearchSearchDomain]
+    left: ResearchSearchTrial,
+    right: ResearchSearchTrial,
+    domains: list[ResearchSearchDomain],
 ) -> Decimal:
     distance = Decimal("0")
     for domain in domains:
@@ -409,13 +469,21 @@ def _parameter_distance(
         right_value = right.parameters.get(domain.path)
         if left_value == right_value:
             continue
-        if isinstance(left_value, (int, float)) and isinstance(right_value, (int, float)):
+        if isinstance(left_value, (int, float)) and isinstance(
+            right_value, (int, float)
+        ):
             width = max(
                 _number(max(domain.values), field=domain.path)
                 - _number(min(domain.values), field=domain.path),
                 Decimal("1"),
             )
-            distance += abs(_number(left_value, field=domain.path) - _number(right_value, field=domain.path)) / width
+            distance += (
+                abs(
+                    _number(left_value, field=domain.path)
+                    - _number(right_value, field=domain.path)
+                )
+                / width
+            )
         else:
             distance += Decimal("1")
     return distance
@@ -430,19 +498,26 @@ def select_distinct_neighborhoods(
     """Choose distinct high-ranking development seeds and record each decision."""
     ranked = rank_search_trials(trials)
     if not ranked:
-        return [{"entered": False, "reason": "no complete hard-gated training evidence"}]
+        return [
+            {"entered": False, "reason": "no complete hard-gated training evidence"}
+        ]
     selected: list[ResearchSearchTrial] = []
     decisions: list[dict[str, Any]] = []
     for candidate in ranked:
         if len(selected) >= max_seeds:
             break
-        if any(_parameter_distance(candidate, existing, domains) < Decimal("0.20") for existing in selected):
-            decisions.append({
-                "entered": False,
-                "seed_ordinal": candidate.ordinal,
-                "seed_identity": candidate.configuration_identity,
-                "reason": "neighborhood overlaps a higher-ranked seed",
-            })
+        if any(
+            _parameter_distance(candidate, existing, domains) < Decimal("0.20")
+            for existing in selected
+        ):
+            decisions.append(
+                {
+                    "entered": False,
+                    "seed_ordinal": candidate.ordinal,
+                    "seed_identity": candidate.configuration_identity,
+                    "reason": "neighborhood overlaps a higher-ranked seed",
+                }
+            )
             continue
         selected.append(candidate)
         neighborhood_id = content_identity(
@@ -450,17 +525,22 @@ def select_distinct_neighborhoods(
             {
                 "seed": candidate.configuration_identity,
                 "parameters": candidate.parameters,
-                "domains": [domain.model_dump(exclude_none=True) for domain in sorted(domains, key=lambda item: item.path)],
+                "domains": [
+                    domain.model_dump(exclude_none=True)
+                    for domain in sorted(domains, key=lambda item: item.path)
+                ],
             },
         )
-        decisions.append({
-            "entered": True,
-            "seed_ordinal": candidate.ordinal,
-            "seed_identity": candidate.configuration_identity,
-            "neighborhood_id": neighborhood_id,
-            "rank": len(selected),
-            "reason": "distinct hard-gated development seed",
-        })
+        decisions.append(
+            {
+                "entered": True,
+                "seed_ordinal": candidate.ordinal,
+                "seed_identity": candidate.configuration_identity,
+                "neighborhood_id": neighborhood_id,
+                "rank": len(selected),
+                "reason": "distinct hard-gated development seed",
+            }
+        )
     return decisions
 
 
@@ -477,7 +557,10 @@ def evaluate_search_plateau(
     evaluated = 0
     disqualified = 0
     dimension_support = {domain.path: 0 for domain in domains}
-    parameter_keys = {json.dumps(parameters, sort_keys=True, default=str) for parameters in neighborhood_parameters}
+    parameter_keys = {
+        json.dumps(parameters, sort_keys=True, default=str)
+        for parameters in neighborhood_parameters
+    }
     for trial in trials:
         key = json.dumps(trial.parameters, sort_keys=True, default=str)
         if key not in parameter_keys or trial.parameters == center.parameters:
@@ -488,9 +571,18 @@ def evaluate_search_plateau(
             continue
         admitted += 1
         trial_return = _metric_value(trial, "median_quarterly_return", "total_return")
-        if center_return is not None and trial_return is not None and abs(trial_return - center_return) <= PLATEAU_RETURN_TOLERANCE:
+        if (
+            center_return is not None
+            and trial_return is not None
+            and abs(trial_return - center_return) <= PLATEAU_RETURN_TOLERANCE
+        ):
             successful += 1
-            changed = [domain.path for domain in domains if trial.parameters.get(domain.path) != center.parameters.get(domain.path)]
+            changed = [
+                domain.path
+                for domain in domains
+                if trial.parameters.get(domain.path)
+                != center.parameters.get(domain.path)
+            ]
             if len(changed) == 1:
                 dimension_support[changed[0]] += 1
     rate = Decimal(successful) / Decimal(evaluated) if evaluated else Decimal("0")
@@ -549,12 +641,16 @@ def _normalise_value(value: Any) -> Any:
     return value
 
 
-def _field_capabilities(field: Any) -> tuple[str, list[str], list[str], list[str], list[str], bool]:
+def _field_capabilities(
+    field: Any,
+) -> tuple[str, list[str], list[str], list[str], list[str], bool]:
     """Read the complete backend-declared search contract for one field."""
     fields_set = getattr(field, "model_fields_set", set())
     value_type = getattr(field, "value_type", "number")
     if "value_type" not in fields_set:
-        if field.allowed_values and all(isinstance(value, bool) for value in field.allowed_values):
+        if field.allowed_values and all(
+            isinstance(value, bool) for value in field.allowed_values
+        ):
             value_type = "boolean"
         elif field.allowed_values:
             value_type = "enum"
@@ -564,7 +660,10 @@ def _field_capabilities(field: Any) -> tuple[str, list[str], list[str], list[str
     scales = list(getattr(field, "supported_scales", None) or ["linear"])
     resolutions = list(getattr(field, "supported_resolutions", None) or ["values"])
     mappings = list(getattr(field, "supported_mappings", None) or ["identity"])
-    if "supported_resolutions" not in fields_set and value_type in {"integer", "number"}:
+    if "supported_resolutions" not in fields_set and value_type in {
+        "integer",
+        "number",
+    }:
         resolutions = ["values", "step", "count"]
     if "supported_scales" not in fields_set and value_type == "number":
         scales = ["linear", "log"]
@@ -572,7 +671,9 @@ def _field_capabilities(field: Any) -> tuple[str, list[str], list[str], list[str
     return value_type, units, scales, resolutions, mappings, nullable
 
 
-def _legal_numeric_bounds(field: Any) -> tuple[Decimal | None, Decimal | None, bool, bool]:
+def _legal_numeric_bounds(
+    field: Any,
+) -> tuple[Decimal | None, Decimal | None, bool, bool]:
     """Extract machine-checkable bounds from the catalogue's legal-range fact."""
     text = str(getattr(field, "legal_range", "")).strip().lower()
     range_match = re.match(
@@ -641,9 +742,7 @@ def _validate_domain_value(
             )
     elif value_type == "action_set":
         if not isinstance(value, (list, tuple)) or not value:
-            raise SearchPlanError(
-                f"{domain.path} requires non-empty action-set values"
-            )
+            raise SearchPlanError(f"{domain.path} requires non-empty action-set values")
         actions = list(value)
         if any(not isinstance(action, str) for action in actions):
             raise SearchPlanError(f"{domain.path} action-set values must be strings")
@@ -658,9 +757,7 @@ def _validate_domain_value(
             )
         if mapping == "canonical_actions":
             # The catalogue's allowed_values are the canonical action order.
-            value = [
-                action for action in field.allowed_values if action in actions
-            ]
+            value = [action for action in field.allowed_values if action in actions]
     else:  # pragma: no cover - catalogue schema prevents this branch
         raise SearchPlanError(f"{domain.path} has unsupported value type {value_type}")
 
@@ -691,7 +788,14 @@ def normalize_domain(
     """Expand one legal catalogue domain into a canonical sorted value list."""
     if field.fixed or not field.search_eligible:
         raise SearchPlanError(f"{domain.path} is fixed or not search eligible")
-    value_type, supported_units, supported_scales, supported_resolutions, supported_mappings, nullable = _field_capabilities(field)
+    (
+        value_type,
+        supported_units,
+        supported_scales,
+        supported_resolutions,
+        supported_mappings,
+        nullable,
+    ) = _field_capabilities(field)
     unit = domain.unit or field.unit
     if unit not in supported_units:
         raise SearchPlanError(
@@ -711,7 +815,10 @@ def normalize_domain(
         )
     values: list[Any]
     if domain.values:
-        if any(value is not None for value in (domain.start, domain.stop, domain.step, domain.resolution)):
+        if any(
+            value is not None
+            for value in (domain.start, domain.stop, domain.step, domain.resolution)
+        ):
             raise SearchPlanError(
                 f"{domain.path} cannot combine discrete values with a numeric range"
             )
@@ -763,11 +870,19 @@ def normalize_domain(
                 ]
             else:
                 increment = (stop - start) / Decimal(count - 1)
-                values = [_normalise_value(start + increment * index) for index in range(count)]
+                values = [
+                    _normalise_value(start + increment * index)
+                    for index in range(count)
+                ]
         else:
-            step = _number(domain.step if domain.step is not None else 1, field=f"{domain.path}.step")
+            step = _number(
+                domain.step if domain.step is not None else 1,
+                field=f"{domain.path}.step",
+            )
             if step <= 0 or stop < start:
-                raise SearchPlanError(f"{domain.path} requires stop >= start and step > 0")
+                raise SearchPlanError(
+                    f"{domain.path} requires stop >= start and step > 0"
+                )
             values = []
             current = start
             while current <= stop:
@@ -808,7 +923,7 @@ def normalize_domain(
             "resolution": None,
             "unit": unit,
             "mapping": mapping,
-        }
+        },
     )
 
 
@@ -840,9 +955,7 @@ def _identity_for_effective(
 ) -> str:
     # Keep the exact namespace and input shape used by Ticket 54 records. This
     # makes selected-configuration mode prove it executed the bound identity.
-    return configuration_identity(
-        effective, project_id=project.id, selection=selection
-    )
+    return configuration_identity(effective, project_id=project.id, selection=selection)
 
 
 def _trial_request_for_identity(
@@ -900,6 +1013,9 @@ def _compact_outcome(trial: ResearchSearchTrial) -> dict[str, Any]:
         "execution_state": trial.execution_state,
         "configuration_identity": trial.configuration_identity,
         "planned_engine_configuration_identity": trial.planned_engine_configuration_identity,
+        "planned_build_identity": trial.planned_build_identity,
+        "planned_execution_identity": trial.planned_execution_identity,
+        "execution_identity": trial.execution_identity,
         "hard_gate_state": trial.hard_gate_state,
         "ranking_eligible": trial.ranking_eligible,
         "finalist": trial.finalist,
@@ -920,6 +1036,32 @@ def _compact_outcome(trial: ResearchSearchTrial) -> dict[str, Any]:
     }
 
 
+def _build_plan_provenance(
+    selection: ResearchDataSelection,
+    configuration: ResearchConfigurationRecord,
+    execution_defaults: Any,
+) -> ResearchBuildProvenance:
+    request = GridLabRunRequest(
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        start=selection.requested_start,
+        end=selection.requested_end,
+        strict_replay=True,
+        spec=GridLabRunSubmissionSpec.model_validate(configuration.effective),
+    )
+    execution = build_gridlab_execution_provenance(
+        request, execution_defaults, symbol=selection.symbol
+    )
+    return ResearchBuildProvenance.model_validate(
+        build_research_build_provenance(
+            evidence_schema_identity=GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
+            execution_provenance=execution,
+            engine_identity=SEARCH_ENGINE_IDENTITY,
+            base_build_identity=SEARCH_BUILD_IDENTITY,
+        ).as_dict()
+    )
+
+
 def _trial_for_parameters(
     *,
     ordinal: int,
@@ -931,6 +1073,7 @@ def _trial_for_parameters(
     configuration: ResearchConfigurationRecord,
     benchmark: ResearchBenchmarkSelection | None,
     execution_defaults: Any,
+    build_provenance: ResearchBuildProvenance,
     seen_identities: set[str],
     neighborhood_id: str | None = None,
     neighborhood_decision: str | None = None,
@@ -1002,14 +1145,16 @@ def _trial_for_parameters(
         trial = trial.model_copy(
             update={
                 "planned_engine_configuration_identity": planned_engine_identity,
+                "planned_build_identity": build_provenance.build_identity,
+                "planned_execution_identity": build_provenance.execution_identity,
+            }
+        )
+        trial = trial.model_copy(
+            update={
                 "trial_cache_key": trial_cache_key_for(
                     selection=selection,
                     benchmark=benchmark,
-                    trial=trial.model_copy(
-                        update={
-                            "planned_engine_configuration_identity": planned_engine_identity
-                        }
-                    ),
+                    trial=trial,
                 ),
             }
         )
@@ -1028,7 +1173,10 @@ def build_search_plan(
         errors.append("bind a verified project data selection before running research")
     elif selection.project_id != project.id:
         errors.append("the data selection does not belong to this project")
-    elif selection.role != "strict_replay" or selection.strict_replay_readiness != "ready":
+    elif (
+        selection.role != "strict_replay"
+        or selection.strict_replay_readiness != "ready"
+    ):
         errors.append("strict replay data must be ready before execution")
     if configuration is None:
         errors.append("save a regime-aware configuration before running research")
@@ -1090,11 +1238,16 @@ def build_search_plan(
     if len({domain.path for domain in normalized}) != len(normalized):
         errors.append("search domain paths must be unique")
     normalized.sort(key=lambda domain: domain.path)
-    if request.execution_mode == "parameter_search" and len(normalized) > MAX_SEARCH_DIMENSIONS:
+    if (
+        request.execution_mode == "parameter_search"
+        and len(normalized) > MAX_SEARCH_DIMENSIONS
+    ):
         errors.append(
             f"staged search supports at most {MAX_SEARCH_DIMENSIONS} searchable dimensions"
         )
-    raw_count = math.prod(len(domain.values) for domain in normalized) if normalized else 1
+    raw_count = (
+        math.prod(len(domain.values) for domain in normalized) if normalized else 1
+    )
     if raw_count > MAX_RAW_COMBINATIONS:
         errors.append(
             f"raw combination count {raw_count} exceeds the {MAX_RAW_COMBINATIONS}-trial admission limit"
@@ -1105,6 +1258,9 @@ def build_search_plan(
         else min(raw_count, request.trial_budget)
     )
     execution_defaults = build_gridlab_studio_configuration()
+    build_provenance = _build_plan_provenance(
+        selection, configuration, execution_defaults
+    )
     trials: list[ResearchSearchTrial] = []
     seen_identities: set[str] = set()
     seed = DEFAULT_SEED if request.seed is None else request.seed
@@ -1136,7 +1292,10 @@ def build_search_plan(
             parameters = {
                 domain.path: copy.deepcopy(
                     domain.values[
-                        min(int(point[dimension] * len(domain.values)), len(domain.values) - 1)
+                        min(
+                            int(point[dimension] * len(domain.values)),
+                            len(domain.values) - 1,
+                        )
                     ]
                 )
                 for dimension, domain in enumerate(normalized)
@@ -1163,6 +1322,7 @@ def build_search_plan(
                 configuration=configuration,
                 benchmark=benchmark,
                 execution_defaults=execution_defaults,
+                build_provenance=build_provenance,
                 seen_identities=seen_identities,
             )
         )
@@ -1193,7 +1353,9 @@ def build_search_plan(
         for trial in trials
     ]
     if any(trial.status == "INVALID" for trial in trials):
-        errors.append("one or more generated combinations fail configuration validation")
+        errors.append(
+            "one or more generated combinations fail configuration validation"
+        )
     if any(trial.status == "DUPLICATE" for trial in trials):
         errors.append(
             "one or more generated combinations resolve to a duplicate configuration identity"
@@ -1208,7 +1370,9 @@ def build_search_plan(
     if selection.requested_end <= selection.requested_start:
         errors.append("unavailable_range: selected data range is empty")
     else:
-        available_bars = int((selection.requested_end - selection.requested_start).total_seconds() // 60)
+        available_bars = int(
+            (selection.requested_end - selection.requested_start).total_seconds() // 60
+        )
         if available_bars <= configuration.review.warmup_bars:
             errors.append(
                 f"unavailable_range: selected range has {available_bars} one-minute bars but requires more than "
@@ -1229,8 +1393,12 @@ def build_search_plan(
         "broad_exploration": len(trials),
         "neighborhood_selection": neighborhood_budget,
         "local_refinement": (
-            min(MAX_PLATEAU_SEEDS * MAX_LOCAL_NEIGHBORHOOD_SIZE,
-                request.stage_budgets.get("local_refinement", MAX_PLATEAU_SEEDS * MAX_LOCAL_NEIGHBORHOOD_SIZE))
+            min(
+                MAX_PLATEAU_SEEDS * MAX_LOCAL_NEIGHBORHOOD_SIZE,
+                request.stage_budgets.get(
+                    "local_refinement", MAX_PLATEAU_SEEDS * MAX_LOCAL_NEIGHBORHOOD_SIZE
+                ),
+            )
             if request.execution_mode == "parameter_search" and len(trials) >= 256
             else request.stage_budgets.get("local_refinement", 0)
         ),
@@ -1252,8 +1420,7 @@ def build_search_plan(
         },
         "stage_budgets": stage_budgets,
         "requested_stage_budgets": {
-            key: request.stage_budgets[key]
-            for key in sorted(request.stage_budgets)
+            key: request.stage_budgets[key] for key in sorted(request.stage_budgets)
         },
         "fidelity": {
             "discovery": "canonical strict replay on the declared development range",
@@ -1274,7 +1441,8 @@ def build_search_plan(
     }
     family_payload = {
         "engine_identity": SEARCH_ENGINE_IDENTITY,
-        "build_identity": SEARCH_BUILD_IDENTITY,
+        "build_identity": build_provenance.build_identity,
+        "build_provenance": build_provenance.model_dump(mode="json"),
         "project": project.id,
         "configuration": configuration.configuration_id,
         "dataset": selection.dataset_identity,
@@ -1292,9 +1460,7 @@ def build_search_plan(
     fixed = _flatten(configuration.effective)
     for path in domain_by_path:
         fixed.pop(path, None)
-    search_parameters = {
-        domain.path: domain.values for domain in normalized
-    }
+    search_parameters = {domain.path: domain.values for domain in normalized}
     replayable_count = sum(trial.status == "PENDING" for trial in trials)
     total_work = replayable_count * max(available_bars, 1)
     if total_work <= 100_000:
@@ -1320,10 +1486,29 @@ def build_search_plan(
             "Statically infeasible trial points are preserved in the family but "
             "consume no replay work."
         )
+    if not build_provenance.portable_reuse:
+        planner_warnings.append(
+            "Source/build provenance is not portable; completed evidence remains "
+            "auditable but cannot qualify as candidate evidence."
+        )
     capacity_calibration = capacity_calibration_for_plan(
         available_bars=available_bars,
         trial_count=replayable_count,
     )
+    if not build_provenance.portable_reuse:
+        capacity_calibration = capacity_calibration.model_copy(
+            update={
+                "status": "UNQUALIFIED",
+                "estimated_runtime_seconds": None,
+                "eta_confidence": "not_available",
+                "warnings": sorted(
+                    {
+                        *capacity_calibration.warnings,
+                        "capacity is withheld because the research build provenance is not portable",
+                    }
+                ),
+            }
+        )
     planner_warnings.extend(
         warning
         for warning in capacity_calibration.warnings
@@ -1336,7 +1521,11 @@ def build_search_plan(
         execution_mode=request.execution_mode,
         deterministic_policy=SEARCH_DETERMINISTIC_POLICY,
         engine_identity=SEARCH_ENGINE_IDENTITY,
+        # Keep this compatibility field stable for older Studio clients.  The
+        # exact reusable identity is carried in ``build_provenance`` and in
+        # every trial cache key.
         build_identity=SEARCH_BUILD_IDENTITY,
+        build_provenance=build_provenance,
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
         configuration_identity=configuration.configuration_id,
@@ -1362,7 +1551,9 @@ def build_search_plan(
         },
         validation_plan={
             "strict_replay": True,
-            "replayable_trial_count": sum(trial.status == "PENDING" for trial in trials),
+            "replayable_trial_count": sum(
+                trial.status == "PENDING" for trial in trials
+            ),
             "warmup_bars": configuration.review.warmup_bars,
             "fold_design": "development range only; holdout/future data sealed and never opened",
             "holdout_exposed": False,
@@ -1413,8 +1604,7 @@ def build_search_identity(
     # request identity.  Equivalent explicit/default units, mappings, or range
     # encodings therefore share one cache identity after admission.
     request_payload["domains"] = [
-        domain.model_dump(exclude_none=True)
-        for domain in preview.normalized_domains
+        domain.model_dump(exclude_none=True) for domain in preview.normalized_domains
     ]
     request_identity = content_identity(
         "research-search-request/v2",
@@ -1428,6 +1618,7 @@ def build_search_identity(
         code="research-search/v1",
         engine_identity=preview.engine_identity,
         build_identity=preview.build_identity,
+        build_provenance=preview.build_provenance,
         project=preview.project_id,
         configuration=preview.configuration_identity,
         dataset=preview.dataset_identity,
@@ -1448,9 +1639,13 @@ def _status_job(job: ResearchSearchJob) -> ResearchSearchJob:
     requested.  Keep the stored model untouched so those routes retain the
     complete evidence payload.
     """
-    return job.model_copy(update={
-        "trials": [trial.model_copy(update={"result": None}) for trial in job.trials]
-    })
+    return job.model_copy(
+        update={
+            "trials": [
+                trial.model_copy(update={"result": None}) for trial in job.trials
+            ]
+        }
+    )
 
 
 def materialize_job(job: ResearchSearchJob) -> ResearchSearchJob:
@@ -1463,10 +1658,12 @@ def materialize_job(job: ResearchSearchJob) -> ResearchSearchJob:
             if job.started_at is not None
             else job.elapsed_seconds
         )
-        return job.model_copy(update={
-            "elapsed_seconds": elapsed,
-            "activity_state": "TERMINAL",
-        })
+        return job.model_copy(
+            update={
+                "elapsed_seconds": elapsed,
+                "activity_state": "TERMINAL",
+            }
+        )
     if job.status == "QUEUED":
         return job.model_copy(update={"activity_state": "QUEUED"})
     if job.status == "RESUMABLE":
@@ -1486,8 +1683,10 @@ def materialize_job(job: ResearchSearchJob) -> ResearchSearchJob:
         and job.estimated_remaining_seconds >= 300
         else "ACTIVE"
     )
-    return job.model_copy(update={
-        "elapsed_seconds": elapsed,
-        "last_activity_at": activity_at,
-        "activity_state": activity_state,
-    })
+    return job.model_copy(
+        update={
+            "elapsed_seconds": elapsed,
+            "last_activity_at": activity_at,
+            "activity_state": activity_state,
+        }
+    )
