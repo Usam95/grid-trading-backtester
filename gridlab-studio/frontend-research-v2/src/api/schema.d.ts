@@ -6204,6 +6204,10 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Diagnostics */
+            diagnostics?: {
+                [key: string]: unknown;
+            };
             /**
              * Duplicate Trials
              * @default 0

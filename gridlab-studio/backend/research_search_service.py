@@ -54,6 +54,7 @@ from backend.research_search_parallel import (
     conservative_worker_count,
     discard_staged_artifact,
     discard_staged_job_staging,
+    process_memory_diagnostics,
     read_staged_artifact,
 )
 from backend.schemas import (
@@ -436,6 +437,7 @@ class ResearchSearchApplicationService:
         verified_trials: list[ResearchSearchTrial],
         workers: int | None,
         legacy_compatibility: bool,
+        diagnostic_mode: bool = False,
     ) -> dict[str, Any]:
         """Coordinate bounded processes while retaining durable ownership here."""
         worker_count = conservative_worker_count(workers)
@@ -606,6 +608,9 @@ class ResearchSearchApplicationService:
                 "memory_high_water_bytes": 0,
                 "process_message_bytes": 0,
                 "worker_cache_diagnostics": {},
+                "diagnostics": process_memory_diagnostics(
+                    allocation_tracing=diagnostic_mode
+                ),
             }
 
         progress_by_ordinal: dict[int, tuple[int, int]] = {}
@@ -670,6 +675,9 @@ class ResearchSearchApplicationService:
                 configured_workers=worker_count,
                 active_workers=0,
                 queued_trials=len(tasks),
+                diagnostics=process_memory_diagnostics(
+                    allocation_tracing=diagnostic_mode
+                ),
             )
             if initial is None:
                 raise ResearchSearchProgressError(
@@ -849,7 +857,12 @@ class ResearchSearchApplicationService:
                 )
             heartbeat(snapshot)
 
-        pool = BoundedProcessPool(worker_count)
+        pool_kwargs: dict[str, Any] = {}
+        if diagnostic_mode:
+            # Keep the default constructor call unchanged for compatibility
+            # injectors; tracing is an explicit opt-in diagnostic boundary.
+            pool_kwargs["diagnostic_mode"] = True
+        pool = BoundedProcessPool(worker_count, **pool_kwargs)
         try:
             report = pool.run(
                 tasks,
@@ -917,6 +930,10 @@ class ResearchSearchApplicationService:
             "memory_high_water_bytes": final.memory_high_water_bytes,
             "process_message_bytes": final.process_message_bytes,
             "worker_cache_diagnostics": worker_cache_diagnostics,
+            "diagnostics": process_memory_diagnostics(
+                allocation_tracing=diagnostic_mode,
+                allocation_trace_peak_bytes=final.allocation_trace_high_water_bytes,
+            ),
         }
 
     @staticmethod
@@ -1437,6 +1454,7 @@ class ResearchSearchApplicationService:
         claimed: ResearchSearchJob,
         worker_id: str,
         cache_scope: Any,
+        diagnostic_mode: bool = False,
     ) -> None:
         """Drive broad, refinement, and finalist stages under one durable lease."""
         with SqliteStudioRunStore(database) as store:
@@ -1521,6 +1539,7 @@ class ResearchSearchApplicationService:
                         verified_trials=current.trials,
                         workers=workers,
                         legacy_compatibility=legacy_compatibility,
+                        diagnostic_mode=diagnostic_mode,
                     )
                     aggregate_parallel.update(
                         {
@@ -1642,6 +1661,7 @@ class ResearchSearchApplicationService:
         *,
         trial_executor: TrialExecutor | None = None,
         workers: int | None = None,
+        diagnostic_mode: bool = False,
     ) -> None:
         worker_id = str(uuid4())
         with SqliteStudioRunStore(database) as store:
@@ -1667,6 +1687,7 @@ class ResearchSearchApplicationService:
                     claimed=claimed,
                     worker_id=worker_id,
                     cache_scope=cache_scope,
+                    diagnostic_mode=diagnostic_mode,
                 )
                 return
             with SqliteStudioRunStore(database) as store:
@@ -1756,6 +1777,7 @@ class ResearchSearchApplicationService:
                     verified_trials=verified_trials,
                     workers=workers,
                     legacy_compatibility=legacy_compatibility,
+                    diagnostic_mode=diagnostic_mode,
                 )
             else:
                 if repository_root is None:
@@ -2158,6 +2180,7 @@ def execute_research_search_job(
     *,
     trial_executor: TrialExecutor | None = None,
     workers: int | None = None,
+    diagnostic_mode: bool = False,
 ) -> None:
     """Compatibility entry point used by startup hooks and focused tests."""
     database = (
@@ -2170,4 +2193,5 @@ def execute_research_search_job(
         repository_root,
         trial_executor=trial_executor,
         workers=workers,
+        diagnostic_mode=diagnostic_mode,
     )

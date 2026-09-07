@@ -18,12 +18,12 @@ import queue
 import shutil
 import tempfile
 import time
-import tracemalloc
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from backend.gridlab_runs import (
     build_gridlab_studio_configuration,
@@ -98,6 +98,7 @@ class WorkerResult:
     cpu_seconds: float = 0.0
     peak_memory_bytes: int = 0
     cache_diagnostics: dict[str, int] | None = None
+    allocation_trace_peak_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -111,6 +112,8 @@ class PoolSnapshot:
     cpu_utilization_percent: float
     memory_high_water_bytes: int
     process_message_bytes: int
+    allocation_tracing_enabled: bool = False
+    allocation_trace_high_water_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -135,6 +138,55 @@ class WorkerCrashedError(RuntimeError):
             f"research worker {worker_id} exited before sealing trial {ordinal} "
             f"(exitcode={exitcode})"
         )
+
+
+@contextmanager
+def _allocation_tracing(enabled: bool) -> Iterator[None]:
+    """Enable allocation tracing only for an explicitly diagnostic scope."""
+    if not enabled:
+        yield
+        return
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        yield
+    finally:
+        if tracemalloc.is_tracing():
+            tracemalloc.stop()
+
+
+def _traced_memory_peak_bytes() -> int:
+    """Return the current diagnostic peak without affecting normal workers."""
+    import tracemalloc
+
+    if not tracemalloc.is_tracing():
+        return 0
+    return int(tracemalloc.get_traced_memory()[1])
+
+
+def _reset_traced_memory_peak() -> None:
+    import tracemalloc
+
+    if tracemalloc.is_tracing():
+        tracemalloc.reset_peak()
+
+
+def process_memory_diagnostics(
+    *, allocation_tracing: bool, allocation_trace_peak_bytes: int = 0
+) -> dict[str, Any]:
+    """Describe operational memory measurements without entering evidence identity."""
+    return {
+        "mode": "allocation_tracing" if allocation_tracing else "normal",
+        "allocation_tracing_enabled": bool(allocation_tracing),
+        "process_memory_metric": "peak_working_set_bytes",
+        "allocation_trace_peak_bytes": max(int(allocation_trace_peak_bytes), 0),
+        "limitations": (
+            "tracemalloc adds Python allocation-tracing overhead and is diagnostic-only; "
+            "peak_working_set_bytes remains the authoritative process-memory measurement "
+            "and neither measurement changes configuration, evidence, or reuse identity."
+        ),
+    }
 
 
 def _process_memory_bytes() -> int:
@@ -359,9 +411,9 @@ def _worker_loop(
     worker_id: str,
     worker_fn: Callable[[Any, Any, Callable[[int, int], None]], WorkerResult],
     cancel_event: Any,
+    allocation_tracing: bool = False,
 ) -> None:
-    try:
-        tracemalloc.start()
+    with _allocation_tracing(allocation_tracing):
         result_queue.put({"kind": "ready", "worker_id": worker_id})
         while True:
             task = task_queue.get()
@@ -390,6 +442,8 @@ def _worker_loop(
 
             started = time.perf_counter()
             cpu_started = time.process_time()
+            if allocation_tracing:
+                _reset_traced_memory_peak()
             try:
                 result = worker_fn(task, cancel_event, progress)
             except SearchWorkerCancelled as exc:
@@ -420,6 +474,14 @@ def _worker_loop(
                     cpu_seconds=max(time.process_time() - cpu_started, 0.0),
                     peak_memory_bytes=_process_memory_bytes(),
                 )
+            if allocation_tracing:
+                result = replace(
+                    result,
+                    allocation_trace_peak_bytes=max(
+                        result.allocation_trace_peak_bytes,
+                        _traced_memory_peak_bytes(),
+                    ),
+                )
             if result.worker_id != worker_id:
                 result = replace(result, worker_id=worker_id)
             result_queue.put(
@@ -429,9 +491,6 @@ def _worker_loop(
                     "payload": result,
                 }
             )
-    finally:
-        if tracemalloc.is_tracing():
-            tracemalloc.stop()
 
 
 @dataclass
@@ -455,12 +514,21 @@ class BoundedProcessPool:
             [Any, Any, Callable[[int, int], None]], WorkerResult
         ] = run_canonical_search_trial,
         max_retries: int = 1,
+        allocation_tracing: bool = False,
+        diagnostic_mode: bool | None = None,
     ) -> None:
         self.worker_count = conservative_worker_count(workers)
         if max_retries < 0:
             raise ValueError("max_retries must not be negative")
         self.worker_fn = worker_fn
         self.max_retries = max_retries
+        if diagnostic_mode is not None:
+            if allocation_tracing and not diagnostic_mode:
+                raise ValueError(
+                    "diagnostic_mode conflicts with allocation_tracing"
+                )
+            allocation_tracing = diagnostic_mode
+        self.allocation_tracing = bool(allocation_tracing)
         self._context = mp.get_context("spawn")
         self._result_queue: Any | None = None
         self._cancel_event: Any | None = None
@@ -470,6 +538,7 @@ class BoundedProcessPool:
         self._task_wall_seconds = 0.0
         self._cpu_seconds = 0.0
         self._memory_high_water = 0
+        self._allocation_trace_high_water = 0
         self._completed = 0
         self._started_at = 0.0
 
@@ -486,6 +555,7 @@ class BoundedProcessPool:
                 worker_id,
                 self.worker_fn,
                 self._cancel_event,
+                self.allocation_tracing,
             ),
             daemon=True,
         )
@@ -517,6 +587,8 @@ class BoundedProcessPool:
             cpu_utilization_percent=(self._cpu_seconds / elapsed) * 100,
             memory_high_water_bytes=self._memory_high_water,
             process_message_bytes=self._message_bytes,
+            allocation_tracing_enabled=self.allocation_tracing,
+            allocation_trace_high_water_bytes=self._allocation_trace_high_water,
         )
 
     def _consume_message(self, message: dict[str, Any]) -> None:
@@ -609,6 +681,7 @@ class BoundedProcessPool:
         self._task_wall_seconds = 0.0
         self._cpu_seconds = 0.0
         self._memory_high_water = 0
+        self._allocation_trace_high_water = 0
         self._completed = 0
         self._result_queue = self._context.Queue()
         self._cancel_event = self._context.Event()
@@ -669,6 +742,10 @@ class BoundedProcessPool:
                     self._cpu_seconds += max(result.cpu_seconds, 0.0)
                     self._memory_high_water = max(
                         self._memory_high_water, result.peak_memory_bytes
+                    )
+                    self._allocation_trace_high_water = max(
+                        self._allocation_trace_high_water,
+                        result.allocation_trace_peak_bytes,
                     )
                     if on_result is not None:
                         on_result(result, self._snapshot(len(pending)))

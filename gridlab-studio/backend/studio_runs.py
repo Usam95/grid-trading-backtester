@@ -1149,6 +1149,7 @@ class SqliteStudioRunStore:
             "executed_trials": job.executed_trials,
             "reused_trials": job.reused_trials,
             "cache_diagnostics": dict(job.cache_diagnostics),
+            "diagnostics": dict(job.diagnostics),
         }
 
     @staticmethod
@@ -1446,6 +1447,9 @@ class SqliteStudioRunStore:
                 "cpu_utilization_percent": lifecycle.cpu_utilization_percent,
                 "memory_high_water_bytes": lifecycle.memory_high_water_bytes,
                 "process_message_bytes": lifecycle.process_message_bytes,
+                "diagnostics": dict(
+                    lifecycle.metadata.get("diagnostics", job.diagnostics)
+                ),
                 "cache_hit": lifecycle.cache_hit,
                 "cached_from_job_id": lifecycle.cached_from_job_id,
                 "winner_eligible": lifecycle.winner_eligible,
@@ -2585,7 +2589,7 @@ class SqliteStudioRunStore:
                 '$.neighborhood_decisions', '$.finalist_ordinals',
                 '$.finalist_identities', '$.finalist_rationale',
                 '$.holdout_exposed', '$.result_storage', '$.executed_trials',
-                '$.reused_trials', '$.cache_diagnostics'
+                '$.reused_trials', '$.cache_diagnostics', '$.diagnostics'
             )
             FROM studio_research_search_jobs WHERE job_id = ?
             """,
@@ -2621,6 +2625,7 @@ class SqliteStudioRunStore:
             "executed_trials",
             "reused_trials",
             "cache_diagnostics",
+            "diagnostics",
         )
         return {
             key: value
@@ -4328,6 +4333,7 @@ class SqliteStudioRunStore:
         cpu_utilization_percent: float | None = None,
         memory_high_water_bytes: int | None = None,
         process_message_bytes: int | None = None,
+        diagnostics: dict[str, Any] | None = None,
         now: datetime | None = None,
     ) -> ResearchSearchJobLifecycle | None:
         """Persist truthful in-flight work and renew the owning worker lease.
@@ -4382,7 +4388,8 @@ class SqliteStudioRunStore:
                     parallel_efficiency = COALESCE(?, parallel_efficiency),
                     cpu_utilization_percent = COALESCE(?, cpu_utilization_percent),
                     memory_high_water_bytes = COALESCE(?, memory_high_water_bytes),
-                    process_message_bytes = COALESCE(?, process_message_bytes)
+                    process_message_bytes = COALESCE(?, process_message_bytes),
+                    metadata_json = COALESCE(?, metadata_json)
                 WHERE job_id = ? AND worker_id = ?
                   AND status IN ('RUNNING', 'CANCELLING')
                 """,
@@ -4419,6 +4426,13 @@ class SqliteStudioRunStore:
                     else None,
                     max(0, process_message_bytes)
                     if process_message_bytes is not None
+                    else None,
+                    json.dumps(
+                        {**current.metadata, "diagnostics": diagnostics},
+                        default=_exact_json_default,
+                        separators=(",", ":"),
+                    )
+                    if diagnostics is not None
                     else None,
                     job_id,
                     worker_id,
