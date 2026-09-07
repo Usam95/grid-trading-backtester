@@ -367,7 +367,7 @@ without duration-specific branches.
 
 ### Ticket sequence and blocking frontier
 
-- [Ticket 85 — Remove production allocation-tracing overhead](issues/85-remove-production-allocation-tracing-overhead.md) — ready-for-agent; no blocker.
+- [Ticket 85 — Remove production allocation-tracing overhead](issues/85-remove-production-allocation-tracing-overhead.md) — resolved on `codex/ticket-85-disable-worker-tracemalloc` (`9e567d9f`); normal process workers leave allocation tracing disabled, with explicit diagnostic-mode telemetry and a bounded 93,000-bar 7.00× speedup comparison.
 - [Ticket 86 — Preserve end-to-end research phase timings](issues/86-preserve-end-to-end-research-phase-timings.md) — ready-for-agent; blocked by 85.
 - [Ticket 87 — Contract regime evidence before object expansion](issues/87-contract-regime-evidence-before-object-expansion.md) — ready-for-agent; blocked by 86.
 - [Ticket 88 — Build research artifacts section-first](issues/88-build-research-artifacts-section-first.md) — ready-for-agent; blocked by 86 and 87.
