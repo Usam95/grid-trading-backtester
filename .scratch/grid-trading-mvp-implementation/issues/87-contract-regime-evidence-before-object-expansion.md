@@ -107,7 +107,7 @@ export and focused tests; Studio `gridlab_runs.py`, `schemas.py`,
 typed Studio analysis/port/tests and generated OpenAPI contracts; and the
 matching generated contract for `frontend-research-v2`.
 
-Implementation commits: `36612ba` and `51eec50` (both
+Implementation commits: `36612ba`, `51eec50`, and `246759d` (all
 `perf(research): contract regime evidence at source`). The follow-up
 ticket/map resolution commit records this Answer. Git author and committer
 identities were verified as `usam.sersultanov@gmail.com`.
