@@ -1169,6 +1169,7 @@ class ResearchSearchJob(_Block):
     executed_trials: int = Field(default=0, ge=0)
     reused_trials: int = Field(default=0, ge=0)
     cache_diagnostics: dict[str, int] = Field(default_factory=dict)
+    diagnostics: dict[str, Any] = Field(default_factory=dict)
     configured_workers: int = Field(default=1, ge=1)
     active_workers: int = Field(default=0, ge=0)
     queued_trials: int = Field(default=0, ge=0)

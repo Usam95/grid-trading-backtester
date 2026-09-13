@@ -13925,6 +13925,11 @@
             "title": "Created At",
             "type": "string"
           },
+          "diagnostics": {
+            "additionalProperties": true,
+            "title": "Diagnostics",
+            "type": "object"
+          },
           "duplicate_trials": {
             "default": 0,
             "minimum": 0.0,

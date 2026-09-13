@@ -2886,9 +2886,16 @@ def _execute_research_search_job(
     job_id: str,
     database: Path | None = None,
     repository_root: Path | None = None,
+    *,
+    diagnostic_mode: bool = False,
 ) -> None:
     """Compatibility wrapper for the Ticket 64 application service."""
-    execute_research_search_job(job_id, database, repository_root)
+    execute_research_search_job(
+        job_id,
+        database,
+        repository_root,
+        diagnostic_mode=diagnostic_mode,
+    )
 
 
 @app.post(
