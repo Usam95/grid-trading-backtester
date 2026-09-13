@@ -77,21 +77,26 @@ function buildTrendPoints(evidence?: GridLabRunEvidence): TrendPoint[] {
   }
   return (snapshots.chunks ?? []).flatMap((chunk) => {
     const columns = chunk.columns;
-    const count = columns.bar_index?.length ?? 0;
+    const constantColumns = chunk.constant_columns ?? {};
+    const count = columns.bar_index?.length ?? 1;
+    const valueAt = (field: string, index: number): unknown => {
+      const values = columns[field];
+      return values ? values[index] : constantColumns[field];
+    };
     const points: Array<TrendPoint | null> = Array.from({ length: count }, (_, index): TrendPoint | null => {
-      const close = columns.close?.[index];
+      const close = valueAt("close", index);
       if (typeof close !== "number") return null;
       return {
-        barIndex: columns.bar_index[index] as number,
+        barIndex: valueAt("bar_index", index) as number,
         close,
-        fastEma: columns.fast_ema?.[index] as number | null | undefined,
-        slowEma: columns.slow_ema?.[index] as number | null | undefined,
-        rsi: columns.rsi?.[index] as number | null | undefined,
-        adx: columns.adx?.[index] as number | null | undefined,
-        atr: columns.atr?.[index] as number | null | undefined,
-        atrPct: columns.atr_pct?.[index] as number | null | undefined,
-        volatilityPercentile: columns.volatility_percentile?.[index] as number | null | undefined,
-        state: columns.state?.[index] as GridLabIndicatorSnapshotEvidence["state"],
+        fastEma: valueAt("fast_ema", index) as number | null | undefined,
+        slowEma: valueAt("slow_ema", index) as number | null | undefined,
+        rsi: valueAt("rsi", index) as number | null | undefined,
+        adx: valueAt("adx", index) as number | null | undefined,
+        atr: valueAt("atr", index) as number | null | undefined,
+        atrPct: valueAt("atr_pct", index) as number | null | undefined,
+        volatilityPercentile: valueAt("volatility_percentile", index) as number | null | undefined,
+        state: valueAt("state", index) as GridLabIndicatorSnapshotEvidence["state"],
       };
     });
     return points.filter((point): point is TrendPoint => point !== null);

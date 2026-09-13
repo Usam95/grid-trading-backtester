@@ -91,11 +91,22 @@ def build_indicator_series_payload(
             ]
             for field in INDICATOR_SNAPSHOT_FIELDS
         }
+        constant_columns = {
+            field: values[0]
+            for field, values in columns.items()
+            if all(value == values[0] for value in values[1:])
+        }
+        variable_columns = {
+            field: values
+            for field, values in columns.items()
+            if field not in constant_columns
+        }
         chunks.append(
             {
                 "first_bar_index": int(columns["bar_index"][0]),
                 "last_bar_index": int(columns["bar_index"][-1]),
-                "columns": columns,
+                "columns": variable_columns,
+                "constant_columns": constant_columns,
             }
         )
 

@@ -3242,6 +3242,10 @@ export interface components {
             columns: {
                 [key: string]: unknown[];
             };
+            /** Constant Columns */
+            constant_columns?: {
+                [key: string]: unknown;
+            };
             /** First Bar Index */
             first_bar_index: number;
             /** Last Bar Index */

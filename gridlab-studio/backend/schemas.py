@@ -3078,17 +3078,30 @@ class GridLabIndicatorSnapshotChunk(_Block):
     first_bar_index: int = Field(ge=0)
     last_bar_index: int = Field(ge=0)
     columns: dict[str, list[Any]]
+    constant_columns: dict[str, Any] = Field(default_factory=dict)
+
+    def snapshot_count(self) -> int:
+        bar_indices = self.columns.get("bar_index")
+        return len(bar_indices) if bar_indices is not None else 1
 
     @model_validator(mode="after")
     def validate_columns(self) -> "GridLabIndicatorSnapshotChunk":
-        if set(self.columns) != set(INDICATOR_SNAPSHOT_FIELDS):
+        if set(self.columns) & set(self.constant_columns):
+            raise ValueError("indicator chunk columns cannot overlap constants")
+        if set(self.columns) | set(self.constant_columns) != set(INDICATOR_SNAPSHOT_FIELDS):
             raise ValueError(
                 "indicator chunk columns must match the snapshot evidence fields"
             )
         lengths = {len(values) for values in self.columns.values()}
         if len(lengths) != 1 or not lengths or not next(iter(lengths)):
-            raise ValueError("indicator chunk columns must have one non-empty length")
-        bar_indices = self.columns["bar_index"]
+            if self.columns:
+                raise ValueError("indicator chunk columns must have one non-empty length")
+        bar_indices = self.columns.get("bar_index")
+        if bar_indices is None:
+            constant_bar_index = self.constant_columns.get("bar_index")
+            if not isinstance(constant_bar_index, int):
+                raise ValueError("indicator chunk bar_index must be a column")
+            bar_indices = [constant_bar_index]
         if bar_indices[0] != self.first_bar_index or bar_indices[-1] != self.last_bar_index:
             raise ValueError("indicator chunk bar bounds disagree with its columns")
         if any(
@@ -3098,6 +3111,12 @@ class GridLabIndicatorSnapshotChunk(_Block):
             raise ValueError("indicator chunk bar indexes must be non-negative integers")
         if any(left >= right for left, right in zip(bar_indices, bar_indices[1:])):
             raise ValueError("indicator chunk bar indexes must be increasing")
+        def values_for(field: str) -> list[Any]:
+            values = self.columns.get(field)
+            if values is not None:
+                return values
+            return [self.constant_columns[field]]
+
         numeric_fields = {
             "close",
             "fast_ema",
@@ -3113,19 +3132,19 @@ class GridLabIndicatorSnapshotChunk(_Block):
             if any(
                 value is not None
                 and (isinstance(value, bool) or not isinstance(value, (int, float)))
-                for value in self.columns[field]
+                for value in values_for(field)
             ):
                 raise ValueError(f"indicator chunk {field} values must be numeric")
         for field in ("schema_version", "classifier_version", "state", "reason"):
-            if any(not isinstance(value, str) for value in self.columns[field]):
+            if any(not isinstance(value, str) for value in values_for(field)):
                 raise ValueError(f"indicator chunk {field} values must be strings")
         if any(
             value is not None and not isinstance(value, str)
-            for value in self.columns["ema_relationship"]
+            for value in values_for("ema_relationship")
         ):
             raise ValueError("indicator chunk ema_relationship values must be strings")
         for field in ("warmup", "missing_values"):
-            if any(not isinstance(value, bool) for value in self.columns[field]):
+            if any(not isinstance(value, bool) for value in values_for(field)):
                 raise ValueError(f"indicator chunk {field} values must be booleans")
         if any(
             state not in {
@@ -3135,7 +3154,7 @@ class GridLabIndicatorSnapshotChunk(_Block):
                 "TREND_DOWN",
                 "UNCERTAIN",
             }
-            for state in self.columns["state"]
+            for state in values_for("state")
         ):
             raise ValueError("indicator chunk state value is not supported")
         return self
@@ -3160,14 +3179,15 @@ class GridLabIndicatorSnapshotSeries(_Block):
     @model_validator(mode="after")
     def validate_series(self) -> "GridLabIndicatorSnapshotSeries":
         count = sum(
-            len(chunk.columns["bar_index"]) for chunk in self.chunks
+            chunk.snapshot_count()
+            for chunk in self.chunks
         )
         if count != self.source_count:
             raise ValueError("indicator series source_count disagrees with chunks")
         if self.source_count == 0 and self.chunks:
             raise ValueError("an empty indicator series cannot contain chunks")
         if self.chunks and any(
-            len(chunk.columns["bar_index"]) > self.chunk_size
+            chunk.snapshot_count() > self.chunk_size
             for chunk in self.chunks
         ):
             raise ValueError("indicator series chunk exceeds its declared chunk size")
@@ -3208,15 +3228,18 @@ class GridLabIndicatorSnapshotSeries(_Block):
             raise IndexError(index)
         offset = 0
         for chunk in self.chunks:
-            size = len(chunk.columns["bar_index"])
+            size = chunk.snapshot_count()
             if index < offset + size:
                 local = index - offset
-                return GridLabIndicatorSnapshotEvidence.model_validate(
-                    {
-                        field: chunk.columns[field][local]
-                        for field in INDICATOR_SNAPSHOT_FIELDS
-                    }
-                )
+                values = {
+                    field: (
+                        chunk.columns[field][local]
+                        if field in chunk.columns
+                        else chunk.constant_columns[field]
+                    )
+                    for field in INDICATOR_SNAPSHOT_FIELDS
+                }
+                return GridLabIndicatorSnapshotEvidence.model_validate(values)
             offset += size
         raise IndexError(index)
 

@@ -5486,6 +5486,11 @@
             "title": "Columns",
             "type": "object"
           },
+          "constant_columns": {
+            "additionalProperties": true,
+            "title": "Constant Columns",
+            "type": "object"
+          },
           "first_bar_index": {
             "minimum": 0.0,
             "title": "First Bar Index",

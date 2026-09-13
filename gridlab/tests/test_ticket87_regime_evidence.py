@@ -139,10 +139,17 @@ def test_indicator_chunks_reconstruct_warmup_missing_and_every_source_field() ->
     assert payload["source_count"] == len(snapshots)
     assert len(payload["chunks"]) == 1
     columns = payload["chunks"][0]["columns"]
-    assert tuple(columns) == INDICATOR_SNAPSHOT_FIELDS
+    constants = payload["chunks"][0]["constant_columns"]
+    assert set(columns) | set(constants) == set(INDICATOR_SNAPSHOT_FIELDS)
+    assert not set(columns) & set(constants)
     for index, source in enumerate(snapshots):
         reconstructed = {
-            field: columns[field][index] for field in INDICATOR_SNAPSHOT_FIELDS
+            field: (
+                columns[field][index]
+                if field in columns
+                else constants[field]
+            )
+            for field in INDICATOR_SNAPSHOT_FIELDS
         }
         assert reconstructed == source
 
@@ -226,8 +233,15 @@ def test_representative_93000_bar_contract_reduces_raw_regime_bytes() -> None:
 
     raw_payload = {
         "indicator_snapshots": snapshots,
-        "epochs": records,
-        "transition_evidence": records,
+        "epochs": [
+            record for record in records if record.get("grid_plan_epoch_id") is not None
+        ],
+        "transition_evidence": [
+            record
+            for record in records
+            if record.get("status") is not None
+            and record.get("grid_plan_epoch_id") is None
+        ],
     }
 
     tracemalloc.start()
