@@ -6,7 +6,9 @@ adaptation attribution, adverse execution/stress evidence, and an auditable gate
 matrix composed from backend-owned artifacts.
 
 **Blocked by:** 55 — Store and reuse identified benchmark results; 57 —
-Consolidate completed work in Results.
+Consolidate completed work in Results; 82 — Bind reusable research evidence to
+source and execution identity; 83 — Preserve search failures and project
+admissibility consistently.
 
 **Status:** ready-for-agent
 

@@ -25,6 +25,16 @@ one synchronized, evidence-linked view of price, grid plan epochs, trades, and
 causal events. The visual sketch is illustrative and must now be backed by
 canonical records rather than reconstructed browser guesses.
 
+The current V2 section cache is also under-scoped. `ResultsWorkspace.tsx`
+builds `selectionKey` from job/result identifiers at lines 78–82 and the
+section cache key from that value plus the section at lines 169–170, without
+including the Research project identity. Project navigation does not guarantee
+a remount. A repeated/imported identifier in another project can therefore
+display a section cached under the prior project. The Results port guard at
+`src/research/port.ts:224-229` also omits the detail-section method that this
+workspace calls. These are part of this ticket's selected-result contract, not
+a separate migration feature.
+
 ## Required behaviour
 
 - Add a typed backend chart/evidence contract for a selected immutable result.
@@ -47,6 +57,10 @@ canonical records rather than reconstructed browser guesses.
   equity curve or candle crossing.
 - Link price, volume, equity/P&L/drawdown, inventory, and event views by time range
   where those backend series exist.
+- Scope every selected-result and section-cache entry by project plus immutable
+  job/result identity, and reject or clear entries whose project does not match.
+- Require the detail-section capability in the Results port guard before the
+  selected-result workspace is mounted.
 - Ensure keyboard operation, non-colour distinctions, accessible event details,
   responsive layout, and reduced-motion compatibility.
 
@@ -62,6 +76,9 @@ canonical records rather than reconstructed browser guesses.
 - [ ] Market downsampling retains all material execution/event references and
   clearly reports source versus returned point counts.
 - [ ] A missing evidence dimension is shown as unavailable, not synthesized.
+- [ ] Navigating between two projects with repeated job/result identifiers cannot
+  render a section cached for the other project, and an incomplete Results port
+  is rejected before a detail request.
 - [ ] Performance remains usable on a full-history result under a declared point
   and event budget.
 - [ ] Backend contract/property tests, frontend interaction/accessibility tests,

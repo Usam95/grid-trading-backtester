@@ -381,6 +381,22 @@ Evaluate Ticket 89 from Ticket 86's durable phase evidence after the primary
 sequence. Close it `wontfix` with the measured result if the adapter does not
 meet its declared threshold.
 
+## Principal architecture review follow-up — Tickets 82–84
+
+The 2026-09-05 review checked the current checkout and the merged Ticket 80–81
+state on `codex/regime-aware-research-studio-migration`. It found three remaining
+P1 boundaries that are not covered by open Tickets 58–61:
+
+- [Ticket 82 — Bind reusable research evidence to source and execution identity](issues/82-bind-research-evidence-to-source-and-execution-identity.md) — ready-for-agent; invalidates weak package-version cache identity and blocks evidence composition/handoff.
+- [Ticket 83 — Preserve search failures and project admissibility consistently](issues/83-preserve-search-failures-and-project-admissibility-consistently.md) — ready-for-agent; makes serial failure sealing and Results eligibility use one fail-closed decision and blocks evidence composition/handoff.
+- [Ticket 84 — Enforce one heavy research job across Studio](issues/84-enforce-one-heavy-research-job-across-studio.md) — ready-for-agent; adds the accepted shared workstation capacity admission boundary and can proceed independently.
+
+Ticket 58 was tightened in place to cover project-scoped selected-result caching
+and the complete Results port capability guard. This avoids a duplicate frontend
+ticket. The shortest safe frontier is `82 || 83 || 84`, then `58 || 59`, then
+`60`, then `61`; Ticket 59 requires both 82 and 83 before it composes authoritative
+audit/gate evidence.
+
 The dependency graph permits Tickets 69, 71, and 72 to begin independently, but
 serial execution avoids integration conflicts and keeps the main agent's
 semantic review focused. Each ticket declares its feature branch, required
