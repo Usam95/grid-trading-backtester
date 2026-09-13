@@ -51,9 +51,11 @@ Representation semantics:
   become deterministic contiguous posture intervals retaining entry records,
   every material change, source-record bounds, exit posture, gates, and reasons.
 - Indicator evidence retains every source field in fixed-size column chunks;
-  the backend series has a content identity and reconstructs legacy indexed
-  snapshot reads on demand. The frontend consumes the columns directly for
-  charts. No evidence is dropped and no replay-duration special case is used.
+  values that are constant within a chunk move to a chunk constant map while
+  variable columns remain exact. The backend series has a content identity and
+  reconstructs legacy indexed snapshot reads on demand. The frontend consumes
+  the columns directly for charts. No evidence is dropped and no
+  replay-duration special case is used.
 - The explicit `gridlab-run-evidence/v4` envelope adds an identity-bound
   `GridLabRegimeEvidence` ordered event index and preserves `v3` row-list
   readability through normalization. Artifact overview/audit identities and
@@ -68,10 +70,10 @@ Equivalence and measurements:
   incomplete-range behavior. Ticket 73 legacy/artifact projection and Ticket
   64 cancellation/restart regressions remain green.
 - The measured 93,000-bar fixture reduced raw
-  `regimes_and_adaptation` JSON from `82,254,076` to `18,450,243` bytes
-  (`77.57%` reduction). Deterministic gzip bytes reduced from `2,569,018` to
-  `1,297,196` (`49.51%` reduction). Peak traced working set was
-  `56,548,366` bytes (`53.93 MiB`), below the 2 GiB bound.
+  `regimes_and_adaptation` JSON from `60,552,280` to `6,847,083` bytes
+  (`88.69%` reduction). Deterministic gzip bytes reduced from `2,005,101` to
+  `1,200,611` (`40.12%` reduction). Peak traced working set was
+  `29,962,086` bytes (`28.57 MiB`), below the 2 GiB bound.
 
 Focused verification:
 
@@ -105,6 +107,7 @@ export and focused tests; Studio `gridlab_runs.py`, `schemas.py`,
 typed Studio analysis/port/tests and generated OpenAPI contracts; and the
 matching generated contract for `frontend-research-v2`.
 
-Implementation commit: `36612ba` (`perf(research): contract regime evidence at source`).
-The follow-up ticket/map resolution commit records this Answer. Git author and
-committer identities were verified as `usam.sersultanov@gmail.com`.
+Implementation commits: `36612ba` and `51eec50` (both
+`perf(research): contract regime evidence at source`). The follow-up
+ticket/map resolution commit records this Answer. Git author and committer
+identities were verified as `usam.sersultanov@gmail.com`.
