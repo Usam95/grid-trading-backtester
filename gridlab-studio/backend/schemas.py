@@ -3098,6 +3098,10 @@ class GridLabIndicatorSnapshotChunk(_Block):
                 raise ValueError("indicator chunk columns must have one non-empty length")
         bar_indices = self.columns.get("bar_index")
         if bar_indices is None:
+            if self.columns:
+                raise ValueError(
+                    "indicator chunk bar_index must be a column for multiple rows"
+                )
             constant_bar_index = self.constant_columns.get("bar_index")
             if not isinstance(constant_bar_index, int):
                 raise ValueError("indicator chunk bar_index must be a column")
