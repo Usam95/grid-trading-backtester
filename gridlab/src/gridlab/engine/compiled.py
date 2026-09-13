@@ -134,8 +134,8 @@ class ExecutionProvenance:
             warm_replay_seconds=warm_replay_seconds,
         )
 
-    def as_dict(self) -> dict[str, object]:
-        return {
+    def as_dict(self, *, include_timings: bool = True) -> dict[str, object]:
+        payload: dict[str, object] = {
             "schema_version": self.schema_version,
             "requested_path": self.requested_path,
             "selected_path": self.selected_path,
@@ -143,10 +143,16 @@ class ExecutionProvenance:
             "feature_matrix": self.feature_matrix,
             "execution_scope": self.execution_scope,
             "fallback_reason": self.fallback_reason,
-            "cold_compile_seconds": self.cold_compile_seconds,
-            "warm_replay_seconds": self.warm_replay_seconds,
             "implementation_identity": self.identity,
         }
+        if include_timings:
+            payload.update(
+                {
+                    "cold_compile_seconds": self.cold_compile_seconds,
+                    "warm_replay_seconds": self.warm_replay_seconds,
+                }
+            )
+        return payload
 
 
 @dataclass(frozen=True, slots=True)

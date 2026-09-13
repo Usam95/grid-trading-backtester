@@ -49,6 +49,7 @@ from backend.research_artifacts import (
     result_identity,
     verify_artifact_record,
 )
+from backend.research_timing import ResearchTimingRecorder
 
 
 _SEARCH_LIFECYCLE_TABLE = "studio_research_search_job_lifecycle"
@@ -1500,6 +1501,7 @@ class SqliteStudioRunStore:
                         "artifact_byte_length": compact.artifact_byte_length,
                         "artifact_sections": compact.artifact_sections,
                         "result_summary": compact.result_summary,
+                        "diagnostics": compact.diagnostics,
                         "error": compact.error,
                     }
                 )
@@ -2496,18 +2498,27 @@ class SqliteStudioRunStore:
     def _cancel_unfinished_search_trials(job: ResearchSearchJob) -> ResearchSearchJob:
         """Materialize cancellation for trials left pending by a stopped worker."""
         trials = []
+        trial_timings = dict(job.diagnostics.get("trial_timings", {}))
         for trial in job.trials:
             if trial.status not in {"PENDING", "RUNNING"}:
                 trials.append(trial)
                 continue
+            diagnostics = trial.diagnostics or ResearchTimingRecorder().finalize(
+                status="CANCELLED",
+                worker_elapsed_seconds=0.0,
+                process_elapsed_seconds=0.0,
+                end_to_end_elapsed_seconds=0.0,
+            )
             cancelled = trial.model_copy(
                 update={
                     "status": "CANCELLED",
                     "execution_state": "cancelled",
                     "error": trial.error or "trial cancelled before completion",
                     "result": None,
+                    "diagnostics": diagnostics,
                 }
             )
+            trial_timings[str(trial.ordinal)] = diagnostics
             trials.append(
                 cancelled.model_copy(
                     update={
@@ -2520,7 +2531,9 @@ class SqliteStudioRunStore:
                     }
                 )
             )
-        return job.model_copy(update={"trials": trials})
+        diagnostics = dict(job.diagnostics)
+        diagnostics["trial_timings"] = trial_timings
+        return job.model_copy(update={"trials": trials, "diagnostics": diagnostics})
 
     @staticmethod
     def _parse_claimed_at(value: datetime | None) -> datetime | None:
@@ -4612,6 +4625,94 @@ class SqliteStudioRunStore:
             self._connection.rollback()
             raise
 
+    def record_research_search_trial_diagnostics(
+        self,
+        job_id: str,
+        ordinal: int,
+        diagnostics: dict[str, Any],
+        *,
+        worker_id: str | None = None,
+        now: datetime | None = None,
+    ) -> ResearchSearchJob | None:
+        """Durably add out-of-band timings after artifact publication.
+
+        The update touches only the result-free trial summary and lifecycle
+        metadata.  It therefore cannot change artifact or research identity,
+        but remains visible to status readers after restart/reattachment.
+        """
+        now = now or datetime.now(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            lifecycle = self._read_search_lifecycle_in_transaction(job_id)
+            summary = self._read_search_summary_in_transaction(job_id)
+            if (
+                lifecycle is None
+                or summary is None
+                or ordinal < 0
+                or ordinal >= len(summary.trials)
+                or worker_id is None
+                or lifecycle.worker_id != worker_id
+                or lifecycle.status in {"COMPLETED", "CANCELLED", "FAILED"}
+            ):
+                self._connection.commit()
+                return None
+            trial = summary.trials[ordinal].model_copy(
+                update={"diagnostics": dict(diagnostics)}
+            )
+            trials = list(summary.trials)
+            trials[ordinal] = trial
+            job_diagnostics = dict(summary.diagnostics)
+            trial_timings = dict(job_diagnostics.get("trial_timings", {}))
+            trial_timings[str(ordinal)] = dict(diagnostics)
+            job_diagnostics["trial_timings"] = trial_timings
+            summary_updated = summary.model_copy(
+                update={"trials": trials, "diagnostics": job_diagnostics}
+            )
+            metadata = dict(lifecycle.metadata)
+            metadata["diagnostics"] = job_diagnostics
+            lifecycle_updated = lifecycle.model_copy(
+                update={
+                    "updated_at": now,
+                    "last_activity_at": now,
+                    "metadata": metadata,
+                }
+            )
+            merged_summary = self._merge_search_lifecycle(
+                summary_updated, lifecycle_updated
+            )
+            if summary.result_storage == "artifacts":
+                self._write_search_summary_in_transaction(merged_summary)
+                self._write_search_lifecycle_in_transaction(lifecycle_updated)
+                self._connection.commit()
+                return merged_summary
+            payload_row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_search_jobs "
+                "WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if payload_row is None:
+                self._connection.commit()
+                return None
+            detailed = ResearchSearchJob.model_validate_json(payload_row[0])
+            detailed_trials = list(detailed.trials)
+            detailed_trials[ordinal] = detailed_trials[ordinal].model_copy(
+                update={"diagnostics": dict(diagnostics)}
+            )
+            detailed_updated = self._merge_search_lifecycle(
+                detailed.model_copy(
+                    update={"trials": detailed_trials, "diagnostics": job_diagnostics}
+                ),
+                lifecycle_updated,
+            )
+            self._write_search_job_in_transaction(detailed_updated)
+            self._write_search_summary_in_transaction(merged_summary)
+            self._write_search_lifecycle_in_transaction(lifecycle_updated)
+            self._connection.commit()
+            return detailed_updated
+        except Exception:
+            self._connection.rollback()
+            raise
+
     def finalize_research_search_job(
         self,
         job_id: str,
@@ -4721,6 +4822,14 @@ class SqliteStudioRunStore:
                         **counts,
                         "winner_eligible": winner_eligible,
                     },
+                }
+            )
+            updated = updated.model_copy(
+                update={
+                    "metadata": {
+                        **updated.metadata,
+                        "diagnostics": dict(summary.diagnostics),
+                    }
                 }
             )
             self._write_search_lifecycle_in_transaction(updated)

@@ -6528,6 +6528,10 @@ export interface components {
             };
             /** Configuration Identity */
             configuration_identity: string;
+            /** Diagnostics */
+            diagnostics?: {
+                [key: string]: unknown;
+            };
             /** Engine Configuration Identity */
             engine_configuration_identity?: string | null;
             /** Error */

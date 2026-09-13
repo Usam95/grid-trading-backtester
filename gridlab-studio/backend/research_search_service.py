@@ -9,6 +9,7 @@ parameter-search execution modes.
 from __future__ import annotations
 
 import copy
+import time
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,12 +47,15 @@ from backend.research_search import (
 )
 from backend.research_cache import RESEARCH_CACHE, TrialOutcomeReference
 from backend.research_admissibility import executed_identity_mismatch_reason
+from backend.research_artifacts import build_artifact_record, verify_artifact_record
+from backend.research_timing import ResearchTimingRecorder
 from backend import research_search_parallel
 from backend.research_search_parallel import (
     BoundedProcessPool,
     SearchWorkerTask,
     WorkerResult,
     conservative_worker_count,
+    current_process_peak_working_set_bytes,
     discard_staged_artifact,
     discard_staged_job_staging,
     process_memory_diagnostics,
@@ -99,6 +103,39 @@ TrialExecutor = Callable[
     [GridLabRunRequest, Any, Any, Path, Any],
     Any,
 ]
+
+
+def _timed_trial_executor(
+    timing: ResearchTimingRecorder,
+    executor: TrialExecutor,
+    request: GridLabRunRequest,
+    browser: Any,
+    panel: Any,
+    repository_root: Path,
+    defaults: Any,
+) -> Any:
+    """Time compatibility executors without changing their call contract."""
+    with timing.phase("evidence_construction"):
+        return executor(request, browser, panel, repository_root, defaults)
+
+
+def _record_trial_diagnostics_or_raise(
+    database: Path,
+    job_id: str,
+    ordinal: int,
+    diagnostics: dict[str, Any],
+    worker_id: str,
+) -> ResearchSearchJob:
+    """Persist diagnostics only while the coordinator still owns the lease."""
+    with SqliteStudioRunStore(database) as store:
+        updated = store.record_research_search_trial_diagnostics(
+            job_id, ordinal, diagnostics, worker_id=worker_id
+        )
+    if updated is None:
+        raise ResearchSearchProgressError(
+            "worker lease lost while recording research timings"
+        )
+    return updated
 
 
 def _project_or_error(project_id: str, store: SqliteStudioRunStore) -> ResearchProject:
@@ -707,15 +744,31 @@ class ResearchSearchApplicationService:
                 worker_cache_diagnostics[key] = worker_cache_diagnostics.get(
                     key, 0
                 ) + int(value)
+            worker_elapsed = max(float(getattr(result, "elapsed_seconds", 0.0)), 0.0)
+            peak_memory = max(int(getattr(result, "peak_memory_bytes", 0)), 0)
             if result.status == "COMPLETED":
+                timing = ResearchTimingRecorder()
+                timing.merge(getattr(result, "diagnostics", None))
+                parent_started = time.perf_counter()
                 reference = result.artifact_reference
                 if reference is None:
                     raise ResearchSearchProgressError(
                         f"worker completed trial {result.ordinal} without an artifact reference"
                     )
-                record = read_staged_artifact(
-                    reference, expected_job_id=job_id, expected_ordinal=result.ordinal
-                )
+                with timing.phase("verification"):
+                    record = read_staged_artifact(
+                        reference, expected_job_id=job_id, expected_ordinal=result.ordinal
+                    )
+                    timing.update_counts(
+                        artifact_sections=len(record.get("sections", {}))
+                    )
+                    timing.update_compressed_bytes(
+                        artifact=sum(
+                            int(item.get("byte_length", 0))
+                            for item in record.get("sections", {}).values()
+                        ),
+                        manifest=int(record.get("manifest_byte_length", 0)),
+                    )
                 if (
                     record["artifact_id"] != reference.get("artifact_id")
                     or record["result_id"] != reference.get("result_id")
@@ -763,10 +816,23 @@ class ResearchSearchApplicationService:
                             "execution_state": "failed",
                             "result_summary": copy.deepcopy(record["summary"]),
                             "error": mismatch,
+                            "diagnostics": timing.finalize(
+                                status="FAILED",
+                                worker_elapsed_seconds=worker_elapsed,
+                                process_elapsed_seconds=worker_elapsed,
+                                end_to_end_elapsed_seconds=(
+                                    worker_elapsed
+                                    + (time.perf_counter() - parent_started)
+                                ),
+                                peak_working_set_bytes=max(
+                                    peak_memory,
+                                    current_process_peak_working_set_bytes(),
+                                ),
+                            ),
                         }
                     )
                     with SqliteStudioRunStore(database) as store:
-                        store.seal_research_search_trial(
+                        updated = store.seal_research_search_trial(
                             job_id,
                             result.ordinal,
                             failed,
@@ -784,17 +850,19 @@ class ResearchSearchApplicationService:
                         "execution_identity": getattr(result, "execution_identity", None),
                         "result": None,
                         "result_summary": copy.deepcopy(record["summary"]),
+                        "diagnostics": getattr(result, "diagnostics", None) or {},
                     }
                 )
-                with SqliteStudioRunStore(database) as store:
-                    updated = store.seal_research_search_trial(
-                        job_id,
-                        result.ordinal,
-                        completed,
-                        worker_id=owner_worker_id,
-                        allow_legacy_embedded=legacy_compatibility,
-                        artifact_record=record,
-                    )
+                with timing.phase("persistence"):
+                    with SqliteStudioRunStore(database) as store:
+                        updated = store.seal_research_search_trial(
+                            job_id,
+                            result.ordinal,
+                            completed,
+                            worker_id=owner_worker_id,
+                            allow_legacy_embedded=legacy_compatibility,
+                            artifact_record=record,
+                        )
                 discard_staged_artifact(reference)
                 if updated is None:
                     raise ResearchSearchProgressError(
@@ -802,6 +870,30 @@ class ResearchSearchApplicationService:
                     )
                 if updated.status == "CANCELLED":
                     return
+                diagnostics = timing.finalize(
+                    status="COMPLETED",
+                    worker_elapsed_seconds=worker_elapsed,
+                    process_elapsed_seconds=worker_elapsed,
+                    end_to_end_elapsed_seconds=(
+                        worker_elapsed
+                        + (time.perf_counter() - parent_started)
+                    ),
+                    peak_working_set_bytes=max(
+                        peak_memory,
+                        current_process_peak_working_set_bytes(),
+                    ),
+                )
+                with SqliteStudioRunStore(database) as store:
+                    stored = store.record_research_search_trial_diagnostics(
+                        job_id,
+                        result.ordinal,
+                        diagnostics,
+                        worker_id=owner_worker_id,
+                    )
+                if stored is None:
+                    raise ResearchSearchProgressError(
+                        "worker lease lost while recording research timings"
+                    )
                 if completed.trial_cache_key:
                     stored_trial = next(
                         item
@@ -832,24 +924,86 @@ class ResearchSearchApplicationService:
                     )
                 completed_results += 1
             elif result.status == "FAILED":
+                timing = ResearchTimingRecorder()
+                timing.merge(getattr(result, "diagnostics", None))
+                parent_started = time.perf_counter()
                 failed = planned.model_copy(
                     update={
                         "status": "FAILED",
                         "execution_state": "failed",
                         "error": result.error or "process worker failed",
+                        "diagnostics": getattr(result, "diagnostics", None) or {},
                     }
                 )
-                with SqliteStudioRunStore(database) as store:
-                    updated = store.seal_research_search_trial(
-                        job_id,
-                        result.ordinal,
-                        failed,
-                        worker_id=owner_worker_id,
-                        allow_legacy_embedded=legacy_compatibility,
-                    )
+                with timing.phase("persistence"):
+                    with SqliteStudioRunStore(database) as store:
+                        updated = store.seal_research_search_trial(
+                            job_id,
+                            result.ordinal,
+                            failed,
+                            worker_id=owner_worker_id,
+                            allow_legacy_embedded=legacy_compatibility,
+                        )
+                    if updated is not None:
+                        _record_trial_diagnostics_or_raise(
+                            database,
+                            job_id,
+                            result.ordinal,
+                            failed.diagnostics,
+                            owner_worker_id,
+                        )
                 if updated is None:
                     raise ResearchSearchProgressError(
                         "worker lease lost while sealing failure"
+                    )
+                diagnostics = timing.finalize(
+                    status="FAILED",
+                    worker_elapsed_seconds=worker_elapsed,
+                    process_elapsed_seconds=worker_elapsed,
+                    end_to_end_elapsed_seconds=(
+                        worker_elapsed
+                        + (time.perf_counter() - parent_started)
+                    ),
+                    peak_working_set_bytes=max(
+                        peak_memory,
+                        current_process_peak_working_set_bytes(),
+                    ),
+                )
+                _record_trial_diagnostics_or_raise(
+                    database,
+                    job_id,
+                    result.ordinal,
+                    diagnostics,
+                    owner_worker_id,
+                )
+            elif result.status == "CANCELLED":
+                timing = ResearchTimingRecorder()
+                timing.merge(getattr(result, "diagnostics", None))
+                cancelled = planned.model_copy(
+                    update={
+                        "status": "CANCELLED",
+                        "execution_state": "cancelled",
+                        "error": result.error or "process worker cancelled",
+                        "diagnostics": getattr(result, "diagnostics", None)
+                        or timing.finalize(
+                            status="CANCELLED",
+                            worker_elapsed_seconds=worker_elapsed,
+                            process_elapsed_seconds=worker_elapsed,
+                            end_to_end_elapsed_seconds=worker_elapsed,
+                            peak_working_set_bytes=max(
+                                peak_memory,
+                                current_process_peak_working_set_bytes(),
+                            ),
+                        ),
+                    }
+                )
+                with SqliteStudioRunStore(database) as store:
+                    store.seal_research_search_trial(
+                        job_id,
+                        result.ordinal,
+                        cancelled,
+                        worker_id=owner_worker_id,
+                        allow_legacy_embedded=legacy_compatibility,
                     )
             elif result.status != "CANCELLED":
                 raise ResearchSearchProgressError(
@@ -920,6 +1074,16 @@ class ResearchSearchApplicationService:
                 store.finalize_cancelling_research_search_job(job_id)
             discard_staged_job_staging(staging_root, job_id=job_id)
         final = report.snapshot
+        with SqliteStudioRunStore(database) as store:
+            current = store.get_research_search_job_status(job_id)
+        timing_diagnostics = (
+            {} if current is None else dict(current.diagnostics.get("trial_timings", {}))
+        )
+        process_diagnostics = process_memory_diagnostics(
+            allocation_tracing=diagnostic_mode,
+            allocation_trace_peak_bytes=final.allocation_trace_high_water_bytes,
+        )
+        process_diagnostics["trial_timings"] = timing_diagnostics
         return {
             "configured_workers": final.configured_workers,
             "active_workers": final.active_workers,
@@ -930,10 +1094,7 @@ class ResearchSearchApplicationService:
             "memory_high_water_bytes": final.memory_high_water_bytes,
             "process_message_bytes": final.process_message_bytes,
             "worker_cache_diagnostics": worker_cache_diagnostics,
-            "diagnostics": process_memory_diagnostics(
-                allocation_tracing=diagnostic_mode,
-                allocation_trace_peak_bytes=final.allocation_trace_high_water_bytes,
-            ),
+            "diagnostics": process_diagnostics,
         }
 
     @staticmethod
@@ -994,6 +1155,8 @@ class ResearchSearchApplicationService:
                 )
             if claimed is None:
                 continue
+            timing = ResearchTimingRecorder()
+            trial_started = time.perf_counter()
             try:
                 request = _trial_request(project, selection, configuration, planned)
                 reusable = None
@@ -1004,6 +1167,13 @@ class ResearchSearchApplicationService:
                             claimed.project_id, planned.trial_cache_key
                         )
                 if reusable is not None:
+                    reused_diagnostics = timing.finalize(
+                        status="REUSED",
+                        worker_elapsed_seconds=time.perf_counter() - trial_started,
+                        process_elapsed_seconds=time.perf_counter() - trial_started,
+                        end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                        peak_working_set_bytes=current_process_peak_working_set_bytes(),
+                    )
                     sealed = planned.model_copy(
                         update={
                             "status": "COMPLETED",
@@ -1019,6 +1189,7 @@ class ResearchSearchApplicationService:
                             "result_summary": copy.deepcopy(reusable["result_summary"]),
                             "reused_from_job_id": reusable["job_id"],
                             "reused_from_trial_ordinal": reusable["trial_ordinal"],
+                            "diagnostics": reused_diagnostics,
                         }
                     )
                 else:
@@ -1035,10 +1206,17 @@ class ResearchSearchApplicationService:
                                 if claimed.preview.build_provenance is not None
                                 else None
                             ),
+                            timing=timing,
                         )
                         if trial_executor is None
-                        else trial_executor(
-                            request, browser, panel, repository_root, defaults
+                        else _timed_trial_executor(
+                            timing,
+                            trial_executor,
+                            request,
+                            browser,
+                            panel,
+                            repository_root,
+                            defaults,
                         )
                     )
                     actual_identity = (
@@ -1057,6 +1235,13 @@ class ResearchSearchApplicationService:
                                 "engine_configuration_identity": actual_identity,
                                 "result": failed_evidence,
                                 "error": mismatch,
+                                "diagnostics": timing.finalize(
+                                    status="FAILED",
+                                    worker_elapsed_seconds=time.perf_counter() - trial_started,
+                                    process_elapsed_seconds=time.perf_counter() - trial_started,
+                                    end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                                    peak_working_set_bytes=current_process_peak_working_set_bytes(),
+                                ),
                             }
                         )
                         with SqliteStudioRunStore(database) as store:
@@ -1067,10 +1252,19 @@ class ResearchSearchApplicationService:
                                 worker_id=owner_worker_id,
                                 allow_legacy_embedded=legacy_compatibility,
                             )
+                        if updated is not None:
+                            _record_trial_diagnostics_or_raise(
+                                database,
+                                job_id,
+                                planned.ordinal,
+                                sealed.diagnostics,
+                                owner_worker_id,
+                            )
                         if updated is None or updated.status == "CANCELLED":
                             return
                         raise ResearchSearchIdentityMismatch(mismatch)
-                    evidence_payload = evidence.model_dump(mode="json")
+                    with timing.phase("model_projection"):
+                        evidence_payload = evidence.model_dump(mode="json")
                     evidence_provenance = evidence_payload.setdefault("provenance", {})
                     if (
                         trial_executor is None
@@ -1092,6 +1286,13 @@ class ResearchSearchApplicationService:
                                 ),
                                 "result": evidence_payload,
                                 "error": mismatch,
+                                "diagnostics": timing.finalize(
+                                    status="FAILED",
+                                    worker_elapsed_seconds=time.perf_counter() - trial_started,
+                                    process_elapsed_seconds=time.perf_counter() - trial_started,
+                                    end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                                    peak_working_set_bytes=current_process_peak_working_set_bytes(),
+                                ),
                             }
                         )
                         with SqliteStudioRunStore(database) as store:
@@ -1101,6 +1302,14 @@ class ResearchSearchApplicationService:
                                 sealed,
                                 worker_id=owner_worker_id,
                                 allow_legacy_embedded=legacy_compatibility,
+                            )
+                        if updated is not None:
+                            _record_trial_diagnostics_or_raise(
+                                database,
+                                job_id,
+                                planned.ordinal,
+                                sealed.diagnostics,
+                                owner_worker_id,
                             )
                         if updated is None or updated.status == "CANCELLED":
                             return
@@ -1124,6 +1333,11 @@ class ResearchSearchApplicationService:
                         evidence_provenance.setdefault(
                             "execution_identity", planned.planned_execution_identity
                         )
+                    with timing.phase("hard_gate_evaluation"):
+                        staged_result = decorate_staged_evidence(
+                            planned,
+                            evaluate_hard_gates(evidence_payload),
+                        )
                     sealed = planned.model_copy(
                         update={
                             "status": "COMPLETED",
@@ -1132,27 +1346,86 @@ class ResearchSearchApplicationService:
                             "execution_identity": evidence_provenance.get(
                                 "execution_identity"
                             ),
-                            "result": decorate_staged_evidence(
-                                planned,
-                                evaluate_hard_gates(evidence_payload),
-                            ),
+                            "result": staged_result,
                         }
                     )
-                with SqliteStudioRunStore(database) as store:
-                    updated = store.seal_research_search_trial(
-                        job_id,
-                        planned.ordinal,
-                        sealed,
-                        worker_id=owner_worker_id,
-                        allow_legacy_embedded=legacy_compatibility,
-                        reuse_source=(
-                            (reusable["job_id"], reusable["trial_ordinal"])
-                            if reusable is not None
-                            else None
+                artifact_record = None
+                if isinstance(sealed.result, dict):
+                    engine_payload = sealed.result.get("engine", {})
+                    if isinstance(engine_payload, dict):
+                        timing.update_counts(
+                            bars=int(engine_payload.get("bars", 0) or 0),
+                            fills=len(engine_payload.get("trades", []) or []),
+                        )
+                if (
+                    sealed.status == "COMPLETED"
+                    and claimed.result_storage == "artifacts"
+                    and isinstance(sealed.result, dict)
+                ):
+                    with timing.phase("artifact_encoding_compression"):
+                        artifact_record = build_artifact_record(
+                            claimed, sealed, sealed.result, verify=False
+                        )
+                    with timing.phase("verification"):
+                        verify_artifact_record(
+                            artifact_record,
+                            expected_job=claimed,
+                            expected_trial=sealed,
+                            result=sealed.result,
+                        )
+                    timing.update_raw_bytes(result=artifact_record["result_byte_length"])
+                    timing.update_compressed_bytes(
+                        artifact=sum(
+                            item["byte_length"]
+                            for item in artifact_record["sections"].values()
                         ),
+                        manifest=artifact_record["manifest_byte_length"],
                     )
+                    timing.update_counts(
+                        artifact_sections=len(artifact_record["sections"])
+                    )
+                sealed = sealed.model_copy(
+                    update={
+                        "diagnostics": timing.finalize(
+                            status=sealed.status,
+                            worker_elapsed_seconds=time.perf_counter() - trial_started,
+                            process_elapsed_seconds=time.perf_counter() - trial_started,
+                            end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                            peak_working_set_bytes=current_process_peak_working_set_bytes(),
+                        )
+                    }
+                )
+                with timing.phase("persistence"):
+                    with SqliteStudioRunStore(database) as store:
+                        updated = store.seal_research_search_trial(
+                            job_id,
+                            planned.ordinal,
+                            sealed,
+                            worker_id=owner_worker_id,
+                            allow_legacy_embedded=legacy_compatibility,
+                            artifact_record=artifact_record,
+                            reuse_source=(
+                                (reusable["job_id"], reusable["trial_ordinal"])
+                                if reusable is not None
+                                else None
+                            ),
+                        )
                 if updated is None or updated.status == "CANCELLED":
                     return
+                final_diagnostics = timing.finalize(
+                    status=sealed.status,
+                    worker_elapsed_seconds=time.perf_counter() - trial_started,
+                    process_elapsed_seconds=time.perf_counter() - trial_started,
+                    end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                    peak_working_set_bytes=current_process_peak_working_set_bytes(),
+                )
+                _record_trial_diagnostics_or_raise(
+                    database,
+                    job_id,
+                    planned.ordinal,
+                    final_diagnostics,
+                    owner_worker_id,
+                )
                 if sealed.trial_cache_key and sealed.status == "COMPLETED":
                     stored = next(
                         item
@@ -1183,20 +1456,36 @@ class ResearchSearchApplicationService:
             except ResearchSearchIdentityMismatch:
                 raise
             except Exception as exc:  # preserve each failed trial outcome
+                failure_diagnostics = timing.finalize(
+                    status="FAILED",
+                    worker_elapsed_seconds=time.perf_counter() - trial_started,
+                    process_elapsed_seconds=time.perf_counter() - trial_started,
+                    end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                    peak_working_set_bytes=current_process_peak_working_set_bytes(),
+                )
                 failed = planned.model_copy(
                     update={
                         "status": "FAILED",
                         "execution_state": "failed",
                         "error": f"{type(exc).__name__}: {exc}",
+                        "diagnostics": failure_diagnostics,
                     }
                 )
                 with SqliteStudioRunStore(database) as store:
-                    store.seal_research_search_trial(
+                    updated = store.seal_research_search_trial(
                         job_id,
                         planned.ordinal,
                         failed,
                         worker_id=owner_worker_id,
                         allow_legacy_embedded=legacy_compatibility,
+                    )
+                if updated is not None:
+                    _record_trial_diagnostics_or_raise(
+                        database,
+                        job_id,
+                        planned.ordinal,
+                        failure_diagnostics,
+                        owner_worker_id,
                     )
 
     def _advance_staged_search(
@@ -1819,6 +2108,8 @@ class ResearchSearchApplicationService:
                     )
                 if claimed_trial is None:
                     continue
+                timing = ResearchTimingRecorder()
+                trial_started = time.perf_counter()
                 completed_before = sum(
                     item.status == "COMPLETED"
                     for item in claimed_trial.trials
@@ -1863,6 +2154,13 @@ class ResearchSearchApplicationService:
                                     "reused_from_trial_ordinal": reusable[
                                         "trial_ordinal"
                                     ],
+                                    "diagnostics": timing.finalize(
+                                        status="REUSED",
+                                        worker_elapsed_seconds=time.perf_counter() - trial_started,
+                                        process_elapsed_seconds=time.perf_counter() - trial_started,
+                                        end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                                        peak_working_set_bytes=current_process_peak_working_set_bytes(),
+                                    ),
                                 }
                             )
                             with SqliteStudioRunStore(database) as store:
@@ -1879,6 +2177,13 @@ class ResearchSearchApplicationService:
                                 )
                             if updated is None or updated.status == "CANCELLED":
                                 return
+                            _record_trial_diagnostics_or_raise(
+                                database,
+                                job_id,
+                                ordinal,
+                                reused.diagnostics,
+                                worker_id,
+                            )
                             RESEARCH_CACHE.put_trial(
                                 TrialOutcomeReference(
                                     cache_key=planned.trial_cache_key,
@@ -1947,13 +2252,21 @@ class ResearchSearchApplicationService:
                                 if verified_preview.build_provenance is not None
                                 else None
                             ),
+                            timing=timing,
                         )
                     else:
                         assert trial_executor is not None
-                        evidence = trial_executor(
-                            request, browser, panel, repository_root, defaults
+                        evidence = _timed_trial_executor(
+                            timing,
+                            trial_executor,
+                            request,
+                            browser,
+                            panel,
+                            repository_root,
+                            defaults,
                         )
-                    evidence_payload = evidence.model_dump(mode="json")
+                    with timing.phase("model_projection"):
+                        evidence_payload = evidence.model_dump(mode="json")
                     evidence_provenance = evidence_payload.get("provenance")
                     if not isinstance(evidence_provenance, dict):
                         evidence_provenance = {}
@@ -1985,6 +2298,16 @@ class ResearchSearchApplicationService:
                                 ),
                                 "result": evidence_payload,
                                 "error": mismatch,
+                                "diagnostics": timing.finalize(
+                                    status="FAILED",
+                                    worker_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
+                                    process_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
+                                    end_to_end_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
+                                    peak_working_set_bytes=current_process_peak_working_set_bytes(),
+                                ),
                             }
                         )
                         with SqliteStudioRunStore(database) as store:
@@ -2019,6 +2342,16 @@ class ResearchSearchApplicationService:
                                 ),
                                 "result": evidence_payload,
                                 "error": mismatch,
+                                "diagnostics": timing.finalize(
+                                    status="FAILED",
+                                    worker_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
+                                    process_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
+                                    end_to_end_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
+                                    peak_working_set_bytes=current_process_peak_working_set_bytes(),
+                                ),
                             }
                         )
                         with SqliteStudioRunStore(database) as store:
@@ -2054,6 +2387,11 @@ class ResearchSearchApplicationService:
                         evidence_provenance.setdefault(
                             "execution_identity", planned.planned_execution_identity
                         )
+                    with timing.phase("hard_gate_evaluation"):
+                        staged_result = decorate_staged_evidence(
+                            planned,
+                            evaluate_hard_gates(evidence_payload),
+                        )
                     sealed = planned.model_copy(
                         update={
                             "status": "COMPLETED",
@@ -2062,7 +2400,7 @@ class ResearchSearchApplicationService:
                             "execution_identity": evidence_provenance.get(
                                 "execution_identity"
                             ),
-                            "result": evidence_payload,
+                            "result": staged_result,
                         }
                     )
                 except ResearchSearchIdentityMismatch:
@@ -2077,16 +2415,79 @@ class ResearchSearchApplicationService:
                             "error": f"{type(exc).__name__}: {exc}",
                         }
                     )
-                with SqliteStudioRunStore(database) as store:
-                    updated = store.seal_research_search_trial(
-                        job_id,
-                        ordinal,
-                        sealed,
-                        worker_id=worker_id,
-                        allow_legacy_embedded=legacy_compatibility,
+                artifact_record = None
+                if isinstance(sealed.result, dict):
+                    engine_payload = sealed.result.get("engine", {})
+                    if isinstance(engine_payload, dict):
+                        timing.update_counts(
+                            bars=int(engine_payload.get("bars", 0) or 0),
+                            fills=len(engine_payload.get("trades", []) or []),
+                        )
+                if (
+                    sealed.status == "COMPLETED"
+                    and claimed.result_storage == "artifacts"
+                    and isinstance(sealed.result, dict)
+                ):
+                    with timing.phase("artifact_encoding_compression"):
+                        artifact_record = build_artifact_record(
+                            claimed, sealed, sealed.result, verify=False
+                        )
+                    with timing.phase("verification"):
+                        verify_artifact_record(
+                            artifact_record,
+                            expected_job=claimed,
+                            expected_trial=sealed,
+                            result=sealed.result,
+                        )
+                    timing.update_raw_bytes(result=artifact_record["result_byte_length"])
+                    timing.update_compressed_bytes(
+                        artifact=sum(
+                            item["byte_length"]
+                            for item in artifact_record["sections"].values()
+                        ),
+                        manifest=artifact_record["manifest_byte_length"],
                     )
+                    timing.update_counts(
+                        artifact_sections=len(artifact_record["sections"])
+                    )
+                sealed = sealed.model_copy(
+                    update={
+                        "diagnostics": timing.finalize(
+                            status=sealed.status,
+                            worker_elapsed_seconds=time.perf_counter() - trial_started,
+                            process_elapsed_seconds=time.perf_counter() - trial_started,
+                            end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                            peak_working_set_bytes=current_process_peak_working_set_bytes(),
+                        )
+                    }
+                )
+                with timing.phase("persistence"):
+                    with SqliteStudioRunStore(database) as store:
+                        updated = store.seal_research_search_trial(
+                            job_id,
+                            ordinal,
+                            sealed,
+                            worker_id=worker_id,
+                            allow_legacy_embedded=legacy_compatibility,
+                            artifact_record=artifact_record,
+                            reuse_source=(
+                                (reusable["job_id"], reusable["trial_ordinal"])
+                                if reusable is not None
+                                else None
+                            ),
+                        )
                 if updated is None or updated.status == "CANCELLED":
                     return
+                final_diagnostics = timing.finalize(
+                    status=sealed.status,
+                    worker_elapsed_seconds=time.perf_counter() - trial_started,
+                    process_elapsed_seconds=time.perf_counter() - trial_started,
+                    end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                    peak_working_set_bytes=current_process_peak_working_set_bytes(),
+                )
+                _record_trial_diagnostics_or_raise(
+                    database, job_id, ordinal, final_diagnostics, worker_id
+                )
                 if (
                     sealed.status == "COMPLETED"
                     and sealed.trial_cache_key

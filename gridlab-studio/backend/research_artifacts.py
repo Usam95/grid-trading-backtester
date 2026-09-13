@@ -310,7 +310,7 @@ def partition_payloads(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def build_artifact_record(
-    job: Any, trial: Any, result: dict[str, Any]
+    job: Any, trial: Any, result: dict[str, Any], *, verify: bool = True
 ) -> dict[str, Any]:
     """Build immutable metadata and compressed section bytes for one trial."""
     result_bytes = canonical_json(result)
@@ -365,7 +365,8 @@ def build_artifact_record(
         "evidence_stage_identity": getattr(trial, "evidence_stage_identity", None),
         "finalist_source_ordinal": getattr(trial, "finalist_source_ordinal", None),
     }
-    verify_artifact_record(record, result=result)
+    if verify:
+        verify_artifact_record(record, result=result)
     return record
 
 

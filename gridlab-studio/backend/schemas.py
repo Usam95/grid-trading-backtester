@@ -1091,6 +1091,8 @@ class ResearchSearchTrial(_Block):
     artifact_byte_length: Optional[int] = Field(default=None, ge=0)
     artifact_sections: list[str] = Field(default_factory=list)
     result_summary: dict[str, Any] = Field(default_factory=dict)
+    # Operational timings are durable status diagnostics, never evidence.
+    diagnostics: dict[str, Any] = Field(default_factory=dict)
     error: Optional[str] = None
 
 

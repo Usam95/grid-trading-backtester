@@ -14648,6 +14648,11 @@
             "title": "Configuration Identity",
             "type": "string"
           },
+          "diagnostics": {
+            "additionalProperties": true,
+            "title": "Diagnostics",
+            "type": "object"
+          },
           "engine_configuration_identity": {
             "anyOf": [
               {

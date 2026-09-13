@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -75,6 +76,7 @@ from backend.research_cache import (
     preprocessing_identity,
     raw_market_identity,
 )
+from backend.research_timing import ResearchTimingRecorder
 
 
 GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION = "gridlab-run-evidence/v3"
@@ -1052,6 +1054,7 @@ def _run_engine(
     *,
     progress_callback: Callable[[int, int], None] | None = None,
     build_provenance: dict[str, Any] | None = None,
+    timing: ResearchTimingRecorder | None = None,
 ) -> GridLabRunEvidence:
     dataset = (
         selection.dataset.model_dump(exclude_none=True)
@@ -1064,10 +1067,11 @@ def _run_engine(
 
     # The canonical run receives a fresh strategy/engine, while its market
     # array and past-only indicator traces are immutable process-scope values.
-    run_spec = BacktestSpec.from_dict({**effective})
-    config = _build_config(run_spec)
-    strategy = _build_strategy(run_spec)
-    prepared = _prepared_market_data(selection, repository_root, run_spec)
+    with timing.phase("data_preparation") if timing else nullcontext():
+        run_spec = BacktestSpec.from_dict({**effective})
+        config = _build_config(run_spec)
+        strategy = _build_strategy(run_spec)
+        prepared = _prepared_market_data(selection, repository_root, run_spec)
     snapshot = prepared.snapshot_copy()
     data = prepared.data_source()
     engine = BacktestEngine(config)
@@ -1080,14 +1084,24 @@ def _run_engine(
         dataset_identity=selection.dataset_identity,
     )
     RESEARCH_CACHE.record("engine_executions")
-    result = engine.run(
-        data,
-        strategy,
-        accounting=accounting,
-        progress_callback=progress_callback,
-        execution=run_spec.execution,
-    )
-    execution_provenance = result.execution_provenance.as_dict()
+    with timing.phase("canonical_replay") if timing else nullcontext():
+        result = engine.run(
+            data,
+            strategy,
+            accounting=accounting,
+            progress_callback=progress_callback,
+            execution=run_spec.execution,
+        )
+    if timing is not None:
+        timing.set_engine_timings(result.timing)
+        timing.update_counts(
+            bars=len(data.as_list()),
+            indicator_snapshots=len(getattr(strategy, "_regime_policy", None).snapshots)
+            if getattr(strategy, "_regime_policy", None) is not None
+            else 0,
+        )
+        timing.update_raw_bytes(prepared_market_data=prepared.byte_size)
+    execution_provenance = result.execution_provenance.as_dict(include_timings=False)
     admitted_provenance = dict(build_provenance or {})
     if admitted_provenance:
         runtime_provenance = build_research_build_provenance(
@@ -1117,70 +1131,76 @@ def _run_engine(
                 "admitted research build identity changed before execution: "
                 + ", ".join(changed_inputs)
             )
-    ticket48 = build_gridlab_engine_evidence(
-        result,
-        quote_asset=cast(str, dataset["quote_asset"]),
-        paired_cycles_unavailable_reason=accounting_unavailable_reason,
-    )
-    metrics = compute_metrics(result)
-    benchmarks = {
-        "buy_and_hold": buy_and_hold(
-            result.close, config.initial_cash, config.fees.taker
-        ),
-        "dca": dca_benchmark(result.close, config.initial_cash, fee=config.fees.taker),
-    }
-    result_dict = facade_result_to_dict(result, metrics, benchmarks)
-    engine_evidence = GridLabRunEngineEvidence(
-        symbol=result_dict["symbol"],
-        bars=result_dict["bars"],
-        start=_coerce_datetime(result_dict["start"])
-        if result_dict.get("start")
-        else None,
-        end=_coerce_datetime(result_dict["end"]) if result_dict.get("end") else None,
-        initial_cash=result.initial_cash,
-        final_equity=result.final_equity,
-        fees_paid=result.fees_paid,
-        metrics=result_dict["metrics"],
-        benchmarks=result_dict["benchmarks"],
-        execution_provenance=execution_provenance,
-        equity_curve=result_dict["equity_curve"],
-        price_curve=result_dict["price_curve"],
-        indicator_snapshots=[
-            GridLabIndicatorSnapshotEvidence.model_validate(
-                {
-                    "schema_version": snapshot.schema_version,
-                    "classifier_version": snapshot.classifier_version,
-                    "bar_index": snapshot.bar_index,
-                    "timestamp": snapshot.timestamp,
-                    "close": candle.close,
-                    "fast_ema": snapshot.fast_ema,
-                    "slow_ema": snapshot.slow_ema,
-                    "ema_relationship": snapshot.ema_relationship,
-                    "ema_slope": snapshot.ema_slope,
-                    "rsi": snapshot.rsi,
-                    "adx": snapshot.adx,
-                    "atr": snapshot.atr,
-                    "atr_pct": snapshot.atr_pct,
-                    "volatility_percentile": snapshot.volatility_percentile,
-                    "warmup": snapshot.warmup,
-                    "missing_values": snapshot.missing_values,
-                    "state": snapshot.state,
-                    "reason": snapshot.reason,
-                }
-            )
-            for candle, snapshot in zip(
-                data.as_list(),
-                getattr(getattr(strategy, "_regime_policy", None), "snapshots", []),
-            )
-        ],
-        rejections=result_dict["rejections"],
-        trades=result_dict["trades"],
-        liquidated=result_dict["liquidated"],
-    )
-    raw_epoch_records = list(getattr(strategy, "epochs", []))
-    all_epochs = [
-        GridLabEpochEvidence.model_validate(record) for record in raw_epoch_records
-    ]
+    with timing.phase("evidence_construction") if timing else nullcontext():
+        ticket48 = build_gridlab_engine_evidence(
+            result,
+            quote_asset=cast(str, dataset["quote_asset"]),
+            paired_cycles_unavailable_reason=accounting_unavailable_reason,
+        )
+        metrics = compute_metrics(result)
+        benchmarks = {
+            "buy_and_hold": buy_and_hold(
+                result.close, config.initial_cash, config.fees.taker
+            ),
+            "dca": dca_benchmark(result.close, config.initial_cash, fee=config.fees.taker),
+        }
+        result_dict = facade_result_to_dict(result, metrics, benchmarks)
+    with timing.phase("model_projection") if timing else nullcontext():
+        engine_evidence = GridLabRunEngineEvidence(
+            symbol=result_dict["symbol"],
+            bars=result_dict["bars"],
+            start=_coerce_datetime(result_dict["start"])
+            if result_dict.get("start")
+            else None,
+            end=(
+                _coerce_datetime(result_dict["end"])
+                if result_dict.get("end")
+                else None
+            ),
+            initial_cash=result.initial_cash,
+            final_equity=result.final_equity,
+            fees_paid=result.fees_paid,
+            metrics=result_dict["metrics"],
+            benchmarks=result_dict["benchmarks"],
+            execution_provenance=execution_provenance,
+            equity_curve=result_dict["equity_curve"],
+            price_curve=result_dict["price_curve"],
+            indicator_snapshots=[
+                GridLabIndicatorSnapshotEvidence.model_validate(
+                    {
+                        "schema_version": snapshot.schema_version,
+                        "classifier_version": snapshot.classifier_version,
+                        "bar_index": snapshot.bar_index,
+                        "timestamp": snapshot.timestamp,
+                        "close": candle.close,
+                        "fast_ema": snapshot.fast_ema,
+                        "slow_ema": snapshot.slow_ema,
+                        "ema_relationship": snapshot.ema_relationship,
+                        "ema_slope": snapshot.ema_slope,
+                        "rsi": snapshot.rsi,
+                        "adx": snapshot.adx,
+                        "atr": snapshot.atr,
+                        "atr_pct": snapshot.atr_pct,
+                        "volatility_percentile": snapshot.volatility_percentile,
+                        "warmup": snapshot.warmup,
+                        "missing_values": snapshot.missing_values,
+                        "state": snapshot.state,
+                        "reason": snapshot.reason,
+                    }
+                )
+                for candle, snapshot in zip(
+                    data.as_list(),
+                    getattr(getattr(strategy, "_regime_policy", None), "snapshots", []),
+                )
+            ],
+            rejections=result_dict["rejections"],
+            trades=result_dict["trades"],
+            liquidated=result_dict["liquidated"],
+        )
+        raw_epoch_records = list(getattr(strategy, "epochs", []))
+        all_epochs = [
+            GridLabEpochEvidence.model_validate(record) for record in raw_epoch_records
+        ]
     epochs = [record for record in all_epochs if record.grid_plan_epoch_id is not None]
     transition_evidence = [
         record
@@ -1233,62 +1253,72 @@ def _run_engine(
         admitted_provenance["execution_identity"] = actual_execution_identity
         admitted_provenance["execution"] = execution_provenance
         admitted_provenance["limitations"] = sorted(set(limitations))
-    evidence = GridLabRunEvidence(
-        schema_version=GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
-        provenance=GridLabEvidenceProvenance(
-            computed=run_completed,
-            unverified_sections=unverified_sections,
-            required_sections=[
-                "submitted_configuration",
-                "dataset",
-                "engine",
-                "epochs",
-                "transition_evidence",
-                "transition_posture_evidence",
-                "turnover",
-                *(
-                    ["paired_cycles"]
-                    if ticket48.paired_cycles.status == "computed"
-                    else []
+    with timing.phase("model_projection") if timing else nullcontext():
+        evidence = GridLabRunEvidence(
+            schema_version=GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION,
+            provenance=GridLabEvidenceProvenance(
+                computed=run_completed,
+                unverified_sections=unverified_sections,
+                required_sections=[
+                    "submitted_configuration",
+                    "dataset",
+                    "engine",
+                    "epochs",
+                    "transition_evidence",
+                    "transition_posture_evidence",
+                    "turnover",
+                    *(
+                        ["paired_cycles"]
+                        if ticket48.paired_cycles.status == "computed"
+                        else []
+                    ),
+                    "terminal_disposal",
+                    "warnings",
+                ],
+                build_identity=admitted_provenance.get("build_identity"),
+                source_revision=admitted_provenance.get("source_revision"),
+                source_status=admitted_provenance.get("source_status"),
+                source_tree_identity=admitted_provenance.get("source_tree_identity"),
+                dependency_lock_identity=admitted_provenance.get(
+                    "dependency_lock_identity"
                 ),
-                "terminal_disposal",
-                "warnings",
-            ],
-            build_identity=admitted_provenance.get("build_identity"),
-            source_revision=admitted_provenance.get("source_revision"),
-            source_status=admitted_provenance.get("source_status"),
-            source_tree_identity=admitted_provenance.get("source_tree_identity"),
-            dependency_lock_identity=admitted_provenance.get(
-                "dependency_lock_identity"
+                evidence_schema_identity=admitted_provenance.get(
+                    "evidence_schema_identity", GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION
+                ),
+                execution_identity=actual_execution_identity,
+                portable_reuse=admitted_provenance.get("portable_reuse"),
             ),
-            evidence_schema_identity=admitted_provenance.get(
-                "evidence_schema_identity", GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION
+            submitted_configuration=GridLabRunConfigurationEvidence(
+                submitted=submitted,
+                effective=effective,
+                submitted_identity=submitted_identity,
+                effective_identity=_canonical_identity("gridlab-effective/v1", effective),
+                active_fields=_regime_field_activity(effective.get("grid", {}))[0],
+                ignored_fields=_regime_field_activity(effective.get("grid", {}))[1],
+                summary=build_gridlab_run_configuration_summary(request, effective),
             ),
-            execution_identity=actual_execution_identity,
-            portable_reuse=admitted_provenance.get("portable_reuse"),
-        ),
-        submitted_configuration=GridLabRunConfigurationEvidence(
-            submitted=submitted,
-            effective=effective,
-            submitted_identity=submitted_identity,
-            effective_identity=_canonical_identity("gridlab-effective/v1", effective),
-            active_fields=_regime_field_activity(effective.get("grid", {}))[0],
-            ignored_fields=_regime_field_activity(effective.get("grid", {}))[1],
-            summary=build_gridlab_run_configuration_summary(request, effective),
-        ),
-        dataset=GridLabRunDatasetEvidence(
-            selection=selection,
-            snapshot=snapshot,
-        ),
-        engine=engine_evidence,
-        epochs=epochs,
-        transition_evidence=transition_evidence if run_completed else None,
-        posture_evidence=posture_evidence,
-        turnover=ticket48.turnover,
-        paired_cycles=ticket48.paired_cycles,
-        terminal_disposal=ticket48.terminal_disposal,
-        warnings=warnings,
-    )
+            dataset=GridLabRunDatasetEvidence(
+                selection=selection,
+                snapshot=snapshot,
+            ),
+            engine=engine_evidence,
+            epochs=epochs,
+            transition_evidence=transition_evidence if run_completed else None,
+            posture_evidence=posture_evidence,
+            turnover=ticket48.turnover,
+            paired_cycles=ticket48.paired_cycles,
+            terminal_disposal=ticket48.terminal_disposal,
+            warnings=warnings,
+        )
+    if timing is not None:
+        timing.update_counts(
+            fills=len(result.fills),
+            epochs=len(epochs),
+            transitions=len(transition_evidence),
+            posture_intervals=(
+                len(posture_evidence.intervals) if posture_evidence is not None else 0
+            ),
+        )
     return evidence
 
 
@@ -1301,9 +1331,11 @@ def compute_gridlab_run_evidence(
     *,
     progress_callback: Callable[[int, int], None] | None = None,
     build_provenance: dict[str, Any] | None = None,
+    timing: ResearchTimingRecorder | None = None,
 ) -> GridLabRunEvidence:
     configuration = configuration or build_gridlab_studio_configuration()
-    selection = resolve_gridlab_submission_selection(request, browser, panel)
+    with timing.phase("data_preparation") if timing else nullcontext():
+        selection = resolve_gridlab_submission_selection(request, browser, panel)
     return _run_engine(
         request,
         selection,
@@ -1311,6 +1343,7 @@ def compute_gridlab_run_evidence(
         configuration,
         progress_callback=progress_callback,
         build_provenance=build_provenance,
+        timing=timing,
     )
 
 

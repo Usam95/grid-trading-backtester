@@ -38,6 +38,7 @@ from backend.research_artifacts import (
 )
 from backend.research_search import decorate_staged_evidence, evaluate_hard_gates
 from backend.research_cache import RESEARCH_CACHE
+from backend.research_timing import ResearchTimingRecorder
 from backend.schemas import GridLabRunRequest, ResearchSearchTrial
 from backend.studio_analysis import DatasetAnalysisService
 from gridlab.data.binance_panel import read_synchronized_production_archive
@@ -99,6 +100,7 @@ class WorkerResult:
     peak_memory_bytes: int = 0
     cache_diagnostics: dict[str, int] | None = None
     allocation_trace_peak_bytes: int = 0
+    diagnostics: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -226,6 +228,7 @@ def _process_memory_bytes() -> int:
             return int(counters.PeakWorkingSetSize)
         except (AttributeError, OSError, TypeError):
             return 0
+
     try:
         import resource
 
@@ -233,6 +236,11 @@ def _process_memory_bytes() -> int:
         return value * (1024 if os.uname().sysname == "Linux" else 1)
     except (ImportError, AttributeError, OSError):
         return 0
+
+
+def current_process_peak_working_set_bytes() -> int:
+    """Expose the existing low-cost process metric to serial orchestration."""
+    return _process_memory_bytes()
 
 
 def _artifact_job_descriptor(task: SearchWorkerTask) -> Any:
@@ -349,60 +357,114 @@ def run_canonical_search_trial(
     """Execute one canonical trial and stage only its immutable artifact."""
     started = time.perf_counter()
     cpu_started = time.process_time()
-    if cancel_event.is_set():
-        raise SearchWorkerCancelled("search cancellation requested")
-    discard_staged_trial_staging(
-        task.staging_root, job_id=task.job_id, ordinal=task.ordinal
-    )
-    scope = RESEARCH_CACHE.begin_scope()
-    browser, panel = _canonical_context(task.repository_root)
-    request = GridLabRunRequest.model_validate(task.request)
-    trial = ResearchSearchTrial.model_validate(task.trial)
-
-    def report(completed: int, total: int) -> None:
+    timing = ResearchTimingRecorder()
+    try:
         if cancel_event.is_set():
             raise SearchWorkerCancelled("search cancellation requested")
-        progress(completed, total)
+        discard_staged_trial_staging(
+            task.staging_root, job_id=task.job_id, ordinal=task.ordinal
+        )
+        scope = RESEARCH_CACHE.begin_scope()
+        browser, panel = _canonical_context(task.repository_root)
+        request = GridLabRunRequest.model_validate(task.request)
+        trial = ResearchSearchTrial.model_validate(task.trial)
 
-    evidence = compute_gridlab_run_evidence(
-        request,
-        browser,
-        panel,
-        Path(task.repository_root),
-        build_gridlab_studio_configuration(),
-        progress_callback=report,
-        build_provenance=task.build_provenance,
-    )
-    result = decorate_staged_evidence(
-        trial, evaluate_hard_gates(evidence.model_dump(mode="json"))
-    )
-    trial = trial.model_copy(
-        update={
-            "engine_configuration_identity": evidence.submitted_configuration.effective_identity,
-            "execution_identity": evidence.provenance.execution_identity,
-        }
-    )
-    artifact_record = build_artifact_record(
-        _artifact_job_descriptor(task), trial, result
-    )
-    artifact_reference = _stage_worker_artifact(task, artifact_record)
-    elapsed = time.perf_counter() - started
-    return WorkerResult(
-        job_id=task.job_id,
-        ordinal=task.ordinal,
-        worker_id="",
-        status="COMPLETED",
-        engine_configuration_identity=(
-            evidence.submitted_configuration.effective_identity
-        ),
-        execution_identity=evidence.provenance.execution_identity,
-        artifact_reference=artifact_reference,
-        result_summary=artifact_record["summary"],
-        elapsed_seconds=elapsed,
-        cpu_seconds=time.process_time() - cpu_started,
-        peak_memory_bytes=_process_memory_bytes(),
-        cache_diagnostics=RESEARCH_CACHE.scope_diagnostics(scope),
-    )
+        def report(completed: int, total: int) -> None:
+            if cancel_event.is_set():
+                raise SearchWorkerCancelled("search cancellation requested")
+            progress(completed, total)
+
+        evidence = compute_gridlab_run_evidence(
+            request,
+            browser,
+            panel,
+            Path(task.repository_root),
+            build_gridlab_studio_configuration(),
+            progress_callback=report,
+            build_provenance=task.build_provenance,
+            timing=timing,
+        )
+        with timing.phase("model_projection"):
+            evidence_payload = evidence.model_dump(mode="json")
+        with timing.phase("hard_gate_evaluation"):
+            result = decorate_staged_evidence(
+                trial, evaluate_hard_gates(evidence_payload)
+            )
+        trial = trial.model_copy(
+            update={
+                "engine_configuration_identity": evidence.submitted_configuration.effective_identity,
+                "execution_identity": evidence.provenance.execution_identity,
+            }
+        )
+        with timing.phase("artifact_encoding_compression"):
+            artifact_record = build_artifact_record(
+                _artifact_job_descriptor(task), trial, result, verify=False
+            )
+        with timing.phase("verification"):
+            verify_artifact_record(artifact_record, result=result)
+        timing.update_counts(
+            bars=int(result.get("engine", {}).get("bars", 0)),
+            fills=len(result.get("engine", {}).get("trades", [])),
+            artifact_sections=len(artifact_record["sections"]),
+        )
+        timing.update_raw_bytes(result=artifact_record["result_byte_length"])
+        timing.update_compressed_bytes(
+            artifact=sum(
+                descriptor["byte_length"]
+                for descriptor in artifact_record["sections"].values()
+            ),
+            manifest=artifact_record["manifest_byte_length"],
+        )
+        with timing.phase("staging"):
+            artifact_reference = _stage_worker_artifact(task, artifact_record)
+        elapsed = time.perf_counter() - started
+        diagnostics = timing.finalize(
+            status="COMPLETED",
+            worker_elapsed_seconds=elapsed,
+            process_elapsed_seconds=elapsed,
+            peak_working_set_bytes=_process_memory_bytes(),
+        )
+        return WorkerResult(
+            job_id=task.job_id,
+            ordinal=task.ordinal,
+            worker_id="",
+            status="COMPLETED",
+            engine_configuration_identity=(
+                evidence.submitted_configuration.effective_identity
+            ),
+            execution_identity=evidence.provenance.execution_identity,
+            artifact_reference=artifact_reference,
+            result_summary=artifact_record["summary"],
+            elapsed_seconds=elapsed,
+            cpu_seconds=time.process_time() - cpu_started,
+            peak_memory_bytes=_process_memory_bytes(),
+            cache_diagnostics=RESEARCH_CACHE.scope_diagnostics(scope),
+            diagnostics=diagnostics,
+        )
+    except SearchWorkerCancelled as exc:
+        setattr(
+            exc,
+            "research_timing_diagnostics",
+            timing.finalize(
+                status="CANCELLED",
+                worker_elapsed_seconds=time.perf_counter() - started,
+                process_elapsed_seconds=time.perf_counter() - started,
+                peak_working_set_bytes=_process_memory_bytes(),
+            ),
+        )
+        raise
+    except Exception as exc:
+        setattr(
+            exc,
+            "research_timing_diagnostics",
+            timing.finalize(
+                status="FAILED",
+                worker_elapsed_seconds=time.perf_counter() - started,
+                process_elapsed_seconds=time.perf_counter() - started,
+                peak_working_set_bytes=_process_memory_bytes(),
+            ),
+        )
+        raise
 
 
 def _worker_loop(
@@ -459,6 +521,7 @@ def _worker_loop(
                     elapsed_seconds=time.perf_counter() - started,
                     cpu_seconds=0.0,
                     peak_memory_bytes=_process_memory_bytes(),
+                    diagnostics=getattr(exc, "research_timing_diagnostics", None),
                 )
             except Exception as exc:  # preserve a trial-local failure
                 discard_staged_trial_staging(
@@ -473,6 +536,22 @@ def _worker_loop(
                     elapsed_seconds=time.perf_counter() - started,
                     cpu_seconds=max(time.process_time() - cpu_started, 0.0),
                     peak_memory_bytes=_process_memory_bytes(),
+                    diagnostics=getattr(exc, "research_timing_diagnostics", None),
+                )
+            if result.diagnostics is None:
+                fallback_timing = ResearchTimingRecorder()
+                fallback_timing.add_duration(
+                    "canonical_replay", result.elapsed_seconds
+                )
+                result = replace(
+                    result,
+                    diagnostics=fallback_timing.finalize(
+                        status=result.status,
+                        worker_elapsed_seconds=result.elapsed_seconds,
+                        process_elapsed_seconds=result.elapsed_seconds,
+                        end_to_end_elapsed_seconds=result.elapsed_seconds,
+                        peak_working_set_bytes=result.peak_memory_bytes,
+                    ),
                 )
             if allocation_tracing:
                 result = replace(
