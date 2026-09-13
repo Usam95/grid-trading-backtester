@@ -21,13 +21,13 @@ from backend.schemas import (
     GridLabAttributedFeeEvidence,
     GridLabCompletedPairedCycleEvidence,
     GridLabDatasetSelectionResponse,
-    GridLabIndicatorSnapshotEvidence,
     GridLabEpochEvidence,
     GridLabEvidenceProvenance,
     GridLabRunConfigurationEvidence,
     GridLabRunDatasetEvidence,
     GridLabRunEngineEvidence,
     GridLabRunEvidence,
+    GridLabRegimeEvidence,
     GridLabRunJob,
     GridLabRunJobIdentity,
     GridLabRunRequest,
@@ -62,8 +62,8 @@ from gridlab.results.benchmarks import buy_and_hold, dca_benchmark
 from gridlab.results.metrics import compute_metrics
 from gridlab.research.transition_posture import (
     COMPACTION_SCHEMA_VERSION,
-    compact_transition_posture_evidence,
 )
+from gridlab.research.regime_evidence import contract_regime_evidence
 from gridlab.indicators.regime import (
     REGIME_CLASSIFIER_VERSION,
     classify_regime_snapshots,
@@ -79,7 +79,7 @@ from backend.research_cache import (
 from backend.research_timing import ResearchTimingRecorder
 
 
-GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION = "gridlab-run-evidence/v3"
+GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION = "gridlab-run-evidence/v4"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1096,9 +1096,9 @@ def _run_engine(
         timing.set_engine_timings(result.timing)
         timing.update_counts(
             bars=len(data.as_list()),
-            indicator_snapshots=len(getattr(strategy, "_regime_policy", None).snapshots)
-            if getattr(strategy, "_regime_policy", None) is not None
-            else 0,
+            indicator_snapshots=len(
+                getattr(getattr(strategy, "_regime_policy", None), "snapshots", [])
+            ),
         )
         timing.update_raw_bytes(prepared_market_data=prepared.byte_size)
     execution_provenance = result.execution_provenance.as_dict(include_timings=False)
@@ -1145,6 +1145,29 @@ def _run_engine(
             "dca": dca_benchmark(result.close, config.initial_cash, fee=config.fees.taker),
         }
         result_dict = facade_result_to_dict(result, metrics, benchmarks)
+    raw_snapshots = tuple(
+        getattr(getattr(strategy, "_regime_policy", None), "snapshots", [])
+    )
+    raw_epoch_records = list(getattr(strategy, "epochs", []))
+    raw_epoch_count = sum(
+        1
+        for record in raw_epoch_records
+        if record.get("grid_plan_epoch_id") is not None
+    )
+    # Contract the ordered strategy trace before constructing one Pydantic
+    # object per replay bar or per repeated blocked outcome.
+    run_completed = bool(raw_epoch_count) and len(raw_snapshots) == len(data.as_list())
+    regime_contract = (
+        contract_regime_evidence(
+            raw_snapshots,
+            raw_epoch_records,
+            source_bar_count=len(data.as_list()),
+            complete=run_completed,
+            indicator_context=data.as_list(),
+        )
+        if raw_snapshots
+        else None
+    )
     with timing.phase("model_projection") if timing else nullcontext():
         engine_evidence = GridLabRunEngineEvidence(
             symbol=result_dict["symbol"],
@@ -1165,55 +1188,45 @@ def _run_engine(
             execution_provenance=execution_provenance,
             equity_curve=result_dict["equity_curve"],
             price_curve=result_dict["price_curve"],
-            indicator_snapshots=[
-                GridLabIndicatorSnapshotEvidence.model_validate(
-                    {
-                        "schema_version": snapshot.schema_version,
-                        "classifier_version": snapshot.classifier_version,
-                        "bar_index": snapshot.bar_index,
-                        "timestamp": snapshot.timestamp,
-                        "close": candle.close,
-                        "fast_ema": snapshot.fast_ema,
-                        "slow_ema": snapshot.slow_ema,
-                        "ema_relationship": snapshot.ema_relationship,
-                        "ema_slope": snapshot.ema_slope,
-                        "rsi": snapshot.rsi,
-                        "adx": snapshot.adx,
-                        "atr": snapshot.atr,
-                        "atr_pct": snapshot.atr_pct,
-                        "volatility_percentile": snapshot.volatility_percentile,
-                        "warmup": snapshot.warmup,
-                        "missing_values": snapshot.missing_values,
-                        "state": snapshot.state,
-                        "reason": snapshot.reason,
-                    }
-                )
-                for candle, snapshot in zip(
-                    data.as_list(),
-                    getattr(getattr(strategy, "_regime_policy", None), "snapshots", []),
-                )
-            ],
+            indicator_snapshots=(
+                regime_contract.indicator_series if regime_contract is not None else []
+            ),
             rejections=result_dict["rejections"],
             trades=result_dict["trades"],
             liquidated=result_dict["liquidated"],
         )
-        raw_epoch_records = list(getattr(strategy, "epochs", []))
-        all_epochs = [
-            GridLabEpochEvidence.model_validate(record) for record in raw_epoch_records
-        ]
-    epochs = [record for record in all_epochs if record.grid_plan_epoch_id is not None]
-    transition_evidence = [
-        record
-        for record in all_epochs
-        if record.status is not None and record.grid_plan_epoch_id is None
-    ]
-    # ``computed`` tracks whether the run reached the evidence-producing end of
-    # replay, not whether any transitions happened. A completed run can have
-    # zero transitions and still produce trustworthy evidence; an incomplete
-    # run leaves the epoch stream empty or truncated.
-    run_completed = bool(epochs) and len(engine_evidence.indicator_snapshots) == len(
-        data.as_list()
-    )
+        epochs = (
+            [
+                GridLabEpochEvidence.model_validate(record)
+                for record in (regime_contract.epoch_records if regime_contract else ())
+            ]
+            if regime_contract is not None
+            else []
+        )
+        transition_records = (
+            [
+                GridLabEpochEvidence.model_validate(record)
+                for record in (
+                    regime_contract.transition_records if regime_contract else ()
+                )
+            ]
+            if regime_contract is not None
+            else []
+        )
+        transition_evidence = transition_records if run_completed else None
+        posture_evidence = (
+            GridLabTransitionPostureEvidence.model_validate(
+                regime_contract.posture_evidence
+            )
+            if regime_contract is not None
+            and regime_contract.posture_evidence is not None
+            else None
+        )
+        regime_evidence = (
+            GridLabRegimeEvidence.model_validate(regime_contract.to_payload())
+            if regime_contract is not None
+            else None
+        )
     warnings: list[str] = []
     if result.liquidated:
         warnings.append("liquidated")
@@ -1230,13 +1243,6 @@ def _run_engine(
             f"paired_cycles_unavailable:{ticket48.paired_cycles.unavailable_reason}"
         )
     warnings.extend(_economic_spacing_warnings(config, strategy))
-    posture_evidence = (
-        GridLabTransitionPostureEvidence.model_validate(
-            compact_transition_posture_evidence(raw_epoch_records).to_payload()
-        )
-        if run_completed
-        else None
-    )
     unverified_sections = (
         [] if run_completed else ["transition_evidence", "transition_posture_evidence"]
     )
@@ -1266,6 +1272,7 @@ def _run_engine(
                     "epochs",
                     "transition_evidence",
                     "transition_posture_evidence",
+                    *(["regime_evidence"] if regime_contract is not None else []),
                     "turnover",
                     *(
                         ["paired_cycles"]
@@ -1303,8 +1310,9 @@ def _run_engine(
             ),
             engine=engine_evidence,
             epochs=epochs,
-            transition_evidence=transition_evidence if run_completed else None,
+            transition_evidence=transition_evidence,
             posture_evidence=posture_evidence,
+            regime_evidence=regime_evidence,
             turnover=ticket48.turnover,
             paired_cycles=ticket48.paired_cycles,
             terminal_disposal=ticket48.terminal_disposal,
@@ -1314,9 +1322,11 @@ def _run_engine(
         timing.update_counts(
             fills=len(result.fills),
             epochs=len(epochs),
-            transitions=len(transition_evidence),
+            transitions=len(transition_records),
             posture_intervals=(
-                len(posture_evidence.intervals) if posture_evidence is not None else 0
+                len(posture_evidence.blocked_postures)
+                if posture_evidence is not None
+                else 0
             ),
         )
     return evidence

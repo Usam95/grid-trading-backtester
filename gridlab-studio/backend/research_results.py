@@ -1251,7 +1251,7 @@ def build_search_trial_result(
             status="summary_only"
             if trial.result_summary.get("has_regime_evidence") or result.get("epochs")
             else "unavailable",
-            reason="Raw epoch evidence is preserved in a lazy artifact partition."
+            reason="Contracted regime events and posture intervals are preserved in a lazy artifact partition."
             if trial.result_summary.get("has_regime_evidence") or result.get("epochs")
             else "No epoch evidence is present in this result.",
         ),

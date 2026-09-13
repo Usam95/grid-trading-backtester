@@ -3233,6 +3233,20 @@ export interface components {
             /** Threshold */
             threshold: unknown;
         };
+        /**
+         * GridLabIndicatorSnapshotChunk
+         * @description One bounded columnar chunk of causal indicator evidence.
+         */
+        GridLabIndicatorSnapshotChunk: {
+            /** Columns */
+            columns: {
+                [key: string]: unknown[];
+            };
+            /** First Bar Index */
+            first_bar_index: number;
+            /** Last Bar Index */
+            last_bar_index: number;
+        };
         /** GridLabIndicatorSnapshotEvidence */
         GridLabIndicatorSnapshotEvidence: {
             /** Adx */
@@ -3274,6 +3288,30 @@ export interface components {
             volatility_percentile?: number | null;
             /** Warmup */
             warmup: boolean;
+        };
+        /**
+         * GridLabIndicatorSnapshotSeries
+         * @description Lazy, deterministic reconstruction of chunked indicator evidence.
+         *
+         *     The serialized form contains bounded chunk objects rather than one
+         *     Pydantic object per replay bar.  ``series[index]`` and iteration retain the
+         *     old read contract for callers that need an individual snapshot.
+         */
+        GridLabIndicatorSnapshotSeries: {
+            /** Chunk Size */
+            chunk_size: number;
+            /** Chunks */
+            chunks?: components["schemas"]["GridLabIndicatorSnapshotChunk"][];
+            /** Evidence Id */
+            evidence_id: string;
+            /**
+             * Schema Version
+             * @default gridlab-indicator-snapshot-chunks/v1
+             * @constant
+             */
+            schema_version: "gridlab-indicator-snapshot-chunks/v1";
+            /** Source Count */
+            source_count: number;
         };
         /**
          * GridLabPairedCycleEvidence
@@ -3321,6 +3359,63 @@ export interface components {
             source_record_index: number;
             /** Timestamp */
             timestamp?: string | null;
+        };
+        /**
+         * GridLabRegimeEvent
+         * @description An ordered reference to one exact event or one posture interval.
+         */
+        GridLabRegimeEvent: {
+            /** First Bar Index */
+            first_bar_index?: number | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "grid_plan_epoch" | "transition" | "blocked_posture";
+            /** Last Bar Index */
+            last_bar_index?: number | null;
+            /** Last Source Record Index */
+            last_source_record_index?: number | null;
+            /** Last Timestamp */
+            last_timestamp?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Reference Index */
+            reference_index: number;
+            /** Source Record Index */
+            source_record_index: number;
+            /** Status */
+            status?: string | null;
+            /** Timestamp */
+            timestamp?: string | null;
+        };
+        /**
+         * GridLabRegimeEvidence
+         * @description Identity-bearing index over exact events and compact intervals.
+         */
+        GridLabRegimeEvidence: {
+            /** Detail Evidence Id */
+            detail_evidence_id: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /** Indicator Evidence Id */
+            indicator_evidence_id: string;
+            /** Ordered Events */
+            ordered_events?: components["schemas"]["GridLabRegimeEvent"][];
+            /** Retained Event Count */
+            retained_event_count: number;
+            /**
+             * Schema Version
+             * @default gridlab-regime-evidence/v1
+             * @constant
+             */
+            schema_version: "gridlab-regime-evidence/v1";
+            /** Source Bar Count */
+            source_bar_count: number;
+            /** Source Indicator Count */
+            source_indicator_count: number;
+            /** Source Record Count */
+            source_record_count: number;
         };
         /** GridLabRunConfigurationEvidence */
         GridLabRunConfigurationEvidence: {
@@ -3374,7 +3469,7 @@ export interface components {
             /** Final Equity */
             final_equity: number;
             /** Indicator Snapshots */
-            indicator_snapshots?: components["schemas"]["GridLabIndicatorSnapshotEvidence"][];
+            indicator_snapshots?: components["schemas"]["GridLabIndicatorSnapshotSeries"] | components["schemas"]["GridLabIndicatorSnapshotEvidence"][];
             /** Initial Cash */
             initial_cash: number;
             /** Liquidated */
@@ -3407,6 +3502,7 @@ export interface components {
             paired_cycles?: components["schemas"]["GridLabPairedCycleEvidence"] | null;
             posture_evidence?: components["schemas"]["GridLabTransitionPostureEvidence"] | null;
             provenance: components["schemas"]["GridLabEvidenceProvenance"];
+            regime_evidence?: components["schemas"]["GridLabRegimeEvidence"] | null;
             /** Schema Version */
             schema_version: string;
             submitted_configuration: components["schemas"]["GridLabRunConfigurationEvidence"];

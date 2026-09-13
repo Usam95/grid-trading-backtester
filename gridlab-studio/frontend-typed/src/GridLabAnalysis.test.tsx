@@ -193,6 +193,33 @@ describe("GridLabAnalysis", () => {
     expect(screen.getByText("Late fill order ids")).toBeTruthy();
   });
 
+  it("renders the source-contracted indicator series", () => {
+    const legacy = evidence().engine.indicator_snapshots;
+    if (!Array.isArray(legacy)) throw new Error("test fixture must use legacy rows");
+    const columns = Object.fromEntries(
+      Object.keys(legacy[0]).map((field) => [field, legacy.map((row) => row[field as keyof typeof row])]),
+    );
+    render(
+      <GridLabAnalysis
+        evidence={evidence({
+          engine: {
+            ...evidence().engine,
+            indicator_snapshots: {
+              schema_version: "gridlab-indicator-snapshot-chunks/v1",
+              evidence_id: "i".repeat(64),
+              source_count: legacy.length,
+              chunk_size: 512,
+              chunks: [{ first_bar_index: 0, last_bar_index: 3, columns }],
+            },
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByRole("img", { name: "Regime timeline track" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Price with EMA overlay" }).querySelectorAll("polyline").length).toBeGreaterThan(0);
+  });
+
   it("shows an evidence-incomplete banner when provenance is not computed", () => {
     render(
       <GridLabAnalysis

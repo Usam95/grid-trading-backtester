@@ -152,7 +152,7 @@ def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
     selection = _mapping(dataset.get("selection"))
     selected_dataset = _mapping(selection.get("dataset")) or selection
     snapshot = _mapping(dataset.get("snapshot"))
-    return {
+    summary = {
         "schema_version": result.get("schema_version"),
         "engine": _compact_mapping(
             engine,
@@ -251,15 +251,51 @@ def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
             result.get("epochs")
             or result.get("transition_evidence")
             or result.get("posture_evidence")
-            or engine.get("indicator_snapshots")
+            or result.get("regime_evidence")
+            or (
+                isinstance(engine.get("indicator_snapshots"), list)
+                and engine.get("indicator_snapshots")
+            )
+            or (
+                isinstance(engine.get("indicator_snapshots"), dict)
+                and _mapping(engine.get("indicator_snapshots")).get("source_count", 0)
+            )
         ),
     }
+    if result.get("regime_evidence") is not None:
+        summary["regime_evidence"] = _compact_mapping(
+            result.get("regime_evidence"),
+            (
+                "schema_version",
+                "evidence_id",
+                "detail_evidence_id",
+                "source_bar_count",
+                "source_indicator_count",
+                "source_record_count",
+                "retained_event_count",
+                "indicator_evidence_id",
+            ),
+        )
+    return summary
 
 
 def partition_payloads(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Split one result into bounded, independently verifiable sections."""
     engine = _mapping(result.get("engine"))
     overview = compact_result_summary(result)
+    audit = {
+        "schema_version": result.get("schema_version"),
+        "provenance": result.get("provenance", {}),
+        "hard_gates": result.get("hard_gates", result.get("gates", {})),
+        "submitted_configuration": result.get("submitted_configuration", {}),
+        "dataset": result.get("dataset", {}),
+        "engine_identity": engine.get("effective_identity"),
+        "warnings": result.get("warnings", []),
+        "staged_search": result.get("staged_search", {}),
+        "build_provenance": result.get("build_provenance", {}),
+    }
+    if result.get("regime_evidence") is not None:
+        audit["regime_evidence"] = result.get("regime_evidence")
     return {
         "overview": overview,
         "grid_and_trades": {
@@ -289,19 +325,10 @@ def partition_payloads(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "epochs": result.get("epochs", []),
             "transition_evidence": result.get("transition_evidence", []),
             "posture_evidence": result.get("posture_evidence"),
+            "regime_evidence": result.get("regime_evidence"),
         },
         "robustness": _mapping(result.get("robustness")),
-        "evidence_and_audit": {
-            "schema_version": result.get("schema_version"),
-            "provenance": result.get("provenance", {}),
-            "hard_gates": result.get("hard_gates", result.get("gates", {})),
-            "submitted_configuration": result.get("submitted_configuration", {}),
-            "dataset": result.get("dataset", {}),
-            "engine_identity": engine.get("effective_identity"),
-            "warnings": result.get("warnings", []),
-            "staged_search": result.get("staged_search", {}),
-            "build_provenance": result.get("build_provenance", {}),
-        },
+        "evidence_and_audit": audit,
         "compare": {
             "status": "backend_projection",
             "message": "Benchmark comparison is computed by the backend result projection.",
@@ -492,6 +519,23 @@ def verify_artifact_record(
         != summary.get("submitted_configuration")
         or compact_result_summary({"dataset": audit.get("dataset", {})}).get("dataset")
         != summary.get("dataset")
+        or (
+            ("regime_evidence" in summary or "regime_evidence" in audit)
+            and _compact_mapping(
+                audit.get("regime_evidence"),
+                (
+                    "schema_version",
+                    "evidence_id",
+                    "detail_evidence_id",
+                    "source_bar_count",
+                    "source_indicator_count",
+                    "source_record_count",
+                    "retained_event_count",
+                    "indicator_evidence_id",
+                ),
+            )
+            != summary.get("regime_evidence")
+        )
         or audit.get("warnings", []) != summary.get("warnings")
         or _compact_mapping(
             audit.get("staged_search"),

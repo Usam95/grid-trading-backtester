@@ -57,20 +57,45 @@ function hasTransitionStatus(epoch: GridLabEpochEvidence): boolean {
 }
 
 function buildTrendPoints(evidence?: GridLabRunEvidence): TrendPoint[] {
-  return (evidence?.engine.indicator_snapshots ?? [])
-    .filter((snapshot) => snapshot.close !== null && snapshot.close !== undefined)
-    .map((snapshot) => ({
-      barIndex: snapshot.bar_index,
-      close: snapshot.close as number,
-      fastEma: snapshot.fast_ema,
-      slowEma: snapshot.slow_ema,
-      rsi: snapshot.rsi,
-      adx: snapshot.adx,
-      atr: snapshot.atr,
-      atrPct: snapshot.atr_pct,
-      volatilityPercentile: snapshot.volatility_percentile,
-      state: snapshot.state,
-    }));
+  const snapshots = evidence?.engine.indicator_snapshots;
+  if (!snapshots) return [];
+  if (Array.isArray(snapshots)) {
+    return snapshots
+      .filter((snapshot) => snapshot.close !== null && snapshot.close !== undefined)
+      .map((snapshot) => ({
+        barIndex: snapshot.bar_index,
+        close: snapshot.close as number,
+        fastEma: snapshot.fast_ema,
+        slowEma: snapshot.slow_ema,
+        rsi: snapshot.rsi,
+        adx: snapshot.adx,
+        atr: snapshot.atr,
+        atrPct: snapshot.atr_pct,
+        volatilityPercentile: snapshot.volatility_percentile,
+        state: snapshot.state,
+      }));
+  }
+  return (snapshots.chunks ?? []).flatMap((chunk) => {
+    const columns = chunk.columns;
+    const count = columns.bar_index?.length ?? 0;
+    const points: Array<TrendPoint | null> = Array.from({ length: count }, (_, index): TrendPoint | null => {
+      const close = columns.close?.[index];
+      if (typeof close !== "number") return null;
+      return {
+        barIndex: columns.bar_index[index] as number,
+        close,
+        fastEma: columns.fast_ema?.[index] as number | null | undefined,
+        slowEma: columns.slow_ema?.[index] as number | null | undefined,
+        rsi: columns.rsi?.[index] as number | null | undefined,
+        adx: columns.adx?.[index] as number | null | undefined,
+        atr: columns.atr?.[index] as number | null | undefined,
+        atrPct: columns.atr_pct?.[index] as number | null | undefined,
+        volatilityPercentile: columns.volatility_percentile?.[index] as number | null | undefined,
+        state: columns.state?.[index] as GridLabIndicatorSnapshotEvidence["state"],
+      };
+    });
+    return points.filter((point): point is TrendPoint => point !== null);
+  });
 }
 
 function buildPath(values: Array<number | null | undefined>, width: number, height: number): string {

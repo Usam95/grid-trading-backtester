@@ -192,6 +192,6 @@ def test_schema_contract_rejects_or_coerces_nested_evidence_fields() -> None:
         GridLabEpochEvidence.model_validate(bad_epoch_payload)
 
     payload = artifact.model_dump(mode="json")
-    payload["engine"]["indicator_snapshots"][0]["rsi"] = "not-a-number"
+    payload["engine"]["indicator_snapshots"]["chunks"][0]["columns"]["rsi"][0] = "not-a-number"
     with pytest.raises(ValidationError):
         GridLabRunEvidence.model_validate(payload)
