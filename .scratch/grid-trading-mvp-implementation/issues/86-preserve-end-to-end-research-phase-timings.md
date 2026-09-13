@@ -121,7 +121,7 @@ Changed files:
 
 Branch: `codex/ticket-86-research-phase-timings`
 
-Commit SHA: `4d2b3e5c0ce8df90080df88f3fb60615164a99d9`.
+Commit SHA: `4d2b3e5925194d7c85ce6effb7b8efb29ed6dbf6`.
 
 Integration readiness: ready for review and merge into
 `codex/regime-aware-research-studio-migration`; not merged here.
