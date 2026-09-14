@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import json
-from datetime import datetime
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import fields, is_dataclass
+from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import Enum
 from typing import Any
-
-from gridlab.canonical._identity import content_identity
-
 
 RESULT_ARTIFACT_SCHEMA = "research-trial-artifact/v1"
 # A legacy embedded result can predate the typed evidence envelope entirely.
@@ -39,6 +39,17 @@ ARTIFACT_SECTIONS = (
     "robustness",
     "evidence_and_audit",
     "compare",
+)
+ARTIFACT_IDENTITY_SECTIONS = frozenset(("overview",))
+_REGIME_EVIDENCE_SUMMARY_KEYS = (
+    "schema_version",
+    "evidence_id",
+    "detail_evidence_id",
+    "source_bar_count",
+    "source_indicator_count",
+    "source_record_count",
+    "retained_event_count",
+    "indicator_evidence_id",
 )
 
 
@@ -66,10 +77,216 @@ def canonical_json(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+_CANONICAL_JSON_ENCODER = json.JSONEncoder(
+    default=_json_default,
+    ensure_ascii=True,
+    sort_keys=True,
+    separators=(",", ":"),
+)
+_JSON_DIGEST_CHUNK_BYTES = 64 * 1024
+_GZIP_OS_BYTE = gzip.compress(b"", mtime=0)[9]
+
+
+def _iter_canonical_json(value: Any) -> Iterator[str]:
+    """Yield canonical JSON fragments without assembling the encoded value."""
+    # ``_one_shot=True`` selects CPython's incremental C encoder. It yields
+    # fragments without returning one complete result byte string, while
+    # avoiding the per-token overhead of the pure-Python fallback.
+    yield from _CANONICAL_JSON_ENCODER.iterencode(value, _one_shot=True)
+
+
+def _iter_canonical_json_bytes(value: Any) -> Iterator[bytes]:
+    """Batch encoded fragments to keep streaming hash overhead bounded."""
+    chunk = bytearray()
+    for fragment in _iter_canonical_json(value):
+        encoded = fragment.encode("utf-8")
+        if chunk and len(chunk) + len(encoded) > _JSON_DIGEST_CHUNK_BYTES:
+            yield bytes(chunk)
+            chunk.clear()
+        chunk.extend(encoded)
+    if chunk:
+        yield bytes(chunk)
+
+
+def canonical_json_digest_and_length(value: Any) -> tuple[str, int]:
+    """Hash canonical JSON while retaining no complete encoded result body."""
+    digest = hashlib.sha256()
+    byte_length = 0
+    for encoded in _iter_canonical_json_bytes(value):
+        digest.update(encoded)
+        byte_length += len(encoded)
+    return digest.hexdigest(), byte_length
+
+
+def _iter_identity_json(value: Any) -> Iterator[str]:
+    """Stream the JSON emitted by ``gridlab``'s identity-payload rules.
+
+    ``content_identity`` historically normalized mappings, dataclasses, enums,
+    decimals, and datetimes before calling ``json.dumps``.  Repeating those
+    rules while yielding fragments keeps result identities byte-compatible
+    without constructing a second normalized result tree.
+    """
+    if hasattr(value, "identity_payload"):
+        yield from _iter_identity_json(value.identity_payload())
+        return
+    if is_dataclass(value):
+        yield from _iter_identity_json(
+            {
+                field.name: getattr(value, field.name)
+                for field in fields(value)
+                if field.name not in {"presentation"}
+            }
+        )
+        return
+    if isinstance(value, Enum):
+        yield from _iter_identity_json(value.value)
+        return
+    if isinstance(value, Decimal):
+        yield json.dumps(format(value, "f"), ensure_ascii=True)
+        return
+    if isinstance(value, datetime):
+        yield json.dumps(value.isoformat().replace("+00:00", "Z"), ensure_ascii=True)
+        return
+    if isinstance(value, timedelta):
+        yield str(int(value.total_seconds() * 1_000_000))
+        return
+    if isinstance(value, Mapping):
+        items = sorted(
+            ((str(key), item) for key, item in value.items()),
+            key=lambda item: item[0],
+        )
+        yield "{"
+        for index, (key, item) in enumerate(items):
+            if index:
+                yield ","
+            yield json.dumps(key, ensure_ascii=True)
+            yield ":"
+            yield from _iter_identity_json(item)
+        yield "}"
+        return
+    if isinstance(value, (tuple, list)):
+        yield "["
+        for index, item in enumerate(value):
+            if index:
+                yield ","
+            yield from _iter_identity_json(item)
+        yield "]"
+        return
+    yield json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+
+
+def _identity_digest(namespace: str, value: Any) -> str:
+    digest = hashlib.sha256()
+    envelope = {"namespace": namespace, "value": value}
+    for fragment in _iter_identity_json(envelope):
+        digest.update(fragment.encode("utf-8"))
+    return f"sha256:{digest.hexdigest()}"
+
+
+def _identity_json_compatible(value: Any) -> bool:
+    """Whether identity normalization is byte-equivalent to canonical JSON."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return True
+    if isinstance(value, Mapping):
+        return all(
+            type(key) is str and _identity_json_compatible(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return all(_identity_json_compatible(item) for item in value)
+    return False
+
+
+def _identity_scalar(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+
+
+def result_digest_length_and_identity(
+    *,
+    project_id: str,
+    job_id: str,
+    family_identity: str,
+    candidate_ordinal: int,
+    configuration_identity: str,
+    engine_configuration_identity: str | None,
+    result: dict[str, Any],
+) -> tuple[str, int, str]:
+    """Hash the result and result identity in one traversal when possible.
+
+    Results produced by the typed engine are JSON-ready mappings.  In that
+    common case the result identity's normalized result is byte-equivalent to
+    its canonical result value, so one encoder pass can feed both digests.
+    Unusual direct callers retain the exact normalization fallback.
+    """
+    if not _identity_json_compatible(result):
+        result_digest, result_byte_length = canonical_json_digest_and_length(result)
+        return (
+            result_digest,
+            result_byte_length,
+            result_identity(
+                project_id=project_id,
+                job_id=job_id,
+                family_identity=family_identity,
+                candidate_ordinal=candidate_ordinal,
+                configuration_identity=configuration_identity,
+                engine_configuration_identity=engine_configuration_identity,
+                result=result,
+            ),
+        )
+
+    result_digest = hashlib.sha256()
+    identity_digest = hashlib.sha256()
+    identity_fields = (
+        ("candidate_ordinal", candidate_ordinal),
+        ("configuration_identity", configuration_identity),
+        ("engine_configuration_identity", engine_configuration_identity),
+        ("family_identity", family_identity),
+        ("job_id", job_id),
+        ("project_id", project_id),
+    )
+    prefix = '{"namespace":"research-selected-result/v1","value":{'
+    identity_digest.update(prefix.encode("utf-8"))
+    for index, (key, value) in enumerate(identity_fields):
+        if index:
+            identity_digest.update(b",")
+        identity_digest.update(_identity_scalar(key).encode("utf-8"))
+        identity_digest.update(b":")
+        identity_digest.update(_identity_scalar(value).encode("utf-8"))
+    identity_digest.update(b',"result":')
+    result_byte_length = 0
+    for encoded in _iter_canonical_json_bytes(result):
+        result_digest.update(encoded)
+        identity_digest.update(encoded)
+        result_byte_length += len(encoded)
+    result_schema = result.get("schema_version")
+    identity_digest.update(b',"result_schema":')
+    identity_digest.update(_identity_scalar(result_schema).encode("utf-8"))
+    identity_digest.update(b"}}")
+    return (
+        result_digest.hexdigest(),
+        result_byte_length,
+        f"research-result:sha256:{identity_digest.hexdigest()}",
+    )
+
+
 def compressed_json(value: Any) -> bytes:
     # A fixed mtime makes the bytes, digest, and integrity manifest stable
-    # across processes and restarts.
+    # across processes and restarts.  This is intentionally one section at a
+    # time: the builder never retains a complete-result JSON byte string.
     return gzip.compress(canonical_json(value), mtime=0)
+
+
+def stream_compressed_json(value: Any) -> bytes:
+    """Compress canonical JSON fragments without materializing raw JSON."""
+    output = io.BytesIO()
+    with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as archive:
+        for chunk in _iter_canonical_json_bytes(value):
+            archive.write(chunk)
+    payload = bytearray(output.getvalue())
+    # gzip.GzipFile uses OS=255 while gzip.compress uses zlib's platform byte.
+    # Normalize the header so the section bytes remain v1-compatible.
+    payload[9] = _GZIP_OS_BYTE
+    return bytes(payload)
 
 
 def decompress_json(payload: bytes) -> Any:
@@ -86,7 +303,7 @@ def result_identity(
     engine_configuration_identity: str | None,
     result: Any | None,
 ) -> str:
-    digest = content_identity(
+    digest = _identity_digest(
         "research-selected-result/v1",
         {
             "project_id": project_id,
@@ -133,6 +350,37 @@ def artifact_identity(
         f"{result_id}:{result_digest}:{result_byte_length}".encode("utf-8")
     ).hexdigest()
     return f"research-artifact:{digest}"
+
+
+def artifact_manifest_identity_payload(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the durable identity envelope for a section manifest."""
+    return {
+        "schema_version": record.get("schema_version"),
+        "result_id": record.get("result_id"),
+        "result_schema_identity": record.get("result_schema_identity"),
+        "result_digest": record.get("result_digest"),
+        "result_byte_length": record.get("result_byte_length"),
+        "project_id": record.get("project_id"),
+        "source_job_id": record.get("source_job_id", record.get("job_id")),
+        "source_trial_ordinal": record.get(
+            "source_trial_ordinal", record.get("ordinal")
+        ),
+        "configuration_identity": record.get("configuration_identity"),
+        "engine_configuration_identity": record.get("engine_configuration_identity"),
+        "dataset_identity": record.get("dataset_identity"),
+        "range_identity": record.get("range_identity"),
+        "benchmark_identity": record.get("benchmark_identity"),
+        "engine_identity": record.get("engine_identity"),
+        "build_identity": record.get("build_identity"),
+        "execution_identity": record.get("execution_identity"),
+        "sections": record.get("sections"),
+    }
+
+
+def artifact_manifest_identity(record: Mapping[str, Any]) -> tuple[str, int]:
+    """Hash the stable identity envelope without including mutable payloads."""
+    encoded = canonical_json(artifact_manifest_identity_payload(record))
+    return hashlib.sha256(encoded).hexdigest(), len(encoded)
 
 
 def _mapping(value: Any) -> dict[str, Any]:
@@ -264,25 +512,18 @@ def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
     }
     if result.get("regime_evidence") is not None:
         summary["regime_evidence"] = _compact_mapping(
-            result.get("regime_evidence"),
-            (
-                "schema_version",
-                "evidence_id",
-                "detail_evidence_id",
-                "source_bar_count",
-                "source_indicator_count",
-                "source_record_count",
-                "retained_event_count",
-                "indicator_evidence_id",
-            ),
+            result.get("regime_evidence"), _REGIME_EVIDENCE_SUMMARY_KEYS
         )
     return summary
 
 
-def partition_payloads(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Split one result into bounded, independently verifiable sections."""
+def iter_partition_payloads(
+    result: dict[str, Any],
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Yield sections in manifest order without retaining all section maps."""
     engine = _mapping(result.get("engine"))
     overview = compact_result_summary(result)
+    yield "overview", overview
     audit = {
         "schema_version": result.get("schema_version"),
         "provenance": result.get("provenance", {}),
@@ -296,13 +537,16 @@ def partition_payloads(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
     if result.get("regime_evidence") is not None:
         audit["regime_evidence"] = result.get("regime_evidence")
-    return {
-        "overview": overview,
-        "grid_and_trades": {
+    yield (
+        "grid_and_trades",
+        {
             "engine": _compact_mapping(engine, ("symbol", "rejections", "trades")),
             "paired_cycles": result.get("paired_cycles", {}),
         },
-        "performance": {
+    )
+    yield (
+        "performance",
+        {
             "engine": _compact_mapping(
                 engine,
                 (
@@ -320,43 +564,71 @@ def partition_payloads(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 ),
             )
         },
-        "regimes_and_adaptation": {
+    )
+    yield (
+        "regimes_and_adaptation",
+        {
             "indicator_snapshots": engine.get("indicator_snapshots", []),
             "epochs": result.get("epochs", []),
             "transition_evidence": result.get("transition_evidence", []),
             "posture_evidence": result.get("posture_evidence"),
             "regime_evidence": result.get("regime_evidence"),
         },
-        "robustness": _mapping(result.get("robustness")),
-        "evidence_and_audit": audit,
-        "compare": {
+    )
+    yield "robustness", _mapping(result.get("robustness"))
+    yield "evidence_and_audit", audit
+    yield (
+        "compare",
+        {
             "status": "backend_projection",
             "message": "Benchmark comparison is computed by the backend result projection.",
         },
-    }
+    )
+
+
+def partition_payloads(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Compatibility adapter returning all sections for callers/tests."""
+    return dict(iter_partition_payloads(result))
 
 
 def build_artifact_record(
     job: Any, trial: Any, result: dict[str, Any], *, verify: bool = True
 ) -> dict[str, Any]:
     """Build immutable metadata and compressed section bytes for one trial."""
-    result_bytes = canonical_json(result)
-    result_digest = hashlib.sha256(result_bytes).hexdigest()
-    result_id = trial_result_id(job, trial, result)
-    partitions = partition_payloads(result)
     section_records: dict[str, dict[str, Any]] = {}
     section_bytes: dict[str, bytes] = {}
-    for section, payload in partitions.items():
-        data = compressed_json(payload)
+    summary: dict[str, Any] | None = None
+    for section, payload in iter_partition_payloads(result):
+        data = stream_compressed_json(payload)
         section_bytes[section] = data
         section_records[section] = {
             "digest": hashlib.sha256(data).hexdigest(),
             "byte_length": len(data),
         }
+        if section == "overview":
+            summary = payload
+    if summary is None:
+        raise ResultArtifactIntegrityError(
+            "research artifact overview was not constructed"
+        )
+    result_digest, result_byte_length, result_id = result_digest_length_and_identity(
+        project_id=job.project_id,
+        job_id=job.id,
+        family_identity=job.identity.family,
+        candidate_ordinal=trial.ordinal,
+        configuration_identity=trial.configuration_identity,
+        engine_configuration_identity=trial.engine_configuration_identity,
+        result=result,
+    )
+    existing_result_id = getattr(trial, "result_id", None)
+    if existing_result_id and str(existing_result_id) != result_id:
+        raise ResultArtifactIntegrityError(
+            f"trial result identity does not match its result: {job.id}:{trial.ordinal}"
+        )
     manifest = canonical_json(section_records)
     manifest_digest = hashlib.sha256(manifest).hexdigest()
     artifact_byte_length = sum(len(data) for data in section_bytes.values())
-    artifact_id = artifact_identity(result_id, result_digest, len(result_bytes))
+    artifact_id = artifact_identity(result_id, result_digest, result_byte_length)
     build_provenance = getattr(job.identity, "build_provenance", None)
     if build_provenance is not None and hasattr(build_provenance, "model_dump"):
         build_provenance = build_provenance.model_dump(mode="json")
@@ -366,13 +638,13 @@ def build_artifact_record(
         "schema_version": RESULT_ARTIFACT_SCHEMA,
         "result_schema_identity": result.get("schema_version"),
         "result_digest": result_digest,
-        "result_byte_length": len(result_bytes),
+        "result_byte_length": result_byte_length,
         "artifact_byte_length": artifact_byte_length,
         "manifest_digest": manifest_digest,
         "manifest_byte_length": len(manifest),
         "sections": section_records,
         "section_bytes": section_bytes,
-        "summary": compact_result_summary(result),
+        "summary": summary,
         "project_id": job.project_id,
         "source_job_id": job.id,
         "source_trial_ordinal": trial.ordinal,
@@ -392,6 +664,11 @@ def build_artifact_record(
         "evidence_stage_identity": getattr(trial, "evidence_stage_identity", None),
         "finalist_source_ordinal": getattr(trial, "finalist_source_ordinal", None),
     }
+    manifest_identity_digest, manifest_identity_byte_length = artifact_manifest_identity(
+        record
+    )
+    record["manifest_identity_digest"] = manifest_identity_digest
+    record["manifest_identity_byte_length"] = manifest_identity_byte_length
     if verify:
         verify_artifact_record(record, result=result)
     return record
@@ -403,13 +680,14 @@ def verify_artifact_record(
     expected_job: Any | None = None,
     expected_trial: Any | None = None,
     result: dict[str, Any] | None = None,
+    sections_to_verify: Iterable[str] | None = None,
 ) -> None:
-    """Verify the complete artifact envelope before publication or reuse.
+    """Verify an artifact envelope before publication, reuse, or lazy read.
 
     The artifact is intentionally partitioned, but partitioning must not turn
     the summary or manifest into a second, independently mutable source of
-    truth.  Every section is decoded and cross-checked here, even when a
-    caller asks for only one lazy section.
+    truth.  Publication and staging verify every section.  Lazy reads verify
+    the compact identity sections plus the requested section only.
     """
 
     def fail(message: str) -> None:
@@ -419,32 +697,50 @@ def verify_artifact_record(
     section_bytes = record.get("section_bytes")
     if not isinstance(sections, dict) or set(sections) != set(ARTIFACT_SECTIONS):
         fail(f"research artifact sections are incomplete: {record.get('artifact_id')}")
-    if not isinstance(section_bytes, dict) or set(section_bytes) != set(
-        ARTIFACT_SECTIONS
-    ):
-        missing = set(ARTIFACT_SECTIONS) - set(section_bytes or {})
-        if missing:
-            fail(
-                f"research artifact section is missing: {record.get('artifact_id')}:{sorted(missing)[0]}"
-            )
+    if not isinstance(section_bytes, dict):
+        fail(
+            f"research artifact section payloads are incomplete: {record.get('artifact_id')}"
+        )
+    requested_sections = (
+        set(ARTIFACT_SECTIONS)
+        if sections_to_verify is None
+        else {str(section) for section in sections_to_verify}
+    )
+    unknown_sections = requested_sections - set(ARTIFACT_SECTIONS)
+    if unknown_sections:
+        fail(
+            f"research artifact section is unknown: {record.get('artifact_id')}:{sorted(unknown_sections)[0]}"
+        )
+    if not requested_sections.issubset(set(section_bytes)):
+        missing = requested_sections - set(section_bytes)
+        fail(
+            f"research artifact section is missing: {record.get('artifact_id')}:{sorted(missing)[0]}"
+        )
+    if not set(section_bytes).issubset(set(ARTIFACT_SECTIONS)):
         fail(
             f"research artifact section payloads are incomplete: {record.get('artifact_id')}"
         )
 
-    decoded: dict[str, dict[str, Any]] = {}
+    overview_payload: dict[str, Any] | None = None
+    audit_payload: dict[str, Any] | None = None
     for section in ARTIFACT_SECTIONS:
         descriptor = sections.get(section)
-        payload = section_bytes.get(section)
         if (
             not isinstance(descriptor, dict)
             or set(descriptor) != {"digest", "byte_length"}
             or not isinstance(descriptor.get("digest"), str)
             or type(descriptor.get("byte_length")) is not int
             or descriptor["byte_length"] < 0
-            or not isinstance(payload, bytes)
         ):
             fail(
                 f"research artifact section descriptor is invalid: {record.get('artifact_id')}:{section}"
+            )
+        if section not in requested_sections:
+            continue
+        payload = section_bytes.get(section)
+        if not isinstance(payload, bytes):
+            fail(
+                f"research artifact section is missing: {record.get('artifact_id')}:{section}"
             )
         if (
             len(payload) != descriptor["byte_length"]
@@ -464,20 +760,32 @@ def verify_artifact_record(
             fail(
                 f"research artifact section is not an object: {record.get('artifact_id')}:{section}"
             )
-        decoded[section] = decoded_payload
+        if section == "overview":
+            overview_payload = decoded_payload
+        elif section == "evidence_and_audit":
+            audit_payload = decoded_payload
+
+    if overview_payload is None:
+        fail(
+            f"research artifact overview section is incomplete: {record.get('artifact_id')}"
+        )
+    if requested_sections == set(ARTIFACT_SECTIONS) and audit_payload is None:
+        fail(
+            f"research artifact audit section is incomplete: {record.get('artifact_id')}"
+        )
 
     summary = record.get("summary")
     if (
         not isinstance(summary, dict)
-        or decoded["overview"] != summary
+        or overview_payload != summary
         or summary.get("schema_version") != record.get("result_schema_identity")
         or summary.get("available_sections") != list(ARTIFACT_SECTIONS)
     ):
         fail(
             f"research artifact summary disagrees with overview: {record.get('artifact_id')}"
         )
-    audit = decoded["evidence_and_audit"]
-    if (
+    audit = audit_payload
+    if audit is not None and (
         not isinstance(audit.get("provenance"), dict)
         or not isinstance(audit.get("submitted_configuration"), dict)
         or not isinstance(audit.get("dataset"), dict)
@@ -522,17 +830,7 @@ def verify_artifact_record(
         or (
             ("regime_evidence" in summary or "regime_evidence" in audit)
             and _compact_mapping(
-                audit.get("regime_evidence"),
-                (
-                    "schema_version",
-                    "evidence_id",
-                    "detail_evidence_id",
-                    "source_bar_count",
-                    "source_indicator_count",
-                    "source_record_count",
-                    "retained_event_count",
-                    "indicator_evidence_id",
-                ),
+                audit.get("regime_evidence"), _REGIME_EVIDENCE_SUMMARY_KEYS
             )
             != summary.get("regime_evidence")
         )
@@ -552,6 +850,26 @@ def verify_artifact_record(
             f"research artifact evidence section disagrees with summary: {record.get('artifact_id')}"
         )
     manifest = canonical_json(sections)
+    declared_artifact_bytes = sum(
+        int(descriptor["byte_length"])
+        for descriptor in sections.values()
+        if isinstance(descriptor, dict) and type(descriptor.get("byte_length")) is int
+    )
+    loaded_artifact_bytes = sum(len(payload) for payload in section_bytes.values())
+    manifest_identity_digest = record.get("manifest_identity_digest")
+    manifest_identity_byte_length = record.get("manifest_identity_byte_length")
+    if manifest_identity_digest is not None:
+        expected_identity_digest, expected_identity_length = artifact_manifest_identity(
+            record
+        )
+        if (
+            manifest_identity_digest != expected_identity_digest
+            or manifest_identity_byte_length != expected_identity_length
+        ):
+            fail(
+                "research artifact identity manifest failed integrity check: "
+                f"{record.get('artifact_id')}"
+            )
     if (
         record.get("schema_version") != RESULT_ARTIFACT_SCHEMA
         or not isinstance(record.get("artifact_id"), str)
@@ -569,8 +887,9 @@ def verify_artifact_record(
         or record["manifest_byte_length"] < 0
         or hashlib.sha256(manifest).hexdigest() != record.get("manifest_digest")
         or len(manifest) != record.get("manifest_byte_length")
-        or sum(len(payload) for payload in section_bytes.values())
-        != record.get("artifact_byte_length")
+        or declared_artifact_bytes != record.get("artifact_byte_length")
+        or requested_sections == set(ARTIFACT_SECTIONS)
+        and loaded_artifact_bytes != record.get("artifact_byte_length")
         or artifact_identity(
             str(record.get("result_id")),
             str(record.get("result_digest")),
@@ -583,12 +902,31 @@ def verify_artifact_record(
         )
 
     if result is not None:
-        expected_bytes = canonical_json(result)
-        expected_digest = hashlib.sha256(expected_bytes).hexdigest()
+        expected_result_id: str | None = None
+        if expected_job is not None and expected_trial is not None:
+            (
+                expected_digest,
+                expected_byte_length,
+                expected_result_id,
+            ) = result_digest_length_and_identity(
+                project_id=expected_job.project_id,
+                job_id=expected_job.id,
+                family_identity=expected_job.identity.family,
+                candidate_ordinal=expected_trial.ordinal,
+                configuration_identity=expected_trial.configuration_identity,
+                engine_configuration_identity=(
+                    expected_trial.engine_configuration_identity
+                ),
+                result=result,
+            )
+        else:
+            expected_digest, expected_byte_length = canonical_json_digest_and_length(
+                result
+            )
         if (
             record.get("result_schema_identity") != result.get("schema_version")
             or record.get("result_digest") != expected_digest
-            or record.get("result_byte_length") != len(expected_bytes)
+            or record.get("result_byte_length") != expected_byte_length
             or summary != compact_result_summary(result)
         ):
             fail(
@@ -596,9 +934,10 @@ def verify_artifact_record(
             )
         if expected_job is not None and expected_trial is not None:
             try:
-                expected_result_id = trial_result_id(
-                    expected_job, expected_trial, result
-                )
+                if expected_result_id is None:
+                    expected_result_id = trial_result_id(
+                        expected_job, expected_trial, result
+                    )
             except ResultArtifactIntegrityError:
                 raise
             if record.get("result_id") != expected_result_id:

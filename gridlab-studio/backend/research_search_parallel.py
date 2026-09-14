@@ -30,6 +30,7 @@ from backend.gridlab_runs import (
     compute_gridlab_run_evidence,
 )
 from backend.research_artifacts import (
+    ARTIFACT_IDENTITY_SECTIONS,
     ARTIFACT_SECTIONS,
     artifact_identity,
     build_artifact_record,
@@ -299,6 +300,10 @@ def _stage_worker_artifact(
             "artifact_byte_length": record["artifact_byte_length"],
             "manifest_digest": record["manifest_digest"],
             "manifest_byte_length": record["manifest_byte_length"],
+            "manifest_identity_digest": record.get("manifest_identity_digest"),
+            "manifest_identity_byte_length": record.get(
+                "manifest_identity_byte_length"
+            ),
             "sections": sections,
             "summary": record["summary"],
         }
@@ -401,7 +406,12 @@ def run_canonical_search_trial(
                 _artifact_job_descriptor(task), trial, result, verify=False
             )
         with timing.phase("verification"):
-            verify_artifact_record(artifact_record, result=result)
+            # The builder has already computed the result digest and identity
+            # from this immutable result.  The second boundary verifies the
+            # sealed sections and manifest without re-encoding the result.
+            verify_artifact_record(
+                artifact_record, sections_to_verify=ARTIFACT_IDENTITY_SECTIONS
+            )
         timing.update_counts(
             bars=int(result.get("engine", {}).get("bars", 0)),
             fills=len(result.get("engine", {}).get("trades", [])),
@@ -923,6 +933,12 @@ def read_staged_artifact(
         "artifact_byte_length": int(manifest["artifact_byte_length"]),
         "manifest_digest": manifest["manifest_digest"],
         "manifest_byte_length": int(manifest["manifest_byte_length"]),
+        "manifest_identity_digest": manifest.get("manifest_identity_digest"),
+        "manifest_identity_byte_length": (
+            None
+            if manifest.get("manifest_identity_byte_length") is None
+            else int(manifest["manifest_identity_byte_length"])
+        ),
         "sections": sections,
         "section_bytes": section_bytes,
         "summary": manifest["summary"],
