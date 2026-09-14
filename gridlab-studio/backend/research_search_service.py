@@ -47,7 +47,11 @@ from backend.research_search import (
 )
 from backend.research_cache import RESEARCH_CACHE, TrialOutcomeReference
 from backend.research_admissibility import executed_identity_mismatch_reason
-from backend.research_artifacts import build_artifact_record, verify_artifact_record
+from backend.research_artifacts import (
+    ARTIFACT_IDENTITY_SECTIONS,
+    build_artifact_record,
+    verify_artifact_record,
+)
 from backend.research_timing import ResearchTimingRecorder
 from backend import research_search_parallel
 from backend.research_search_parallel import (
@@ -1371,7 +1375,7 @@ class ResearchSearchApplicationService:
                             artifact_record,
                             expected_job=claimed,
                             expected_trial=sealed,
-                            result=sealed.result,
+                            sections_to_verify=ARTIFACT_IDENTITY_SECTIONS,
                         )
                     timing.update_raw_bytes(result=artifact_record["result_byte_length"])
                     timing.update_compressed_bytes(
@@ -2437,7 +2441,7 @@ class ResearchSearchApplicationService:
                             artifact_record,
                             expected_job=claimed,
                             expected_trial=sealed,
-                            result=sealed.result,
+                            sections_to_verify=ARTIFACT_IDENTITY_SECTIONS,
                         )
                     timing.update_raw_bytes(result=artifact_record["result_byte_length"])
                     timing.update_compressed_bytes(

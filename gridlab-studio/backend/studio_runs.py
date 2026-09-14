@@ -37,11 +37,13 @@ from backend.schemas import (
     StudioJobCapacity,
 )
 from backend.research_artifacts import (
+    ARTIFACT_IDENTITY_SECTIONS,
     ARTIFACT_SECTIONS,
     LEGACY_RESULT_COMPATIBILITY_POLICY,
     LEGACY_RESULT_SCHEMA_IDENTITY,
     ResultArtifactIntegrityError,
     artifact_trial_fields,
+    artifact_manifest_identity,
     build_artifact_record,
     canonical_json,
     compact_result_summary,
@@ -75,6 +77,14 @@ _SEARCH_ARTIFACT_MIGRATION_CHECKSUM = (
     "sha256:"
     + hashlib.sha256(
         b"ticket-73-research-trial-artifacts-v1:immutable-partitioned-results"
+    ).hexdigest()
+)
+_SEARCH_ARTIFACT_IDENTITY_MIGRATION_ID = "ticket-88-research-artifact-identity-v1"
+_SEARCH_ARTIFACT_IDENTITY_SCHEMA_VERSION = "research-trial-artifact-identity/v1"
+_SEARCH_ARTIFACT_IDENTITY_MIGRATION_CHECKSUM = (
+    "sha256:"
+    + hashlib.sha256(
+        b"ticket-88-research-artifact-identity-v1:manifest-identity-columns"
     ).hexdigest()
 )
 _SEARCH_CONTRACT_SCHEMA_VERSION = "research-search-result-contract/v1"
@@ -587,6 +597,8 @@ class SqliteStudioRunStore:
                 artifact_byte_length INTEGER NOT NULL,
                 manifest_digest TEXT NOT NULL,
                 manifest_byte_length INTEGER NOT NULL,
+                manifest_identity_digest TEXT,
+                manifest_identity_byte_length INTEGER,
                 sections_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
             )
@@ -656,6 +668,7 @@ class SqliteStudioRunStore:
         self._ensure_search_result_contract_schema()
         self._ensure_search_lifecycle_schema()
         self._ensure_search_artifact_schema()
+        self._ensure_search_artifact_identity_schema()
         self._backfill_search_lifecycle_rows()
         self._connection.commit()
 
@@ -757,10 +770,20 @@ class SqliteStudioRunStore:
                 _SEARCH_PARALLEL_SCHEMA_VERSION,
             ),
         ).fetchone()
+        artifact_identity_migration = self._connection.execute(
+            f"SELECT 1 FROM {_SCHEMA_MIGRATIONS_TABLE} "
+            "WHERE migration_id = ? AND checksum = ? AND target_version = ?",
+            (
+                _SEARCH_ARTIFACT_IDENTITY_MIGRATION_ID,
+                _SEARCH_ARTIFACT_IDENTITY_MIGRATION_CHECKSUM,
+                _SEARCH_ARTIFACT_IDENTITY_SCHEMA_VERSION,
+            ),
+        ).fetchone()
         return (
             migration is not None
             and artifact_migration is not None
             and parallel_migration is not None
+            and artifact_identity_migration is not None
         )
 
     def _ensure_search_lifecycle_schema(self) -> None:
@@ -930,6 +953,149 @@ class SqliteStudioRunStore:
                     "legacy/research-search-job",
                     _SEARCH_ARTIFACT_SCHEMA_VERSION,
                     _SEARCH_ARTIFACT_MIGRATION_CHECKSUM,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+    def _ensure_search_artifact_identity_schema(self) -> None:
+        """Add and backfill the identity digest without rewriting artifacts."""
+        columns = {
+            str(row[1])
+            for row in self._connection.execute(
+                "PRAGMA table_info(studio_research_trial_artifacts)"
+            ).fetchall()
+        }
+        if "manifest_identity_digest" not in columns:
+            self._connection.execute(
+                "ALTER TABLE studio_research_trial_artifacts "
+                "ADD COLUMN manifest_identity_digest TEXT"
+            )
+        if "manifest_identity_byte_length" not in columns:
+            self._connection.execute(
+                "ALTER TABLE studio_research_trial_artifacts "
+                "ADD COLUMN manifest_identity_byte_length INTEGER"
+            )
+        migration = self._connection.execute(
+            f"SELECT source_version, target_version, checksum "
+            f"FROM {_SCHEMA_MIGRATIONS_TABLE} WHERE migration_id = ?",
+            (_SEARCH_ARTIFACT_IDENTITY_MIGRATION_ID,),
+        ).fetchone()
+        expected_migration = (
+            _SEARCH_ARTIFACT_SCHEMA_VERSION,
+            _SEARCH_ARTIFACT_IDENTITY_SCHEMA_VERSION,
+            _SEARCH_ARTIFACT_IDENTITY_MIGRATION_CHECKSUM,
+        )
+        if migration is not None and migration != expected_migration:
+            raise RuntimeError("research artifact identity migration checksum mismatch")
+        pending = self._connection.execute(
+            "SELECT a.artifact_id, a.source_job_id, a.source_trial_ordinal, "
+            "a.schema_version, a.result_id, a.result_schema_identity, "
+            "a.result_digest, a.result_byte_length, a.sections_json, "
+            "(SELECT b.configuration_identity FROM "
+            "studio_research_trial_artifact_bindings b "
+            " WHERE b.artifact_id = a.artifact_id LIMIT 1), "
+            "(SELECT b.engine_configuration_identity FROM "
+            "studio_research_trial_artifact_bindings b "
+            " WHERE b.artifact_id = a.artifact_id LIMIT 1), "
+            "(SELECT b.dataset_identity FROM studio_research_trial_artifact_bindings b "
+            " WHERE b.artifact_id = a.artifact_id LIMIT 1), "
+            "(SELECT b.range_identity FROM studio_research_trial_artifact_bindings b "
+            " WHERE b.artifact_id = a.artifact_id LIMIT 1), "
+            "(SELECT b.benchmark_identity FROM studio_research_trial_artifact_bindings b "
+            " WHERE b.artifact_id = a.artifact_id LIMIT 1), "
+            "(SELECT b.engine_identity FROM studio_research_trial_artifact_bindings b "
+            " WHERE b.artifact_id = a.artifact_id LIMIT 1), "
+            "(SELECT b.build_identity FROM studio_research_trial_artifact_bindings b "
+            " WHERE b.artifact_id = a.artifact_id LIMIT 1), "
+            "a.manifest_identity_digest, "
+            "a.manifest_identity_byte_length, "
+            "(SELECT project_id FROM studio_research_trial_artifact_bindings b "
+            " WHERE b.artifact_id = a.artifact_id LIMIT 1) "
+            "FROM studio_research_trial_artifacts a "
+            "WHERE a.manifest_identity_digest IS NULL "
+            "OR a.manifest_identity_byte_length IS NULL"
+        ).fetchall()
+        for row in pending:
+            (
+                artifact_id,
+                source_job_id,
+                source_trial_ordinal,
+                schema_version,
+                result_id,
+                result_schema_identity,
+                result_digest,
+                result_byte_length,
+                sections_json,
+                configuration_identity,
+                engine_configuration_identity,
+                dataset_identity,
+                range_identity,
+                benchmark_identity,
+                engine_identity,
+                build_identity,
+                _old_digest,
+                _old_length,
+                project_id,
+            ) = row
+            try:
+                sections = json.loads(sections_json)
+                if not isinstance(sections, dict):
+                    continue
+                overview_row = self._connection.execute(
+                    "SELECT payload_blob FROM studio_research_trial_artifact_sections "
+                    "WHERE artifact_id = ? AND section_key = 'overview'",
+                    (artifact_id,),
+                ).fetchone()
+                execution_identity = None
+                if overview_row is not None:
+                    overview = decompress_json(bytes(overview_row[0]))
+                    if not isinstance(overview, dict):
+                        continue
+                    provenance = overview.get("provenance", {})
+                    if isinstance(provenance, dict):
+                        execution_identity = provenance.get("execution_identity")
+                record = {
+                    "schema_version": schema_version,
+                    "result_id": result_id,
+                    "result_schema_identity": result_schema_identity,
+                    "result_digest": result_digest,
+                    "result_byte_length": int(result_byte_length),
+                    "project_id": project_id,
+                    "source_job_id": source_job_id,
+                    "source_trial_ordinal": int(source_trial_ordinal),
+                    "configuration_identity": configuration_identity,
+                    "engine_configuration_identity": engine_configuration_identity,
+                    "dataset_identity": dataset_identity,
+                    "range_identity": range_identity,
+                    "benchmark_identity": benchmark_identity,
+                    "engine_identity": engine_identity,
+                    "build_identity": build_identity,
+                    "execution_identity": execution_identity,
+                    "sections": sections,
+                }
+                identity_digest, identity_length = artifact_manifest_identity(record)
+            except (TypeError, ValueError, OSError, EOFError, json.JSONDecodeError):
+                continue
+            self._connection.execute(
+                "UPDATE studio_research_trial_artifacts "
+                "SET manifest_identity_digest = ?, "
+                "manifest_identity_byte_length = ? WHERE artifact_id = ?",
+                (identity_digest, identity_length, artifact_id),
+            )
+        if migration is None:
+            self._connection.execute(
+                f"""
+                INSERT INTO {_SCHEMA_MIGRATIONS_TABLE}
+                    (migration_id, sequence, source_version, target_version,
+                     checksum, applied_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    _SEARCH_ARTIFACT_IDENTITY_MIGRATION_ID,
+                    88,
+                    _SEARCH_ARTIFACT_SCHEMA_VERSION,
+                    _SEARCH_ARTIFACT_IDENTITY_SCHEMA_VERSION,
+                    _SEARCH_ARTIFACT_IDENTITY_MIGRATION_CHECKSUM,
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
@@ -3097,7 +3263,9 @@ class SqliteStudioRunStore:
                     "schema_version": LEGACY_RESULT_SCHEMA_IDENTITY,
                     "provenance": legacy_provenance,
                 }
-            record = build_artifact_record(artifact_job, trial, artifact_result)
+            record = build_artifact_record(
+                artifact_job, trial, artifact_result, verify=False
+            )
             migration = self._legacy_result_migration_record(job.id, trial.ordinal)
             stage = migration[6] if migration is not None else None
             if stage not in {"ARTIFACT_VERIFIED", "JOB_COMPACTED"}:
@@ -3106,7 +3274,7 @@ class SqliteStudioRunStore:
                     self._publish_research_trial_artifact_in_transaction(
                         artifact_job,
                         trial,
-                        artifact_result,
+                        artifact_record=record,
                         created_at=job.updated_at,
                     )
                     self._write_trial_result_migration_in_transaction(
@@ -3343,7 +3511,7 @@ class SqliteStudioRunStore:
         if (result is None) == (artifact_record is None):
             raise ValueError("publish requires exactly one artifact source")
         record = (
-            build_artifact_record(job, trial, result)
+            build_artifact_record(job, trial, result, verify=False)
             if artifact_record is None
             else artifact_record
         )
@@ -3351,7 +3519,7 @@ class SqliteStudioRunStore:
             record,
             expected_job=job,
             expected_trial=trial,
-            result=result,
+            sections_to_verify=ARTIFACT_IDENTITY_SECTIONS,
         )
         metadata = {
             "artifact_id": record["artifact_id"],
@@ -3365,13 +3533,18 @@ class SqliteStudioRunStore:
             "artifact_byte_length": record["artifact_byte_length"],
             "manifest_digest": record["manifest_digest"],
             "manifest_byte_length": record["manifest_byte_length"],
+            "manifest_identity_digest": record.get("manifest_identity_digest"),
+            "manifest_identity_byte_length": record.get(
+                "manifest_identity_byte_length"
+            ),
             "sections_json": canonical_json(record["sections"]).decode("utf-8"),
             "created_at": (created_at or datetime.now(timezone.utc)).isoformat(),
         }
         existing = self._connection.execute(
             "SELECT source_job_id, source_trial_ordinal, schema_version, result_id, "
             "result_schema_identity, result_digest, result_byte_length, "
-            "artifact_byte_length, manifest_digest, manifest_byte_length, sections_json "
+            "artifact_byte_length, manifest_digest, manifest_byte_length, "
+            "manifest_identity_digest, manifest_identity_byte_length, sections_json "
             "FROM studio_research_trial_artifacts WHERE artifact_id = ?",
             (record["artifact_id"],),
         ).fetchone()
@@ -3388,6 +3561,8 @@ class SqliteStudioRunStore:
                 "artifact_byte_length",
                 "manifest_digest",
                 "manifest_byte_length",
+                "manifest_identity_digest",
+                "manifest_identity_byte_length",
                 "sections_json",
             )
         )
@@ -3398,9 +3573,9 @@ class SqliteStudioRunStore:
                     artifact_id, source_job_id, source_trial_ordinal, schema_version,
                     result_id, result_schema_identity, result_digest,
                     result_byte_length, artifact_byte_length, manifest_digest,
-                    manifest_byte_length,
-                    sections_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    manifest_byte_length, manifest_identity_digest,
+                    manifest_identity_byte_length, sections_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 tuple(metadata.values()),
             )
@@ -3686,8 +3861,9 @@ class SqliteStudioRunStore:
         section: str,
         *,
         expected_result_id: str | None = None,
+        verify_all_sections: bool = False,
     ) -> dict[str, Any]:
-        """Read one partition only after verifying the complete artifact envelope."""
+        """Read one partition after verifying its identity envelope."""
         if section not in ARTIFACT_SECTIONS:
             raise ResultArtifactIntegrityError(
                 f"unknown immutable result artifact section: {section}"
@@ -3702,7 +3878,8 @@ class SqliteStudioRunStore:
                    a.result_id, a.schema_version, a.result_schema_identity,
                    a.result_digest, a.result_byte_length, a.artifact_byte_length,
                    a.manifest_digest,
-            a.manifest_byte_length, a.sections_json
+                   a.manifest_byte_length, a.manifest_identity_digest,
+                   a.manifest_identity_byte_length, a.sections_json
             FROM studio_research_trial_artifact_bindings AS b
             JOIN studio_research_trial_artifacts AS a
               ON a.artifact_id = b.artifact_id
@@ -3737,6 +3914,8 @@ class SqliteStudioRunStore:
             artifact_byte_length,
             manifest_digest,
             manifest_byte_length,
+            manifest_identity_digest,
+            manifest_identity_byte_length,
             sections_json,
         ) = row
         if (
@@ -3756,10 +3935,53 @@ class SqliteStudioRunStore:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact manifest is invalid: {artifact_id}"
             ) from exc
+        if not isinstance(sections, dict):
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact manifest is invalid: {artifact_id}"
+            )
+        section_metadata_rows = self._connection.execute(
+            "SELECT section_key, digest, byte_length "
+            "FROM studio_research_trial_artifact_sections "
+            "WHERE artifact_id = ?",
+            (artifact_id,),
+        ).fetchall()
+        metadata_keys = {str(item[0]) for item in section_metadata_rows}
+        if len(section_metadata_rows) != len(ARTIFACT_SECTIONS) or metadata_keys != set(
+            ARTIFACT_SECTIONS
+        ):
+            missing = set(ARTIFACT_SECTIONS) - metadata_keys
+            raise ResultArtifactIntegrityError(
+                f"immutable result artifact section is missing: {artifact_id}:"
+                f"{sorted(missing)[0] if missing else 'unknown'}"
+            )
+        for metadata_key, metadata_digest, metadata_byte_length in section_metadata_rows:
+            descriptor = sections.get(str(metadata_key))
+            try:
+                metadata_length = int(metadata_byte_length)
+            except (TypeError, ValueError) as exc:
+                raise ResultArtifactIntegrityError(
+                    "immutable result artifact section metadata is invalid: "
+                    f"{artifact_id}:{metadata_key}"
+                ) from exc
+            if not isinstance(descriptor, dict) or (
+                str(metadata_digest) != descriptor.get("digest")
+                or metadata_length != descriptor.get("byte_length")
+            ):
+                raise ResultArtifactIntegrityError(
+                    f"immutable result artifact section metadata disagrees with manifest: "
+                    f"{artifact_id}:{metadata_key}"
+                )
+        verification_sections = (
+            set(ARTIFACT_SECTIONS)
+            if verify_all_sections
+            else {"overview", section}
+        )
+        section_placeholders = ", ".join("?" for _ in verification_sections)
         section_rows = self._connection.execute(
             "SELECT section_key, digest, byte_length, payload_blob "
-            "FROM studio_research_trial_artifact_sections WHERE artifact_id = ?",
-            (artifact_id,),
+            "FROM studio_research_trial_artifact_sections "
+            f"WHERE artifact_id = ? AND section_key IN ({section_placeholders})",
+            (artifact_id, *sorted(verification_sections)),
         ).fetchall()
         section_bytes = {
             str(item[0]): bytes(item[3]) for item in section_rows if item[3] is not None
@@ -3780,6 +4002,12 @@ class SqliteStudioRunStore:
             "artifact_byte_length": int(artifact_byte_length),
             "manifest_digest": manifest_digest,
             "manifest_byte_length": int(manifest_byte_length),
+            "manifest_identity_digest": manifest_identity_digest,
+            "manifest_identity_byte_length": (
+                None
+                if manifest_identity_byte_length is None
+                else int(manifest_identity_byte_length)
+            ),
             "sections": sections,
             "section_bytes": section_bytes,
             "summary": overview_payload,
@@ -3899,6 +4127,7 @@ class SqliteStudioRunStore:
             record,
             expected_job=expected_job,
             expected_trial=expected_trial,
+            sections_to_verify=verification_sections,
         )
         try:
             payload = (
@@ -4018,7 +4247,11 @@ class SqliteStudioRunStore:
             "b.engine_configuration_identity, b.dataset_identity, "
             "b.range_identity, b.benchmark_identity, b.engine_identity, "
             "b.build_identity, b.trial_cache_key, a.result_id, "
-            "a.artifact_byte_length, a.manifest_digest, a.sections_json "
+            "a.source_job_id, a.source_trial_ordinal, a.schema_version, "
+            "a.result_schema_identity, a.result_digest, "
+            "a.result_byte_length, a.artifact_byte_length, a.manifest_digest, "
+            "a.manifest_identity_digest, a.manifest_identity_byte_length, "
+            "a.sections_json "
             "FROM studio_research_trial_artifact_bindings AS b "
             "JOIN studio_research_trial_artifacts AS a "
             "ON a.artifact_id = b.artifact_id AND a.result_id = b.result_id "
@@ -4042,8 +4275,16 @@ class SqliteStudioRunStore:
                 build_identity,
                 trial_cache_key,
                 artifact_result_id,
+                artifact_source_job_id,
+                artifact_source_trial_ordinal,
+                artifact_schema_version,
+                artifact_result_schema_identity,
+                artifact_result_digest,
+                artifact_result_byte_length,
                 artifact_byte_length,
                 artifact_digest,
+                artifact_identity_digest,
+                artifact_identity_byte_length,
                 sections_json,
             ) = row
             trial = trials.get(int(ordinal))
@@ -4073,6 +4314,41 @@ class SqliteStudioRunStore:
                 or build_identity != job.identity.build_identity
             ):
                 continue
+            try:
+                identity_digest, identity_length = artifact_manifest_identity(
+                    {
+                        "schema_version": artifact_schema_version,
+                        "result_id": artifact_result_id,
+                        "result_schema_identity": artifact_result_schema_identity,
+                        "result_digest": artifact_result_digest,
+                        "result_byte_length": int(artifact_result_byte_length),
+                        "project_id": project_id,
+                        "source_job_id": artifact_source_job_id,
+                        "source_trial_ordinal": int(artifact_source_trial_ordinal),
+                        "configuration_identity": configuration_identity,
+                        "engine_configuration_identity": engine_configuration_identity,
+                        "dataset_identity": dataset_identity,
+                        "range_identity": range_identity,
+                        "benchmark_identity": benchmark_identity,
+                        "engine_identity": engine_identity,
+                        "build_identity": build_identity,
+                        "execution_identity": (
+                            trial.execution_identity or trial.planned_execution_identity
+                        ),
+                        "sections": sections,
+                    }
+                )
+            except (TypeError, ValueError):
+                continue
+            try:
+                stored_identity_length = int(artifact_identity_byte_length)
+            except (TypeError, ValueError):
+                continue
+            if (
+                artifact_identity_digest != identity_digest
+                or stored_identity_length != identity_length
+            ):
+                continue
             if verify_payloads:
                 try:
                     self.get_research_search_trial_artifact(
@@ -4081,6 +4357,7 @@ class SqliteStudioRunStore:
                         int(ordinal),
                         "overview",
                         expected_result_id=str(result_id),
+                        verify_all_sections=True,
                     )
                 except ResultArtifactIntegrityError:
                     continue
