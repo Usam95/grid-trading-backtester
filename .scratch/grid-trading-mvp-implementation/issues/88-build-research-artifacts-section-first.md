@@ -96,7 +96,7 @@ Changed files: `gridlab-studio/backend/research_artifacts.py`,
 `gridlab-studio/tests/test_ticket88_research_artifacts.py`, and this ticket
 file.
 
-Implementation commit SHA: `8f95100a62168d9968983a5ebb724d98dba89ac0`.
+Implementation commit SHA: `f51d68a26cc6e885ead846be9860a96d53117508`.
 
 ## Implementation contract
 
