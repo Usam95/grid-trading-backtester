@@ -66,6 +66,10 @@ export type GridLabTransitionPostureEvidence =
   components["schemas"]["GridLabTransitionPostureEvidence"];
 export type GridLabEpochEvidence = components["schemas"]["GridLabEpochEvidence"];
 export type GridLabIndicatorSnapshotEvidence = components["schemas"]["GridLabIndicatorSnapshotEvidence"];
+export type GridLabIndicatorSnapshotSeries = components["schemas"]["GridLabIndicatorSnapshotSeries"];
+export type GridLabIndicatorSnapshotChunk = components["schemas"]["GridLabIndicatorSnapshotChunk"];
+export type GridLabRegimeEvent = components["schemas"]["GridLabRegimeEvent"];
+export type GridLabRegimeEvidence = components["schemas"]["GridLabRegimeEvidence"];
 export type GridSpec = components["schemas"]["GridSpec"];
 export type RegimeSpec = components["schemas"]["RegimeSpec"];
 export type RegimeIndicatorSpec = components["schemas"]["RegimeIndicatorSpec"];

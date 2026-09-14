@@ -23,6 +23,15 @@ from gridlab.research.transition_posture import (
     posture_at_bar,
     reference_posture_at_bar,
 )
+from gridlab.research.regime_evidence import (
+    DEFAULT_INDICATOR_CHUNK_SIZE,
+    INDICATOR_SERIES_SCHEMA_VERSION,
+    INDICATOR_SNAPSHOT_FIELDS,
+    REGIME_EVIDENCE_SCHEMA_VERSION,
+    RegimeEvidenceContract,
+    build_indicator_series_payload,
+    contract_regime_evidence,
+)
 
 __all__ = [
     "HoldoutBundle",
@@ -46,4 +55,11 @@ __all__ = [
     "compact_transition_posture_evidence",
     "posture_at_bar",
     "reference_posture_at_bar",
+    "DEFAULT_INDICATOR_CHUNK_SIZE",
+    "INDICATOR_SERIES_SCHEMA_VERSION",
+    "INDICATOR_SNAPSHOT_FIELDS",
+    "REGIME_EVIDENCE_SCHEMA_VERSION",
+    "RegimeEvidenceContract",
+    "build_indicator_series_payload",
+    "contract_regime_evidence",
 ]

@@ -5475,6 +5475,41 @@
         "title": "GridLabGateEvidence",
         "type": "object"
       },
+      "GridLabIndicatorSnapshotChunk": {
+        "description": "One bounded columnar chunk of causal indicator evidence.",
+        "properties": {
+          "columns": {
+            "additionalProperties": {
+              "items": {},
+              "type": "array"
+            },
+            "title": "Columns",
+            "type": "object"
+          },
+          "constant_columns": {
+            "additionalProperties": true,
+            "title": "Constant Columns",
+            "type": "object"
+          },
+          "first_bar_index": {
+            "minimum": 0.0,
+            "title": "First Bar Index",
+            "type": "integer"
+          },
+          "last_bar_index": {
+            "minimum": 0.0,
+            "title": "Last Bar Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first_bar_index",
+          "last_bar_index",
+          "columns"
+        ],
+        "title": "GridLabIndicatorSnapshotChunk",
+        "type": "object"
+      },
       "GridLabIndicatorSnapshotEvidence": {
         "properties": {
           "adx": {
@@ -5645,6 +5680,45 @@
           "reason"
         ],
         "title": "GridLabIndicatorSnapshotEvidence",
+        "type": "object"
+      },
+      "GridLabIndicatorSnapshotSeries": {
+        "description": "Lazy, deterministic reconstruction of chunked indicator evidence.\n\nThe serialized form contains bounded chunk objects rather than one\nPydantic object per replay bar.  ``series[index]`` and iteration retain the\nold read contract for callers that need an individual snapshot.",
+        "properties": {
+          "chunk_size": {
+            "minimum": 1.0,
+            "title": "Chunk Size",
+            "type": "integer"
+          },
+          "chunks": {
+            "items": {
+              "$ref": "#/components/schemas/GridLabIndicatorSnapshotChunk"
+            },
+            "title": "Chunks",
+            "type": "array"
+          },
+          "evidence_id": {
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "gridlab-indicator-snapshot-chunks/v1",
+            "default": "gridlab-indicator-snapshot-chunks/v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_count": {
+            "minimum": 0.0,
+            "title": "Source Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "source_count",
+          "chunk_size"
+        ],
+        "title": "GridLabIndicatorSnapshotSeries",
         "type": "object"
       },
       "GridLabPairedCycleEvidence": {
@@ -5821,6 +5895,180 @@
         "title": "GridLabPostureReasonChange",
         "type": "object"
       },
+      "GridLabRegimeEvent": {
+        "description": "An ordered reference to one exact event or one posture interval.",
+        "properties": {
+          "first_bar_index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Bar Index"
+          },
+          "kind": {
+            "enum": [
+              "grid_plan_epoch",
+              "transition",
+              "blocked_posture"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_bar_index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Bar Index"
+          },
+          "last_source_record_index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Source Record Index"
+          },
+          "last_timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Timestamp"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reference_index": {
+            "minimum": 0.0,
+            "title": "Reference Index",
+            "type": "integer"
+          },
+          "source_record_index": {
+            "minimum": 0.0,
+            "title": "Source Record Index",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          }
+        },
+        "required": [
+          "kind",
+          "source_record_index",
+          "reference_index"
+        ],
+        "title": "GridLabRegimeEvent",
+        "type": "object"
+      },
+      "GridLabRegimeEvidence": {
+        "description": "Identity-bearing index over exact events and compact intervals.",
+        "properties": {
+          "detail_evidence_id": {
+            "title": "Detail Evidence Id",
+            "type": "string"
+          },
+          "evidence_id": {
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "indicator_evidence_id": {
+            "title": "Indicator Evidence Id",
+            "type": "string"
+          },
+          "ordered_events": {
+            "items": {
+              "$ref": "#/components/schemas/GridLabRegimeEvent"
+            },
+            "title": "Ordered Events",
+            "type": "array"
+          },
+          "retained_event_count": {
+            "minimum": 0.0,
+            "title": "Retained Event Count",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "gridlab-regime-evidence/v1",
+            "default": "gridlab-regime-evidence/v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_bar_count": {
+            "minimum": 0.0,
+            "title": "Source Bar Count",
+            "type": "integer"
+          },
+          "source_indicator_count": {
+            "minimum": 0.0,
+            "title": "Source Indicator Count",
+            "type": "integer"
+          },
+          "source_record_count": {
+            "minimum": 0.0,
+            "title": "Source Record Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "detail_evidence_id",
+          "source_bar_count",
+          "source_indicator_count",
+          "source_record_count",
+          "retained_event_count",
+          "indicator_evidence_id"
+        ],
+        "title": "GridLabRegimeEvidence",
+        "type": "object"
+      },
       "GridLabRunConfigurationEvidence": {
         "properties": {
           "active_fields": {
@@ -5934,11 +6182,18 @@
             "type": "number"
           },
           "indicator_snapshots": {
-            "items": {
-              "$ref": "#/components/schemas/GridLabIndicatorSnapshotEvidence"
-            },
-            "title": "Indicator Snapshots",
-            "type": "array"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GridLabIndicatorSnapshotSeries"
+              },
+              {
+                "items": {
+                  "$ref": "#/components/schemas/GridLabIndicatorSnapshotEvidence"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Indicator Snapshots"
           },
           "initial_cash": {
             "title": "Initial Cash",
@@ -6046,6 +6301,16 @@
           },
           "provenance": {
             "$ref": "#/components/schemas/GridLabEvidenceProvenance"
+          },
+          "regime_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GridLabRegimeEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "schema_version": {
             "title": "Schema Version",

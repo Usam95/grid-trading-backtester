@@ -22,6 +22,14 @@ from pydantic import (
     model_validator,
 )
 
+from gridlab.canonical._identity import content_identity
+from gridlab.research.regime_evidence import (
+    INDICATOR_SERIES_SCHEMA_VERSION,
+    INDICATOR_SNAPSHOT_FIELDS,
+    REGIME_EVIDENCE_SCHEMA_VERSION,
+    build_indicator_series_payload,
+)
+
 
 ApiDecimal = Annotated[
     Decimal,
@@ -3064,6 +3072,193 @@ class GridLabIndicatorSnapshotEvidence(_Block):
     reason: str
 
 
+class GridLabIndicatorSnapshotChunk(_Block):
+    """One bounded columnar chunk of causal indicator evidence."""
+
+    first_bar_index: int = Field(ge=0)
+    last_bar_index: int = Field(ge=0)
+    columns: dict[str, list[Any]]
+    constant_columns: dict[str, Any] = Field(default_factory=dict)
+
+    def snapshot_count(self) -> int:
+        bar_indices = self.columns.get("bar_index")
+        return len(bar_indices) if bar_indices is not None else 1
+
+    @model_validator(mode="after")
+    def validate_columns(self) -> "GridLabIndicatorSnapshotChunk":
+        if set(self.columns) & set(self.constant_columns):
+            raise ValueError("indicator chunk columns cannot overlap constants")
+        if set(self.columns) | set(self.constant_columns) != set(INDICATOR_SNAPSHOT_FIELDS):
+            raise ValueError(
+                "indicator chunk columns must match the snapshot evidence fields"
+            )
+        lengths = {len(values) for values in self.columns.values()}
+        if len(lengths) != 1 or not lengths or not next(iter(lengths)):
+            if self.columns:
+                raise ValueError("indicator chunk columns must have one non-empty length")
+        bar_indices = self.columns.get("bar_index")
+        if bar_indices is None:
+            if self.columns:
+                raise ValueError(
+                    "indicator chunk bar_index must be a column for multiple rows"
+                )
+            constant_bar_index = self.constant_columns.get("bar_index")
+            if not isinstance(constant_bar_index, int):
+                raise ValueError("indicator chunk bar_index must be a column")
+            bar_indices = [constant_bar_index]
+        if bar_indices[0] != self.first_bar_index or bar_indices[-1] != self.last_bar_index:
+            raise ValueError("indicator chunk bar bounds disagree with its columns")
+        if any(
+            not isinstance(index, int) or index < 0
+            for index in bar_indices
+        ):
+            raise ValueError("indicator chunk bar indexes must be non-negative integers")
+        if any(left >= right for left, right in zip(bar_indices, bar_indices[1:])):
+            raise ValueError("indicator chunk bar indexes must be increasing")
+        def values_for(field: str) -> list[Any]:
+            values = self.columns.get(field)
+            if values is not None:
+                return values
+            return [self.constant_columns[field]]
+
+        numeric_fields = {
+            "close",
+            "fast_ema",
+            "slow_ema",
+            "ema_slope",
+            "rsi",
+            "adx",
+            "atr",
+            "atr_pct",
+            "volatility_percentile",
+        }
+        for field in numeric_fields:
+            if any(
+                value is not None
+                and (isinstance(value, bool) or not isinstance(value, (int, float)))
+                for value in values_for(field)
+            ):
+                raise ValueError(f"indicator chunk {field} values must be numeric")
+        for field in ("schema_version", "classifier_version", "state", "reason"):
+            if any(not isinstance(value, str) for value in values_for(field)):
+                raise ValueError(f"indicator chunk {field} values must be strings")
+        if any(
+            value is not None and not isinstance(value, str)
+            for value in values_for("ema_relationship")
+        ):
+            raise ValueError("indicator chunk ema_relationship values must be strings")
+        for field in ("warmup", "missing_values"):
+            if any(not isinstance(value, bool) for value in values_for(field)):
+                raise ValueError(f"indicator chunk {field} values must be booleans")
+        if any(
+            state not in {
+                "RANGE_NORMAL",
+                "RANGE_HIGH_VOLATILITY",
+                "TREND_UP",
+                "TREND_DOWN",
+                "UNCERTAIN",
+            }
+            for state in values_for("state")
+        ):
+            raise ValueError("indicator chunk state value is not supported")
+        return self
+
+
+class GridLabIndicatorSnapshotSeries(_Block):
+    """Lazy, deterministic reconstruction of chunked indicator evidence.
+
+    The serialized form contains bounded chunk objects rather than one
+    Pydantic object per replay bar.  ``series[index]`` and iteration retain the
+    old read contract for callers that need an individual snapshot.
+    """
+
+    schema_version: Literal["gridlab-indicator-snapshot-chunks/v1"] = (
+        INDICATOR_SERIES_SCHEMA_VERSION
+    )
+    evidence_id: str
+    source_count: int = Field(ge=0)
+    chunk_size: int = Field(ge=1)
+    chunks: list[GridLabIndicatorSnapshotChunk] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_series(self) -> "GridLabIndicatorSnapshotSeries":
+        count = sum(
+            chunk.snapshot_count()
+            for chunk in self.chunks
+        )
+        if count != self.source_count:
+            raise ValueError("indicator series source_count disagrees with chunks")
+        if self.source_count == 0 and self.chunks:
+            raise ValueError("an empty indicator series cannot contain chunks")
+        if self.chunks and any(
+            chunk.snapshot_count() > self.chunk_size
+            for chunk in self.chunks
+        ):
+            raise ValueError("indicator series chunk exceeds its declared chunk size")
+        previous_last: int | None = None
+        for chunk in self.chunks:
+            if previous_last is not None and chunk.first_bar_index <= previous_last:
+                raise ValueError("indicator series chunks must be ordered by bar")
+            previous_last = chunk.last_bar_index
+        identity_payload = {
+            "schema_version": self.schema_version,
+            "source_count": self.source_count,
+            "chunk_size": self.chunk_size,
+            "chunks": [chunk.model_dump(mode="python") for chunk in self.chunks],
+        }
+        expected = content_identity(self.schema_version, identity_payload)
+        if self.evidence_id != expected:
+            raise ValueError("indicator series evidence_id does not match its content")
+        return self
+
+    @classmethod
+    def empty(cls) -> "GridLabIndicatorSnapshotSeries":
+        payload = build_indicator_series_payload(())
+        return cls.model_validate(payload)
+
+    @classmethod
+    def from_legacy(
+        cls, snapshots: list[dict[str, Any]] | list[GridLabIndicatorSnapshotEvidence]
+    ) -> "GridLabIndicatorSnapshotSeries":
+        return cls.model_validate(build_indicator_series_payload(snapshots))
+
+    def __len__(self) -> int:
+        return self.source_count
+
+    def _snapshot_at(self, index: int) -> GridLabIndicatorSnapshotEvidence:
+        if index < 0:
+            index += self.source_count
+        if index < 0 or index >= self.source_count:
+            raise IndexError(index)
+        offset = 0
+        for chunk in self.chunks:
+            size = chunk.snapshot_count()
+            if index < offset + size:
+                local = index - offset
+                values = {
+                    field: (
+                        chunk.columns[field][local]
+                        if field in chunk.columns
+                        else chunk.constant_columns[field]
+                    )
+                    for field in INDICATOR_SNAPSHOT_FIELDS
+                }
+                return GridLabIndicatorSnapshotEvidence.model_validate(values)
+            offset += size
+        raise IndexError(index)
+
+    def __getitem__(
+        self, index: int | slice
+    ) -> GridLabIndicatorSnapshotEvidence | list[GridLabIndicatorSnapshotEvidence]:
+        if isinstance(index, slice):
+            return [self._snapshot_at(position) for position in range(*index.indices(self.source_count))]
+        return self._snapshot_at(index)
+
+    def __iter__(self):
+        for index in range(self.source_count):
+            yield self._snapshot_at(index)
+
+
 class GridLabRunEngineEvidence(_Block):
     symbol: str
     bars: int
@@ -3077,12 +3272,25 @@ class GridLabRunEngineEvidence(_Block):
     execution_provenance: dict[str, Any] = Field(default_factory=dict)
     equity_curve: list[float]
     price_curve: list[float]
-    indicator_snapshots: list[GridLabIndicatorSnapshotEvidence] = Field(
-        default_factory=list
+    indicator_snapshots: GridLabIndicatorSnapshotSeries | list[GridLabIndicatorSnapshotEvidence] = Field(
+        default_factory=GridLabIndicatorSnapshotSeries.empty
     )
     rejections: dict[str, int]
     trades: list[dict[str, Any]]
     liquidated: bool
+
+    @model_validator(mode="before")
+    @classmethod
+    def contract_legacy_indicator_snapshots(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        snapshots = value.get("indicator_snapshots")
+        if isinstance(snapshots, list):
+            value = dict(value)
+            value["indicator_snapshots"] = GridLabIndicatorSnapshotSeries.from_legacy(
+                snapshots
+            )
+        return value
 
 
 class GridLabTurnoverEvidence(_Block):
@@ -3392,6 +3600,67 @@ class GridLabTransitionPostureEvidence(_Block):
     blocked_postures: list[GridLabBlockedPostureInterval] = Field(default_factory=list)
 
 
+class GridLabRegimeEvent(_Block):
+    """An ordered reference to one exact event or one posture interval."""
+
+    kind: Literal["grid_plan_epoch", "transition", "blocked_posture"]
+    source_record_index: int = Field(ge=0)
+    last_source_record_index: Optional[int] = Field(default=None, ge=0)
+    first_bar_index: Optional[int] = Field(default=None, ge=0)
+    last_bar_index: Optional[int] = Field(default=None, ge=0)
+    timestamp: Optional[datetime] = None
+    last_timestamp: Optional[datetime] = None
+    reference_index: int = Field(ge=0)
+    status: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class GridLabRegimeEvidence(_Block):
+    """Identity-bearing index over exact events and compact intervals."""
+
+    schema_version: Literal["gridlab-regime-evidence/v1"] = (
+        REGIME_EVIDENCE_SCHEMA_VERSION
+    )
+    evidence_id: str
+    detail_evidence_id: str
+    source_bar_count: int = Field(ge=0)
+    source_indicator_count: int = Field(ge=0)
+    source_record_count: int = Field(ge=0)
+    retained_event_count: int = Field(ge=0)
+    indicator_evidence_id: str
+    ordered_events: list[GridLabRegimeEvent] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_event_order(self) -> "GridLabRegimeEvidence":
+        source_indexes = [event.source_record_index for event in self.ordered_events]
+        if source_indexes != sorted(source_indexes):
+            raise ValueError("regime evidence events must be source ordered")
+        if len(set(source_indexes)) != len(source_indexes):
+            raise ValueError("regime evidence event source indexes must be unique")
+        for event in self.ordered_events:
+            if event.last_source_record_index is not None and (
+                event.last_source_record_index < event.source_record_index
+            ):
+                raise ValueError("regime evidence event source bounds are inverted")
+            if event.last_bar_index is not None and event.first_bar_index is not None and (
+                event.last_bar_index < event.first_bar_index
+            ):
+                raise ValueError("regime evidence event bar bounds are inverted")
+        identity_payload = {
+            "schema_version": self.schema_version,
+            "source_bar_count": self.source_bar_count,
+            "source_indicator_count": self.source_indicator_count,
+            "source_record_count": self.source_record_count,
+            "retained_event_count": self.retained_event_count,
+            "indicator_evidence_id": self.indicator_evidence_id,
+            "detail_evidence_id": self.detail_evidence_id,
+            "ordered_events": [event.model_dump(mode="python") for event in self.ordered_events],
+        }
+        if self.evidence_id != content_identity(self.schema_version, identity_payload):
+            raise ValueError("regime evidence evidence_id does not match its content")
+        return self
+
+
 class GridLabRunEvidence(_Block):
     schema_version: str
     provenance: GridLabEvidenceProvenance
@@ -3401,6 +3670,7 @@ class GridLabRunEvidence(_Block):
     epochs: list[GridLabEpochEvidence]
     transition_evidence: Optional[list[GridLabEpochEvidence]] = None
     posture_evidence: Optional[GridLabTransitionPostureEvidence] = None
+    regime_evidence: Optional[GridLabRegimeEvidence] = None
     # Optional for cached evidence serialized before Ticket 48.  A present
     # paired_cycles block distinguishes unavailable accounting from a computed
     # zero-cycle result.

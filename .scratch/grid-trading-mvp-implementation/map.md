@@ -369,7 +369,7 @@ without duration-specific branches.
 
 - [Ticket 85 — Remove production allocation-tracing overhead](issues/85-remove-production-allocation-tracing-overhead.md) — resolved on `codex/ticket-85-disable-worker-tracemalloc` (`9e567d9f`); normal process workers leave allocation tracing disabled, with explicit diagnostic-mode telemetry and a bounded 93,000-bar 7.00× speedup comparison.
 - [Ticket 86 — Preserve end-to-end research phase timings](issues/86-preserve-end-to-end-research-phase-timings.md) — resolved on `codex/ticket-86-research-phase-timings`; commit SHA recorded in the ticket Answer.
-- [Ticket 87 — Contract regime evidence before object expansion](issues/87-contract-regime-evidence-before-object-expansion.md) — ready-for-agent; blocked by 86.
+- [Ticket 87 — Contract regime evidence before object expansion](issues/87-contract-regime-evidence-before-object-expansion.md) — resolved on `codex/ticket-87-contract-regime-evidence` (`36612ba`, `51eec50`, `246759d`); source-side event/interval and chunked-indicator evidence preserves exact meaning while reducing the measured raw 93,000-bar regimes artifact by 88.69%, with legacy identity-bound readability retained.
 - [Ticket 88 — Build research artifacts section-first](issues/88-build-research-artifacts-section-first.md) — ready-for-agent; blocked by 86 and 87.
 - [Ticket 89 — Optimize the small-order compiled execution adapter](issues/89-optimize-small-order-compiled-execution-adapter.md) — ready-for-agent but conditional; blocked by 86 and proceeds only if its profiling threshold is met after 85–88.
 
