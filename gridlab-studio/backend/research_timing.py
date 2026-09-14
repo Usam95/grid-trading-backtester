@@ -38,7 +38,7 @@ class ResearchTimingRecorder:
         self._raw_bytes: dict[str, int] = {}
         self._compressed_bytes: dict[str, int] = {}
         self._peak_working_set_bytes = 0
-        self._engine_timings: dict[str, float] = {}
+        self._engine_timings: dict[str, float | int] = {}
         self._worker_phase_total_seconds: float | None = None
         self._worker_elapsed_seconds: float | None = None
         self._process_elapsed_seconds: float | None = None
@@ -93,6 +93,36 @@ class ResearchTimingRecorder:
             ),
             "compiled_warm_replay_seconds": max(
                 float(getattr(timing, "compiled_warm_replay_seconds", 0.0)), 0.0
+            ),
+            "compiled_order_conversion_seconds": max(
+                float(getattr(timing, "compiled_order_conversion_seconds", 0.0)), 0.0
+            ),
+            "compiled_buffer_allocation_seconds": max(
+                float(getattr(timing, "compiled_buffer_allocation_seconds", 0.0)), 0.0
+            ),
+            "compiled_matcher_execution_seconds": max(
+                float(getattr(timing, "compiled_matcher_execution_seconds", 0.0)), 0.0
+            ),
+            "compiled_match_result_projection_seconds": max(
+                float(
+                    getattr(timing, "compiled_match_result_projection_seconds", 0.0)
+                ),
+                0.0,
+            ),
+            "compiled_match_calls": max(
+                int(getattr(timing, "compiled_match_calls", 0)), 0
+            ),
+            "compiled_small_order_reference_seconds": max(
+                float(
+                    getattr(timing, "compiled_small_order_reference_seconds", 0.0)
+                ),
+                0.0,
+            ),
+            "compiled_small_order_reference_calls": max(
+                int(getattr(timing, "compiled_small_order_reference_calls", 0)), 0
+            ),
+            "compiled_kernel_calls": max(
+                int(getattr(timing, "compiled_kernel_calls", 0)), 0
             ),
         }
 
