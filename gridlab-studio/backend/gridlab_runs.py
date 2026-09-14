@@ -1099,6 +1099,7 @@ def _run_engine(
             indicator_snapshots=len(
                 getattr(getattr(strategy, "_regime_policy", None), "snapshots", [])
             ),
+            compiled_match_calls=result.timing.compiled_match_calls,
         )
         timing.update_raw_bytes(prepared_market_data=prepared.byte_size)
     execution_provenance = result.execution_provenance.as_dict(include_timings=False)

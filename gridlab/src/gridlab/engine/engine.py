@@ -67,6 +67,14 @@ class EngineTiming:
     result_finalization_seconds: float = 0.0
     compiled_cold_startup_seconds: float = 0.0
     compiled_warm_replay_seconds: float = 0.0
+    compiled_order_conversion_seconds: float = 0.0
+    compiled_buffer_allocation_seconds: float = 0.0
+    compiled_matcher_execution_seconds: float = 0.0
+    compiled_match_result_projection_seconds: float = 0.0
+    compiled_match_calls: int = 0
+    compiled_small_order_reference_seconds: float = 0.0
+    compiled_small_order_reference_calls: int = 0
+    compiled_kernel_calls: int = 0
 
 
 @dataclass(slots=True)
@@ -214,9 +222,10 @@ class BacktestEngine:
         strategy_preparation_seconds = perf_counter() - preparation_started
 
         execution_selection = select_execution(cfg, execution)
+        matcher = execution_selection.matcher
         compiled_cold_startup_seconds = 0.0
-        if execution_selection.matcher is not None:
-            compiled_cold_startup_seconds = execution_selection.matcher.prepare()
+        if matcher is not None:
+            compiled_cold_startup_seconds = matcher.prepare()
 
         replay_started = perf_counter()
 
@@ -723,8 +732,12 @@ class BacktestEngine:
                 equity_curve[-1] = ledger.equity(last.close)
 
         replay_seconds = perf_counter() - replay_started
+        if matcher is not None:
+            compiled_cold_startup_seconds = matcher.cold_compile_seconds
         compiled_warm_replay_seconds = (
-            replay_seconds if execution_selection.matcher is not None else 0.0
+            max(replay_seconds - compiled_cold_startup_seconds, 0.0)
+            if matcher is not None
+            else 0.0
         )
 
         finalization_started = perf_counter()
@@ -773,6 +786,30 @@ class BacktestEngine:
                 result_finalization_seconds=result_finalization_seconds,
                 compiled_cold_startup_seconds=compiled_cold_startup_seconds,
                 compiled_warm_replay_seconds=compiled_warm_replay_seconds,
+                compiled_order_conversion_seconds=(
+                    matcher.order_conversion_seconds if matcher is not None else 0.0
+                ),
+                compiled_buffer_allocation_seconds=(
+                    matcher.buffer_allocation_seconds if matcher is not None else 0.0
+                ),
+                compiled_matcher_execution_seconds=(
+                    matcher.matcher_execution_seconds if matcher is not None else 0.0
+                ),
+                compiled_match_result_projection_seconds=(
+                    matcher.match_result_projection_seconds
+                    if matcher is not None
+                    else 0.0
+                ),
+                compiled_match_calls=matcher.match_calls if matcher is not None else 0,
+                compiled_small_order_reference_seconds=(
+                    matcher.small_order_reference_seconds
+                    if matcher is not None
+                    else 0.0
+                ),
+                compiled_small_order_reference_calls=(
+                    matcher.small_order_reference_calls if matcher is not None else 0
+                ),
+                compiled_kernel_calls=matcher.compiled_kernel_calls if matcher is not None else 0,
             ),
             execution_provenance=execution_selection.provenance.with_timings(
                 cold_compile_seconds=compiled_cold_startup_seconds,
