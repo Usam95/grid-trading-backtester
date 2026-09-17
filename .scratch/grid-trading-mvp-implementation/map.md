@@ -315,6 +315,37 @@ domain documents plus `research-studio-v2-ui-contract.md`, claim only an
 unblocked ticket, preserve unrelated work, run focused verification, and append
 an evidence-backed `Answer` before resolving it.
 
+## Grid Studio V2 audit follow-up — Tickets 90–93
+
+The 2026-09-14/17 deep implementation audit confirmed that the current V2
+research workflow is real but not a complete evidence product. Tickets 58–61
+remain the primary product frontier. The following independent tickets capture
+additional work identified by the audit and do not replace or duplicate those
+feature tickets:
+
+- [Ticket 90 — Restore deterministic V2 verification gates](issues/90-restore-deterministic-v2-verification-gates.md) — ready-for-agent; repairs the browser fixture request matching and durable benchmark-reuse synchronization. Ticket 58 remains the owner of selected-result cache scope and the Results-port guard.
+- [Ticket 91 — Add persistent V2 durable-job visibility](issues/91-add-persistent-v2-durable-job-visibility.md) — ready-for-agent; replaces the static header job indicator with a backend-owned cross-navigation summary.
+- [Ticket 92 — Complete research-capacity qualification and bound unsupported workloads](issues/92-complete-research-capacity-qualification.md) — ready-for-agent; closes or explicitly bounds the current `PARTIALLY_QUALIFIED` capacity result.
+- [Ticket 93 — Synchronize V2 readiness documentation and tracker status](issues/93-synchronize-v2-readiness-documentation.md) — ready-for-agent; aligns the V2 contract, README, map, status matrix, and ADR/documentation limitation.
+
+Tickets 90–93 have no implementation blockers and can proceed independently.
+They must preserve backend authority, canonical accounting, immutable evidence,
+strict replay, project isolation, and the research-only boundary. The primary
+V2 feature sequence remains `58 -> 59 -> 60 -> 61`, with Ticket 59 still
+depending on the authoritative evidence prerequisites declared in its ticket.
+
+### Current status snapshot
+
+The older sections of this map retain historical planning narrative. For the
+current checkout, the ticket files and this snapshot are authoritative:
+
+- Tickets 58, 59, 60, and 61 are `ready-for-agent` and are the remaining V2
+  product frontier.
+- Tickets 62–66, 68–89 are resolved; Ticket 67 is `wontfix` by user decision.
+- Tickets 79 and 81 are resolved with a deliberately partial capacity result;
+  Ticket 92 owns the follow-up qualification decision.
+- Tickets 90–93 are new audit follow-up tickets, all `ready-for-agent`.
+
 ## Research throughput and scale continuation — Tickets 69–79
 
 Tickets 69–79 implement the measured performance program for regime-aware

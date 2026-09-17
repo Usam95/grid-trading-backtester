@@ -90,6 +90,54 @@ Show backend-ranked eligible survivors, rejected candidates, gate reasons,
 alternatives, selection rationale, and immutable handoff preparation. Selection
 is not qualification, package admission, runtime start, or permission to trade.
 
+## Current implementation and readiness baseline
+
+As of 2026-09-17, Research Studio V2 is implemented through the project-scoped
+Data -> Research -> Results workflow. The project spine, backend-owned data
+selection, regime-aware configuration, benchmark registry and comparison,
+durable search lifecycle, immutable result catalogue, exact result loading,
+provenance, accounting, and section-first artifact retrieval are real
+capabilities. They are not browser fixtures or permission to trade.
+
+The current baseline is intentionally tiered:
+
+1. **Research workflow readiness:** project creation/reopen, explicit strict
+   replay data binding, configuration review/save, benchmark selection, bounded
+   research submission, durable job inspection, and immutable Results review.
+2. **Complete evidence-product readiness:** requires the interactive grid/trade
+   explorer, full comparison/robustness/audit composition, and backend-ranked
+   candidate decision/handoff. These remain Tickets 58, 59, and 60.
+3. **Migration readiness:** requires parity evidence between Classic Studio and
+   V2, deep-link/error/accessibility coverage, and a reviewed retirement plan.
+   This remains Ticket 61; Classic remains available until then.
+4. **Capacity qualification:** remains separate from feature completeness.
+   Existing evidence is partial and must not be generalized beyond its declared
+   workload. Ticket 92 owns closure or explicit workload bounds.
+
+Research-only workflow readiness is not candidate/promotion readiness. Candidate
+selection must continue to consume backend-owned complete evidence, admissibility,
+hard gates, provenance, and immutable identities. The browser must never infer
+eligibility from an attractive result, a populated section, or a passing UI
+state.
+
+The persistent shell must accurately summarize durable work. Per-destination job
+cards remain useful, but the compact durable-jobs affordance in the product
+header must not claim `No active jobs` while project-scoped benchmark or search
+work is running. Ticket 91 adds the backend-owned cross-navigation summary
+without creating a second job store.
+
+The V2 release baseline also requires deterministic verification. Mocked browser
+routes must match the exact project-scoped request, durable-worker tests must
+wait on durable lifecycle state, and typed capability guards must reject partial
+ports before a detail request. Ticket 90 owns the verification baseline; Ticket
+58 remains the owner of its selected-result cache and Results-port product
+contract details.
+
+The documentation baseline is part of readiness evidence. The README and
+implementation map must distinguish implemented behavior, unavailable later
+sections, partial capacity qualification, open Tickets 58–61, and the absence
+of any Paper/Testnet/live authority. Ticket 93 owns this synchronization.
+
 ## Interaction and evidence rules
 
 - URLs restore exact project and destination context; result URLs also restore
