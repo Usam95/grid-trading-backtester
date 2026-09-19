@@ -123,6 +123,7 @@ from backend.benchmark_registry import (
     benchmark_identity,
     compare_artifacts,
     economic_configuration_identity,
+    project_benchmark_artifact_id,
     project_benchmark_expectations,
 )
 from gridlab.canonical._identity import content_identity
@@ -1584,6 +1585,9 @@ def _execute_benchmark_job(
                 metrics,
                 provenance={"job_id": job_id},
             )
+            artifact = artifact.model_copy(
+                update={"artifact_id": project_benchmark_artifact_id(request)}
+            )
             store.save_benchmark_artifact(artifact)
             now = datetime.now(timezone.utc)
             store.save_benchmark_job(
@@ -2143,8 +2147,12 @@ def get_research_benchmark_catalogue(
     artifacts = [
         artifact
         for artifact in store.list_benchmark_artifacts()
-        if artifact.artifact_id in artifact_ids
-        or artifact.identity.cache_key in artifact_ids
+        if artifact.request is not None
+        and artifact.request.project_id == project.id
+        and (
+            artifact.artifact_id in artifact_ids
+            or artifact.identity.cache_key in artifact_ids
+        )
     ]
     return ResearchBenchmarkCatalogue(
         project=project,
@@ -2269,8 +2277,12 @@ def bind_research_benchmarks(
             existing_artifacts = [
                 artifact
                 for artifact in store.list_benchmark_artifacts()
-                if artifact.artifact_id in selection.artifact_ids
-                or artifact.identity.cache_key in selection.artifact_ids
+                if artifact.request is not None
+                and artifact.request.project_id == project.id
+                and (
+                    artifact.artifact_id in selection.artifact_ids
+                    or artifact.identity.cache_key in selection.artifact_ids
+                )
             ]
             return ResearchBenchmarkBindResponse(
                 project=project,
@@ -2285,7 +2297,7 @@ def bind_research_benchmarks(
         artifacts: list[ResearchBenchmarkArtifact] = []
         for request, identity in zip(bound_requests, identities):
             existing_artifact = store.latest_benchmark_artifact_by_cache_key(
-                identity.cache_key
+                identity.cache_key, project_id=project.id
             )
             if (
                 existing_artifact is not None
@@ -2293,7 +2305,6 @@ def bind_research_benchmarks(
                 and existing_artifact.eligible_for_comparison
                 and existing_artifact.provenance.computed
                 and existing_artifact.request is not None
-                and existing_artifact.artifact_id == identity.cache_key
                 and existing_artifact.benchmark_kind == request.kind
                 and existing_artifact.identity == identity
                 and benchmark_identity(existing_artifact.request) == identity

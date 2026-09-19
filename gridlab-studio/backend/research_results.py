@@ -723,6 +723,8 @@ def _benchmark_comparison(
     artifact_by_reference = {
         reference: artifact
         for artifact in all_artifacts
+        if artifact.request is not None
+        and artifact.request.project_id == job.project_id
         for reference in (artifact.artifact_id, artifact.identity.cache_key)
     }
     selected = [

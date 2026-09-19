@@ -1,5 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from threading import Barrier, Event, Lock
+from time import monotonic, sleep
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,6 +14,7 @@ from backend.benchmark_registry import (
     compare_artifacts,
     completed_artifact,
     historical_artifact,
+    project_benchmark_artifact_id,
     run_benchmark,
 )
 from backend.research_configurations import build_record, build_review
@@ -100,6 +104,78 @@ def _project(project_id: str) -> ResearchProject:
             data=f"data-{project_id}", configuration=f"config-{project_id}"
         ),
     )
+
+
+def _wait_for_benchmark_terminal(
+    store: SqliteStudioRunStore, job_id: str, *, timeout_seconds: float = 10.0
+) -> ResearchBenchmarkJob:
+    """Wait for durable job and shared-capacity state, not daemon scheduling."""
+    deadline = monotonic() + timeout_seconds
+    last: ResearchBenchmarkJob | None = None
+    while monotonic() < deadline:
+        last = store.get_benchmark_job(job_id)
+        if (
+            last is not None
+            and last.status in {"COMPLETED", "FAILED", "CANCELLED"}
+            and (
+                last.capacity is None
+                or last.capacity.state in {"RELEASED", "CANCELLED"}
+            )
+        ):
+            return last
+        sleep(0.01)
+    status = None if last is None else f"{last.status}/{last.capacity}"
+    raise AssertionError(f"benchmark job {job_id} did not reach a terminal state: {status}")
+
+
+def _assert_no_active_benchmark_work(store: SqliteStudioRunStore) -> None:
+    active_statuses = {"QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"}
+    assert all(job.status not in active_statuses for job in store.list_benchmark_jobs())
+    assert all(
+        admission.state in {"RELEASED", "CANCELLED"}
+        for admission in store.list_heavy_job_admissions()
+    )
+
+
+def _fake_completed_benchmark_executor(
+    job_id: str,
+    database,
+    executions: list[str],
+    execution_lock: Lock,
+    *,
+    seal_artifact: bool = False,
+) -> None:
+    """Finish the durable projection so tests can synchronize on public state."""
+    with execution_lock:
+        executions.append(job_id)
+    with SqliteStudioRunStore(database) as worker_store:
+        current = worker_store.get_benchmark_job(job_id)
+        assert current is not None
+        now = datetime.now(timezone.utc)
+        artifact = None
+        if seal_artifact:
+            artifact = completed_artifact(
+                current.request,
+                _complete_buy_and_hold_metrics(current.request),
+            ).model_copy(
+                update={
+                    "artifact_id": project_benchmark_artifact_id(current.request)
+                }
+            )
+            worker_store.save_benchmark_artifact(artifact)
+        worker_store.save_benchmark_job(
+            current.model_copy(
+                update={
+                    "status": "COMPLETED",
+                    "updated_at": now,
+                    "completed_at": now,
+                    "progress": 100,
+                    "phase": "SEALED",
+                    "checkpoint": "benchmark-artifact-sealed",
+                    "artifact": artifact,
+                }
+            )
+        )
 
 
 def test_buy_and_hold_accounts_acquisition_and_terminal_disposal_exactly():
@@ -248,30 +324,59 @@ def test_active_identical_job_is_never_reused_across_projects(tmp_path, monkeypa
             },
         )()
 
-    monkeypatch.setattr(app, "_execute_benchmark_job", lambda *_: None)
+    executions: list[str] = []
+    execution_lock = Lock()
+    first_started = Event()
+    release_first = Event()
+
+    def execute_active_job(job_id, _request, database):
+        first_started.set()
+        assert release_first.wait(10)
+        _fake_completed_benchmark_executor(
+            job_id, database, executions, execution_lock
+        )
+
+    monkeypatch.setattr(app, "_execute_benchmark_job", execute_active_job)
     database = tmp_path / "studio.sqlite"
     with SqliteStudioRunStore(database) as store:
         store.save_project(project_a)
         store.save_project(project_b)
         monkeypatch.setattr(store, "get_data_selection", data_selection)
         monkeypatch.setattr(store, "get_configuration", configuration)
-
-        first = app.bind_research_benchmarks(
-            project_a.id,
-            ResearchBenchmarkBindRequest(
-                expected_revision=1,
-                benchmarks=[ResearchBenchmarkChoice(kind="buy_and_hold")],
-            ),
-            store,
-        )
-        second = app.bind_research_benchmarks(
-            project_b.id,
-            ResearchBenchmarkBindRequest(
-                expected_revision=1,
-                benchmarks=[ResearchBenchmarkChoice(kind="buy_and_hold")],
-            ),
-            store,
-        )
+        first = None
+        second = None
+        try:
+            first = app.bind_research_benchmarks(
+                project_a.id,
+                ResearchBenchmarkBindRequest(
+                    expected_revision=1,
+                    benchmarks=[ResearchBenchmarkChoice(kind="buy_and_hold")],
+                ),
+                store,
+            )
+            assert first_started.wait(10)
+            second = app.bind_research_benchmarks(
+                project_b.id,
+                ResearchBenchmarkBindRequest(
+                    expected_revision=1,
+                    benchmarks=[ResearchBenchmarkChoice(kind="buy_and_hold")],
+                ),
+                store,
+            )
+            release_first.set()
+            _wait_for_benchmark_terminal(store, first.jobs[0].id)
+            _wait_for_benchmark_terminal(store, second.jobs[0].id)
+            assert executions == [first.jobs[0].id, second.jobs[0].id]
+            _assert_no_active_benchmark_work(store)
+        finally:
+            release_first.set()
+            for job in (first, second):
+                if job is None:
+                    continue
+                try:
+                    _wait_for_benchmark_terminal(store, job.jobs[0].id)
+                except AssertionError:
+                    pass
 
     assert first.jobs[0].status == "QUEUED"
     assert second.jobs[0].status == "QUEUED"
@@ -318,9 +423,18 @@ def test_completed_artifact_reuse_is_project_bound_and_job_access_is_scoped(
             },
         )()
 
-    executions = []
+    executions: list[str] = []
+    execution_lock = Lock()
     monkeypatch.setattr(
-        app, "_execute_benchmark_job", lambda job_id, *_: executions.append(job_id)
+        app,
+        "_execute_benchmark_job",
+        lambda job_id, _request, database: _fake_completed_benchmark_executor(
+            job_id,
+            database,
+            executions,
+            execution_lock,
+            seal_artifact=True,
+        ),
     )
     database = tmp_path / "completed-reuse.sqlite"
     project_a = project_a.model_copy(
@@ -350,11 +464,43 @@ def test_completed_artifact_reuse_is_project_bound_and_job_access_is_scoped(
             ),
             store,
         )
-        completed = completed_artifact(
-            first.jobs[0].request,
-            _complete_buy_and_hold_metrics(first.jobs[0].request),
+        _wait_for_benchmark_terminal(store, first.jobs[0].id)
+        completed_job = store.get_benchmark_job(first.jobs[0].id)
+        assert completed_job is not None and completed_job.artifact is not None
+        completed = completed_job.artifact
+        assert completed.artifact_id == project_benchmark_artifact_id(
+            first.jobs[0].request
         )
-        store.save_benchmark_artifact(completed)
+        assert app.get_research_benchmark_catalogue(
+            project_b.id, store
+        ).artifacts == []
+        detached = store.get_project(project_a.id)
+        assert detached is not None
+        detached = detached.model_copy(
+            update={
+                "revision": detached.revision + 1,
+                "references": detached.references.model_copy(update={"benchmark": None}),
+            }
+        )
+        store.save_project(detached)
+        reused = app.bind_research_benchmarks(
+            project_a.id,
+            ResearchBenchmarkBindRequest(
+                expected_revision=detached.revision,
+                benchmarks=[ResearchBenchmarkChoice(kind="buy_and_hold")],
+            ),
+            store,
+        )
+
+        assert reused.jobs[0].status == "COMPLETED"
+        assert reused.jobs[0].cache_hit is True
+        assert reused.jobs[0].request.project_id == project_a.id
+        assert reused.jobs[0].artifact is not None
+        assert reused.jobs[0].artifact.identity.cache_key == completed.identity.cache_key
+        assert reused.selection.project_id == project_a.id
+        assert reused.selection.project_revision != first.selection.project_revision
+        assert executions == [first.jobs[0].id]
+
         second = app.bind_research_benchmarks(
             project_b.id,
             ResearchBenchmarkBindRequest(
@@ -363,24 +509,220 @@ def test_completed_artifact_reuse_is_project_bound_and_job_access_is_scoped(
             ),
             store,
         )
-
-        assert second.jobs[0].status == "COMPLETED"
-        assert second.jobs[0].cache_hit is True
+        assert second.jobs[0].status == "QUEUED"
+        assert second.jobs[0].cache_hit is False
         assert second.jobs[0].request.project_id == project_b.id
-        assert second.jobs[0].artifact is not None
-        assert second.jobs[0].artifact.identity.cache_key == completed.identity.cache_key
-        assert second.selection.project_id == project_b.id
-        assert second.selection.selection_id != first.selection.selection_id
-        assert executions == [first.jobs[0].id]
+        assert second.jobs[0].artifact is None
+        assert app.get_research_benchmark_catalogue(
+            project_b.id, store
+        ).artifacts == []
+        _wait_for_benchmark_terminal(store, second.jobs[0].id)
+        assert executions == [first.jobs[0].id, second.jobs[0].id]
+        catalogue_a = app.get_research_benchmark_catalogue(project_a.id, store)
+        catalogue_b = app.get_research_benchmark_catalogue(project_b.id, store)
+        assert [artifact.request.project_id for artifact in catalogue_a.artifacts] == [
+            project_a.id
+        ]
+        assert [artifact.request.project_id for artifact in catalogue_b.artifacts] == [
+            project_b.id
+        ]
+        assert catalogue_a.artifacts[0].artifact_id != catalogue_b.artifacts[0].artifact_id
+        cross_project_errors = benchmark_registry.benchmark_selection_admission_errors(
+            reused.selection,
+            artifacts=catalogue_b.artifacts,
+            jobs=[],
+        )
+        assert any("missing" in error for error in cross_project_errors)
 
         jobs_a = app.list_research_benchmark_jobs(store, project_id=project_a.id)
         jobs_b = app.list_research_benchmark_jobs(store, project_id=project_b.id)
-        assert [job.id for job in jobs_a] == [first.jobs[0].id]
+        assert {job.id for job in jobs_a} == {first.jobs[0].id, reused.jobs[0].id}
         assert [job.id for job in jobs_b] == [second.jobs[0].id]
         with pytest.raises(Exception, match="not found"):
             app.get_research_benchmark_job(second.jobs[0].id, store, project_id=project_a.id)
         with pytest.raises(Exception, match="not found"):
             app.cancel_research_benchmark_job(second.jobs[0].id, store, project_id=project_a.id)
+        _assert_no_active_benchmark_work(store)
+
+
+@pytest.mark.parametrize("identity_change", ["economic", "engine", "build", "data", "range"])
+def test_completed_benchmark_identity_change_starts_new_heavy_work(
+    tmp_path, monkeypatch, identity_change
+):
+    project = _project("identity-change")
+    effective = {
+        "initial_cash": 1_000,
+        "fees": {"taker": 0.01},
+        "fill": {"mode": "conservative"},
+        "slippage": {"acquisition_frac": 0.0, "disposal_frac": 0.0},
+        "exchange_rules": {"rules_identity": "venue-v1"},
+    }
+    dataset_identity = ["dataset-shared"]
+    range_identity = ["range-shared"]
+
+    def data_selection(_selection_id):
+        return type(
+            "Selection",
+            (),
+            {
+                "selection_id": "selection-identity-change",
+                "project_id": project.id,
+                "dataset_identity": dataset_identity[0],
+                "range_identity": range_identity[0],
+                "quote_asset": "USDT",
+            },
+        )()
+
+    def configuration(_configuration_id):
+        return type(
+            "Configuration",
+            (),
+            {
+                "configuration_id": "config-identity-change",
+                "project_id": project.id,
+                "effective": effective,
+            },
+        )()
+
+    executions: list[str] = []
+    execution_lock = Lock()
+    monkeypatch.setattr(
+        app,
+        "_execute_benchmark_job",
+        lambda job_id, _request, database: _fake_completed_benchmark_executor(
+            job_id, database, executions, execution_lock
+        ),
+    )
+    database = tmp_path / f"identity-{identity_change}.sqlite"
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        monkeypatch.setattr(store, "get_data_selection", data_selection)
+        monkeypatch.setattr(store, "get_configuration", configuration)
+        first = app.bind_research_benchmarks(
+            project.id,
+            ResearchBenchmarkBindRequest(
+                expected_revision=1,
+                benchmarks=[ResearchBenchmarkChoice(kind="buy_and_hold")],
+            ),
+            store,
+        )
+        _wait_for_benchmark_terminal(store, first.jobs[0].id)
+        completed = completed_artifact(
+            first.jobs[0].request,
+            _complete_buy_and_hold_metrics(first.jobs[0].request),
+        )
+        store.save_benchmark_artifact(completed)
+
+        if identity_change == "economic":
+            effective["fees"] = {"taker": 0.02}
+        elif identity_change == "engine":
+            monkeypatch.setattr(benchmark_registry, "ENGINE_IDENTITY", "engine-ticket90")
+        elif identity_change == "build":
+            monkeypatch.setattr(benchmark_registry, "BUILD_IDENTITY", "build-ticket90")
+        elif identity_change == "data":
+            dataset_identity[0] = "dataset-ticket90"
+        elif identity_change == "range":
+            range_identity[0] = "range-ticket90"
+
+        current = store.get_project(project.id)
+        assert current is not None
+        second = app.bind_research_benchmarks(
+            project.id,
+            ResearchBenchmarkBindRequest(
+                expected_revision=current.revision,
+                benchmarks=[ResearchBenchmarkChoice(kind="buy_and_hold")],
+            ),
+            store,
+        )
+        assert second.jobs[0].status == "QUEUED"
+        assert second.jobs[0].identity.cache_key != first.jobs[0].identity.cache_key
+        _wait_for_benchmark_terminal(store, second.jobs[0].id)
+        assert executions == [first.jobs[0].id, second.jobs[0].id]
+        _assert_no_active_benchmark_work(store)
+
+
+def test_concurrent_equivalent_benchmark_bindings_start_one_heavy_job(
+    tmp_path, monkeypatch
+):
+    project = _project("concurrent")
+    effective = {
+        "initial_cash": 1_000,
+        "fees": {"taker": 0.01},
+        "fill": {"mode": "conservative"},
+        "slippage": {"acquisition_frac": 0.0, "disposal_frac": 0.0},
+        "exchange_rules": {"rules_identity": "venue-v1"},
+    }
+
+    def data_selection(_selection_id):
+        return type(
+            "Selection",
+            (),
+            {
+                "selection_id": "selection-concurrent",
+                "project_id": project.id,
+                "dataset_identity": "dataset-concurrent",
+                "range_identity": "range-concurrent",
+                "quote_asset": "USDT",
+            },
+        )()
+
+    def configuration(_configuration_id):
+        return type(
+            "Configuration",
+            (),
+            {
+                "configuration_id": "config-concurrent",
+                "project_id": project.id,
+                "effective": effective,
+            },
+        )()
+
+    executions: list[str] = []
+    execution_lock = Lock()
+    monkeypatch.setattr(
+        app,
+        "_execute_benchmark_job",
+        lambda job_id, _request, database: _fake_completed_benchmark_executor(
+            job_id, database, executions, execution_lock
+        ),
+    )
+    database = tmp_path / "concurrent.sqlite"
+    with SqliteStudioRunStore(database) as initial_store:
+        initial_store.save_project(project)
+
+    with (
+        SqliteStudioRunStore(database) as first_store,
+        SqliteStudioRunStore(database) as second_store,
+    ):
+        for store in (first_store, second_store):
+            monkeypatch.setattr(store, "get_data_selection", data_selection)
+            monkeypatch.setattr(store, "get_configuration", configuration)
+        barrier = Barrier(2)
+        body = ResearchBenchmarkBindRequest(
+            expected_revision=1,
+            benchmarks=[ResearchBenchmarkChoice(kind="buy_and_hold")],
+        )
+
+        def submit(store):
+            barrier.wait()
+            try:
+                return app.bind_research_benchmarks(project.id, body, store)
+            except Exception as exc:  # noqa: BLE001 - assert the refusal below.
+                return exc
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(submit, (first_store, second_store)))
+
+        successes = [result for result in results if not isinstance(result, Exception)]
+        conflicts = [result for result in results if isinstance(result, Exception)]
+        assert len(successes) == 1
+        assert len(conflicts) == 1
+        assert getattr(conflicts[0], "status_code", None) == 409
+        successful = successes[0]
+        _wait_for_benchmark_terminal(first_store, successful.jobs[0].id)
+        assert executions == [successful.jobs[0].id]
+        assert len(first_store.list_benchmark_jobs()) == 1
+        _assert_no_active_benchmark_work(first_store)
 
 
 def _ready_search_fixture(tmp_path):

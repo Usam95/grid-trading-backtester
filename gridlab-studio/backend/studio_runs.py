@@ -2384,18 +2384,24 @@ class SqliteStudioRunStore:
         )
 
     def latest_benchmark_artifact_by_cache_key(
-        self, cache_key: str
+        self, cache_key: str, project_id: str | None = None
     ) -> ResearchBenchmarkArtifact | None:
-        row = self._connection.execute(
+        rows = self._connection.execute(
             "SELECT payload_json FROM studio_research_benchmark_artifacts "
-            "WHERE cache_key = ? ORDER BY created_at DESC LIMIT 1",
+            "WHERE cache_key = ? ORDER BY created_at DESC",
             (cache_key,),
-        ).fetchone()
-        return (
-            None
-            if row is None
-            else ResearchBenchmarkArtifact.model_validate_json(row[0])
-        )
+        ).fetchall()
+        for candidate in rows:
+            artifact = ResearchBenchmarkArtifact.model_validate_json(candidate[0])
+            if (
+                project_id is None
+                or (
+                    artifact.request is not None
+                    and artifact.request.project_id == project_id
+                )
+            ):
+                return artifact
+        return None
 
     def list_benchmark_artifacts(self) -> list[ResearchBenchmarkArtifact]:
         rows = self._connection.execute(

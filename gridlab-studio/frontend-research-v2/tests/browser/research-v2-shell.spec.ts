@@ -249,23 +249,99 @@ test("selects backend benchmark choices without changing the primary strategy", 
     historical_artifacts: [],
     selection: null,
   };
+  const configurationCatalogue = {
+    schema_version: "ticket90-fixture/v1",
+    strategy_family: "regime_aware",
+    fields: [],
+    groups: [],
+    exclusions: [],
+  };
+  const configuration = {
+    configuration_id: "config-1",
+    project_id: project.id,
+    project_revision: project.revision,
+    schema_version: "ticket90-fixture/v1",
+    strategy_family: "regime_aware",
+    requested: {},
+    effective: {},
+    review: {
+      valid: true,
+      requested: {},
+      effective: {},
+      derived: {},
+      dataset_interval: "1m",
+      warmup_bars: 0,
+      warmup_duration_seconds: 0,
+      estimated_eligible_replay_start: null,
+      active_fields: [],
+      ignored_fields: [],
+      configuration_identity: "configuration-ticket90",
+      errors: [],
+    },
+    staled_dependencies: {},
+    created_at: "2026-01-01T00:00:00Z",
+  };
   const requests: unknown[] = [];
-  await page.route("**/api/health", (route) => route.fulfill({ status: 200, body: JSON.stringify({ status: "ok" }) }));
-  await page.route(`**/api/studio/research/projects/${project.id}`, async (route) => {
-    if (route.request().method() === "GET") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(project) });
-    return route.continue();
-  });
-  await page.route(`**/api/studio/research/projects/${project.id}/benchmarks/catalogue`, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(catalogue) }));
-  await page.route(`**/api/studio/research/projects/${project.id}/benchmarks/compare`, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ comparable: false, mismatches: { allocation: ["allocation-a", "allocation-b"] } }) }));
-  await page.route("**/api/studio/research/benchmarks/jobs", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
-  await page.route(`**/api/studio/research/projects/${project.id}/benchmarks`, async (route) => {
-    const body = route.request().postDataJSON();
-    requests.push(body);
-    return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({
-      project: { ...project, revision: 5, references: { ...project.references, benchmark: "selection-1" } },
-      selection: { selection_id: "selection-1", project_id: project.id, project_revision: 5, artifact_ids: ["artifact-1"], created_at: "2026-01-01T00:00:00Z" },
-      artifacts: [], jobs: [],
-    }) });
+  const benchmarkJobUrls: string[] = [];
+  const unexpectedApiRequests: string[] = [];
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const method = request.method();
+    const path = url.pathname;
+    const json = (body: unknown, status = 200) => route.fulfill({
+      status,
+      contentType: "application/json",
+      body: JSON.stringify(body),
+    });
+
+    if (method === "GET" && path === "/api/health") {
+      return json({ status: "ok" });
+    }
+    if (method === "GET" && path === `/api/studio/research/projects/${project.id}`) {
+      return json(project);
+    }
+    if (method === "GET" && path === `/api/studio/research/projects/${project.id}/configuration/catalogue`) {
+      return json(configurationCatalogue);
+    }
+    if (method === "GET" && path === `/api/studio/research/projects/${project.id}/configuration`) {
+      return json(configuration);
+    }
+    if (method === "GET" && path === `/api/studio/research/projects/${project.id}/benchmarks/catalogue`) {
+      return json(catalogue);
+    }
+    if (method === "GET" && path === `/api/studio/research/projects/${project.id}/benchmarks/compare`) {
+      return json({ comparable: false, mismatches: { allocation: ["allocation-a", "allocation-b"] } });
+    }
+    if (
+      method === "GET" &&
+      path === "/api/studio/research/benchmarks/jobs" &&
+      [...url.searchParams.keys()].length === 1 &&
+      url.searchParams.get("project_id") === project.id
+    ) {
+      benchmarkJobUrls.push(url.toString());
+      return json([]);
+    }
+    if (method === "GET" && path === `/api/studio/research/projects/${project.id}/search/jobs`) {
+      return json([]);
+    }
+    if (method === "POST" && path === `/api/studio/research/projects/${project.id}/benchmarks`) {
+      const body = request.postDataJSON();
+      requests.push(body);
+      return json({
+        project: { ...project, revision: 5, references: { ...project.references, benchmark: "selection-1" } },
+        selection: { selection_id: "selection-1", project_id: project.id, project_revision: 5, artifact_ids: ["artifact-1"], created_at: "2026-01-01T00:00:00Z" },
+        artifacts: [], jobs: [],
+      }, 202);
+    }
+
+    const unexpected = `${method} ${path}${url.search}`;
+    unexpectedApiRequests.push(unexpected);
+    await route.abort();
+    throw new Error(
+      `Ticket 90 browser fixture unexpectedly received ${unexpected}; ` +
+      "add an exact mock instead of reaching the real backend.",
+    );
   });
 
   await page.goto(`/research-v2/#/projects/${project.id}/research`);
@@ -276,8 +352,15 @@ test("selects backend benchmark choices without changing the primary strategy", 
   await page.getByRole("button", { name: "Save benchmark choices" }).click();
   await expect(page.getByText(/Benchmark choices saved/)).toBeVisible();
   expect(requests).toEqual([{ expected_revision: 4, benchmarks: [{ kind: "buy_and_hold", parameters: {} }] }]);
+  expect(benchmarkJobUrls).toHaveLength(1);
+  expect(new URL(benchmarkJobUrls[0]).searchParams.get("project_id")).toBe(project.id);
+  expect(unexpectedApiRequests, "all API requests in this mocked workflow must be fixture-handled").toEqual([]);
   await expect(page.getByText("Strategy bound")).toBeVisible();
-  await expect(page.locator(".research-stage-nav button").filter({ hasText: "Search" })).toBeEnabled();
+  await expect(page.getByText("revision 5", { exact: true })).toBeVisible();
+  const searchStage = page.getByRole("button", { name: /^Search\b/ });
+  await expect(searchStage).toBeEnabled();
+  await searchStage.click();
+  await expect(page.getByRole("heading", { name: "Choose how to run this configuration" })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

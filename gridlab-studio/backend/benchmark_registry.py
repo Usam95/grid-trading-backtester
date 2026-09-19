@@ -742,6 +742,23 @@ def completed_artifact(
     )
 
 
+def project_benchmark_artifact_id(request: ResearchBenchmarkRequest) -> str:
+    """Return the durable storage identity for project-owned benchmark evidence.
+
+    The benchmark cache key remains the identity of the computation.  The
+    stored artifact id additionally binds that immutable evidence to the
+    project that requested it, so an equivalent request in another project
+    cannot read or overwrite the first project's artifact record.
+    """
+    return content_identity(
+        "project-benchmark-artifact/v1",
+        {
+            "project": request.project_id,
+            "cache_key": benchmark_identity(request).cache_key,
+        },
+    )
+
+
 def historical_artifact(
     request: ResearchBenchmarkRequest,
     metrics: dict[str, Any],
@@ -987,16 +1004,17 @@ def benchmark_selection_admission_errors(
 ) -> list[str]:
     """Return actionable reasons a project selection cannot enter research.
 
-    The registry is global for immutable evidence, but admission is project
-    scoped.  A completed artifact may be reused by another project only after
-    its sealed request proves the same economic assumptions; active jobs are
-    considered only when they belong to the requesting project.
+    Admission is project scoped.  A completed artifact is valid only when its
+    sealed request belongs to the requesting project; active jobs are also
+    considered only when they belong to that project.
     """
     expected = expected or {}
     references = list(selection.artifact_ids)
     artifact_by_reference = {
         reference: artifact
         for artifact in artifacts
+        if artifact.request is not None
+        and artifact.request.project_id == selection.project_id
         for reference in (artifact.artifact_id, artifact.identity.cache_key)
     }
     selected: list[ResearchBenchmarkArtifact] = []
