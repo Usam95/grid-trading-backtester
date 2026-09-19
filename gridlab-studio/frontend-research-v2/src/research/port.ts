@@ -50,6 +50,8 @@ export type ResearchBenchmarkBindResponse = components["schemas"]["ResearchBench
 export type ResearchBenchmarkCatalogue = components["schemas"]["ResearchBenchmarkCatalogue"];
 export type ResearchBenchmarkJob = components["schemas"]["ResearchBenchmarkJob"];
 export type ResearchBenchmarkSelection = components["schemas"]["ResearchBenchmarkSelection"];
+export type ResearchDurableJobSummary = components["schemas"]["ResearchDurableJobSummary"];
+export type ResearchDurableJobSummaryResponse = components["schemas"]["ResearchDurableJobSummaryResponse"];
 
 /** Ticket 56 backend-owned execution/search family and durable job contracts. */
 export type ResearchExecutionMode = components["schemas"]["ResearchSearchRequest"]["execution_mode"];
@@ -160,6 +162,11 @@ export interface ResearchSearchPort {
   cancelSearchJob(projectId: string, jobId: string): Promise<ResearchSearchJob>;
 }
 
+/** Read-only project-scoped visibility over the existing durable job store. */
+export interface ResearchJobVisibilityPort {
+  loadDurableJobSummary(projectId: string): Promise<ResearchDurableJobSummaryResponse>;
+}
+
 export interface ResearchResultsPort {
   loadResultsCatalogue(projectId: string): Promise<ResearchResultsCatalogue>;
   getSelectedSearchResult(
@@ -219,6 +226,11 @@ export function isResearchSearchPort(port: ResearchProjectPort): port is Researc
     typeof candidate.listSearchJobs === "function" &&
     typeof candidate.getSearchJob === "function" &&
     typeof candidate.cancelSearchJob === "function";
+}
+
+export function isResearchJobVisibilityPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchJobVisibilityPort {
+  const candidate = port as Partial<ResearchJobVisibilityPort>;
+  return typeof candidate.loadDurableJobSummary === "function";
 }
 
 export function isResearchResultsPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchResultsPort {

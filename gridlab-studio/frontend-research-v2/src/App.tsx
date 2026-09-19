@@ -54,7 +54,11 @@ export function App({ port }: { port: ResearchProjectPort }) {
 
   return (
     <div className="app-frame">
-      <ProductHeader connection={connection} />
+      <ProductHeader
+        connection={connection}
+        port={port}
+        projectId={route.kind === "project" ? route.projectId : undefined}
+      />
       {route.kind === "project" ? (
         <ProjectWorkspace
           port={port}
@@ -62,6 +66,7 @@ export function App({ port }: { port: ResearchProjectPort }) {
           destination={route.destination}
           result={route.result}
           section={route.section}
+          research={route.research}
         />
       ) : (
         <ProjectsLanding port={port} />

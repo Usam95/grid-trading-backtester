@@ -324,7 +324,7 @@ additional work identified by the audit and do not replace or duplicate those
 feature tickets:
 
 - [Ticket 90 — Restore deterministic V2 verification gates](issues/90-restore-deterministic-v2-verification-gates.md) — ready-for-agent; repairs the browser fixture request matching and durable benchmark-reuse synchronization. Ticket 58 remains the owner of selected-result cache scope and the Results-port guard.
-- [Ticket 91 — Add persistent V2 durable-job visibility](issues/91-add-persistent-v2-durable-job-visibility.md) — ready-for-agent; replaces the static header job indicator with a backend-owned cross-navigation summary.
+- [Ticket 91 — Add persistent V2 durable-job visibility](issues/91-add-persistent-v2-durable-job-visibility.md) — resolved (2026-09-19); the V2 header now reads a bounded project-scoped summary from the existing durable store, distinguishes lifecycle/terminal states, preserves stale/reconnecting truth, and reattaches benchmark/search work across navigation and refresh.
 - [Ticket 92 — Complete research-capacity qualification and bound unsupported workloads](issues/92-complete-research-capacity-qualification.md) — ready-for-agent; closes or explicitly bounds the current `PARTIALLY_QUALIFIED` capacity result.
 - [Ticket 93 — Synchronize V2 readiness documentation and tracker status](issues/93-synchronize-v2-readiness-documentation.md) — ready-for-agent; aligns the V2 contract, README, map, status matrix, and ADR/documentation limitation.
 

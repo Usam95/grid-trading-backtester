@@ -176,6 +176,14 @@ test("keeps the Data chooser and summary usable without horizontal overflow at 3
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
   expect(overflow).toBeLessThanOrEqual(1);
+  const jobsDisclosure = page.locator(".header-jobs-disclosure");
+  await jobsDisclosure.evaluate((element) => { (element as HTMLDetailsElement).open = false; });
+  const jobsSummary = jobsDisclosure.locator("summary");
+  await jobsSummary.focus();
+  await page.keyboard.press("Enter");
+  await expect(jobsDisclosure.getByRole("list", { name: "Project durable research jobs" })).toBeVisible();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await page.locator(".header-jobs__footer .button").evaluate((element) => getComputedStyle(element).transitionDuration)).toBe("0s");
 });
 
 test("reviews and saves one guided regime-aware configuration", async ({ page, request }) => {
@@ -232,7 +240,7 @@ test("reviews and saves one guided regime-aware configuration", async ({ page, r
 });
 
 test("selects backend benchmark choices without changing the primary strategy", async ({ page }) => {
-  const project = {
+  let project = {
     id: "project-ticket55-browser", name: "Ticket55 mocked", revision: 4,
     lifecycle_state: "draft", resume_step: "research",
     created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
@@ -283,6 +291,7 @@ test("selects backend benchmark choices without changing the primary strategy", 
   };
   const requests: unknown[] = [];
   const benchmarkJobUrls: string[] = [];
+  let durableHeaderJobs: Record<string, unknown>[] = [];
   const unexpectedApiRequests: string[] = [];
   await page.route("**/api/**", async (route) => {
     const request = route.request();
@@ -307,6 +316,31 @@ test("selects backend benchmark choices without changing the primary strategy", 
     if (method === "GET" && path === `/api/studio/research/projects/${project.id}/configuration`) {
       return json(configuration);
     }
+    if (method === "GET" && path === `/api/studio/research/projects/${project.id}/data-workspace`) {
+      return json({ project, symbols: [], datasets: [], acquisitions: [], selection: null });
+    }
+    if (method === "GET" && path === `/api/studio/research/projects/${project.id}/results/catalogue`) {
+      return json({
+        project_id: project.id,
+        project_revision: project.revision,
+        generated_at: "2026-09-19T00:00:00Z",
+        items: [],
+        supported_job_families: [],
+        unsupported_job_families: [],
+        lifecycle_values: [],
+        sort_fields: [],
+      });
+    }
+    if (method === "GET" && path === `/api/studio/research/projects/${project.id}/durable-jobs/summary`) {
+      return json({
+        schema_version: "research-durable-job-summary/v1",
+        project_id: project.id,
+        generated_at: "2026-09-19T00:00:00Z",
+        jobs: durableHeaderJobs,
+        total: durableHeaderJobs.length,
+        truncated: false,
+      });
+    }
     if (method === "GET" && path === `/api/studio/research/projects/${project.id}/benchmarks/catalogue`) {
       return json(catalogue);
     }
@@ -325,11 +359,95 @@ test("selects backend benchmark choices without changing the primary strategy", 
     if (method === "GET" && path === `/api/studio/research/projects/${project.id}/search/jobs`) {
       return json([]);
     }
+    if (method === "POST" && path === `/api/studio/research/projects/${project.id}/search/preview`) {
+      return json({
+        valid: true,
+        project_id: project.id,
+        project_revision: project.revision,
+        execution_mode: "parameter_search",
+        engine_identity: "engine-ticket55",
+        build_identity: "build-ticket55",
+        dataset_identity: "dataset-ticket55",
+        range_identity: "range-ticket55",
+        configuration_identity: "config-ticket55",
+        family_identity: "family-ticket55",
+        raw_combination_count: 1,
+        evaluated_trial_budget: 1,
+        generated_trial_count: 1,
+        deterministic_policy: "deterministic_staged_search/v1",
+        effective: {},
+        validation_plan: {},
+        rejected_trials: 0,
+        holdout_exposed: false,
+        estimated_work: "small",
+      });
+    }
+    if (method === "POST" && path === `/api/studio/research/projects/${project.id}/search/jobs`) {
+      const searchJob = {
+        id: "search-ticket55-browser",
+        status: "RUNNING",
+        activity_state: "ACTIVE",
+        project_id: project.id,
+        progress: 8,
+        phase: "REPLAYING",
+        elapsed_seconds: 1,
+        attempted_trials: 0,
+        planned_trials: 1,
+        completed_trials: 0,
+        failed_trials: 0,
+        invalid_trials: 0,
+        duplicate_trials: 0,
+        rejected_trials: 0,
+        executed_trials: 0,
+        reused_trials: 0,
+        work_completed: 0,
+        work_total: 10,
+        work_unit: "one_minute_bars",
+        request: { execution_mode: "parameter_search" },
+        preview: { generated_trial_count: 1, execution_mode: "parameter_search" },
+      };
+      durableHeaderJobs = [
+        ...durableHeaderJobs,
+        {
+          schema_version: "research-durable-job-summary/v1",
+          id: searchJob.id,
+          project_id: project.id,
+          family: "search",
+          state: "RUNNING",
+          lifecycle_status: "RUNNING",
+          created_at: "2026-09-19T00:00:02Z",
+          updated_at: "2026-09-19T00:00:03Z",
+          elapsed_seconds: 1,
+          progress: 8,
+          phase: "REPLAYING",
+          checkpoint: "search-inputs-bound",
+          reason: "Backend is replaying the admitted search family.",
+        },
+      ];
+      return json(searchJob, 202);
+    }
     if (method === "POST" && path === `/api/studio/research/projects/${project.id}/benchmarks`) {
       const body = request.postDataJSON();
       requests.push(body);
+      durableHeaderJobs = [{
+        schema_version: "research-durable-job-summary/v1",
+        id: "benchmark-ticket55-browser",
+        project_id: project.id,
+        family: "benchmark",
+        state: "RUNNING",
+        lifecycle_status: "RUNNING",
+        created_at: "2026-09-19T00:00:00Z",
+        updated_at: "2026-09-19T00:00:01Z",
+        elapsed_seconds: 1,
+        progress: 12,
+        phase: "REPLAYING",
+        checkpoint: "benchmark-inputs-bound",
+        reason: "Backend is replaying the admitted benchmark inputs.",
+        benchmark_kind: "buy_and_hold",
+      }];
+      project = { ...project, revision: 5, references: { ...project.references, benchmark: "selection-1" } };
       return json({
-        project: { ...project, revision: 5, references: { ...project.references, benchmark: "selection-1" } },
+        project,
         selection: { selection_id: "selection-1", project_id: project.id, project_revision: 5, artifact_ids: ["artifact-1"], created_at: "2026-01-01T00:00:00Z" },
         artifacts: [], jobs: [],
       }, 202);
@@ -354,6 +472,19 @@ test("selects backend benchmark choices without changing the primary strategy", 
   expect(requests).toEqual([{ expected_revision: 4, benchmarks: [{ kind: "buy_and_hold", parameters: {} }] }]);
   expect(benchmarkJobUrls).toHaveLength(1);
   expect(new URL(benchmarkJobUrls[0]).searchParams.get("project_id")).toBe(project.id);
+  await expect(page.getByText("No durable research jobs")).toBeVisible();
+  await page.getByText("No durable research jobs").click();
+  await page.getByRole("button", { name: "Refresh durable jobs" }).click();
+  await expect(page.getByText("Durable jobs · 1 active")).toBeVisible();
+  await expect(page.getByText("Running")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Reattach in Research benchmark-ticket55-browser/ })).toHaveAttribute(
+    "href",
+    `#/projects/${project.id}/research?stage=benchmarks&job=benchmark-ticket55-browser`,
+  );
+  await page.goto(`/research-v2/#/projects/${project.id}/research?stage=benchmarks&job=benchmark-ticket55-browser`);
+  await expect(page.getByText("Durable jobs · 1 active")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Durable jobs · 1 active")).toBeVisible();
   expect(unexpectedApiRequests, "all API requests in this mocked workflow must be fixture-handled").toEqual([]);
   await expect(page.getByText("Strategy bound")).toBeVisible();
   await expect(page.getByText("revision 5", { exact: true })).toBeVisible();
@@ -361,6 +492,30 @@ test("selects backend benchmark choices without changing the primary strategy", 
   await expect(searchStage).toBeEnabled();
   await searchStage.click();
   await expect(page.getByRole("heading", { name: "Choose how to run this configuration" })).toBeVisible();
+  await page.getByRole("radio", { name: /Run parameter search/ }).click();
+  await page.getByRole("button", { name: "Review execution plan" }).click();
+  await expect(page.getByText("Plan ready")).toBeVisible();
+  await page.getByRole("button", { name: "Start research run" }).click();
+  await expect(page.getByText("Parameter search", { exact: true })).toBeVisible();
+  await page.getByText("Durable jobs · 1 active").click();
+  await page.getByRole("button", { name: "Refresh durable jobs" }).click();
+  await expect(page.getByText("Durable jobs · 2 active")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Reattach in Research search-ticket55-browser/ })).toHaveAttribute(
+    "href",
+    `#/projects/${project.id}/research?stage=search&job=search-ticket55-browser`,
+  );
+  for (const destination of ["data", "results", "candidates"]) {
+    await page.evaluate(({ destination, projectId }) => {
+      window.location.hash = `#/projects/${projectId}/${destination}`;
+    }, { destination, projectId: project.id });
+    await expect(page).toHaveURL(new RegExp(`#/projects/${project.id}/${destination}$`));
+    await expect(page.getByText("Durable jobs · 2 active")).toBeVisible();
+  }
+  await page.evaluate((projectId) => {
+    window.location.hash = `#/projects/${projectId}`;
+  }, project.id);
+  await expect(page).toHaveURL(new RegExp(`#/projects/${project.id}$`));
+  await expect(page.getByText("Durable jobs · 2 active")).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

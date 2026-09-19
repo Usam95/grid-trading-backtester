@@ -12,6 +12,7 @@ import {
   type ResearchProjectPort,
   type ResearchSearchPort,
 } from "../research/port";
+import type { ResearchContextRoute } from "../routing";
 
 type ResearchStage = "strategy" | "benchmarks" | "search" | "review";
 
@@ -26,19 +27,25 @@ export function ResearchWorkspace({
   port,
   project,
   onProjectChange,
+  context,
 }: {
   port: ResearchProjectPort;
   project: ResearchProject;
   onProjectChange: (project: ResearchProject) => void;
+  context?: ResearchContextRoute;
 }) {
   const canConfigure = isResearchConfigurationPort(port);
   const canBenchmark = isResearchBenchmarkPort(port);
   const canSearch = isResearchSearchPort(port);
-  const [stage, setStage] = useState<ResearchStage>(project.references?.search ? "search" : project.references?.benchmark ? "benchmarks" : "strategy");
+  const [stage, setStage] = useState<ResearchStage>(() => context?.stage ?? (project.references?.search ? "search" : project.references?.benchmark ? "benchmarks" : "strategy"));
 
   useEffect(() => {
     if (!project.references?.configuration) setStage("strategy");
   }, [project.references?.configuration]);
+
+  useEffect(() => {
+    if (context?.stage) setStage(context.stage);
+  }, [context?.stage, context?.jobId]);
 
   const strategySaved = Boolean(project.references?.configuration);
   const benchmarkSaved = Boolean(project.references?.benchmark);
@@ -117,6 +124,7 @@ export function ResearchWorkspace({
           project={project}
           onProjectChange={onProjectChange}
           onContinue={() => setStage("search")}
+          focusJobId={context?.stage === "benchmarks" ? context.jobId : undefined}
         />
       ) : stage === "strategy" ? (
         <UnavailableStage title="Strategy unavailable" body="The backend configuration port is not available in this session." />
@@ -127,6 +135,7 @@ export function ResearchWorkspace({
           port={port as ResearchProjectPort & ResearchSearchPort}
           project={project}
           onProjectChange={onProjectChange}
+          focusJobId={context?.stage === "search" ? context.jobId : undefined}
         />
       ) : stage === "search" ? (
         <UnavailableStage title="Search unavailable" body="The backend search port is not available in this session." />

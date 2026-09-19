@@ -1,17 +1,107 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import {
+  isResearchJobVisibilityPort,
+  type ResearchDurableJobSummary,
+  type ResearchDurableJobSummaryResponse,
+  type ResearchProjectPort,
+} from "../research/port";
+import { benchmarkResultHref, projectHref, researchJobHref } from "../routing";
+
 export type ConnectionState = "connecting" | "online" | "offline";
 
+type SummaryLoadState = "idle" | "loading" | "ready" | "stale" | "error" | "unsupported";
+
+const ACTIVE_JOB_STATES = new Set([
+  "QUEUED",
+  "RUNNING",
+  "RESUMABLE",
+  "CANCELLING",
+  "INTERRUPTED",
+]);
+
+const STATE_LABELS: Record<ResearchDurableJobSummary["state"], string> = {
+  QUEUED: "Queued",
+  RUNNING: "Running",
+  RESUMABLE: "Resumable",
+  CANCELLING: "Cancelling",
+  FAILED: "Failed",
+  COMPLETED: "Completed",
+  CANCELLED: "Cancelled",
+  INTERRUPTED: "Interrupted",
+};
+
 /**
- * Compact, persistent product header. It identifies the Research-only authority
- * context, the backend connection state, and a compact durable-jobs affordance,
- * and links out to Classic Studio Operations. It grants no online-trading,
- * Paper, Testnet, or runtime authority.
- *
- * The durable-jobs affordance is a reserved, honest indicator: until a job
- * contract exists (a later ticket), it shows a clearly empty state and never
- * fabricates progress or becomes a second job store.
+ * Compact, persistent product header. It identifies the Research-only
+ * authority context, backend connection state, and one project-scoped view of
+ * the existing durable research jobs. It grants no online-trading, Paper,
+ * Testnet, or runtime authority.
  */
-export function ProductHeader({ connection }: { connection: ConnectionState }) {
+export function ProductHeader({
+  connection,
+  port,
+  projectId,
+}: {
+  connection: ConnectionState;
+  port: ResearchProjectPort;
+  projectId?: string;
+}) {
   const status = CONNECTION_META[connection];
+  const jobPort = isResearchJobVisibilityPort(port) ? port : undefined;
+  const [summary, setSummary] = useState<ResearchDurableJobSummaryResponse>();
+  const [loadState, setLoadState] = useState<SummaryLoadState>("idle");
+  const summaryRef = useRef<ResearchDurableJobSummaryResponse | undefined>(undefined);
+
+  const refresh = useCallback(async () => {
+    if (!projectId || !jobPort) return;
+    try {
+      const next = await jobPort.loadDurableJobSummary(projectId);
+      summaryRef.current = next;
+      setSummary(next);
+      setLoadState("ready");
+    } catch {
+      setLoadState((current) => current === "ready" || Boolean(summaryRef.current) ? "stale" : "error");
+    }
+  }, [jobPort, projectId]);
+
+  useEffect(() => {
+    summaryRef.current = undefined;
+    setSummary(undefined);
+    if (!projectId) {
+      setLoadState("idle");
+      return undefined;
+    }
+    if (!jobPort) {
+      setLoadState("unsupported");
+      return undefined;
+    }
+    setLoadState("loading");
+    void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 3000);
+    return () => window.clearInterval(timer);
+  }, [jobPort, projectId, refresh]);
+
+  const effectiveState: SummaryLoadState = (connection === "offline" || connection === "connecting") && summary
+    ? "stale"
+    : loadState;
+  const jobs = summary?.jobs ?? [];
+  const activeCount = jobs.filter((job) => ACTIVE_JOB_STATES.has(job.state)).length;
+  const summaryLabel = !projectId
+    ? "Durable jobs · select a project"
+    : effectiveState === "loading" && !summary
+      ? "Durable jobs · loading…"
+      : effectiveState === "unsupported"
+        ? "Durable jobs · unavailable"
+        : effectiveState === "error" && !summary
+          ? "Durable jobs · unavailable"
+          : effectiveState === "stale" && summary
+            ? `Durable jobs · ${activeCount || summary.total} recorded · ${connection === "connecting" ? "reconnecting" : "stale"}`
+            : jobs.length === 0
+              ? "No durable research jobs"
+              : activeCount > 0
+                ? `Durable jobs · ${activeCount} active`
+                : `Durable jobs · ${summary?.total ?? jobs.length} recorded`;
+
   return (
     <header className="app-header" aria-label="Research Studio">
       <div className="app-header__brand">
@@ -22,10 +112,53 @@ export function ProductHeader({ connection }: { connection: ConnectionState }) {
         </div>
       </div>
       <div className="app-header__meta">
-        <span className="header-jobs" aria-label="Background jobs">
-          <span className="header-jobs__glyph" aria-hidden="true">◷</span>
-          No active jobs
-        </span>
+        <details className="header-jobs-disclosure">
+          <summary className="header-jobs" aria-label={summaryLabel}>
+            <span className="header-jobs__glyph" aria-hidden="true">◷</span>
+            <span>{summaryLabel}</span>
+          </summary>
+          <div className="header-jobs__panel">
+            {!projectId && <p className="muted">Open a project to inspect its durable research work.</p>}
+            {projectId && effectiveState === "loading" && !summary && (
+              <p className="muted" role="status">Loading backend durable-job visibility…</p>
+            )}
+            {projectId && effectiveState === "unsupported" && (
+              <p className="muted">This connected client does not expose the V2 durable-job summary.</p>
+            )}
+            {projectId && effectiveState === "error" && !summary && (
+              <div className="header-jobs__message">
+                <p className="inline-error" role="alert">Durable job visibility is unavailable.</p>
+                <button type="button" className="button button--ghost" onClick={() => void refresh()}>
+                  Retry durable jobs
+                </button>
+              </div>
+            )}
+            {projectId && summary && (
+              <>
+                {effectiveState === "stale" && (
+                  <p className="header-jobs__notice" role="status">
+                    {connection === "connecting"
+                      ? "Showing the last backend summary while reconnecting. It will refresh when the backend responds."
+                      : "Showing the last backend summary. Reconnecting will refresh this project’s jobs."}
+                  </p>
+                )}
+                {jobs.length === 0 ? (
+                  <p className="muted">No durable benchmark or parameter-search jobs are recorded for this project.</p>
+                ) : (
+                  <ol className="header-job-list" aria-label="Project durable research jobs">
+                    {jobs.map((job) => <DurableJobRow key={`${job.family}:${job.id}`} projectId={projectId} job={job} />)}
+                  </ol>
+                )}
+                <div className="header-jobs__footer">
+                  <span className="muted">{summary.total} backend record{summary.total === 1 ? "" : "s"}{summary.truncated ? " · older records remain in Results" : ""}</span>
+                  <button type="button" className="button button--ghost" onClick={() => void refresh()}>
+                    Refresh durable jobs
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </details>
         <span className={`conn conn--${connection}`} role="status" aria-live="polite">
           <span className="conn__dot" aria-hidden="true" />
           <span className="conn__label">{status.label}</span>
@@ -36,6 +169,41 @@ export function ProductHeader({ connection }: { connection: ConnectionState }) {
         </a>
       </div>
     </header>
+  );
+}
+
+function DurableJobRow({ projectId, job }: { projectId: string; job: ResearchDurableJobSummary }) {
+  const link = job.state === "COMPLETED" && job.family === "benchmark" && job.artifact_id
+    ? benchmarkResultHref(projectId, job.id, job.artifact_id)
+    : job.state === "COMPLETED" && job.family === "search"
+      ? projectHref(projectId, "results")
+      : researchJobHref(projectId, job.family, job.id);
+  const linkLabel = job.state === "COMPLETED" && job.family === "benchmark" && job.artifact_id
+    ? "Open benchmark result"
+    : job.state === "COMPLETED" && job.family === "search"
+      ? "Open Results"
+      : ACTIVE_JOB_STATES.has(job.state)
+        ? "Reattach in Research"
+        : "Review in Research";
+  const familyLabel = job.family === "benchmark"
+    ? `${job.benchmark_kind?.replaceAll("_", " ") ?? "Benchmark"} benchmark`
+    : "Parameter-search job";
+  return (
+    <li className="header-job" data-job-id={job.id}>
+      <div className="header-job__body">
+        <div className="header-job__heading">
+          <strong>{familyLabel}</strong>
+          <span className={`header-job__state header-job__state--${job.state.toLowerCase()}`}>
+            {STATE_LABELS[job.state]}
+          </span>
+        </div>
+        <p className="header-job__meta tnum">Job {job.id} · {job.progress}% · {job.phase}</p>
+        <p className="header-job__reason">{job.reason}</p>
+      </div>
+      <a className="button button--ghost header-job__link" href={link} aria-label={`${linkLabel} ${job.id}`}>
+        {linkLabel}
+      </a>
+    </li>
   );
 }
 

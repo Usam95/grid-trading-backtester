@@ -25,10 +25,12 @@ import {
   type ResearchBenchmarkBindRequest,
   type ResearchBenchmarkBindResponse,
   type ResearchBenchmarkJob,
+  type ResearchDurableJobSummaryResponse,
   type ResearchSearchPort,
   type ResearchSearchRequest,
   type ResearchSearchPreview,
   type ResearchSearchJob,
+  type ResearchJobVisibilityPort,
   type ResearchResultsPort,
   type ResearchResultSectionResponse,
   type ResearchResultsCatalogue,
@@ -38,6 +40,7 @@ import {
 const PROJECTS_PATH = "/api/studio/research/projects";
 const ARCHIVE_JOBS_PATH = "/api/studio/archives/binance/eur/synchronize/jobs";
 const BENCHMARK_JOBS_PATH = "/api/studio/research/benchmarks/jobs";
+const DURABLE_JOB_SUMMARY_PATH = "durable-jobs/summary";
 
 function detailMessage(detail: unknown, fallback: string): string {
   if (typeof detail === "string" && detail.trim()) return detail;
@@ -134,7 +137,7 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
  * project endpoints on the Shared Studio backend. It introduces no V2-only
  * record, store, or policy — every durable fact lives in the backend.
  */
-export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort, ResearchConfigurationPort, ResearchBenchmarkPort, ResearchSearchPort, ResearchResultsPort {
+export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort, ResearchConfigurationPort, ResearchBenchmarkPort, ResearchSearchPort, ResearchJobVisibilityPort, ResearchResultsPort {
   async checkConnection(): Promise<boolean> {
     try {
       const response = await fetch("/api/health");
@@ -308,6 +311,12 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
     return requestJson<ResearchSearchJob>(
       `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/search/jobs/${encodeURIComponent(jobId)}/cancel`,
       { method: "POST" },
+    );
+  }
+
+  loadDurableJobSummary(projectId: string): Promise<ResearchDurableJobSummaryResponse> {
+    return requestJson<ResearchDurableJobSummaryResponse>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/${DURABLE_JOB_SUMMARY_PATH}`,
     );
   }
 

@@ -1559,6 +1559,72 @@ class ResearchBenchmarkJob(_Block):
     capacity: Optional[StudioJobCapacity] = None
 
 
+ResearchDurableJobFamily = Literal["benchmark", "search"]
+ResearchDurableJobState = Literal[
+    "QUEUED",
+    "RUNNING",
+    "RESUMABLE",
+    "CANCELLING",
+    "FAILED",
+    "COMPLETED",
+    "CANCELLED",
+    "INTERRUPTED",
+]
+
+
+class ResearchDurableJobSummary(_Block):
+    """Bounded cross-navigation projection for one project-owned research job.
+
+    This is deliberately separate from the full benchmark/search job models:
+    the header needs lifecycle and identity facts, never trial ledgers or
+    result artifacts.
+    """
+
+    schema_version: Literal["research-durable-job-summary/v1"] = (
+        "research-durable-job-summary/v1"
+    )
+    id: str
+    project_id: str
+    family: ResearchDurableJobFamily
+    state: ResearchDurableJobState
+    lifecycle_status: Literal[
+        "QUEUED",
+        "RUNNING",
+        "RESUMABLE",
+        "CANCELLING",
+        "COMPLETED",
+        "CANCELLED",
+        "FAILED",
+    ]
+    created_at: datetime
+    updated_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    elapsed_seconds: int = Field(default=0, ge=0)
+    progress: int = Field(default=0, ge=0, le=100)
+    phase: str
+    checkpoint: Optional[str] = None
+    reason: str
+    work_completed: Optional[int] = Field(default=None, ge=0)
+    work_total: Optional[int] = Field(default=None, ge=0)
+    work_unit: Optional[str] = None
+    benchmark_kind: Optional[ResearchBenchmarkKind] = None
+    artifact_id: Optional[str] = None
+
+
+class ResearchDurableJobSummaryResponse(_Block):
+    """Project-scoped, bounded durable-job visibility for the V2 shell."""
+
+    schema_version: Literal["research-durable-job-summary/v1"] = (
+        "research-durable-job-summary/v1"
+    )
+    project_id: str
+    generated_at: datetime
+    jobs: list[ResearchDurableJobSummary] = Field(default_factory=list)
+    total: int = Field(default=0, ge=0)
+    truncated: bool = False
+
+
 class ResearchBenchmarkBindRequest(_Block):
     """Bind one or more benchmark kinds atomically to a project revision."""
 

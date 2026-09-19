@@ -89,4 +89,10 @@ describe("V2 architecture isolation from Classic Studio frontend", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  it("keeps durable-job persistence in the backend visibility port", () => {
+    const header = readFileSync(resolve(SRC_DIR, "components/ProductHeader.tsx"), "utf-8");
+    expect(header).toContain("loadDurableJobSummary");
+    expect(header).not.toMatch(/localStorage|sessionStorage|indexedDB/);
+  });
 });

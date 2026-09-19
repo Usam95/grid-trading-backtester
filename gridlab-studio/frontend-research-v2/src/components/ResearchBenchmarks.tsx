@@ -19,11 +19,13 @@ export function ResearchBenchmarks({
   project,
   onProjectChange,
   onContinue,
+  focusJobId,
 }: {
   port: ResearchBenchmarkPort;
   project: ResearchProject;
   onProjectChange: (project: ResearchProject) => void;
   onContinue: () => void;
+  focusJobId?: string;
 }) {
   const [catalogue, setCatalogue] = useState<ResearchBenchmarkCatalogue>();
   const [selectedKinds, setSelectedKinds] = useState<ResearchBenchmarkKind[]>([]);
@@ -60,12 +62,15 @@ export function ResearchBenchmarks({
         ) || nextJobs.some((job) => job.request.project_id === project.id && selectedIds.has(job.identity.cache_key) && job.identity.kind === kind),
       );
       setSelectedKinds(selected);
+      if (focusJobId && nextJobs.some((job) => job.id === focusJobId)) {
+        setMessage(`Reopened durable benchmark job ${focusJobId} from the persistent header.`);
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not load backend benchmark definitions.");
     } finally {
       setLoading(false);
     }
-  }, [port, project.id]);
+  }, [focusJobId, port, project.id]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -86,6 +91,12 @@ export function ResearchBenchmarks({
     const timer = window.setInterval(() => { void refreshJobs(); }, 2000);
     return () => window.clearInterval(timer);
   }, [activeJobs.length, refreshJobs]);
+
+  useEffect(() => {
+    if (!focusJobId || loading) return;
+    const row = document.getElementById(`benchmark-job-${focusJobId}`);
+    if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
+  }, [focusJobId, jobs, loading]);
 
   const toggleKind = (kind: ResearchBenchmarkKind) => {
     setSelectedKinds((current) => current.includes(kind)
@@ -260,7 +271,7 @@ function BenchmarkJobRow({ job, onReattach, onCancel }: { job: ResearchBenchmark
   const label = job.request.kind.replaceAll("_", " ");
   const terminal = !ACTIVE_JOB_STATES.has(job.status);
   return (
-    <article className="benchmark-job">
+      <article id={`benchmark-job-${job.id}`} className="benchmark-job">
       <div className="benchmark-job__head"><strong>{label}</strong><span className="badge">{job.status}</span></div>
       <p className="benchmark-job__meta tnum">Job {job.id} · {job.phase} · updated {formatDate(job.updated_at)}</p>
       <progress value={job.progress} max={100} aria-label={`${label} progress`}>{job.progress}%</progress>

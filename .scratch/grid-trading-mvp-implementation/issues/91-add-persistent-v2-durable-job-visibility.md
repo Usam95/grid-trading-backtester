@@ -6,7 +6,7 @@
 
 **Blocked by:** None — the shared durable research-job lifecycle is already available.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Why this ticket exists
 
@@ -25,14 +25,14 @@ The V2 product contract requires the durable-jobs affordance to remain visible w
 
 ## Acceptance criteria
 
-- [ ] Starting a durable benchmark or search job causes the persistent V2 affordance to show the backend lifecycle state without requiring the user to remain on the originating destination.
-- [ ] Navigating to Data, Results, Candidates, and the project landing context preserves discoverability of the active job and provides a working reattachment link.
-- [ ] Refresh and reopen restore the same job identity and current backend state; no browser-memory-only job record is used.
-- [ ] Terminal completed, failed, cancelled, and interrupted work remains discoverable with the backend reason and an appropriate next action.
-- [ ] The summary is bounded to lifecycle/progress/identity facts and never embeds full trial or result artifacts.
-- [ ] Two projects with overlapping job identifiers remain isolated in the header and linked destination.
-- [ ] Keyboard, screen-reader, 390 px layout, offline, and reduced-motion behavior are covered by focused frontend and browser tests.
-- [ ] The ticket Answer identifies the reused backend job seam and proves that no second job store was introduced.
+- [x] Starting a durable benchmark or search job causes the persistent V2 affordance to show the backend lifecycle state without requiring the user to remain on the originating destination.
+- [x] Navigating to Data, Results, Candidates, and the project landing context preserves discoverability of the active job and provides a working reattachment link.
+- [x] Refresh and reopen restore the same job identity and current backend state; no browser-memory-only job record is used.
+- [x] Terminal completed, failed, cancelled, and interrupted work remains discoverable with the backend reason and an appropriate next action.
+- [x] The summary is bounded to lifecycle/progress/identity facts and never embeds full trial or result artifacts.
+- [x] Two projects with overlapping job identifiers remain isolated in the header and linked destination.
+- [x] Keyboard, screen-reader, 390 px layout, offline, and reduced-motion behavior are covered by focused frontend and browser tests.
+- [x] The ticket Answer identifies the reused backend job seam and proves that no second job store was introduced.
 
 ## Non-goals
 
@@ -43,3 +43,38 @@ The V2 product contract requires the durable-jobs affordance to remain visible w
 ## Verification and handoff
 
 Verify the lifecycle through real backend responses for at least one benchmark and one parameter-search job. Include refresh/reopen and project-isolation cases. Keep heavy result payloads out of the polling assertion and record any backend timing budget used by the summary.
+
+## Answer
+
+Implemented persistent V2 durable-job visibility using the existing
+`SqliteStudioRunStore` lifecycle boundaries.
+
+- Added the project-scoped `GET /api/studio/research/projects/{project_id}/durable-jobs/summary` contract. Search rows come from `studio_research_search_job_lifecycle`; benchmark lifecycle and identity facts are extracted from the existing benchmark job table without materializing trial ledgers or result artifacts. Results are bounded to 20 records by default and report `total`/`truncated`.
+- Added explicit `QUEUED`, `RUNNING`, `RESUMABLE`, `CANCELLING`, `FAILED`, `COMPLETED`, `CANCELLED`, and `INTERRUPTED` states, with backend reasons, progress, phase, checkpoint, elapsed/work facts, and benchmark artifact identity only.
+- Replaced the static V2 header indicator with a native keyboard-accessible disclosure. It is project-scoped, polls every 3 seconds, retains the last backend response as stale/offline or reconnecting, exposes honest loading/error/unsupported/empty states, and links active/terminal work back to Research, Results, or benchmark detail. No browser job store, local persistence, or trading authority was added.
+- Added research-stage/job deep links and focus/reattachment handling for benchmark and parameter-search views. Existing V2 authority language and research-only boundary are unchanged.
+- Regenerated both frontend OpenAPI contracts and typed bindings. Existing user-owned `frontend-research-v2-dist` changes were preserved and excluded from this ticket.
+
+Evidence:
+
+| Command | Result | Evidence |
+| --- | --- | --- |
+| `$env:PYTHONPATH='gridlab\\src;gridlab-studio'; .\\.venv\\Scripts\\python.exe -m pytest gridlab-studio/tests/test_ticket91_durable_job_visibility.py -q` | 2 passed | Real `SqliteStudioRunStore` summary and FastAPI route; benchmark + parameter-search records, interrupted/failed reasons, bounded payload, overlapping identifiers, and project isolation |
+| Focused OpenAPI contract assertion with `test_ticket91_durable_job_visibility.py` | 3 passed | Summary schema/route is present in the Studio contract |
+| V2 `vitest run` | 12 files, 81 tests passed | Header lifecycle states, offline/reconnecting/empty behavior, links, client path, routing, backend-port ownership, and no browser storage |
+| V2 `tsc -b --pretty false` | passed | Typed frontend contract and implementation |
+| Playwright `research-v2-shell.spec.ts --grep "selects backend benchmark choices"` | 1 passed | Benchmark and parameter-search start, persistent summary refresh, reattachment, navigation across Data/Research/Results/Candidates/project landing, refresh/reopen, keyboard, 390 px overflow, and reduced-motion behavior |
+| Playwright real-backend project navigation regression | 1 passed | Existing V2 real backend create/navigate/refresh/reopen flow remains green |
+| `git diff --check` | passed | No whitespace errors |
+
+The browser lifecycle case is fixture-backed for deterministic start timing;
+the backend contract tests exercise real store/API responses for both job
+families. A full legacy `test_studio_contract.py` run was not completed because
+it includes unrelated long-running execution tests; its focused OpenAPI
+assertion passed. No complete historical baseline gate was run.
+
+Known warnings are pre-existing: Starlette/httpx TestClient deprecation,
+FastAPI `on_event` deprecation, Pydantic `schema` field-shadow warnings, and
+Node's `NO_COLOR`/`FORCE_COLOR` warning during browser tooling. Vite/Vitest/
+Playwright required approved escalated execution on this Windows sandbox due to
+child-process `spawn EPERM`.

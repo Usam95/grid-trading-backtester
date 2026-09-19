@@ -28,6 +28,8 @@ from backend.schemas import (
     ResearchBenchmarkArtifact,
     ResearchBenchmarkJob,
     ResearchBenchmarkSelection,
+    ResearchDurableJobSummary,
+    ResearchDurableJobSummaryResponse,
     ResearchSearchJob,
     ResearchSearchJobLifecycle,
     ResearchSearchTrial,
@@ -2442,6 +2444,202 @@ class SqliteStudioRunStore:
             )
             for row in rows
         ]
+
+    @staticmethod
+    def _durable_job_state(status: str, phase: str | None) -> str:
+        """Normalize backend lifecycle facts for compact operator visibility."""
+        if status == "RESUMABLE" and (phase or "").upper() == "INTERRUPTED":
+            return "INTERRUPTED"
+        return status
+
+    @staticmethod
+    def _durable_job_reason(
+        state: str, error: str | None, phase: str | None, checkpoint: str | None
+    ) -> str:
+        if error:
+            return error
+        if state == "INTERRUPTED":
+            return "Worker stopped at a durable checkpoint; the job can be resumed."
+        if state == "RESUMABLE":
+            return "Work is resumable from the durable checkpoint."
+        if state == "QUEUED":
+            return "Queued for backend execution."
+        if state == "RUNNING":
+            return f"Backend is running {phase or 'the declared work plan'}."
+        if state == "CANCELLING":
+            return "Cancellation requested; the backend is finalizing at a checkpoint."
+        if state == "COMPLETED":
+            return f"Backend completed at {checkpoint or phase or 'the terminal checkpoint'}."
+        if state == "CANCELLED":
+            return f"Backend cancellation completed at {checkpoint or phase or 'the terminal checkpoint'}."
+        return "Backend marked this durable job as failed."
+
+    def list_project_durable_job_summaries(
+        self, project_id: str, *, limit: int = 20
+    ) -> ResearchDurableJobSummaryResponse:
+        """Read bounded project-owned lifecycle/identity facts from this store.
+
+        Search jobs use the Ticket 72 lifecycle table. Benchmark identity is
+        extracted by SQLite from the existing job row, so this method never
+        materializes a benchmark artifact or a search trial ledger.
+        """
+        if not project_id:
+            raise ValueError("project_id is required")
+        bounded_limit = max(1, min(limit, 100))
+        self._backfill_missing_search_lifecycle_rows()
+        search_rows = self._connection.execute(
+            f"""
+            SELECT
+                lifecycle.job_id,
+                lifecycle.project_id,
+                lifecycle.status,
+                lifecycle.created_at,
+                lifecycle.updated_at,
+                lifecycle.started_at,
+                lifecycle.completed_at,
+                lifecycle.elapsed_seconds,
+                lifecycle.progress,
+                lifecycle.phase,
+                lifecycle.checkpoint,
+                lifecycle.error,
+                lifecycle.work_completed,
+                lifecycle.work_total,
+                lifecycle.work_unit,
+                json_extract(lifecycle.metadata_json, '$.identity.family')
+            FROM {_SEARCH_LIFECYCLE_TABLE} AS lifecycle
+            WHERE lifecycle.project_id = ?
+            ORDER BY lifecycle.updated_at DESC
+            LIMIT ?
+            """,
+            (project_id, bounded_limit),
+        ).fetchall()
+        benchmark_rows = self._connection.execute(
+            """
+            SELECT
+                json_extract(payload_json, '$.id'),
+                json_extract(payload_json, '$.request.project_id'),
+                json_extract(payload_json, '$.status'),
+                json_extract(payload_json, '$.created_at'),
+                json_extract(payload_json, '$.updated_at'),
+                json_extract(payload_json, '$.started_at'),
+                json_extract(payload_json, '$.completed_at'),
+                json_extract(payload_json, '$.elapsed_seconds'),
+                json_extract(payload_json, '$.progress'),
+                json_extract(payload_json, '$.phase'),
+                json_extract(payload_json, '$.checkpoint'),
+                json_extract(payload_json, '$.error'),
+                json_extract(payload_json, '$.request.kind'),
+                json_extract(payload_json, '$.artifact.artifact_id')
+            FROM studio_research_benchmark_jobs
+            WHERE json_extract(payload_json, '$.request.project_id') = ?
+            ORDER BY updated_at DESC
+            LIMIT ?
+            """,
+            (project_id, bounded_limit),
+        ).fetchall()
+        total_row = self._connection.execute(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM studio_research_search_job_lifecycle WHERE project_id = ?)
+                +
+                (SELECT COUNT(*) FROM studio_research_benchmark_jobs
+                 WHERE json_extract(payload_json, '$.request.project_id') = ?)
+            """,
+            (project_id, project_id),
+        ).fetchone()
+
+        summaries: list[ResearchDurableJobSummary] = []
+        for row in search_rows:
+            (
+                job_id,
+                owner_project_id,
+                lifecycle_status,
+                created_at,
+                updated_at,
+                started_at,
+                completed_at,
+                elapsed_seconds,
+                progress,
+                phase,
+                checkpoint,
+                error,
+                work_completed,
+                work_total,
+                work_unit,
+                _family_identity,
+            ) = row
+            state = self._durable_job_state(str(lifecycle_status), phase)
+            summaries.append(
+                ResearchDurableJobSummary(
+                    id=str(job_id),
+                    project_id=str(owner_project_id),
+                    family="search",
+                    state=state,
+                    lifecycle_status=str(lifecycle_status),
+                    created_at=created_at,
+                    updated_at=updated_at,
+                    started_at=started_at,
+                    completed_at=completed_at,
+                    elapsed_seconds=int(elapsed_seconds or 0),
+                    progress=int(progress or 0),
+                    phase=str(phase),
+                    checkpoint=checkpoint,
+                    reason=self._durable_job_reason(state, error, phase, checkpoint),
+                    work_completed=(
+                        int(work_completed) if work_completed is not None else None
+                    ),
+                    work_total=int(work_total) if work_total is not None else None,
+                    work_unit=work_unit,
+                )
+            )
+        for row in benchmark_rows:
+            (
+                job_id,
+                owner_project_id,
+                lifecycle_status,
+                created_at,
+                updated_at,
+                started_at,
+                completed_at,
+                elapsed_seconds,
+                progress,
+                phase,
+                checkpoint,
+                error,
+                benchmark_kind,
+                artifact_id,
+            ) = row
+            state = self._durable_job_state(str(lifecycle_status), phase)
+            summaries.append(
+                ResearchDurableJobSummary(
+                    id=str(job_id),
+                    project_id=str(owner_project_id),
+                    family="benchmark",
+                    state=state,
+                    lifecycle_status=str(lifecycle_status),
+                    created_at=created_at,
+                    updated_at=updated_at,
+                    started_at=started_at,
+                    completed_at=completed_at,
+                    elapsed_seconds=int(elapsed_seconds or 0),
+                    progress=int(progress or 0),
+                    phase=str(phase),
+                    checkpoint=checkpoint,
+                    reason=self._durable_job_reason(state, error, phase, checkpoint),
+                    benchmark_kind=benchmark_kind,
+                    artifact_id=artifact_id,
+                )
+            )
+        summaries.sort(key=lambda item: item.updated_at, reverse=True)
+        total = int(total_row[0] or 0) if total_row is not None else len(summaries)
+        self._connection.commit()
+        return ResearchDurableJobSummaryResponse(
+            project_id=project_id,
+            generated_at=datetime.now(timezone.utc),
+            jobs=summaries[:bounded_limit],
+            total=total,
+            truncated=total > bounded_limit,
+        )
 
     def latest_benchmark_job_by_cache_key(
         self, cache_key: str, project_id: str | None = None

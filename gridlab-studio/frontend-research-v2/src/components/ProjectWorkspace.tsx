@@ -26,6 +26,7 @@ import {
   projectsHref,
   type ResultSectionKey,
   type ResultSelectionRoute,
+  type ResearchContextRoute,
 } from "../routing";
 
 type LoadStatus = "loading" | "ready" | "not_found" | "offline" | "error";
@@ -43,12 +44,14 @@ export function ProjectWorkspace({
   destination,
   result,
   section,
+  research,
 }: {
   port: ResearchProjectPort;
   projectId: string;
   destination?: WorkflowDestination;
   result?: ResultSelectionRoute;
   section?: ResultSectionKey;
+  research?: ResearchContextRoute;
 }) {
   const [project, setProject] = useState<ResearchProject>();
   const [status, setStatus] = useState<LoadStatus>("loading");
@@ -240,7 +243,7 @@ export function ProjectWorkspace({
         {activeDestination === "data" && isResearchDataPort(port) ? (
           <DataWorkspace port={port} project={project} onProjectChange={applyLoaded} />
         ) : activeDestination === "research" && isResearchConfigurationPort(port) && project.references?.data ? (
-          <ResearchWorkspace port={port} project={project} onProjectChange={applyLoaded} />
+          <ResearchWorkspace port={port} project={project} onProjectChange={applyLoaded} context={research} />
         ) : activeDestination === "results" && isResearchResultsPort(port) ? (
           <ResultsWorkspace
             port={port}

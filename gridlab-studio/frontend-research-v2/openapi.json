@@ -11907,6 +11907,245 @@
         "title": "ResearchDataWorkspaceSymbol",
         "type": "object"
       },
+      "ResearchDurableJobSummary": {
+        "description": "Bounded cross-navigation projection for one project-owned research job.\n\nThis is deliberately separate from the full benchmark/search job models:\nthe header needs lifecycle and identity facts, never trial ledgers or\nresult artifacts.",
+        "properties": {
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
+          "benchmark_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "buy_and_hold",
+                  "fixed_grid",
+                  "legacy_price_drift"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmark Kind"
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "elapsed_seconds": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Elapsed Seconds",
+            "type": "integer"
+          },
+          "family": {
+            "enum": [
+              "benchmark",
+              "search"
+            ],
+            "title": "Family",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "lifecycle_status": {
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "RESUMABLE",
+              "CANCELLING",
+              "COMPLETED",
+              "CANCELLED",
+              "FAILED"
+            ],
+            "title": "Lifecycle Status",
+            "type": "string"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "progress": {
+            "default": 0,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "integer"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "research-durable-job-summary/v1",
+            "default": "research-durable-job-summary/v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "state": {
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "RESUMABLE",
+              "CANCELLING",
+              "FAILED",
+              "COMPLETED",
+              "CANCELLED",
+              "INTERRUPTED"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "work_completed": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Completed"
+          },
+          "work_total": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Total"
+          },
+          "work_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Unit"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "family",
+          "state",
+          "lifecycle_status",
+          "created_at",
+          "updated_at",
+          "phase",
+          "reason"
+        ],
+        "title": "ResearchDurableJobSummary",
+        "type": "object"
+      },
+      "ResearchDurableJobSummaryResponse": {
+        "description": "Project-scoped, bounded durable-job visibility for the V2 shell.",
+        "properties": {
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchDurableJobSummary"
+            },
+            "title": "Jobs",
+            "type": "array"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "research-durable-job-summary/v1",
+            "default": "research-durable-job-summary/v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "truncated": {
+            "default": false,
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "project_id",
+          "generated_at"
+        ],
+        "title": "ResearchDurableJobSummaryResponse",
+        "type": "object"
+      },
       "ResearchJob": {
         "properties": {
           "capacity": {
@@ -20918,6 +21157,62 @@
           }
         },
         "summary": "Get Project Data Workspace"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/durable-jobs/summary": {
+      "get": {
+        "description": "Return compact project-owned lifecycle facts for the V2 shell.\n\nThe store reads the existing search lifecycle projection and benchmark job\nidentity fields. It intentionally does not load trial ledgers or result\nartifacts, and it never broadens the project scope for compatibility.",
+        "operationId": "get_research_durable_job_summary_api_studio_research_projects__project_id__durable_jobs_summary_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchDurableJobSummaryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Durable Job Summary"
       }
     },
     "/api/studio/research/projects/{project_id}/results/benchmark-jobs/{job_id}": {

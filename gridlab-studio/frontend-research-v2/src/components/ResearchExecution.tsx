@@ -70,10 +70,12 @@ export function ResearchExecution({
   port,
   project,
   onProjectChange,
+  focusJobId,
 }: {
   port: ResearchProjectPort & ResearchSearchPort;
   project: ResearchProject;
   onProjectChange: (project: ResearchProject) => void;
+  focusJobId?: string;
 }) {
   const [mode, setMode] = useState<Mode>("selected_configuration");
   const [catalogue, setCatalogue] = useState<ResearchConfigurationCatalogue>();
@@ -93,6 +95,12 @@ export function ResearchExecution({
     if (!maybeCatalogue.loadConfigurationCatalogue) return;
     void maybeCatalogue.loadConfigurationCatalogue(project.id).then(setCatalogue).catch((reason) => setError(formatError(reason)));
   }, [port, project.id]);
+
+  useEffect(() => {
+    if (!focusJobId) return;
+    const row = document.getElementById(`research-job-${focusJobId}`);
+    if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
+  }, [focusJobId, jobs]);
 
   const refreshJobs = useCallback(async () => {
     try {
@@ -456,7 +464,7 @@ function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job
             ? "ETA unavailable until the worker resumes"
             : "ETA estimating";
         return (
-          <article className={`execution-job${stale ? " is-stale" : ""}`} key={job.id}>
+          <article id={`research-job-${job.id}`} className={`execution-job${stale ? " is-stale" : ""}`} key={job.id}>
             <div className="execution-job__body">
               <div className="execution-job__heading">
                 <strong>{job.request.execution_mode === "selected_configuration" ? "Selected configuration" : "Parameter search"}</strong>

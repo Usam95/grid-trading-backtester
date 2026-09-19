@@ -1144,6 +1144,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/projects/{project_id}/durable-jobs/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Research Durable Job Summary
+         * @description Return compact project-owned lifecycle facts for the V2 shell.
+         *
+         *     The store reads the existing search lifecycle projection and benchmark job
+         *     identity fields. It intentionally does not load trial ledgers or result
+         *     artifacts, and it never broadens the project scope for compatibility.
+         */
+        get: operations["get_research_durable_job_summary_api_studio_research_projects__project_id__durable_jobs_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/projects/{project_id}/results/benchmark-jobs/{job_id}": {
         parameters: {
             query?: never;
@@ -5518,6 +5542,112 @@ export interface components {
             /** Symbol */
             symbol: string;
         };
+        /**
+         * ResearchDurableJobSummary
+         * @description Bounded cross-navigation projection for one project-owned research job.
+         *
+         *     This is deliberately separate from the full benchmark/search job models:
+         *     the header needs lifecycle and identity facts, never trial ledgers or
+         *     result artifacts.
+         */
+        ResearchDurableJobSummary: {
+            /** Artifact Id */
+            artifact_id?: string | null;
+            /** Benchmark Kind */
+            benchmark_kind?: ("buy_and_hold" | "fixed_grid" | "legacy_price_drift") | null;
+            /** Checkpoint */
+            checkpoint?: string | null;
+            /** Completed At */
+            completed_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Elapsed Seconds
+             * @default 0
+             */
+            elapsed_seconds: number;
+            /**
+             * Family
+             * @enum {string}
+             */
+            family: "benchmark" | "search";
+            /** Id */
+            id: string;
+            /**
+             * Lifecycle Status
+             * @enum {string}
+             */
+            lifecycle_status: "QUEUED" | "RUNNING" | "RESUMABLE" | "CANCELLING" | "COMPLETED" | "CANCELLED" | "FAILED";
+            /** Phase */
+            phase: string;
+            /**
+             * Progress
+             * @default 0
+             */
+            progress: number;
+            /** Project Id */
+            project_id: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Schema Version
+             * @default research-durable-job-summary/v1
+             * @constant
+             */
+            schema_version: "research-durable-job-summary/v1";
+            /** Started At */
+            started_at?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "QUEUED" | "RUNNING" | "RESUMABLE" | "CANCELLING" | "FAILED" | "COMPLETED" | "CANCELLED" | "INTERRUPTED";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Work Completed */
+            work_completed?: number | null;
+            /** Work Total */
+            work_total?: number | null;
+            /** Work Unit */
+            work_unit?: string | null;
+        };
+        /**
+         * ResearchDurableJobSummaryResponse
+         * @description Project-scoped, bounded durable-job visibility for the V2 shell.
+         */
+        ResearchDurableJobSummaryResponse: {
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /** Jobs */
+            jobs?: components["schemas"]["ResearchDurableJobSummary"][];
+            /** Project Id */
+            project_id: string;
+            /**
+             * Schema Version
+             * @default research-durable-job-summary/v1
+             * @constant
+             */
+            schema_version: "research-durable-job-summary/v1";
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+        };
         /** ResearchJob */
         ResearchJob: {
             capacity?: components["schemas"]["StudioJobCapacity"] | null;
@@ -9754,6 +9884,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchDataWorkspace"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_durable_job_summary_api_studio_research_projects__project_id__durable_jobs_summary_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchDurableJobSummaryResponse"];
                 };
             };
             /** @description Validation Error */

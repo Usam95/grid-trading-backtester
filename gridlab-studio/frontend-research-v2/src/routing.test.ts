@@ -5,6 +5,7 @@ import {
   parseRoute,
   projectHref,
   projectsHref,
+  researchJobHref,
   searchResultHref,
 } from "./routing";
 
@@ -92,6 +93,17 @@ describe("hash route parsing", () => {
         jobId: "benchmark-57",
         artifactId: "artifact:57",
       },
+    });
+  });
+
+  it("restores a durable job context from the persistent header link", () => {
+    const href = researchJobHref("project 91", "search", "search/91");
+    expect(href).toBe("#/projects/project%2091/research?stage=search&job=search%2F91");
+    expect(parseRoute(href)).toEqual({
+      kind: "project",
+      projectId: "project 91",
+      destination: "research",
+      research: { stage: "search", jobId: "search/91" },
     });
   });
 });

@@ -180,6 +180,7 @@ a {
 }
 
 .header-jobs {
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -190,6 +191,108 @@ a {
   background: var(--surface-muted);
   border: 1px solid var(--border);
   border-radius: 999px;
+}
+
+.header-jobs-disclosure {
+  position: relative;
+}
+
+.header-jobs-disclosure > summary {
+  list-style: none;
+}
+
+.header-jobs-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.header-jobs__panel {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 10px);
+  right: 0;
+  width: min(440px, calc(100vw - 32px));
+  max-height: min(70vh, 520px);
+  overflow: auto;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 10px 24px rgb(35 52 72 / 12%);
+}
+
+.header-job-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.header-job {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+
+.header-job__body {
+  min-width: 0;
+}
+
+.header-job__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.header-job__state {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.header-job__meta,
+.header-job__reason {
+  margin: 5px 0 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.header-job__reason {
+  color: var(--text-muted);
+}
+
+.header-job__link {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding-inline: 9px;
+  font-size: 12px;
+}
+
+.header-jobs__footer,
+.header-jobs__message {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.header-jobs__notice {
+  margin: 0 0 10px;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .header-jobs__glyph {
@@ -2202,6 +2305,31 @@ select:focus {
   }
   .app-header {
     padding: 10px 16px;
+  }
+  .app-header__meta {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .header-jobs__panel {
+    position: fixed;
+    top: 86px;
+    right: 16px;
+    left: 16px;
+    width: auto;
+  }
+  .header-job {
+    flex-direction: column;
+  }
+  .header-job__link,
+  .header-jobs__footer .button,
+  .header-jobs__message .button {
+    width: 100%;
+  }
+  .header-jobs__footer,
+  .header-jobs__message {
+    align-items: stretch;
+    flex-direction: column;
   }
   .project-bar,
   .project-bar__actions {

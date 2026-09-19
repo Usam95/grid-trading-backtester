@@ -14,9 +14,15 @@ export type Route =
       kind: "project";
       projectId: string;
       destination?: WorkflowDestination;
+      research?: ResearchContextRoute;
       result?: ResultSelectionRoute;
       section?: ResultSectionKey;
     };
+
+export type ResearchContextRoute = {
+  stage?: "benchmarks" | "search";
+  jobId?: string;
+};
 
 export type ResultSelectionRoute =
   | { kind: "search_candidate"; jobId: string; ordinal: number; resultId: string }
@@ -56,6 +62,18 @@ export function parseRoute(hash: string): Route {
     const section = isResultSection(rawSection)
       ? rawSection
       : undefined;
+    const researchStage = params.get("stage");
+    const researchJobId = params.get("job");
+    const researchStageValue: ResearchContextRoute["stage"] = researchStage === "benchmarks" || researchStage === "search"
+      ? researchStage
+      : undefined;
+    const research = destination === "research" &&
+      researchStageValue
+      ? {
+          stage: researchStageValue,
+          ...(researchJobId ? { jobId: researchJobId } : {}),
+        }
+      : undefined;
     if (
       destination === "results" &&
       segments[3] === "search" &&
@@ -70,6 +88,7 @@ export function parseRoute(hash: string): Route {
           kind: "project",
           projectId,
           destination,
+          ...(research ? { research } : {}),
           ...(section ? { section } : {}),
           result: {
             kind: "search_candidate",
@@ -100,6 +119,7 @@ export function parseRoute(hash: string): Route {
       kind: "project",
       projectId,
       destination,
+      ...(research ? { research } : {}),
       ...(section ? { section } : {}),
     };
   }
@@ -123,6 +143,15 @@ export function benchmarkResultHref(
 ): string {
   return `${projectHref(projectId, "results")}/benchmark/${encodeURIComponent(jobId)}` +
     `?artifact=${encodeURIComponent(artifactId)}`;
+}
+
+export function researchJobHref(
+  projectId: string,
+  family: "benchmark" | "search",
+  jobId: string,
+): string {
+  const stage = family === "benchmark" ? "benchmarks" : "search";
+  return `${projectHref(projectId, "research")}?stage=${stage}&job=${encodeURIComponent(jobId)}`;
 }
 
 export function projectsHref(): string {

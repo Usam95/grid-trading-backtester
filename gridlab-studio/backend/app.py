@@ -111,6 +111,7 @@ from backend.schemas import (
     ResearchBenchmarkHoldings,
     ResearchBenchmarkCosts,
     ResearchBenchmarkVenue,
+    ResearchDurableJobSummaryResponse,
     ResearchSearchJob,
     ResearchSearchPreview,
     ResearchSearchRequest,
@@ -2954,6 +2955,23 @@ def list_research_search_jobs(
         materialize_research_search_job(job)
         for job in store.list_research_search_job_operator_statuses(project_id)
     ]
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/durable-jobs/summary",
+    response_model=ResearchDurableJobSummaryResponse,
+)
+def get_research_durable_job_summary(
+    project_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+) -> ResearchDurableJobSummaryResponse:
+    """Return compact project-owned lifecycle facts for the V2 shell.
+
+    The store reads the existing search lifecycle projection and benchmark job
+    identity fields. It intentionally does not load trial ledgers or result
+    artifacts, and it never broadens the project scope for compatibility.
+    """
+    _project_or_404(project_id, store)
+    return store.list_project_durable_job_summaries(project_id)
 
 
 @app.get(

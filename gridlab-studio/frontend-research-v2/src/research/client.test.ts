@@ -114,3 +114,28 @@ describe("FastApiResearchProjectClient results workspace", () => {
     );
   });
 });
+
+describe("FastApiResearchProjectClient durable-job visibility", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("loads the project-scoped compact summary", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({
+        schema_version: "research-durable-job-summary/v1",
+        project_id: "project-91",
+        generated_at: "2026-09-19T00:00:00Z",
+        jobs: [],
+        total: 0,
+        truncated: false,
+      }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await new FastApiResearchProjectClient().loadDurableJobSummary("project 91");
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/studio/research/projects/project%2091/durable-jobs/summary",
+      undefined,
+    );
+  });
+});
