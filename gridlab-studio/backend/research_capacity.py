@@ -41,6 +41,133 @@ WARM_REPLAY_BUDGET_SECONDS = {93_000: 10.0, 525_600: 30.0}
 TRIAL_FAMILY_BUDGET_SECONDS = {512: 15.0 * 60.0}
 STAGED_FAMILY_BUDGET_SECONDS = 60.0
 CAPACITY_REPORT_IDENTITY_SCHEMA = "ticket-79-capacity-report/v1"
+CAPACITY_BOUNDARY_VERSION = "research-capacity-boundaries/v1"
+CAPACITY_IMPLEMENTATION_IDENTITY_SCHEMA = "research-capacity-implementation/v1"
+
+# These are deliberately conservative admission facts, not a second execution
+# implementation.  The long replay measurements prove one selected canonical
+# replay through 525,600 bars; the measured multi-trial family proves only the
+# 90-day/512-trial envelope.  The staged 10,000-trial result is compact
+# orchestration evidence and must not admit 10,000 canonical replays.
+MAX_SUPPORTED_SELECTED_REPLAY_BARS = 525_600
+MAX_SUPPORTED_SEARCH_BARS = 129_600
+MAX_SUPPORTED_CANONICAL_TRIALS = 512
+MAX_SUPPORTED_FINALISTS = 8
+MAX_HEAVY_CONCURRENCY = 1
+MAX_COMPACT_DECLARED_TRIALS = 10_000
+
+
+def declared_capacity_boundaries() -> dict[str, Any]:
+    """Return the explicit workload classes enforced before execution.
+
+    A class describes an operating boundary, not a promise that every
+    configuration inside it is economically useful.  ``bounded`` means the
+    canonical path is admitted only inside the listed envelope and remains
+    workstation-specific; ``unqualified`` is intentionally not executable.
+    """
+
+    return {
+        "version": CAPACITY_BOUNDARY_VERSION,
+        "resource_assumptions": {
+            "heavy_job_concurrency": MAX_HEAVY_CONCURRENCY,
+            "process_workers": "bounded_process_pool_max_8",
+            "operator_status_payload": "compact_lifecycle_projection",
+            "capacity_evidence": "single_declared_workstation_only",
+            "storage_admission": "estimated_only; no disk-headroom claim",
+        },
+        "workload_classes": {
+            "selected-canonical-replay": {
+                "status": "BOUNDED",
+                "range_max_bars": MAX_SUPPORTED_SELECTED_REPLAY_BARS,
+                "trial_count": 1,
+                "stage": "selected_configuration",
+                "fidelity": "canonical_strict_replay",
+                "concurrency": MAX_HEAVY_CONCURRENCY,
+                "expected_artifact_size": "range_scaled_backend_estimate",
+                "resource_assumption": "warm_525600_bar_replay_measurement",
+            },
+            "bounded-canonical-search": {
+                "status": "BOUNDED",
+                "range_max_bars": MAX_SUPPORTED_SEARCH_BARS,
+                "canonical_replay_trial_count_max": MAX_SUPPORTED_CANONICAL_TRIALS,
+                "stage": "discovery_plus_bounded_finalists",
+                "fidelity": "canonical_strict_replay",
+                "finalist_count_max": MAX_SUPPORTED_FINALISTS,
+                "concurrency": MAX_HEAVY_CONCURRENCY,
+                "expected_artifact_size": "section_first_immutable_artifact",
+                "resource_assumption": "512_trial_90_day_measurement",
+            },
+            "compact-staged-family": {
+                "status": "BOUNDED",
+                "declared_trial_count_max": MAX_COMPACT_DECLARED_TRIALS,
+                "canonical_replay_trial_count_max": MAX_SUPPORTED_CANONICAL_TRIALS,
+                "canonical_replay_count_includes": "discovery_refinement_and_finalist_replays",
+                "stage": "compact_outcomes_with_bounded_canonical_subset",
+                "fidelity": "compact_outcomes_are_not_economic_replay",
+                "concurrency": MAX_HEAVY_CONCURRENCY,
+                "expected_artifact_size": "compact_outcomes_plus_finalist_artifacts",
+                "resource_assumption": "10k_compact_probe_and_32_trial_production_path",
+            },
+            "full-canonical-10000-trial-replay": {
+                "status": "UNQUALIFIED",
+                "range_max_bars": MAX_SUPPORTED_SEARCH_BARS,
+                "trial_count": MAX_COMPACT_DECLARED_TRIALS,
+                "stage": "all_trials_canonical_replay",
+                "fidelity": "canonical_strict_replay",
+                "concurrency": MAX_HEAVY_CONCURRENCY,
+                "expected_artifact_size": "not_measured",
+                "resource_assumption": "no_qualification_evidence",
+            },
+        },
+        "heartbeat_and_metadata": {
+            "heartbeat_target_milliseconds": HEARTBEAT_BUDGET_MILLISECONDS,
+            "heartbeat_policy": "bounded_lifecycle_status_with_slow_and_stale_states",
+            "full_snapshot_target_bytes": JOB_METADATA_BUDGET_BYTES,
+            "operator_projection_policy": "never_load_full_trial_ledger",
+        },
+    }
+
+
+def capacity_implementation_identity(root: Path | None = None) -> str | None:
+    """Identify the source scope that can change this admission decision.
+
+    The checked-in report cannot name its eventual commit SHA because the
+    report itself is part of that commit.  This content identity closes that
+    bootstrap gap while still invalidating evidence when the capacity or
+    canonical research implementation changes.  Unrelated dirty workspace
+    files are intentionally outside this scope and are reported separately.
+    """
+
+    repository_root = root or Path(__file__).resolve().parents[2]
+    relative_paths = (
+        Path("gridlab-studio/backend/research_capacity.py"),
+        Path("gridlab-studio/backend/research_search.py"),
+        Path("gridlab-studio/backend/research_search_service.py"),
+        Path("gridlab-studio/backend/research_search_parallel.py"),
+        Path("gridlab-studio/backend/research_cache.py"),
+        Path("gridlab-studio/backend/research_artifacts.py"),
+        Path("gridlab-studio/backend/research_identity.py"),
+        Path("gridlab-studio/backend/studio_runs.py"),
+        Path("gridlab-studio/backend/schemas.py"),
+        Path("gridlab-studio/backend/app.py"),
+        Path("gridlab/src/gridlab/engine/compiled.py"),
+        Path("gridlab/src/gridlab/canonical"),
+    )
+    entries: dict[str, str] = {}
+    for relative in relative_paths:
+        path = repository_root / relative
+        try:
+            if path.is_dir():
+                files = sorted(item for item in path.rglob("*.py") if item.is_file())
+            else:
+                files = [path]
+            for item in files:
+                entries[item.relative_to(repository_root).as_posix()] = hashlib.sha256(
+                    item.read_bytes()
+                ).hexdigest()
+        except OSError:
+            return None
+    return content_identity(CAPACITY_IMPLEMENTATION_IDENTITY_SCHEMA, entries)
 
 
 def declared_capacity_workloads() -> dict[str, dict[str, Any]]:
@@ -155,6 +282,8 @@ def _capacity_report_core(payload: dict[str, Any]) -> dict[str, Any]:
         "scaling_guard",
         "limits",
         "warnings",
+        "capacity_boundary",
+        "qualification",
     )
     return {key: payload[key] for key in keys if key in payload}
 
@@ -202,10 +331,26 @@ def _current_source_revision() -> str | None:
 def _source_revision_is_compatible(
     source_revision: str | None, payload: dict[str, Any]
 ) -> bool:
-    """Require the exact source revision used by the current implementation."""
+    """Require the measured source or its exact execution-scope identity.
+
+    A checked-in report is necessarily created before the commit that carries
+    it.  The scoped implementation identity lets that report remain reusable
+    after the report-only commit while still invalidating it when canonical
+    research or admission code changes.  A plain old report without the scope
+    identity retains the stricter revision check for compatibility.
+    """
     current_source_revision = _current_source_revision()
-    del payload
-    return bool(source_revision and current_source_revision and source_revision == current_source_revision)
+    environment = payload.get("environment")
+    if isinstance(environment, dict):
+        measured_scope = environment.get("capacity_implementation_identity")
+        current_scope = capacity_implementation_identity()
+        if measured_scope:
+            return bool(current_scope and measured_scope == current_scope)
+    return bool(
+        source_revision
+        and current_source_revision
+        and source_revision == current_source_revision
+    )
 
 
 def _report_integrity_errors(
@@ -232,12 +377,18 @@ def _report_integrity_errors(
             errors.append("capacity report workstation identities disagree")
         if environment.get("git_status") not in {"clean", "dirty"}:
             errors.append("capacity report source status is missing")
-        elif environment.get("git_status") == "dirty":
+        elif environment.get("git_status") == "dirty" and environment.get(
+            "capacity_scope_status"
+        ) not in {"clean", "measured-working-tree"}:
             errors.append("capacity report was measured from a dirty source tree")
         if type(environment.get("git_dirty_at_start")) is not bool:
             errors.append("capacity report dirty-source flag is missing")
         elif environment.get("git_dirty_at_start") != (environment.get("git_status") == "dirty"):
             errors.append("capacity report source status is inconsistent")
+        if environment.get("capacity_scope_status") == "clean":
+            expected_scope = capacity_implementation_identity()
+            if environment.get("capacity_implementation_identity") != expected_scope:
+                errors.append("capacity report capacity-scope identity is missing or stale")
         expected_dependency = dependency_identity()
         if not expected_dependency or environment.get("dependency_identity") != expected_dependency:
             errors.append("capacity report dependency identity is missing or stale")
@@ -353,6 +504,9 @@ def _report_integrity_errors(
         item.status == "PROVEN" for item in report_limits
     ):
         errors.append("capacity report claims partial status with all workloads proven")
+    if calibration.status == "BOUNDED":
+        if payload.get("capacity_boundary") != declared_capacity_boundaries():
+            errors.append("bounded capacity report does not match the enforced workload boundary")
     return errors
 
 
@@ -432,6 +586,144 @@ def _limit_for(
         (limit for limit in calibration.limits if limit.workload_id == workload_id),
         None,
     )
+
+
+def capacity_admission_for_plan(
+    *,
+    execution_mode: str,
+    available_bars: int,
+    requested_trial_count: int,
+    replayable_trial_count: int,
+    projected_canonical_trial_count: int,
+    raw_combination_count: int,
+    finalist_count: int,
+    storage_estimate_bytes: int,
+    calibration: ResearchCapacityCalibration,
+) -> dict[str, Any]:
+    """Return the backend-owned pre-execution capacity decision.
+
+    The decision is intentionally based on the trials that would actually
+    enter the canonical executor, not on a compact planning count.  This is
+    the seam that prevents a 10,000-row compact family from being presented as
+    a 10,000-trial economic replay.
+    """
+
+    boundary_identity = content_identity(
+        CAPACITY_BOUNDARY_VERSION, declared_capacity_boundaries()
+    )
+    result: dict[str, Any] = {
+        "schema_version": CAPACITY_BOUNDARY_VERSION,
+        "boundary_identity": boundary_identity,
+        "admitted": False,
+        "status": "UNQUALIFIED",
+        "workload_class": "unsupported",
+        "range_length_bars": max(0, int(available_bars)),
+        "requested_trial_count": max(0, int(requested_trial_count)),
+        "replayable_trial_count": max(0, int(replayable_trial_count)),
+        "projected_canonical_trial_count": max(
+            0, int(projected_canonical_trial_count)
+        ),
+        "raw_combination_count": max(0, int(raw_combination_count)),
+        "fidelity": "canonical_strict_replay",
+        "stage": "unknown",
+        "concurrency": MAX_HEAVY_CONCURRENCY,
+        "expected_artifact_size_bytes": max(0, int(storage_estimate_bytes)),
+        "resource_assumptions": declared_capacity_boundaries()["resource_assumptions"],
+        "reasons": [],
+        "warnings": [],
+    }
+
+    if execution_mode == "selected_configuration" and replayable_trial_count == 1:
+        result.update(
+            {
+                "workload_class": "selected-canonical-replay",
+                "status": "BOUNDED",
+                "stage": "selected_configuration",
+            }
+        )
+        if available_bars > MAX_SUPPORTED_SELECTED_REPLAY_BARS:
+            result["reasons"].append(
+                f"selected canonical replay exceeds the {MAX_SUPPORTED_SELECTED_REPLAY_BARS:,}-bar bound"
+            )
+        else:
+            result["admitted"] = True
+    elif (
+        projected_canonical_trial_count <= MAX_SUPPORTED_CANONICAL_TRIALS
+        and available_bars <= MAX_SUPPORTED_SEARCH_BARS
+        and requested_trial_count <= MAX_SUPPORTED_CANONICAL_TRIALS
+    ):
+        result.update(
+            {
+                "workload_class": "compact-staged-family"
+                if raw_combination_count > requested_trial_count
+                else "bounded-canonical-search",
+                "status": "BOUNDED",
+                "stage": "compact_outcomes_with_bounded_canonical_subset"
+                if raw_combination_count > requested_trial_count
+                else "discovery_plus_bounded_finalists",
+            }
+        )
+        if finalist_count > MAX_SUPPORTED_FINALISTS:
+            result["reasons"].append(
+                f"finalist replay count exceeds the {MAX_SUPPORTED_FINALISTS}-artifact bound"
+            )
+        elif replayable_trial_count > 0:
+            result["admitted"] = True
+        else:
+            result["reasons"].append("no canonical trial remains after static admission")
+    else:
+        if raw_combination_count > requested_trial_count:
+            result.update(
+                {
+                    "workload_class": "compact-staged-family",
+                    "status": "BOUNDED",
+                    "stage": "compact_outcomes_with_bounded_canonical_subset",
+                }
+            )
+            result["reasons"].append(
+                "projected canonical stage expansion exceeds the 512-trial bound"
+            )
+        elif requested_trial_count >= MAX_COMPACT_DECLARED_TRIALS or raw_combination_count >= MAX_COMPACT_DECLARED_TRIALS:
+            result.update(
+                {
+                    "workload_class": "full-canonical-10000-trial-replay",
+                    "stage": "all_trials_canonical_replay",
+                }
+            )
+            result["reasons"].append(
+                "full 10,000-trial canonical replay is explicitly UNQUALIFIED; compact planning does not admit economic replay"
+            )
+        else:
+            result["reasons"].append(
+                (
+                    "projected canonical stage expansion exceeds the 512-trial bound"
+                    if projected_canonical_trial_count > MAX_SUPPORTED_CANONICAL_TRIALS
+                    else "requested canonical replay exceeds the measured 512-trial/129,600-bar envelope"
+                )
+            )
+
+    # A declared class may be BOUNDED in the report while this particular
+    # plan is rejected. Expose the per-plan rejection as UNQUALIFIED so the
+    # caller cannot treat a failed admission as a supported execution.
+    if not result["admitted"]:
+        result["status"] = "UNQUALIFIED"
+
+    if calibration.status in {"UNQUALIFIED", "ENVIRONMENT_SPECIFIC"}:
+        result["admitted"] = False
+        result["status"] = "UNQUALIFIED"
+        result["reasons"].append(
+            "capacity evidence is not valid for the current workstation/source identity"
+        )
+    elif result["admitted"]:
+        result["warnings"].extend(
+            [
+                "capacity is bounded to one heavy job on the declared workstation",
+                "artifact/storage size is an estimate only; disk headroom was not separately qualified",
+                "capacity evidence is not profitability evidence and grants no trading authority",
+            ]
+        )
+
+    return result
 
 
 def capacity_calibration_for_plan(

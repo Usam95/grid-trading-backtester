@@ -5011,7 +5011,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "QUALIFIED" | "PARTIALLY_QUALIFIED" | "ENVIRONMENT_SPECIFIC" | "UNQUALIFIED";
+            status: "QUALIFIED" | "PARTIALLY_QUALIFIED" | "BOUNDED" | "ENVIRONMENT_SPECIFIC" | "UNQUALIFIED";
             /** Warnings */
             warnings?: string[];
             /** Workload Version */
@@ -5043,7 +5043,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "PROVEN" | "MISSED" | "ENVIRONMENT_SPECIFIC" | "UNQUALIFIED";
+            status: "PROVEN" | "MISSED" | "BOUNDED" | "ENVIRONMENT_SPECIFIC" | "UNQUALIFIED";
             /** Unit */
             unit: string;
             /** Workload Id */

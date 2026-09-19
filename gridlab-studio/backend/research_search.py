@@ -50,7 +50,10 @@ from backend.schemas import (
     ResearchStaticFeasibility,
 )
 from backend.research_static_feasibility import review_static_grid_feasibility
-from backend.research_capacity import capacity_calibration_for_plan
+from backend.research_capacity import (
+    capacity_admission_for_plan,
+    capacity_calibration_for_plan,
+)
 from backend.research_admissibility import evaluate_search_trial_admissibility
 from backend.research_identity import build_research_build_provenance
 
@@ -1448,6 +1451,35 @@ def build_search_plan(
         available_bars=available_bars,
         trial_count=replayable_count,
     )
+    storage_estimate_bytes = replayable_count * max(20_000, available_bars * 256)
+    projected_canonical_trial_count = (
+        replayable_count
+        if request.execution_mode == "selected_configuration"
+        else replayable_count
+        + stage_budgets["local_refinement"]
+        + stage_budgets["finalist_replay"]
+    )
+    capacity_boundary = capacity_admission_for_plan(
+        execution_mode=request.execution_mode,
+        available_bars=available_bars,
+        requested_trial_count=generated_count,
+        replayable_trial_count=replayable_count,
+        projected_canonical_trial_count=projected_canonical_trial_count,
+        raw_combination_count=raw_count,
+        finalist_count=stage_budgets["finalist_replay"],
+        storage_estimate_bytes=storage_estimate_bytes,
+        calibration=capacity_calibration,
+    )
+    if not capacity_boundary["admitted"]:
+        errors.append(
+            "capacity boundary rejected this workload: "
+            + "; ".join(capacity_boundary["reasons"])
+        )
+    else:
+        planner_warnings = [
+            *planner_warnings,
+            *capacity_boundary["warnings"],
+        ]
     if not build_provenance.portable_reuse:
         capacity_calibration = capacity_calibration.model_copy(
             update={
@@ -1517,6 +1549,7 @@ def build_search_plan(
                 "ceil(admitted one-minute bars / 100)) baseline"
             ),
             "capacity_calibration": capacity_calibration.model_dump(mode="json"),
+            "capacity_boundary": capacity_boundary,
         },
         seed=seed,
         holdout_exposed=False,
@@ -1533,7 +1566,7 @@ def build_search_plan(
             if replayable_count
             else 0
         ),
-        storage_estimate_bytes=replayable_count * max(20_000, available_bars * 256),
+        storage_estimate_bytes=storage_estimate_bytes,
         capacity_calibration=capacity_calibration,
         warnings=planner_warnings,
         errors=errors,

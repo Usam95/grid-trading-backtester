@@ -141,10 +141,10 @@
         "workload_id": "result-section-navigation"
       }
     ],
-    "report_identity": "sha256:2a6c973f0e87737d87a3b78c2fba3f58ceb5236955472901414662bdbbdf135b",
+    "report_identity": "sha256:875229dfd3ab4e75ab63c3fe8cc4fcb2a8bce41230c4b1767152ff8915af3b7a",
     "schema_version": "research-capacity-calibration/v1",
-    "source_revision": "afa29f7efb49fc9022b7dc3a0d68376d2d2723b5",
-    "status": "PARTIALLY_QUALIFIED",
+    "source_revision": "984cfac0ffcd60dbe24c9131ace4437be9c0ffac",
+    "status": "BOUNDED",
     "warnings": [
       "The declared archive input is a deterministic synthetic qualification fixture, not a Binance production archive.",
       "The 10,000-trial staged family qualifies compact-outcome generation/persistence plus eight canonical finalist replays; it is not a claim that 10,000 full 90-day replays fit the workstation.",
@@ -152,10 +152,76 @@
       "Trial-family reference parity covers ordinal 0 once per family; bar-level reference parity covers every repeated bar workload.",
       "Unqualified capacity: staged-10000-full-canonical-replay was not measured.",
       "Missed budget: heartbeat-latency observed 823.1446999998298 milliseconds against 50.0.",
-      "Missed budget: job-metadata observed 11155116.0 bytes against 100000.0."
+      "Missed budget: job-metadata observed 11155116.0 bytes against 100000.0.",
+      "Ticket 92 decision is BOUNDED: only the declared workload classes are admitted before execution.",
+      "The full 10,000-trial canonical replay remains UNQUALIFIED and is rejected before durable job creation.",
+      "Heartbeat target was missed; bounded lifecycle status uses compact projections and slow/stale states rather than claiming the 50 ms target.",
+      "Full lifecycle snapshots exceed the original metadata target; operator polling uses the Ticket 81 compact projection and never loads the full trial ledger.",
+      "Isolation is bounded to the project-scoped local durable store; cost, production log-volume, and incident-history dimensions were not measured and are not generalized.",
+      "Capacity evidence is not profitability evidence and grants no Paper, Testnet, live, or real-funds authority."
     ],
     "workload_version": "research-capacity-workloads/v1",
     "workstation_identity": "sha256:6e58472ffe0d3d365dcd3c38f6ad45e6f1005b062e8701f3b22c5e28e07290df"
+  },
+  "capacity_boundary": {
+    "heartbeat_and_metadata": {
+      "full_snapshot_target_bytes": 100000,
+      "heartbeat_policy": "bounded_lifecycle_status_with_slow_and_stale_states",
+      "heartbeat_target_milliseconds": 50.0,
+      "operator_projection_policy": "never_load_full_trial_ledger"
+    },
+    "resource_assumptions": {
+      "capacity_evidence": "single_declared_workstation_only",
+      "heavy_job_concurrency": 1,
+      "operator_status_payload": "compact_lifecycle_projection",
+      "process_workers": "bounded_process_pool_max_8",
+      "storage_admission": "estimated_only; no disk-headroom claim"
+    },
+    "version": "research-capacity-boundaries/v1",
+    "workload_classes": {
+      "bounded-canonical-search": {
+        "canonical_replay_trial_count_max": 512,
+        "concurrency": 1,
+        "expected_artifact_size": "section_first_immutable_artifact",
+        "fidelity": "canonical_strict_replay",
+        "finalist_count_max": 8,
+        "range_max_bars": 129600,
+        "resource_assumption": "512_trial_90_day_measurement",
+        "stage": "discovery_plus_bounded_finalists",
+        "status": "BOUNDED"
+      },
+      "compact-staged-family": {
+        "canonical_replay_count_includes": "discovery_refinement_and_finalist_replays",
+        "canonical_replay_trial_count_max": 512,
+        "concurrency": 1,
+        "declared_trial_count_max": 10000,
+        "expected_artifact_size": "compact_outcomes_plus_finalist_artifacts",
+        "fidelity": "compact_outcomes_are_not_economic_replay",
+        "resource_assumption": "10k_compact_probe_and_32_trial_production_path",
+        "stage": "compact_outcomes_with_bounded_canonical_subset",
+        "status": "BOUNDED"
+      },
+      "full-canonical-10000-trial-replay": {
+        "concurrency": 1,
+        "expected_artifact_size": "not_measured",
+        "fidelity": "canonical_strict_replay",
+        "range_max_bars": 129600,
+        "resource_assumption": "no_qualification_evidence",
+        "stage": "all_trials_canonical_replay",
+        "status": "UNQUALIFIED",
+        "trial_count": 10000
+      },
+      "selected-canonical-replay": {
+        "concurrency": 1,
+        "expected_artifact_size": "range_scaled_backend_estimate",
+        "fidelity": "canonical_strict_replay",
+        "range_max_bars": 525600,
+        "resource_assumption": "warm_525600_bar_replay_measurement",
+        "stage": "selected_configuration",
+        "status": "BOUNDED",
+        "trial_count": 1
+      }
+    }
   },
   "completion": {
     "completed_at": "2026-09-03T03:03:47.799843+00:00",
@@ -207,7 +273,10 @@
     }
   },
   "environment": {
+    "capacity_implementation_identity": "sha256:6368258a06881ef7158a175f9e5c224095d20a6425f1ccaf8744104556c3ae2a",
+    "capacity_scope_status": "measured-working-tree",
     "cpu_count": 16,
+    "dependency_identity": "sha256:f738503f9c0f22ffcf79628360e1cacf224a577ab2e52edda24eac02b92c4f45",
     "git_dirty_at_start": true,
     "git_status": "dirty",
     "identity": "sha256:6e58472ffe0d3d365dcd3c38f6ad45e6f1005b062e8701f3b22c5e28e07290df",
@@ -217,7 +286,7 @@
     "processor": "AMD64 Family 25 Model 116 Stepping 1, AuthenticAMD",
     "python": "3.12.10",
     "python_implementation": "CPython",
-    "source_revision": "afa29f7efb49fc9022b7dc3a0d68376d2d2723b5"
+    "source_revision": "984cfac0ffcd60dbe24c9131ace4437be9c0ffac"
   },
   "generated_at": "2026-09-03T03:03:47.799843+00:00",
   "limits": [
@@ -367,6 +436,75 @@
     "navigation_rerun": false,
     "section_bytes_loaded": 1003,
     "section_read_succeeded": true
+  },
+  "qualification": {
+    "build_identity": "sha256:5c349d5a9111dc3d4b8e3a04c110f347a2d8460f3a177ac6eca2edff8574c734",
+    "capacity_evidence_is_not_profitability": true,
+    "capacity_implementation_identity": "sha256:6368258a06881ef7158a175f9e5c224095d20a6425f1ccaf8744104556c3ae2a",
+    "capacity_scope_status": "measured-working-tree",
+    "data_identity": "sha256:9af71ac8f337e3f5241f169f6eada0fa18fae11451b4ef0d792b10ec6a070f07",
+    "decision": "BOUNDED",
+    "dependency_identity": "sha256:f738503f9c0f22ffcf79628360e1cacf224a577ab2e52edda24eac02b92c4f45",
+    "operational_measurements": {
+      "cost": {
+        "evidence": "local workstation qualification has no cloud or venue billing path",
+        "status": "NOT_MEASURED"
+      },
+      "incident": {
+        "evidence": "no production incident history is generalized",
+        "status": "NOT_MEASURED"
+      },
+      "isolation": {
+        "evidence": "project-scoped durable store and one-heavy-job lease",
+        "status": "BOUNDED"
+      },
+      "latency": {
+        "evidence": "heartbeat, cancellation, artifact sealing, and wall-time measurements",
+        "status": "MEASURED"
+      },
+      "log": {
+        "evidence": "production log-volume and retention telemetry are outside this local run",
+        "status": "NOT_MEASURED"
+      },
+      "recovery": {
+        "evidence": "restart/reattachment, cache reuse, and worker retry measurements",
+        "status": "MEASURED"
+      },
+      "resource": {
+        "evidence": "predecessor replay/trial/staged measurements plus bounded production path",
+        "status": "MEASURED"
+      }
+    },
+    "predecessor_report_identity": "sha256:2a6c973f0e87737d87a3b78c2fba3f58ceb5236955472901414662bdbbdf135b",
+    "predecessor_source_revision": "afa29f7efb49fc9022b7dc3a0d68376d2d2723b5",
+    "production_path": {
+      "bounded_trial_count": 32,
+      "cache_reused_after_restart": true,
+      "canonical_replay_capacity": "UNQUALIFIED",
+      "finalist_ordinals": [
+        0
+      ],
+      "first_elapsed_seconds": 4.202105899981689,
+      "first_executed_trials": 32,
+      "first_status": "COMPLETED",
+      "full_status_bytes": 263007,
+      "immutable_artifact_bindings": 32,
+      "operator_status_bytes": 96462,
+      "production_path": "research_search_service.execute_research_search_job",
+      "restart_reuse_elapsed_seconds": 3.4675677999621257,
+      "second_executed_trials": 0,
+      "second_reused_trials": 32,
+      "second_status": "COMPLETED",
+      "status_trial_preview_count": 4,
+      "winner_eligible": true
+    },
+    "reuse_policy": "exact_identity_only; changed economic, engine, build, dependency, data, or search identity invalidates reuse",
+    "schema_version": "ticket92-research-capacity-qualification/v1",
+    "search_identity": "sha256:3208a19e1bdda12418acca33baba430dad922ecbaf5f333f6ddcd84026d335d7",
+    "source_revision": "984cfac0ffcd60dbe24c9131ace4437be9c0ffac",
+    "source_status": "dirty",
+    "trading_authority_granted": false,
+    "workload_identity": "sha256:8d5108f70a6e0a5f8156224257d2e9597c845b29465194795f8a0b2f98a605c3"
   },
   "replay": {
     "1000": {
@@ -907,6 +1045,7 @@
     "admission_outcomes": 9488,
     "artifact_sealing_seconds": 0.45353550001163967,
     "budget_seconds": 60.0,
+    "canonical_replay_capacity": "UNQUALIFIED",
     "compact_outcome_fingerprints": "sha256:5531524ba74e76ac26b16b2b64c62b23e2c0ee625e468580d47760f559963739",
     "compact_outcomes_retained": 10000,
     "database_growth_bytes": 22106112,
@@ -1060,6 +1199,27 @@
     "job_metadata_bytes": 11155116,
     "metadata_scope": "staged_10000_job_snapshot",
     "persistence_seconds": 1.2955634999962058,
+    "production_path": {
+      "bounded_trial_count": 32,
+      "cache_reused_after_restart": true,
+      "canonical_replay_capacity": "UNQUALIFIED",
+      "finalist_ordinals": [
+        0
+      ],
+      "first_elapsed_seconds": 4.202105899981689,
+      "first_executed_trials": 32,
+      "first_status": "COMPLETED",
+      "full_status_bytes": 263007,
+      "immutable_artifact_bindings": 32,
+      "operator_status_bytes": 96462,
+      "production_path": "research_search_service.execute_research_search_job",
+      "restart_reuse_elapsed_seconds": 3.4675677999621257,
+      "second_executed_trials": 0,
+      "second_reused_trials": 32,
+      "second_status": "COMPLETED",
+      "status_trial_preview_count": 4,
+      "winner_eligible": true
+    },
     "restart_safe": true
   },
   "trial_families": {
@@ -11166,7 +11326,13 @@
     "Trial-family reference parity covers ordinal 0 once per family; bar-level reference parity covers every repeated bar workload.",
     "Unqualified capacity: staged-10000-full-canonical-replay was not measured.",
     "Missed budget: heartbeat-latency observed 823.1446999998298 milliseconds against 50.0.",
-    "Missed budget: job-metadata observed 11155116.0 bytes against 100000.0."
+    "Missed budget: job-metadata observed 11155116.0 bytes against 100000.0.",
+    "Ticket 92 decision is BOUNDED: only the declared workload classes are admitted before execution.",
+    "The full 10,000-trial canonical replay remains UNQUALIFIED and is rejected before durable job creation.",
+    "Heartbeat target was missed; bounded lifecycle status uses compact projections and slow/stale states rather than claiming the 50 ms target.",
+    "Full lifecycle snapshots exceed the original metadata target; operator polling uses the Ticket 81 compact projection and never loads the full trial ledger.",
+    "Isolation is bounded to the project-scoped local durable store; cost, production log-volume, and incident-history dimensions were not measured and are not generalized.",
+    "Capacity evidence is not profitability evidence and grants no Paper, Testnet, live, or real-funds authority."
   ],
   "workload_version": "research-capacity-workloads/v1",
   "workloads": {

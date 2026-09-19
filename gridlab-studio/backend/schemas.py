@@ -931,7 +931,9 @@ class ResearchCapacityLimit(_Block):
     """One measured capacity claim exposed by the backend plan contract."""
 
     workload_id: str = Field(min_length=1)
-    status: Literal["PROVEN", "MISSED", "ENVIRONMENT_SPECIFIC", "UNQUALIFIED"]
+    status: Literal[
+        "PROVEN", "MISSED", "BOUNDED", "ENVIRONMENT_SPECIFIC", "UNQUALIFIED"
+    ]
     observed: Optional[float] = Field(default=None, ge=0)
     budget: Optional[float] = Field(default=None, ge=0)
     unit: str = Field(min_length=1)
@@ -952,7 +954,11 @@ class ResearchCapacityCalibration(_Block):
     workstation_identity: Optional[str] = None
     source_revision: Optional[str] = None
     status: Literal[
-        "QUALIFIED", "PARTIALLY_QUALIFIED", "ENVIRONMENT_SPECIFIC", "UNQUALIFIED"
+        "QUALIFIED",
+        "PARTIALLY_QUALIFIED",
+        "BOUNDED",
+        "ENVIRONMENT_SPECIFIC",
+        "UNQUALIFIED",
     ]
     estimated_runtime_seconds: Optional[int] = Field(default=None, ge=0)
     eta_confidence: Literal["not_available", "low", "medium", "high"] = "not_available"

@@ -171,7 +171,10 @@ _SEARCH_LIFECYCLE_COMPATIBLE_SHAPES = (
     _SEARCH_LIFECYCLE_COLUMNS,
     ("schema_version", *_SEARCH_LIFECYCLE_COLUMNS),
 )
-SEARCH_STATUS_TRIAL_PREVIEW_LIMIT = 32
+# Keep the operator projection below the Ticket 92 lifecycle metadata budget.
+# Detailed trials remain available through the ordinal/page seam; status is a
+# compact reattachment view, not a result catalogue.
+SEARCH_STATUS_TRIAL_PREVIEW_LIMIT = 4
 HEAVY_STUDIO_JOB_FAMILIES = (
     "research",
     "experiments",
@@ -3114,6 +3117,21 @@ class SqliteStudioRunStore:
         trials, _trial_count = self._read_search_trial_page_in_transaction(
             job_id, offset=trial_offset, limit=trial_limit
         )
+        # Operator status is a lifecycle/reattachment projection.  Compact
+        # result summaries and timing diagnostics remain available through
+        # ordinal/artifact reads, but do not belong in every poll payload.
+        trials = [
+            trial.model_copy(
+                update={
+                    "compact_outcome": {},
+                    "diagnostics": {},
+                    "rejection_reasons": [],
+                    "result_summary": {},
+                    "static_feasibility": None,
+                }
+            )
+            for trial in trials
+        ]
         if not metadata:
             self._connection.commit()
             return None

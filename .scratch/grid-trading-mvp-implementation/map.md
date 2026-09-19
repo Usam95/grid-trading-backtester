@@ -23,6 +23,13 @@
   10,000 staged trials remains unqualified. Evidence is recorded in
   `analysis-reports/research-capacity-qualification.json` and `.md`.
 
+- Ticket 92 — resolved (2026-09-19). Capacity is **BOUNDED**: the backend admits
+  only the declared selected-replay and total staged-canonical-replay envelopes,
+  compact orchestration is not economic replay, and the full 10,000-trial
+  canonical workload is explicitly rejected as **UNQUALIFIED**. Evidence and
+  identity rules are sealed in `analysis-reports/research-capacity-qualification.json`
+  and `.md`; this is not profitability evidence or trading authority.
+
 - Ticket 68 — resolved (2026-08-30). Long canonical replays now emit durable
   heartbeat/progress facts, retain honest trial counters, use range-scaled
   baseline estimates, and expose active/slow/stale/resumable/terminal states
@@ -325,10 +332,10 @@ feature tickets:
 
 - [Ticket 90 — Restore deterministic V2 verification gates](issues/90-restore-deterministic-v2-verification-gates.md) — ready-for-agent; repairs the browser fixture request matching and durable benchmark-reuse synchronization. Ticket 58 remains the owner of selected-result cache scope and the Results-port guard.
 - [Ticket 91 — Add persistent V2 durable-job visibility](issues/91-add-persistent-v2-durable-job-visibility.md) — resolved (2026-09-19); the V2 header now reads a bounded project-scoped summary from the existing durable store, distinguishes lifecycle/terminal states, preserves stale/reconnecting truth, and reattaches benchmark/search work across navigation and refresh.
-- [Ticket 92 — Complete research-capacity qualification and bound unsupported workloads](issues/92-complete-research-capacity-qualification.md) — ready-for-agent; closes or explicitly bounds the current `PARTIALLY_QUALIFIED` capacity result.
+- [Ticket 92 — Complete research-capacity qualification and bound unsupported workloads](issues/92-complete-research-capacity-qualification.md) — resolved (2026-09-19); final capacity status is **BOUNDED**, with backend admission limits for canonical replay/search, compact orchestration separated from economic replay, and the full 10,000-trial canonical workload explicitly **UNQUALIFIED**.
 - [Ticket 93 — Synchronize V2 readiness documentation and tracker status](issues/93-synchronize-v2-readiness-documentation.md) — ready-for-agent; aligns the V2 contract, README, map, status matrix, and ADR/documentation limitation.
 
-Tickets 90–93 have no implementation blockers and can proceed independently.
+Tickets 90–93 have no implementation blockers and can proceed independently; Ticket 92 is resolved as a bounded qualification decision.
 They must preserve backend authority, canonical accounting, immutable evidence,
 strict replay, project isolation, and the research-only boundary. The primary
 V2 feature sequence remains `58 -> 59 -> 60 -> 61`, with Ticket 59 still
@@ -344,7 +351,7 @@ current checkout, the ticket files and this snapshot are authoritative:
 - Tickets 62–66, 68–89 are resolved; Ticket 67 is `wontfix` by user decision.
 - Tickets 79 and 81 are resolved with a deliberately partial capacity result;
   Ticket 92 owns the follow-up qualification decision.
-- Tickets 90–93 are new audit follow-up tickets, all `ready-for-agent`.
+- Tickets 90–93 are new audit follow-up tickets; Ticket 92 is resolved and the remaining follow-up tickets retain their recorded statuses.
 
 ## Research throughput and scale continuation — Tickets 69–79
 
