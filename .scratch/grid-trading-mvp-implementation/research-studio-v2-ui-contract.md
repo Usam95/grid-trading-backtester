@@ -90,35 +90,63 @@ Show backend-ranked eligible survivors, rejected candidates, gate reasons,
 alternatives, selection rationale, and immutable handoff preparation. Selection
 is not qualification, package admission, runtime start, or permission to trade.
 
-## Current implementation and readiness baseline
+## Current readiness snapshot — 2026-09-20
 
-As of 2026-09-17, Research Studio V2 is implemented through the project-scoped
-Data -> Research -> Results workflow. The project spine, backend-owned data
-selection, regime-aware configuration, benchmark registry and comparison,
-durable search lifecycle, immutable result catalogue, exact result loading,
-provenance, accounting, and section-first artifact retrieval are real
-capabilities. They are not browser fixtures or permission to trade.
+Research Studio V2 is a real, project-scoped Research workspace through
+`Data -> Research -> Results`. The project spine, backend-owned data selection,
+regime-aware configuration, benchmark registry/comparison, durable search
+lifecycle, persistent job visibility, immutable Results catalogue, exact result
+loading, provenance, accounting, gates, and section-first artifact retrieval
+are implemented capabilities. They are not browser fixtures, profitability
+proof, or permission to trade.
 
-The current baseline is intentionally tiered:
+The snapshot below is intentionally tiered. A tier is not implied by another
+tier, and a documentation change cannot promote a lower tier.
 
-1. **Research workflow readiness:** project creation/reopen, explicit strict
-   replay data binding, configuration review/save, benchmark selection, bounded
-   research submission, durable job inspection, and immutable Results review.
-2. **Complete evidence-product readiness:** requires the interactive grid/trade
-   explorer, full comparison/robustness/audit composition, and backend-ranked
-   candidate decision/handoff. These remain Tickets 58, 59, and 60.
-3. **Migration readiness:** requires parity evidence between Classic Studio and
-   V2, deep-link/error/accessibility coverage, and a reviewed retirement plan.
-   This remains Ticket 61; Classic remains available until then.
-4. **Capacity qualification:** remains separate from feature completeness.
-   Existing evidence is partial and must not be generalized beyond its declared
-   workload. Ticket 92 owns closure or explicit workload bounds.
+| Readiness tier | Current status | What is proven | What is still required |
+| --- | --- | --- | --- |
+| Research workflow readiness | **READY WITH CAVEATS** | Project create/reopen, explicit strict-replay data binding, configuration review/save, benchmark selection, bounded research submission, durable job inspection/reattachment, and immutable Results review. | Keep the bounded backend admission and fail-closed identity rules; do not generalize capacity or evidence beyond declared inputs. |
+| Complete evidence-product readiness | **NOT READY** | The Results catalogue and artifact loader are present, but later evidence views remain honest unavailable/interim states. | Ticket 58 interactive grid/trade evidence and Ticket 59 comparison/robustness/audit composition. |
+| Candidate decision and promotion readiness | **NOT READY** | The browser has no V2 Candidate decision/handoff port; the legacy candidate-selection route is development-only. | Ticket 60 must consume complete backend-ranked evidence, hard gates, provenance, identities, rejected alternatives, and an immutable handoff. Promotion/qualification remains a separate authority-bearing workflow. |
+| Research frontend migration/cutover readiness | **NOT READY** | V2 and Classic are served side by side; V2 is not the default Research surface. | Ticket 61 parity, deep-link/error/accessibility/responsive evidence, and a reviewed retirement/compatibility plan. |
+| Capacity qualification | **BOUNDED, NOT GENERAL** | Ticket 92 sealed bounded selected-replay and staged-search admission; predecessor Ticket 79 evidence remains partial and environment-specific. | The full 10,000-trial canonical workload remains explicitly **UNQUALIFIED**; missed heartbeat/metadata budgets and unavailable cloud/venue dimensions remain limits. |
 
 Research-only workflow readiness is not candidate/promotion readiness. Candidate
-selection must continue to consume backend-owned complete evidence, admissibility,
-hard gates, provenance, and immutable identities. The browser must never infer
+selection must consume backend-owned complete evidence, admissibility, hard
+gates, provenance, and immutable identities. The browser must never infer
 eligibility from an attractive result, a populated section, or a passing UI
 state.
+
+## Readiness matrix
+
+This matrix is the concise handoff between capability, authority, destination,
+verification, and the remaining claim/blocker. The linked tests are evidence of
+the named seam; they do not turn fixture-backed or bounded evidence into a
+promotion claim.
+
+| Capability | Backend authority | V2 destination | Verification evidence | Blocking ticket or claim |
+| --- | --- | --- | --- | --- |
+| Project and Data binding | [Shared Studio routes/client](../../gridlab-studio/backend/app.py) and [typed V2 client](../../gridlab-studio/frontend-research-v2/src/research/client.ts) own archive readiness, ranges, and project identity. | [Data](../../gridlab-studio/frontend-research-v2/src/components/DataWorkspace.tsx) | [Ticket 53 backend tests](../../gridlab-studio/tests/test_ticket53_data_project_binding.py), [Data tests](../../gridlab-studio/frontend-research-v2/src/components/DataWorkspace.test.tsx), real-backend browser flow in [V2 browser tests](../../gridlab-studio/frontend-research-v2/tests/browser/research-v2-shell.spec.ts). | No product blocker; strict replay still requires a backend-admitted verified range. |
+| Regime-aware configuration | Backend catalogue, activation rules, preview, validation, and immutable project/data-bound save. | [Research / configuration](../../gridlab-studio/frontend-research-v2/src/components/ResearchConfiguration.tsx) | [Ticket 54](issues/54-guided-regime-aware-configuration.md), [Ticket 54A](issues/54a-conditional-configuration-disclosure.md), [configuration tests](../../gridlab-studio/frontend-research-v2/src/components/ResearchConfiguration.test.tsx). | No product blocker. |
+| Benchmarks and comparison context | Backend benchmark catalogue, identity sealing, project-scoped jobs, cache/reuse, and compatibility comparison. | [Research / Benchmarks](../../gridlab-studio/frontend-research-v2/src/components/ResearchBenchmarks.tsx) | [Ticket 55](issues/55-stored-benchmark-registry.md), [Ticket 65](issues/65-restore-benchmark-comparability.md), and deterministic verification in [Ticket 90](issues/90-restore-deterministic-v2-verification-gates.md). | No product blocker; framework warnings and hard-coded historical label remain unresolved debt. |
+| Search and durable job visibility | Backend search planning, domain/admission, durable lifecycle, cancellation, restart/reattach, artifact identity, and project-scoped summary. | [Research / Search](../../gridlab-studio/frontend-research-v2/src/components/ResearchExecution.tsx) plus the persistent header. | [Ticket 56](issues/56-durable-parameter-search.md), [Ticket 83](issues/83-preserve-search-failures-and-project-admissibility-consistently.md), [Ticket 91](issues/91-add-persistent-v2-durable-job-visibility.md), [Ticket 92](issues/92-complete-research-capacity-qualification.md). | Bounded admission only; full canonical 10,000-trial replay is **UNQUALIFIED**. |
+| Results catalogue and immutable detail | Backend result catalogue, exact job/result/artifact identities, provenance, gates, accounting, and section-first retrieval. | [Results](../../gridlab-studio/frontend-research-v2/src/components/ResultsWorkspace.tsx) | [Ticket 57 backend tests](../../gridlab-studio/tests/test_ticket57_results_workspace.py), [artifact contract](../../gridlab-studio/tests/test_ticket88_research_artifacts.py), and [Results tests](../../gridlab-studio/frontend-research-v2/src/components/ResultsWorkspace.test.tsx). | The catalogue is implemented; complete evidence-product claims remain blocked by Tickets 58–59. |
+| Grid and trade evidence explorer | Backend must expose identity-bound candles plus exact grid plan epoch, order, fill, fee, paired rung sell, inventory, and terminal disposal evidence. | Results / **Grid & trades** | [Ticket 58](issues/58-grid-trade-evidence-explorer.md) acceptance and its required canonical-engine/property/browser evidence. | Ticket 58 — not implemented in V2. |
+| Comparison, robustness, and audit composition | Backend evidence artifacts and non-compensating gates own compatibility, walk-forward, panel/regime/adverse-execution, stress, concentration, and provenance. | Results / Performance, Regimes & adaptation, Robustness, Evidence & audit, Compare | [Ticket 59](issues/59-comparison-robustness-evidence.md) and existing backend evidence tests such as [Ticket 46](../../gridlab-studio/tests/test_ticket46_panel_robustness_jobs.py). | Ticket 59 — not composed in V2; incomplete/unverified evidence must remain visible. |
+| Candidate decision and handoff | Backend-ranked admissibility, hard gates, identities, alternatives, rationale, and content-identified handoff manifest. | Candidates | [Ticket 60](issues/60-candidate-decision-handoff.md) acceptance and its required decision/property/browser evidence. | Ticket 60, after Tickets 58–59; no V2 candidate/promotion authority exists today. |
+| Research frontend cutover | Shared backend seam plus a parity matrix over requests, identities, artifacts, errors, cancellation, reconnect, accessibility, and deep links. | V2 primary Research surface, with Classic compatibility paths as required. | [Ticket 61](issues/61-migration-parity-retirement.md) acceptance and its complete migrated Research browser workflow. | Ticket 61, after Tickets 53–60; Classic remains available and `/studio/` remains the default surface. |
+| Operational qualification | Separate online-runtime/infrastructure authority and accepted production-data paper/Testnet/live qualification evidence. | Not a V2 Research destination. | Infrastructure/runtime qualification must be proven by its own canonical tickets and evidence; V2 documentation cannot substitute for it. | No V2 ticket grants Paper, Testnet, live, or operating-system authority. |
+
+## Known unresolved documentation and verification debt
+
+Ticket 93 does not silently close the audit findings. The repository still has
+Pydantic field-shadow warnings for `schema`, Starlette/httpx TestClient and
+FastAPI `on_event` deprecations, Node colour-environment warnings in browser
+tooling, and the hard-coded `Audited XRPEUR legacy price-drift result` label in
+the historical benchmark card. These remain maintenance debt until a code or
+maintenance ticket fixes them. The referenced `docs/adr/` location is also
+absent in this checkout; no ADR index or architectural decision is invented by
+this ticket.
 
 The persistent shell must accurately summarize durable work. Per-destination job
 cards remain useful, but the compact durable-jobs affordance in the product

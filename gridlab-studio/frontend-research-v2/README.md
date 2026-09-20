@@ -1,14 +1,16 @@
 # GridLab Research Studio V2 (frontend)
 
-The independently built, sketch-aligned **Research Studio V2** frontend. It is a
-sibling to the Classic `frontend-typed/` Operator Studio, not a view inside it.
-Both frontends share the same authoritative **Shared Studio backend**
-(`../backend`, FastAPI + the `gridlab` engine + durable stores + evidence). V2
-owns presentation, routing, and typed API orchestration only — it holds no
-financial, dataset, job, evidence, or runtime authority.
+GridLab Research Studio V2 is the independently built, sketch-aligned
+**Research-only** frontend. It is a sibling to the Classic
+`frontend-typed/` Operator Studio, not a view inside it. Both frontends share
+the authoritative **Shared Studio backend** (`../backend`, FastAPI + the
+`gridlab` engine + durable stores + evidence). V2 owns presentation, routing,
+and typed API orchestration only; it holds no financial, dataset, job, evidence,
+or runtime authority.
 
-Research frontend **cutover has not occurred**: Classic `/studio/` remains the
-default surface and is unchanged.
+Research frontend **cutover has not occurred**. Classic `/studio/` remains the
+default surface and is unchanged. The current readiness snapshot and matrix
+are maintained in the [Research Studio V2 UI contract](../../.scratch/grid-trading-mvp-implementation/research-studio-v2-ui-contract.md).
 
 ## Two frontend generations
 
@@ -23,20 +25,110 @@ Both are static builds mounted by `../backend/app.py`
 only `/research-v2/` to the server and still restores the exact project and
 destination.
 
+## Current implemented workflow
+
+V2 currently supports a real project-scoped workflow through Data, Research,
+and Results. These are backend-owned capabilities, not generic placeholders:
+
+- **Project shell:** create/reopen projects, optimistic revision handling,
+  hash deep links, refresh/reopen context, lifecycle state, and a separate
+  Classic Operations route.
+- **Data:** backend-listed symbols and archive readiness; explicit analysis
+  versus strict-replay range choice; project-bound data selection; acquisition,
+  cancellation, reconnect, provenance, and exact blocking reasons. The browser
+  does not invent dataset availability or substitute a symbol.
+- **Configuration:** a backend-owned 60-field regime-aware catalogue with
+  Guided and Advanced presentations, conditional disclosure for range/spacing/
+  sizing policies, validation, review, and immutable project/data-bound save.
+- **Benchmarks:** project-scoped benchmark definitions, identity-sealed
+  execution inputs, compatible comparison, durable lifecycle, cancellation,
+  cache reuse, reattachment, and explicit historical/unverified limitations.
+- **Search:** selected-configuration and bounded parameter-search planning;
+  backend domain/admission checks; deterministic identity; durable progress,
+  cancellation, restart/reattach, compact outcomes, immutable result artifacts,
+  and persistent project-scoped job visibility across navigation.
+- **Results:** backend-owned catalogue filtering/sorting, lifecycle/progress,
+  exact job/family/candidate/result identities, deep-linked selected results,
+  provenance, accounting, gates, limitations, benchmark differences when
+  compatible, and on-demand integrity-checked section retrieval. The current
+  detail surface is an honest interim evidence viewer and still exposes some
+  loaded partitions as JSON.
+
+The V2 frontend renders typed backend facts. It does not calculate financial
+metrics, infer readiness, rank candidates, create evidence, or grant authority.
+Use canonical terms such as base asset, quote asset, base holdings, grid
+inventory, grid allocation, run, grid plan epoch, paired rung sell, and terminal
+disposal when describing evidence.
+
+## Remaining V2 product frontier
+
+Tickets 58–61 are the primary remaining product sequence. Their absence is
+intentional and must remain visible:
+
+- [Ticket 58 — interactive grid and trade evidence explorer](../../.scratch/grid-trading-mvp-implementation/issues/58-grid-trade-evidence-explorer.md): not implemented in V2. The current Results detail does not yet provide a synchronized candle/grid-plan-epoch/order/fill/fee/inventory/terminal-disposal explorer, exact event drill-down, or a large-result downsampling contract.
+- [Ticket 59 — comparison, robustness, and audit evidence](../../.scratch/grid-trading-mvp-implementation/issues/59-comparison-robustness-evidence.md): not composed in V2. The required walk-forward, cross-symbol panel, regime/adaptation, adverse-execution, stress, concentration, compatibility, provenance, and non-compensating gate presentation remains unavailable or incomplete.
+- [Ticket 60 — candidate decision and handoff](../../.scratch/grid-trading-mvp-implementation/issues/60-candidate-decision-handoff.md): not implemented in V2. Candidates has no project-scoped backend decision/handoff port; the legacy candidate-selection route is development-only and is not a promotion workflow.
+- [Ticket 61 — migration parity and retirement](../../.scratch/grid-trading-mvp-implementation/issues/61-migration-parity-retirement.md): not started. Classic remains available until parity, deep-link/error/accessibility/responsive coverage, compatibility, and retirement evidence are proven.
+
+The complete evidence-product claim is therefore **not ready**. Candidate
+decision and promotion readiness are also **not ready**: an attractive result,
+a populated section, or a UI state cannot substitute for backend-ranked
+admissibility, complete evidence, hard gates, immutable identities, and the
+required handoff record.
+
+## Capacity and audit follow-up
+
+[Ticket 92](../../.scratch/grid-trading-mvp-implementation/issues/92-complete-research-capacity-qualification.md)
+resolved the capacity decision as **BOUNDED**, not generally qualified. The
+backend admits one selected canonical replay up to 525,600 bars and a bounded
+search envelope up to 512 canonical replays, with one heavy job at a time.
+Compact staged orchestration may hold up to 10,000 compact rows, but the full
+10,000-trial canonical replay is explicitly **UNQUALIFIED** and rejected before
+execution. Earlier [Ticket 79](../../.scratch/grid-trading-mvp-implementation/issues/79-qualify-multi-year-research-capacity.md)
+and Ticket 81 evidence remains partial/environment-specific; resource, cloud,
+venue-cost, production-log, and incident-history claims must not be generalized
+from this research workstation.
+
+The audit follow-up is tracked in the [implementation map](../../.scratch/grid-trading-mvp-implementation/map.md):
+
+- [Ticket 90](../../.scratch/grid-trading-mvp-implementation/issues/90-restore-deterministic-v2-verification-gates.md) is resolved and restored deterministic browser/benchmark-reuse verification.
+- [Ticket 91](../../.scratch/grid-trading-mvp-implementation/issues/91-add-persistent-v2-durable-job-visibility.md) is resolved and adds backend-owned cross-navigation job visibility.
+- Ticket 92 is resolved as the bounded capacity decision above.
+- [Ticket 93](../../.scratch/grid-trading-mvp-implementation/issues/93-synchronize-v2-readiness-documentation.md) synchronizes this README, the contract, the map, and the current readiness claims.
+
+Known debt remains unresolved unless a separate fix proves otherwise: Pydantic
+`schema` field-shadow warnings, Starlette/httpx TestClient and FastAPI
+`on_event` deprecations, Node colour-environment warnings in browser tooling,
+and the hard-coded `Audited XRPEUR legacy price-drift result` historical label.
+The repository also references `docs/adr/`, but that directory/index is absent
+in this checkout; this documentation does not invent an ADR decision.
+
+## Research-only authority boundary
+
+V2 is an evidence-producing research workspace. Nothing in this README, the V2
+contract, a backtest, a benchmark, a search result, or a candidate screen grants
+Paper, Testnet, live-trading, operating-system, package-admission, or automatic
+promotion authority. Qualification and any later operational authority require
+separate backend/runtime/infrastructure evidence and explicitly authorized
+workflows. Existing Classic Operations navigation remains outside the V2
+Research authority boundary.
+
 ## Backend sharing boundary
 
-V2 speaks only to Ticket 52's project spine on the Shared Studio backend:
+V2 speaks only to the Shared Studio backend through typed ports and the generated
+OpenAPI contract. The main project endpoints are:
 
 - `GET /api/studio/research/projects`
 - `POST /api/studio/research/projects`
 - `GET /api/studio/research/projects/{id}`
 - `PATCH /api/studio/research/projects/{id}` (optimistic `expected_revision`)
+- project-scoped data, configuration, benchmark, search, durable-job summary,
+  and Results routes implemented by [the typed V2 client](src/research/client.ts)
 
 Types come from the single backend-exported OpenAPI contract
-(`openapi.json` → `src/api/schema.d.ts`, regenerated with
-`pnpm run contracts:generate`). There is no hand-maintained duplicate model and
-no V2-only project store. Data, regime-aware configuration, search, results,
-evidence, and candidate work are honest placeholders for later tickets.
+(`openapi.json` → `src/api/schema.d.ts`), regenerated with
+`pnpm run contracts:generate`. There is no V2-only project store or second job
+store.
 
 ## Local development
 
@@ -65,11 +157,13 @@ pnpm run contracts:generate   # regenerate src/api/schema.d.ts from openapi.json
 if the Classic dist is missing, builds it once so the both-surfaces probe is
 honest. Browser tests exercise real project persistence — create → open →
 navigate → refresh → reopen, a stale-revision refusal, narrow-viewport
-behaviour, and that both `/research-v2/` and `/studio/` are served.
+behaviour, and that both `/research-v2/` and `/studio/` are served. Ticket 90's
+focused browser gate also verifies project-scoped benchmark requests and
+durable reuse synchronization.
 
 ## Architecture isolation
 
 `src/architecture.test.ts` is an executable guard: it fails if any V2 source
-references the Classic frontend directory/build output or imports outside its own
-`src` tree. Do not import Classic React components, its shell, page modules, or
-global stylesheet.
+references the Classic frontend directory/build output or imports outside its
+own `src` tree. Do not import Classic React components, its shell, page modules,
+or global stylesheet.
