@@ -292,6 +292,10 @@ paths.
 
 ### Ticket sequence
 
+The sequence below preserves the planning narrative as it was written. Its
+planning-time “next” language is historical; the current ticket files and the
+status snapshot above are authoritative for today’s frontier.
+
 - [Ticket 52 — Establish the Research project spine](issues/52-establish-research-project-spine.md) — resolved; shared backend plus interim Classic proof.
 - [Ticket 62 — Establish the Research Studio V2 frontend](issues/62-establish-research-studio-v2-frontend.md) — resolved and merged; independent V2 frontend foundation at `/research-v2/`.
 - [Ticket 63 — Refine the Research Studio V2 guided shell](issues/63-refine-research-studio-v2-shell.md) — resolved; approved visual/interaction foundation.
@@ -314,8 +318,11 @@ paths.
 
 Tickets 64–66 are resolved and merged. Ticket 67 is closed `wontfix` by user
 decision. Ticket 56's bounded closure cleanup is resolved, and Ticket 57 is
-resolved and merged into the Ticket 68 integration branch. Do not start
-Tickets 58–61 until their dependencies are ready;
+resolved and merged into the Ticket 68 integration branch. The original
+instruction not to start Tickets 58–61 until their dependencies were ready is
+preserved as planning history; those dependencies are now resolved and the
+current frontier is recorded above. Do not erase that historical context when
+updating future snapshots;
 then work the dependency frontier in order. Each agent must
 read `AGENTS.md`, this map, the complete ticket, `CONTEXT-MAP.md`, and the relevant
 domain documents plus `research-studio-v2-ui-contract.md`, claim only an
@@ -330,12 +337,12 @@ remain the primary product frontier. The following independent tickets capture
 additional work identified by the audit and do not replace or duplicate those
 feature tickets:
 
-- [Ticket 90 — Restore deterministic V2 verification gates](issues/90-restore-deterministic-v2-verification-gates.md) — ready-for-agent; repairs the browser fixture request matching and durable benchmark-reuse synchronization. Ticket 58 remains the owner of selected-result cache scope and the Results-port guard.
+- [Ticket 90 — Restore deterministic V2 verification gates](issues/90-restore-deterministic-v2-verification-gates.md) — resolved; repairs the browser fixture request matching and durable benchmark-reuse synchronization. Ticket 58 remains the owner of selected-result cache scope and the Results-port guard.
 - [Ticket 91 — Add persistent V2 durable-job visibility](issues/91-add-persistent-v2-durable-job-visibility.md) — resolved (2026-09-19); the V2 header now reads a bounded project-scoped summary from the existing durable store, distinguishes lifecycle/terminal states, preserves stale/reconnecting truth, and reattaches benchmark/search work across navigation and refresh.
 - [Ticket 92 — Complete research-capacity qualification and bound unsupported workloads](issues/92-complete-research-capacity-qualification.md) — resolved (2026-09-19); final capacity status is **BOUNDED**, with backend admission limits for canonical replay/search, compact orchestration separated from economic replay, and the full 10,000-trial canonical workload explicitly **UNQUALIFIED**.
-- [Ticket 93 — Synchronize V2 readiness documentation and tracker status](issues/93-synchronize-v2-readiness-documentation.md) — ready-for-agent; aligns the V2 contract, README, map, status matrix, and ADR/documentation limitation.
+- [Ticket 93 — Synchronize V2 readiness documentation and tracker status](issues/93-synchronize-v2-readiness-documentation.md) — resolved (2026-09-20); aligns the V2 contract, README, map, status matrix, and ADR/documentation limitation.
 
-Tickets 90–93 have no implementation blockers and can proceed independently; Ticket 92 is resolved as a bounded qualification decision.
+Tickets 90–93 have no implementation blockers and can proceed independently; Tickets 90–92 are resolved and Ticket 92 is resolved as a bounded qualification decision. Ticket 93 is the remaining documentation follow-up in this sequence.
 They must preserve backend authority, canonical accounting, immutable evidence,
 strict replay, project isolation, and the research-only boundary. The primary
 V2 feature sequence remains `58 -> 59 -> 60 -> 61`, with Ticket 59 still
@@ -348,10 +355,12 @@ current checkout, the ticket files and this snapshot are authoritative:
 
 - Tickets 58, 59, 60, and 61 are `ready-for-agent` and are the remaining V2
   product frontier.
-- Tickets 62–66, 68–89 are resolved; Ticket 67 is `wontfix` by user decision.
-- Tickets 79 and 81 are resolved with a deliberately partial capacity result;
-  Ticket 92 owns the follow-up qualification decision.
-- Tickets 90–93 are new audit follow-up tickets; Ticket 92 is resolved and the remaining follow-up tickets retain their recorded statuses.
+- Tickets 62–66, 68–92 are resolved; Ticket 67 is `wontfix` by user decision.
+- Tickets 79 and 81 retain their deliberately partial predecessor capacity
+  evidence; Ticket 92 is resolved as **BOUNDED** and owns the current capacity
+  admission decision.
+- Tickets 90–93 are audit follow-up tickets and are all resolved in the current
+  snapshot; Ticket 92 remains **BOUNDED** rather than generally qualified.
 
 ## Research throughput and scale continuation — Tickets 69–79
 
@@ -374,7 +383,7 @@ pathological workload.
 - [Ticket 70 — Compact repeated transition-posture evidence](issues/70-compact-transition-posture-evidence.md) — resolved; compact posture evidence and focused equivalence/size evidence are recorded; merged as `f737fd0`.
 - [Ticket 71 — Reject statically infeasible trials before replay](issues/71-reject-statically-infeasible-trials.md) — resolved; static feasibility rejection and focused regression evidence are recorded; merged as `fbb1c56`.
 - [Ticket 72 — Expand a lightweight durable research-progress seam](issues/72-expand-lightweight-research-progress-seam.md) — resolved; compact lifecycle persistence, legacy backfill, restart/cancellation/heartbeat races, and timing evidence are recorded above.
-- [Ticket 73 — Migrate trials to immutable result artifacts](issues/73-migrate-trials-to-immutable-result-artifacts.md) — ready-for-agent; blockers 70 and 72 are resolved.
+- [Ticket 73 — Migrate trials to immutable result artifacts](issues/73-migrate-trials-to-immutable-result-artifacts.md) — resolved; blockers 70 and 72 are resolved.
 - [Ticket 74 — Contract embedded research-result payloads](issues/74-contract-embedded-research-result-payloads.md) — resolved; merged as `f41f4ae`.
 - [Ticket 75 — Reuse preprocessing and exact trial results](issues/75-reuse-preprocessing-and-exact-trial-results.md) — resolved; exact content-identified preprocessing and immutable trial-artifact reuse are verified.
 - [Ticket 76 — Run bounded process-parallel research search](issues/76-run-bounded-process-parallel-search.md) — resolved; bounded deterministic process execution, artifact handoff, cancellation, restart, failure, parity, and Windows-spawn evidence are recorded above; merged as `0653d7c`.
@@ -408,8 +417,8 @@ without duration-specific branches.
 - [Ticket 85 — Remove production allocation-tracing overhead](issues/85-remove-production-allocation-tracing-overhead.md) — resolved on `codex/ticket-85-disable-worker-tracemalloc` (`9e567d9f`); normal process workers leave allocation tracing disabled, with explicit diagnostic-mode telemetry and a bounded 93,000-bar 7.00× speedup comparison.
 - [Ticket 86 — Preserve end-to-end research phase timings](issues/86-preserve-end-to-end-research-phase-timings.md) — resolved on `codex/ticket-86-research-phase-timings`; commit SHA recorded in the ticket Answer.
 - [Ticket 87 — Contract regime evidence before object expansion](issues/87-contract-regime-evidence-before-object-expansion.md) — resolved on `codex/ticket-87-contract-regime-evidence` (`36612ba`, `51eec50`, `246759d`); source-side event/interval and chunked-indicator evidence preserves exact meaning while reducing the measured raw 93,000-bar regimes artifact by 88.69%, with legacy identity-bound readability retained.
-- [Ticket 88 — Build research artifacts section-first](issues/88-build-research-artifacts-section-first.md) — ready-for-agent; blocked by 86 and 87.
-- [Ticket 89 — Optimize the small-order compiled execution adapter](issues/89-optimize-small-order-compiled-execution-adapter.md) — ready-for-agent but conditional; blocked by 86 and proceeds only if its profiling threshold is met after 85–88.
+- [Ticket 88 — Build research artifacts section-first](issues/88-build-research-artifacts-section-first.md) — resolved; blocked by 86 and 87 at planning time.
+- [Ticket 89 — Optimize the small-order compiled execution adapter](issues/89-optimize-small-order-compiled-execution-adapter.md) — resolved; conditional profiling decision recorded in its Answer.
 
 Work the primary frontier in this order:
 
@@ -425,9 +434,9 @@ The 2026-09-05 review checked the current checkout and the merged Ticket 80–81
 state on `codex/regime-aware-research-studio-migration`. It found three remaining
 P1 boundaries that are not covered by open Tickets 58–61:
 
-- [Ticket 82 — Bind reusable research evidence to source and execution identity](issues/82-bind-research-evidence-to-source-and-execution-identity.md) — ready-for-agent; invalidates weak package-version cache identity and blocks evidence composition/handoff.
-- [Ticket 83 — Preserve search failures and project admissibility consistently](issues/83-preserve-search-failures-and-project-admissibility-consistently.md) — ready-for-agent; makes serial failure sealing and Results eligibility use one fail-closed decision and blocks evidence composition/handoff.
-- [Ticket 84 — Enforce one heavy research job across Studio](issues/84-enforce-one-heavy-research-job-across-studio.md) — ready-for-agent; adds the accepted shared workstation capacity admission boundary and can proceed independently.
+- [Ticket 82 — Bind reusable research evidence to source and execution identity](issues/82-bind-research-evidence-to-source-and-execution-identity.md) — resolved; invalidates weak package-version cache identity and protects evidence composition/handoff.
+- [Ticket 83 — Preserve search failures and project admissibility consistently](issues/83-preserve-search-failures-and-project-admissibility-consistently.md) — resolved; makes serial failure sealing and Results eligibility use one fail-closed decision.
+- [Ticket 84 — Enforce one heavy research job across Studio](issues/84-enforce-one-heavy-research-job-across-studio.md) — resolved; adds the accepted shared workstation capacity admission boundary.
 
 Ticket 58 was tightened in place to cover project-scoped selected-result caching
 and the complete Results port capability guard. This avoids a duplicate frontend

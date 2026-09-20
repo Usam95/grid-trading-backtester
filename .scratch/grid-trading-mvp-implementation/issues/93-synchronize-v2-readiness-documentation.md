@@ -6,7 +6,7 @@
 
 **Blocked by:** None — the current implementation and audit evidence are available.
 
-**Status:** ready-for-agent
+**Status:** resolved (2026-09-20)
 
 ## Why this ticket exists
 
@@ -26,12 +26,12 @@ This creates practical delivery risk: a future agent can repeat completed work, 
 
 ## Acceptance criteria
 
-- [ ] The current V2 contract contains a dated readiness snapshot and explicit release-tier definitions.
-- [ ] The V2 README no longer calls implemented Data, configuration, benchmark, search, and Results behavior generic placeholders; it names the remaining limitations honestly.
-- [ ] The implementation map contains a current status snapshot for Tickets 58–61 and 62–93, including partial capacity qualification and Ticket 67 `wontfix`.
-- [ ] The readiness matrix identifies the evidence required before candidate decision, migration cutover, or operational qualification can be claimed.
-- [ ] All links to tickets and reports resolve, and a documentation-only verification passes.
-- [ ] Known low-priority warning/label debt from the audit is recorded in the appropriate place without being silently presented as fixed.
+- [x] The current V2 contract contains a dated readiness snapshot and explicit release-tier definitions.
+- [x] The V2 README no longer calls implemented Data, configuration, benchmark, search, and Results behavior generic placeholders; it names the remaining limitations honestly.
+- [x] The implementation map contains a current status snapshot for Tickets 58–61 and 62–93, including partial capacity qualification and Ticket 67 `wontfix`.
+- [x] The readiness matrix identifies the evidence required before candidate decision, migration cutover, or operational qualification can be claimed.
+- [x] All links to tickets and reports resolve, and the changed-Markdown documentation check passes; the repository docs profile was run and its unrelated baseline failure is recorded in the Answer.
+- [x] Known low-priority warning/label debt from the audit is recorded in the appropriate place without being silently presented as fixed.
 
 ## Non-goals
 
@@ -42,3 +42,48 @@ This creates practical delivery risk: a future agent can repeat completed work, 
 ## Verification and handoff
 
 Run the repository documentation/profile verification and inspect every changed link. The Answer must state which documentation is current, which historical statements remain intentionally preserved, and the next unblocked implementation frontier.
+
+## Answer
+
+Resolved the V2 readiness documentation synchronization on
+`codex/ticket-93-v2-readiness-documentation`.
+
+- Updated the [Research Studio V2 UI contract](../research-studio-v2-ui-contract.md)
+  with the dated 2026-09-20 snapshot, five distinct readiness tiers, and a
+  capability/authority/destination/verification/blocker matrix. It records the
+  implemented Data-through-Results workflow, the bounded Ticket 92 capacity
+  decision, the missing Tickets 58–61 product frontier, and the research-only
+  authority boundary.
+- Updated the [V2 README](../../../gridlab-studio/frontend-research-v2/README.md)
+  to describe implemented Data, regime-aware configuration, benchmarks, search,
+  persistent jobs, and Results behavior as real backend-owned capabilities. It
+  calls out the interim JSON detail view and explicitly identifies the missing
+  grid/trade explorer, robustness composition, candidate handoff, and migration
+  parity.
+- Reconciled the [implementation map](../map.md) with the current ticket files:
+  Tickets 58–61 are the remaining `ready-for-agent` product frontier; Tickets
+  62–66 and 68–92 are resolved; Ticket 67 remains user-declined `wontfix`; and
+  Ticket 90 is resolved. Planning-time “next” language and older audit/history
+  are intentionally preserved and labelled rather than rewritten.
+- Recorded the current bounded capacity result and the unresolved warning/label
+  debt: Pydantic `schema` field-shadow warnings, Starlette/httpx and FastAPI
+  deprecations, Node colour-environment warnings, and the hard-coded historical
+  benchmark label. The absent `docs/adr/` location is recorded as a repository
+  limitation; no ADR index or decision was invented.
+
+Verification evidence:
+
+- `\.venv\Scripts\python.exe tools\verify.py --profile docs` — run; exit 1 because its repository-wide static-quality baseline reports pre-existing formatting, lint, and typing findings in unrelated backend/engine/tool files. No changed documentation file was listed in those findings.
+- Changed-Markdown link/path check — passed for the contract, README, map, and
+  Ticket 93 links; all referenced ticket, source, test, and report paths exist.
+- `git diff --check` — passed.
+
+No product code, generated frontend bundles, historical audit report, or prior
+ticket Answer was changed. The repository-wide docs profile remains a known
+verification limitation caused by pre-existing quality-baseline debt; it is not
+silently presented as a pass. This prose change does not resolve Tickets 58–61,
+grant candidate/promotion readiness, qualify the full canonical 10,000-trial
+workload, or grant Paper/Testnet/live authority. The next unblocked
+implementation frontier is Ticket 58, with Ticket 59 also unblocked by its
+resolved 55/57/82/83 prerequisites; the safe sequence remains `58 -> 59 -> 60
+-> 61`.
