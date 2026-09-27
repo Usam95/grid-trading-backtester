@@ -362,9 +362,9 @@ current checkout, the ticket files and this snapshot are authoritative:
 - Tickets 90–93 are audit follow-up tickets and are all resolved in the current
   snapshot; Ticket 92 remains **BOUNDED** rather than generally qualified.
 - Tickets 94–95 are the lean correctness/performance follow-up from the
-  2026-09-27 backtesting-efficiency analysis. Ticket 94 is ready immediately;
-  Ticket 95 is blocked only by Ticket 94. They support but do not replace or
-  reorder the V2 product sequence `58 -> 59 -> 60 -> 61`.
+  2026-09-27 backtesting-efficiency analysis. Ticket 94 is resolved on its
+  feature branch; Ticket 95 remains blocked until Ticket 94 is merged. They
+  support but do not replace or reorder the V2 product sequence `58 -> 59 -> 60 -> 61`.
 
 ## Lean research correctness and performance follow-up — Tickets 94–95
 
@@ -374,7 +374,7 @@ admission defects, then permits one measured optimization only when the current
 bounded production workload improves by at least 10% end to end with unchanged
 economic and lifecycle evidence.
 
-- [Ticket 94 — Preserve derived-interval identity and reject inactive grid ranges](issues/94-preserve-derived-interval-identity-and-reject-inactive-ranges.md) — ready for agent; no blockers.
+- [Ticket 94 — Preserve derived-interval identity and reject inactive grid ranges](issues/94-preserve-derived-interval-identity-and-reject-inactive-ranges.md) — resolved on feature branch; not merged.
 - [Ticket 95 — Profile and reduce bounded-search waste](issues/95-profile-and-reduce-bounded-search-waste.md) — ready for agent after Ticket 94 is merged.
 
 The execution order is `94 -> 95`. Tickets 58 and 59 remain independently

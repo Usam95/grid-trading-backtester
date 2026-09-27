@@ -151,6 +151,8 @@ def test_strict_range_binds_explicitly_and_survives_refresh(tmp_path: Path) -> N
         assert selection["role"] == "strict_replay"
         assert selection["dataset_identity"] == resolved["dataset_identity"]
         assert selection["range_identity"] == resolved["range_identity"]
+        assert float(selection["activation_price"]) > 0
+        assert verified["start"] <= selection["activation_timestamp"] < verified["end"]
         assert selection["strict_replay_readiness"] == "ready"
 
         # A refresh resolves the same durable record and identities.
@@ -162,6 +164,8 @@ def test_strict_range_binds_explicitly_and_survives_refresh(tmp_path: Path) -> N
         assert stored["selection_id"] == selection["selection_id"]
         assert stored["dataset_identity"] == resolved["dataset_identity"]
         assert stored["range_identity"] == resolved["range_identity"]
+        assert stored["activation_price"] == selection["activation_price"]
+        assert stored["activation_timestamp"] == selection["activation_timestamp"]
         assert stored["partition_identities"] == selection["partition_identities"]
         assert stored["project_revision"] == project["revision"] + 1
     finally:

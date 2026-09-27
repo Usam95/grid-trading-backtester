@@ -10,7 +10,9 @@ from typing import Any, Callable
 
 from backend.schemas import PanelRobustnessJobIdentity, PanelRobustnessJobRequest
 from gridlab.canonical._identity import content_identity
+from gridlab.core.models import Candle
 from gridlab.data.binance_panel import load_production_analysis_snapshot_candles
+from gridlab.data.derived_interval import derived_interval_identity
 from gridlab.research.panel_robustness import (
     EvidenceCancelled,
     PANEL_SYMBOLS,
@@ -106,6 +108,10 @@ def resolve_panel_robustness_request(
         "kind": "production-panel-resampling/v1",
         "source_interval": SOURCE_INTERVAL,
         "target_interval": request.analysis_interval,
+        "algorithm": "ohlcv_utc_bucket_aggregation",
+        "algorithm_version": "v1",
+        "aggregation_boundary": "utc_day_start",
+        "aggregation_timezone": "UTC",
         "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
         "calendar_gap_policy": "preserve_missing_buckets",
         "final_partial_bucket_policy": FINAL_PARTIAL_BUCKET_POLICY,
@@ -229,10 +235,6 @@ def identity_for(
     )
 
 
-def _sequence_identity(records: list[dict[str, Any]]) -> str:
-    return content_identity("panel-resampled-sequence/v1", records)
-
-
 def resample_panel_minutes(
     *,
     symbol: str,
@@ -294,18 +296,54 @@ def resample_panel_minutes(
         )
 
     coverage_complete = not missing_bucket_starts
-    sequence_identity = _sequence_identity(records)
-    series_identity = content_identity(
-        "panel-resampled-series/v1",
+    source_dataset_identity = content_identity(
+        "panel-source-dataset/v1",
         {
             "symbol": symbol,
-            "source_dataset_id": source_dataset_id,
-            "source_manifest_identity": source_manifest_identity,
+            "dataset_id": source_dataset_id,
+            "manifest_identity": source_manifest_identity,
             "partition_identities": partition_identities,
-            "contract": contract,
-            "sequence_identity": sequence_identity,
         },
     )
+    source_range_identity = content_identity(
+        "panel-source-range/v1",
+        {
+            "dataset_identity": source_dataset_identity,
+            "source_interval": contract.get("source_interval", SOURCE_INTERVAL),
+            "start": start,
+            "end": end,
+        },
+    )
+    derived_candles = [
+        Candle(
+            timestamp=datetime.fromisoformat(record["timestamp"]),
+            open=record["open"],
+            high=record["high"],
+            low=record["low"],
+            close=record["close"],
+            volume=record["volume"],
+            index=index,
+        )
+        for index, record in enumerate(records)
+    ]
+    derived_identity = derived_interval_identity(
+        source_dataset_identity=source_dataset_identity,
+        source_range_identity=source_range_identity,
+        source_interval=str(contract.get("source_interval", SOURCE_INTERVAL)),
+        target_interval=str(contract.get("target_interval", TARGET_INTERVAL)),
+        algorithm=str(
+            contract.get("algorithm", "ohlcv_utc_bucket_aggregation")
+        ),
+        algorithm_version=str(contract.get("algorithm_version", "v1")),
+        aggregation_boundary=str(
+            contract.get("aggregation_boundary", "utc_day_start")
+        ),
+        aggregation_timezone=str(contract.get("aggregation_timezone", "UTC")),
+        requested_start=start,
+        requested_end=end,
+        candles=derived_candles,
+    )
+    series_identity = derived_identity.dataset_identity
     note = (
         f"resampled {TARGET_INTERVAL} calendar contains missing bucket(s): "
         + ", ".join(missing_bucket_starts[:5])
@@ -321,7 +359,10 @@ def resample_panel_minutes(
         "kind": "dataframe",
         "records": records,
         "dataset_identity": series_identity,
+        "range_identity": derived_identity.range_identity,
         "source_dataset_id": source_dataset_id,
+        "source_dataset_identity": source_dataset_identity,
+        "source_range_identity": source_range_identity,
         "source_manifest_identity": source_manifest_identity,
         "source_partition_identities": partition_identities,
         "resampling": {
@@ -330,7 +371,10 @@ def resample_panel_minutes(
                 "panel-resampling-contract/v1", contract
             ),
             "series_identity": series_identity,
-            "sequence_identity": sequence_identity,
+            "range_identity": derived_identity.range_identity,
+            "source_dataset_identity": source_dataset_identity,
+            "source_range_identity": source_range_identity,
+            "sequence_identity": derived_identity.sequence_identity,
         },
         "calendar": {
             "expected_bucket_count": len(expected_bucket_starts),

@@ -19,6 +19,7 @@ from gridlab.data.binance_panel import (
     ProductionArchiveError,
     create_production_analysis_snapshot_manifest,
     create_production_snapshot_manifest,
+    load_production_activation_observation,
     load_production_analysis_snapshot_candles,
     load_production_snapshot_candles,
     preview_synchronized_production_archive,
@@ -399,6 +400,14 @@ def test_sync_publishes_monthly_partitions_and_snapshot_ranges(tmp_path: Path) -
     assert len(candles) == 33 * 1440
     assert candles[0].timestamp == datetime(2025, 1, 2, tzinfo=timezone.utc)
     assert candles[-1].timestamp == datetime(2025, 2, 3, 23, 59, tzinfo=timezone.utc)
+    activation_timestamp, activation_price = load_production_activation_observation(
+        tmp_path,
+        eth["dataset_id"],
+        datetime(2025, 1, 2, tzinfo=timezone.utc),
+        datetime(2025, 2, 4, tzinfo=timezone.utc),
+    )
+    assert activation_timestamp == candles[0].timestamp
+    assert Decimal(activation_price) == Decimal("101.5")
 
 
 def test_sync_resumes_incrementally_without_redownloading_verified_months(tmp_path: Path) -> None:

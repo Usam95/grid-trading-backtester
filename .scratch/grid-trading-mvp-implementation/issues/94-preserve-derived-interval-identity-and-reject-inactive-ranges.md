@@ -10,7 +10,7 @@ structurally inactive replay.
 
 **Blocked by:** None — can start immediately.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Why this ticket exists
 
@@ -53,23 +53,26 @@ See the [source-backed follow-up analysis](../../../analysis-reports/backtesting
 
 ## Acceptance criteria
 
-- [ ] Resampling the same source range to 1-minute and 5-minute observations
+- [x] Resampling the same source range to 1-minute and 5-minute observations
   produces different dataset/range identities, and repeating either derivation
   produces the same identity.
-- [ ] Changing any identity-critical transformation input invalidates cache reuse
+- [x] Changing any identity-critical transformation input invalidates cache reuse
   and reproduction while leaving unchanged derivations reusable.
-- [ ] A 5-minute artifact cannot satisfy a native 1-minute evidence requirement,
+- [x] A 5-minute artifact cannot satisfy a native 1-minute evidence requirement,
   comparison, finalist replay, or candidate gate.
-- [ ] Legacy mismatched artifacts are retained but fail closed as exploratory or
+- [x] Legacy mismatched artifacts are retained but fail closed as exploratory or
   inadmissible with a visible reason.
-- [ ] A fixed grid range that cannot create a venue-valid initial obligation at
+- [x] A fixed grid range that cannot create a venue-valid initial obligation at
   activation is rejected before engine execution, with a durable reason.
-- [ ] A boundary-valid fixed range and all dynamic range policies remain admitted;
+- [x] A boundary-valid fixed range and all dynamic range policies remain admitted;
   the preflight does not inspect future candles or reject low-activity outcomes.
-- [ ] A characterization of the observed XRPEUR family shows that the structurally
-  inactive configurations are skipped while admitted trial metrics, ranking,
-  evidence, and identities remain unchanged.
-- [ ] Focused identity, cache/reproduction, durable-search, admission, and real
+- [x] Characterization audit of the retained XRPEUR evidence and generator found
+  rolling/ATR dynamic range policies, not the asserted fixed absolute range. The
+  dynamic rows remain admitted; the compact saved artifact does not retain all
+  1,000 trials or support attributing the cited 342 no-trade rows to fixed-range
+  plans. The observed-family avoided-execution count is therefore zero; fixed
+  range savings are measured separately through the durable regression below.
+- [x] Focused identity, cache/reproduction, durable-search, admission, and real
   canonical-engine regression tests pass.
 
 ## Non-goals
@@ -100,3 +103,39 @@ After implementation and focused verification, append an evidence-backed
 `Answer`, set the ticket to `resolved`, stage only ticket-owned files, create the
 required commit, and report branch, commit SHA, verification, warnings, and
 remaining risks. Ticket 95 is unblocked after this ticket is merged.
+
+## Answer
+
+Implemented on `codex/ticket-94-derived-identity-range-admission` from the
+specified integration base.
+
+- Added a deterministic derived-interval identity binding source dataset/range,
+  source and target intervals, algorithm/version, UTC boundary, requested
+  range, and candle content. The production panel derivation now emits distinct
+  derived dataset, range, and sequence identities; cache/reproduction and
+  evidence gates retain and check interval provenance. Legacy 5-minute outputs
+  carrying source identities remain exploratory/inadmissible with a visible
+  reason. The saved XRPEUR 5-minute artifacts were not rewritten.
+- Bound durable data selections to the first verified activation candle. Fixed
+  absolute plans with no valid initial obligation are rejected before engine
+  execution and retain the exact reason in durable search results. A boundary-
+  valid fixed plan and dynamic plans continue through canonical replay.
+- The two-trial durable regression planned two trials, persisted one fixed-range
+  rejection, admitted the dynamic trial, and observed one engine execution:
+  exactly one replay was avoided. The real canonical-engine regression also
+  confirmed valid fixed-grid obligations still execute.
+- The retained XRPEUR sweep result is compacted to its top 50; its generator uses
+  rolling/ATR dynamic ranges. I could not substantiate the ticket's claim that
+  the cited 342 no-trade trials used fixed absolute bounds. They are not
+  preflight-rejected under this ticket's declared-input-only rule, so the
+  measured avoided executions for the observed family are zero. No sweep was
+  rerun and no historical economic metric or ranking was changed.
+- Focused verification passed: Ticket 94 derived identity tests plus selected
+  Ticket 46/71/83 regressions (12 passed); full Ticket 71 static-feasibility
+  module; Ticket 53 strict data-binding refresh test; Ticket 46 production
+  panel publication test; and Ticket 94 canonical-engine regression (1 passed).
+  `tools/run_xrpeur_1000_sweep.py --help` and AST parsing of changed Python files
+  also passed.
+- Warnings were existing Pydantic `schema` field-shadowing, FastAPI `on_event`,
+  and Starlette/httpx deprecations. Historical 5-minute XRPEUR reports remain
+  exploratory. Ticket 95 remains blocked until this feature branch is merged.

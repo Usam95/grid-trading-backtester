@@ -9,7 +9,11 @@ from fastapi.testclient import TestClient
 from backend.app import app
 from backend.research_artifacts import compact_result_summary
 import backend.research_search_service as service_module
-from backend.research_results import _candidate_summary, build_results_catalogue
+from backend.research_results import (
+    _benchmark_comparison,
+    _candidate_summary,
+    build_results_catalogue,
+)
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
 from test_ticket56_parameter_search import _inputs
 from test_ticket57_results_workspace import _completed_trial, _project, _search_job
@@ -233,6 +237,104 @@ def test_contradictory_finalist_records_are_ineligible(
 
     assert candidate.eligibility_state == "INELIGIBLE"
     assert reason_fragment in candidate.eligibility_reason
+
+
+@pytest.mark.parametrize(
+    ("interval_evidence", "reason_fragment"),
+    [
+        (
+            {
+                "required_interval": "1m",
+                "dataset_identity": "derived-five-minute-dataset",
+                "range_identity": "derived-five-minute-range",
+                "source_dataset_identity": "source-dataset-identity",
+                "source_range_identity": "source-range-identity",
+                "source_interval": "1m",
+                "replay_interval": "5m",
+            },
+            "derived 5m evidence cannot satisfy native 1m",
+        ),
+        (
+            {
+                "required_interval": "1m",
+                "dataset_identity": "source-dataset-identity",
+                "range_identity": "source-range-identity",
+                "source_interval": "1m",
+                "replay_interval": "5m",
+            },
+            "legacy resampled artifact retains the source identity",
+        ),
+    ],
+)
+def test_resampled_trials_are_excluded_from_finalist_and_candidate_gates(
+    interval_evidence: dict[str, str], reason_fragment: str
+):
+    trial = _completed_trial().model_copy(
+        update={
+            "finalist": True,
+            "ranking_eligible": True,
+            "execution_state": "executed",
+            "result_summary": {
+                "provenance": {"computed": True, "unverified_sections": []},
+                "hard_gates": {"all_passed": True},
+                "interval_evidence": interval_evidence,
+            },
+        }
+    )
+
+    decision = _candidate_summary(
+        _search_job(
+            "ticket83-derived-interval",
+            job_id="ticket83-derived-interval-job",
+            trials=[trial],
+        ),
+        trial,
+        artifact_reachable=True,
+    )
+
+    assert decision.eligibility_state == "INELIGIBLE"
+    assert reason_fragment in decision.eligibility_reason
+
+
+def test_compact_artifact_summary_preserves_interval_provenance():
+    interval_evidence = {
+        "required_interval": "1m",
+        "dataset_identity": "derived-five-minute-dataset",
+        "range_identity": "derived-five-minute-range",
+        "source_dataset_identity": "source-dataset-identity",
+        "source_range_identity": "source-range-identity",
+        "source_interval": "1m",
+        "replay_interval": "5m",
+    }
+
+    summary = compact_result_summary(
+        {"dataset": {"interval_evidence": interval_evidence}}
+    )
+
+    assert summary["interval_evidence"] == interval_evidence
+
+
+def test_resampled_candidate_cannot_enter_benchmark_comparison():
+    job = _search_job(
+        "ticket83-derived-interval",
+        job_id="ticket83-derived-interval-comparison",
+    )
+    comparison = _benchmark_comparison(
+        job,
+        None,
+        None,
+        interval_evidence={
+            "required_interval": "1m",
+            "dataset_identity": "source-dataset-identity",
+            "range_identity": "source-range-identity",
+            "source_interval": "1m",
+            "replay_interval": "5m",
+        },
+    )
+
+    assert comparison.compatible is False
+    assert "interval" in comparison.mismatches
+    assert "exploratory" in comparison.reason or "legacy resampled" in comparison.reason
 
 
 def test_complete_executed_and_verified_reused_finalists_remain_eligible() -> None:

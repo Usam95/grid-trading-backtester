@@ -665,6 +665,8 @@ class ResearchDataSelection(_Block):
     requested_start: datetime
     requested_end: datetime
     range_identity: str
+    activation_price: Optional[str] = None
+    activation_timestamp: Optional[AwareDatetime] = None
     partition_identities: list[str]
     analysis_readiness: Literal["ready", "partial", "blocked", "unavailable"]
     strict_replay_readiness: Literal["ready", "pending", "blocked", "unavailable"]
@@ -672,6 +674,22 @@ class ResearchDataSelection(_Block):
     findings: list[str]
     staled_dependencies: dict[str, str] = Field(default_factory=dict)
     created_at: datetime
+
+    @model_validator(mode="after")
+    def activation_observation_is_complete(self) -> "ResearchDataSelection":
+        if (self.activation_price is None) != (self.activation_timestamp is None):
+            raise ValueError(
+                "activation price and timestamp must be recorded together"
+            )
+        if self.activation_timestamp is not None and not (
+            self.requested_start
+            <= self.activation_timestamp
+            < self.requested_end
+        ):
+            raise ValueError(
+                "activation observation must fall within the selected range"
+            )
+        return self
 
 
 class ResearchDataSelectionBindRequest(_Block):
@@ -1036,6 +1054,7 @@ class ResearchStaticFeasibility(_Block):
             "insufficient_declared_principal",
             "venue_invalid_plan",
             "economically_non_positive_adjacent_cycle",
+            "inactive_fixed_range",
             "unavailable_range",
             "unsupported_execution_combination",
         ]

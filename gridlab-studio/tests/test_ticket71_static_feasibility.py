@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 from pathlib import Path
 
 import backend.research_search as search_module
@@ -163,6 +164,29 @@ def test_fee_edge_is_rejected_but_future_dependent_geometry_is_deferred():
     assert deferred.deferred_reason is not None
 
 
+def test_fixed_range_is_checked_at_declared_activation_price_and_dynamic_is_deferred():
+    inactive = review_static_grid_feasibility(
+        _static_effective(direction="long"), activation_price="80"
+    )
+    assert inactive.checked and not inactive.feasible
+    assert inactive.category == "inactive_fixed_range"
+    assert inactive.reasons == (
+        "inactive_fixed_range: long grid [90, 110] has no initial buy rung "
+        "below activation price 80",
+    )
+
+    boundary_valid = review_static_grid_feasibility(
+        _static_effective(direction="long"), activation_price="100"
+    )
+    assert boundary_valid.checked and boundary_valid.feasible
+
+    dynamic = _static_effective(direction="long")
+    dynamic["grid"]["adaptation_mode"] = "regime_aware"
+    deferred = review_static_grid_feasibility(dynamic, activation_price="80")
+    assert deferred.checked is False and deferred.feasible is True
+    assert "past-only replay" in (deferred.deferred_reason or "")
+
+
 def test_search_plan_preserves_rejected_points_without_changing_family_or_replay_budget(
     monkeypatch,
 ):
@@ -177,6 +201,13 @@ def test_search_plan_preserves_rejected_points_without_changing_family_or_replay
         return review.model_copy(update={"effective": effective})
 
     monkeypatch.setattr(search_module, "_review_for_values", static_review)
+    # Capacity evidence is workstation-specific; this test targets static
+    # rejection accounting and keeps that independent capacity gate admitted.
+    monkeypatch.setattr(
+        search_module,
+        "capacity_admission_for_plan",
+        lambda **_kwargs: {"admitted": True, "reasons": [], "warnings": []},
+    )
     request = ResearchSearchRequest(
         expected_revision=project.revision,
         execution_mode="parameter_search",
@@ -249,6 +280,105 @@ def test_rejected_trials_are_not_sent_to_the_executor(tmp_path: Path, monkeypatc
         finished = store.get_research_search_job(job.id)
     assert finished is not None
     assert finished.status == "COMPLETED"
-    assert finished.attempted_trials == 0
+    assert finished.attempted_trials == 1
+    assert finished.executed_trials == 0
     assert finished.rejected_trials == 1
     assert calls == []
+
+
+def test_activation_rejection_is_durable_and_avoids_one_engine_execution(
+    tmp_path: Path, monkeypatch
+):
+    client, project_payload, database = _persisted_client(tmp_path)
+    client.close()
+    project_id = str(project_payload["id"])
+    original_dependencies = service_module._dependencies
+
+    def dependencies_with_activation(project_id, store):
+        project, selection, configuration, benchmark = original_dependencies(
+            project_id, store
+        )
+        selection = selection.model_copy(
+            update={
+                "activation_price": "80",
+                "activation_timestamp": datetime(2024, 1, 2, tzinfo=timezone.utc),
+            }
+        )
+        return project, selection, configuration, benchmark
+
+    monkeypatch.setattr(service_module, "_dependencies", dependencies_with_activation)
+    original_review = search_module._review_for_values
+
+    def activation_review(values, *, project_id, selection):
+        review = original_review(values, project_id=project_id, selection=selection)
+        direction = "long" if values["grid"]["levels"] == 4 else "neutral"
+        effective = _static_effective(direction=direction)
+        effective["grid"]["levels"] = review.effective["grid"]["levels"]
+        return review.model_copy(update={"effective": effective})
+
+    monkeypatch.setattr(search_module, "_review_for_values", activation_review)
+    monkeypatch.setattr(
+        service_module,
+        "read_synchronized_production_archive",
+        lambda _root: {"archive_id": "ticket94"},
+    )
+    monkeypatch.setattr(
+        service_module,
+        "DatasetAnalysisService",
+        lambda _root: type("Datasets", (), {"datasets": lambda self: {}})(),
+    )
+    monkeypatch.setattr(
+        service_module,
+        "_benchmark_admission_errors",
+        lambda *_args, **_kwargs: [],
+    )
+    monkeypatch.setattr(
+        search_module,
+        "capacity_admission_for_plan",
+        lambda **_kwargs: {"admitted": True, "reasons": [], "warnings": []},
+    )
+    request = ResearchSearchRequest(
+        expected_revision=int(project_payload["revision"]),
+        execution_mode="parameter_search",
+        domains=[ResearchSearchDomain(path="grid.levels", values=[4, 6])],
+        trial_budget=2,
+    )
+
+    with SqliteStudioRunStore(database) as store:
+        job = service_module.research_search_service.create(
+            project_id, request, store
+        )
+    assert job.preview.generated_trial_count == 2
+    assert job.preview.rejected_trials == 1
+
+    baseline = service_module.RESEARCH_CACHE.diagnostics()["engine_executions"]
+    executor_ordinals: list[int] = []
+
+    def executor(request, _browser, _panel, _root, _defaults):
+        executor_ordinals.append(request.spec.grid.levels)
+        raise RuntimeError("sentinel: admitted trial reached the engine seam")
+
+    service_module.execute_research_search_job(
+        job.id,
+        database,
+        tmp_path,
+        trial_executor=executor,
+    )
+
+    with SqliteStudioRunStore(database) as store:
+        finished = store.get_research_search_job_status(job.id)
+    assert finished is not None
+    rejected = [trial for trial in finished.trials if trial.status == "REJECTED"]
+    assert len(rejected) == 1
+    assert rejected[0].static_feasibility is not None
+    assert rejected[0].static_feasibility.category == "inactive_fixed_range"
+    assert rejected[0].rejection_reasons == [
+        "inactive_fixed_range: long grid [90, 110] has no initial buy rung "
+        "below activation price 80"
+    ]
+    assert len(executor_ordinals) == 1
+    assert finished.rejected_trials == 1
+    assert (
+        service_module.RESEARCH_CACHE.diagnostics()["engine_executions"] - baseline
+        == 1
+    )

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from backend.schemas import ResearchSearchTrial
+from gridlab.data.derived_interval import classify_interval_evidence
 
 
 AdmissibilityState = Literal["ELIGIBLE", "INELIGIBLE", "NOT_EVALUATED"]
@@ -113,6 +114,28 @@ def evaluate_search_trial_admissibility(
             hard_gate_state="NOT_EVALUATED",
         )
     result = trial.result_summary
+    interval_evidence = result.get("interval_evidence") if isinstance(result, dict) else None
+    if isinstance(interval_evidence, dict):
+        required_interval = interval_evidence.get("required_interval")
+        if not isinstance(required_interval, str) or not required_interval:
+            return SearchTrialAdmissibility(
+                ranking_admissible=False,
+                eligibility_state="INELIGIBLE",
+                eligibility_reason=(
+                    "Search trial native interval requirement is missing or malformed."
+                ),
+                hard_gate_state="NOT_EVALUATED",
+            )
+        interval_decision = classify_interval_evidence(
+            interval_evidence, required_interval=required_interval
+        )
+        if not interval_decision.candidate_eligible:
+            return SearchTrialAdmissibility(
+                ranking_admissible=False,
+                eligibility_state="INELIGIBLE",
+                eligibility_reason=interval_decision.reason,
+                hard_gate_state="NOT_EVALUATED",
+            )
     provenance = result.get("provenance") if isinstance(result, dict) else None
     if not isinstance(provenance, dict) or provenance.get("computed") is not True:
         return SearchTrialAdmissibility(

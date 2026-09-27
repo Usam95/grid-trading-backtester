@@ -130,6 +130,7 @@ from backend.benchmark_registry import (
 from gridlab.canonical._identity import content_identity
 from gridlab.data.binance_panel import (
     create_production_snapshot_manifest,
+    load_production_activation_observation,
     load_production_snapshot_candles,
 )
 from backend.experiments_jobs import (
@@ -3344,6 +3345,18 @@ def bind_project_data_selection(
                 detail=f"{symbol} is not available in the synchronized archive",
             )
         now = datetime.now(timezone.utc)
+        if resolved.dataset is None or resolved.selected_range is None:
+            raise HTTPException(
+                status_code=400,
+                detail="the selected range has no verified activation observation",
+            )
+        activation_timestamp, activation_price = _guard(
+            load_production_activation_observation,
+            repository.root,
+            resolved.dataset.dataset_id,
+            resolved.selected_range.start,
+            resolved.selected_range.end,
+        )
         typed_entry = StudioDatasetBrowserEntry.model_validate(entry)
         selection = build_data_selection(
             project,
@@ -3352,6 +3365,8 @@ def bind_project_data_selection(
             role=body.role,
             project_revision=project.revision + 1,
             now=now,
+            activation_price=activation_price,
+            activation_timestamp=activation_timestamp,
         )
         updated_project, staled = bind_data_selection(project, selection, now=now)
         selection = selection.model_copy(update={"staled_dependencies": staled})

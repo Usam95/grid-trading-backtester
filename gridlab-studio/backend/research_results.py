@@ -36,6 +36,7 @@ from backend.schemas import (
     ResearchSelectedResult,
     ResearchResultSectionResponse,
 )
+from gridlab.data.derived_interval import classify_interval_evidence
 from backend.research_artifacts import (
     ARTIFACT_SECTIONS,
     ResultArtifactIntegrityError,
@@ -704,7 +705,27 @@ def _benchmark_comparison(
     job: ResearchSearchJob,
     candidate_net_return: Decimal | None,
     store: SqliteStudioRunStore,
+    *,
+    interval_evidence: dict[str, Any] | None = None,
 ) -> ResearchResultBenchmarkComparison:
+    if interval_evidence is not None:
+        required_interval = interval_evidence.get("required_interval")
+        if not isinstance(required_interval, str) or not required_interval:
+            reason = "candidate interval evidence has no native interval requirement."
+        else:
+            decision = classify_interval_evidence(
+                interval_evidence, required_interval=required_interval
+            )
+            reason = decision.reason if not decision.comparison_compatible else ""
+        if reason:
+            return ResearchResultBenchmarkComparison(
+                compatible=False,
+                mismatches={"interval": [reason]},
+                reason=(
+                    "Benchmark comparison is unavailable because "
+                    f"{reason}"
+                ),
+            )
     selection_id = job.preview.benchmark_identity
     if not selection_id:
         return ResearchResultBenchmarkComparison(
@@ -1166,7 +1187,29 @@ def build_search_trial_result(
         "Candidate eligibility is backend-owned; this record is only a finalist when its sealed trial says so.",
         "Interactive grid/trade exploration and composed robustness evidence are unavailable until later tickets.",
     ]
-    comparison = _benchmark_comparison(job, net_return, store)
+    interval_evidence = _mapping(result.get("interval_evidence")) or _mapping(
+        _mapping(result.get("dataset")).get("interval_evidence")
+    )
+    if not interval_evidence:
+        interval_evidence = _compact_mapping(
+            _mapping(result.get("dataset")),
+            (
+                "required_interval",
+                "dataset_identity",
+                "range_identity",
+                "source_dataset_identity",
+                "source_range_identity",
+                "source_interval",
+                "replay_interval",
+                "target_interval",
+            ),
+        )
+    comparison = _benchmark_comparison(
+        job,
+        net_return,
+        store,
+        interval_evidence=interval_evidence or None,
+    )
     if not comparison.compatible:
         limitations.append(comparison.reason)
     dataset = _mapping(result.get("dataset"))

@@ -58,6 +58,8 @@ def build_data_selection(
     role: ResearchDataSelectionRole,
     project_revision: int,
     now: datetime,
+    activation_price: str | None = None,
+    activation_timestamp: datetime | None = None,
 ) -> ResearchDataSelection:
     """Capture the resolved range's backend facts as a durable record.
 
@@ -91,6 +93,8 @@ def build_data_selection(
         requested_start=resolved.selected_range.start,
         requested_end=resolved.selected_range.end,
         range_identity=resolved.range_identity,
+        activation_price=activation_price,
+        activation_timestamp=activation_timestamp,
         partition_identities=[
             partition.partition_id
             for partition in resolved.dataset.partitions

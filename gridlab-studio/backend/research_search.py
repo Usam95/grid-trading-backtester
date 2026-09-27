@@ -1069,7 +1069,10 @@ def _trial_for_parameters(
         neighborhood_id=neighborhood_id,
         neighborhood_decision=neighborhood_decision,
     )
-    static_feasibility = review_static_grid_feasibility(review.effective)
+    static_feasibility = review_static_grid_feasibility(
+        review.effective,
+        activation_price=getattr(selection, "activation_price", None),
+    )
     if static_feasibility.checked:
         static_evidence = ResearchStaticFeasibility.model_validate(
             static_feasibility.as_payload()

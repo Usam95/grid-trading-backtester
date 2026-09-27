@@ -31,6 +31,7 @@ STATIC_FEASIBILITY_CATEGORIES = (
     "insufficient_declared_principal",
     "venue_invalid_plan",
     "economically_non_positive_adjacent_cycle",
+    "inactive_fixed_range",
     "unavailable_range",
     "unsupported_execution_combination",
 )
@@ -145,6 +146,8 @@ def _seed_context(
 
 def review_static_grid_feasibility(
     effective: Mapping[str, Any],
+    *,
+    activation_price: str | int | float | Decimal | None = None,
 ) -> StaticFeasibilityResult:
     """Review only what can be proven without reading market history.
 
@@ -221,6 +224,16 @@ def review_static_grid_feasibility(
         )
 
     try:
+        activation_value = (
+            _decimal(activation_price) if activation_price is not None else None
+        )
+        if activation_value is not None and (
+            not activation_value.is_finite() or activation_value <= 0
+        ):
+            return _result(
+                "invalid_input",
+                ["invalid_input: activation price must be a finite positive number"],
+            )
         spec = BacktestSpec.from_dict(dict(effective))
         config = _build_config(spec)
         lower_value = float(lower)
@@ -239,11 +252,19 @@ def review_static_grid_feasibility(
             }
         )
         strategy = GridStrategy.from_config(grid, _build_sizing(spec))
-        reference_price = (lower_value + upper_value) / 2.0
-        if reference_price <= 0:
+        reference_price = (
+            float(activation_value)
+            if activation_value is not None
+            else (lower_value + upper_value) / 2.0
+        )
+        if not math.isfinite(reference_price) or reference_price <= 0:
             return _result(
                 "invalid_input",
-                ["invalid_input: static geometry midpoint must be positive"],
+                [
+                    "invalid_input: activation price must be a finite positive number"
+                    if activation_price is not None
+                    else "invalid_input: static geometry midpoint must be finite and positive"
+                ],
             )
         context = _seed_context(
             reference_price=reference_price,
@@ -265,10 +286,24 @@ def review_static_grid_feasibility(
         plan = GridPlan(
             lower=lower_value, upper=upper_value, levels=levels
         )
-    except (TypeError, ValueError, KeyError) as exc:
+    except (TypeError, ValueError, KeyError, ArithmeticError) as exc:
         return _result("invalid_input", [f"invalid_input: {exc}"])
 
     quantizer = ExchangeQuantizer(config.exchange_rules)
+    if (
+        activation_price is not None
+        and strategy.direction == "long"
+        and reference_price <= levels[0] + 1e-12
+    ):
+        return _result(
+            "inactive_fixed_range",
+            [
+                "inactive_fixed_range: long grid "
+                f"[{_render(_decimal(lower_value))}, {_render(_decimal(upper_value))}] "
+                "has no initial buy rung below activation price "
+                f"{_render(activation_value if activation_value is not None else Decimal('0'))}"
+            ],
+        )
     bootstrap_spend = _decimal(config.initial_cash) * _decimal(
         config.bootstrap.base_fraction
     )

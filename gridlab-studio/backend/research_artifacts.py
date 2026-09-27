@@ -400,6 +400,23 @@ def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
     selection = _mapping(dataset.get("selection"))
     selected_dataset = _mapping(selection.get("dataset")) or selection
     snapshot = _mapping(dataset.get("snapshot"))
+    interval_evidence = _mapping(result.get("interval_evidence")) or _mapping(
+        dataset.get("interval_evidence")
+    )
+    if not interval_evidence:
+        interval_evidence = _compact_mapping(
+            dataset,
+            (
+                "required_interval",
+                "dataset_identity",
+                "range_identity",
+                "source_dataset_identity",
+                "source_range_identity",
+                "source_interval",
+                "replay_interval",
+                "target_interval",
+            ),
+        )
     summary = {
         "schema_version": result.get("schema_version"),
         "engine": _compact_mapping(
@@ -514,6 +531,8 @@ def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
         summary["regime_evidence"] = _compact_mapping(
             result.get("regime_evidence"), _REGIME_EVIDENCE_SUMMARY_KEYS
         )
+    if interval_evidence:
+        summary["interval_evidence"] = interval_evidence
     return summary
 
 

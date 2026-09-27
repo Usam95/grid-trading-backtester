@@ -485,6 +485,9 @@ def test_ticket46_resampling_is_deterministic_and_has_its_own_identity() -> None
 
     assert first["dataset_identity"] == second["dataset_identity"]
     assert first["dataset_identity"] != "source-manifest"
+    assert first["range_identity"] == second["range_identity"]
+    assert first["range_identity"] != "source-range"
+    assert first["resampling"]["source_range_identity"]
     assert len(first["records"]) == 1
     assert first["calendar"]["dropped_partial_bucket_start"] == "2025-01-02T00:00:00+00:00"
 

@@ -1829,6 +1829,67 @@ def load_production_snapshot_candles(manifest_path: Path) -> list[Candle]:
     ]
 
 
+def load_production_activation_observation(
+    root: Path, dataset_id: str, start: datetime, end: datetime
+) -> tuple[datetime, str]:
+    """Read the first verified close used to activate a selected replay range.
+
+    The lookup reads only the first intersecting monthly partition and the
+    requested time window from it. The selected range itself must already be a
+    continuous verified range in the archive index.
+    """
+    if start.tzinfo is None or start.utcoffset() != timedelta(0):
+        raise ValueError("start must be timezone-aware UTC")
+    if end.tzinfo is None or end.utcoffset() != timedelta(0):
+        raise ValueError("end must be timezone-aware UTC")
+    if end <= start:
+        raise ValueError("end must be after start")
+    index = _read_index(root)
+    if index is None:
+        raise ProductionArchiveError("synchronized production archive is not initialized")
+    dataset = _dataset_by_id(index, dataset_id)
+    verified_ranges = cast(list[dict[str, str]], dataset.get("verified_ranges", []))
+    if not _range_is_covered(verified_ranges, start, end):
+        raise ProductionArchiveError("activation observation range is not verified")
+    partitions = sorted(
+        [
+            cast(dict[str, object], partition)
+            for partition in cast(list[dict[str, object]], dataset.get("partitions", []))
+            if partition.get("active") is True
+            and datetime.fromisoformat(cast(str, partition["coverage_end"])) > start
+            and datetime.fromisoformat(cast(str, partition["coverage_start"])) < end
+        ],
+        key=lambda partition: datetime.fromisoformat(
+            cast(str, partition["coverage_start"])
+        ),
+    )
+    if not partitions:
+        raise ProductionArchiveError("activation observation has no verified partition")
+    partition = partitions[0]
+    verified = _read_verified_partition_manifest(
+        root,
+        partition,
+        expected_dataset_id=dataset_id,
+        expected_symbol=cast(str, dataset["symbol"]),
+    )
+    partition_end = min(
+        end,
+        datetime.fromisoformat(cast(str, verified["coverage_end"])),
+    )
+    path = root / cast(str, verified["path"])
+    table = ds.dataset([str(path)], format="parquet").to_table(
+        columns=["open_time", "close", "source_sha256", "source_row"],
+        filter=(ds.field("open_time") >= pa.scalar(start, type=pa.timestamp("us", tz="UTC")))
+        & (ds.field("open_time") < pa.scalar(partition_end, type=pa.timestamp("us", tz="UTC"))),
+    )
+    rows = table.to_pylist()
+    if not rows:
+        raise ProductionArchiveError("verified activation partition has no selected candle")
+    rows.sort(key=lambda row: (row["open_time"], row["source_sha256"], row["source_row"]))
+    first = rows[0]
+    return first["open_time"], _canonical_decimal(cast(Decimal, first["close"]))
+
+
 ANALYSIS_SNAPSHOT_SCHEMA_VERSION = "gridlab.production-archive-analysis-snapshot.v1"
 _ANALYSIS_SNAPSHOT_NORMALIZATION_SCHEMA = (
     "gridlab.production-archive-analysis-snapshot-normalization.v1"
