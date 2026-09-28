@@ -138,4 +138,5 @@ specified integration base.
   also passed.
 - Warnings were existing Pydantic `schema` field-shadowing, FastAPI `on_event`,
   and Starlette/httpx deprecations. Historical 5-minute XRPEUR reports remain
-  exploratory. Ticket 95 remains blocked until this feature branch is merged.
+  exploratory. Ticket 94 was subsequently fast-forwarded into
+  `codex/regime-aware-research-studio-migration`; Ticket 95 is now unblocked.

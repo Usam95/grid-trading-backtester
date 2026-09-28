@@ -8,8 +8,8 @@ only when the same workload becomes at least 10% faster without changing any
 economic result, evidence identity, ranking, lifecycle outcome, or admission
 boundary.
 
-**Blocked by:** 94 — Preserve derived-interval identity and reject inactive grid
-ranges.
+**Blocked by:** None — Ticket 94 is merged into
+`codex/regime-aware-research-studio-migration`.
 
 **Status:** ready-for-agent
 
