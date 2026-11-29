@@ -30,6 +30,13 @@
   identity rules are sealed in `analysis-reports/research-capacity-qualification.json`
   and `.md`; this is not profitability evidence or trading authority.
 
+- Ticket 96 — resolved (2026-11-29). Replaced the semaphore-backed Windows
+  spawn-pool transport with per-worker duplex pipes, bounded sentinel-aware
+  cleanup, explicit startup readiness, coordinator-loss exit, deterministic
+  cancellation results, and focused failure-mode regressions. Post-reboot
+  interpreter checks and repeated 64-trial runs at 2, 4, and 8 workers passed;
+  Ticket 95 is unblocked, but its instrumented baseline was not resumed here.
+
 - Ticket 68 — resolved (2026-08-30). Long canonical replays now emit durable
   heartbeat/progress facts, retain honest trial counters, use range-scaled
   baseline estimates, and expose active/slow/stale/resumable/terminal states
@@ -375,7 +382,8 @@ bounded production workload improves by at least 10% end to end with unchanged
 economic and lifecycle evidence.
 
 - [Ticket 94 — Preserve derived-interval identity and reject inactive grid ranges](issues/94-preserve-derived-interval-identity-and-reject-inactive-ranges.md) — resolved and merged into the integration branch.
-- [Ticket 95 — Profile and reduce bounded-search waste](issues/95-profile-and-reduce-bounded-search-waste.md) — ready for agent.
+- [Ticket 95 — Profile and reduce bounded-search waste](issues/95-profile-and-reduce-bounded-search-waste.md) — claimed; unblocked after Ticket 96 resolution.
+- [Ticket 96 — Diagnose and restore reliable Windows spawn-pool execution](issues/96-diagnose-and-restore-reliable-windows-spawn-pool.md) — resolved (2026-11-29); the pipe transport and bounded failure handling are verified on the post-reboot workstation.
 
 The execution order is `94 -> 95`. Tickets 58 and 59 remain independently
 available on the primary V2 frontier. Ticket 95 may close with measurement only
