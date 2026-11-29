@@ -19,6 +19,8 @@ import {
   type ResultSectionKey,
   type ResultSelectionRoute,
 } from "../routing";
+import { explainReason } from "../research/gridTradeModel";
+import { GridTradeEvidence } from "./GridTradeExplorer";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -75,11 +77,17 @@ export function ResultsWorkspace({
   const sectionCache = useRef(new Map<string, ResearchResultSectionResponse>());
   // The selected result is compact metadata. Heavy partitions are requested
   // only for the active section and remain cached by immutable result identity.
+  // Every key is scoped by Research project so repeated job/result identifiers
+  // in another project can never reuse this browser memory.
   const selectionKey = selection
     ? selection.kind === "search_candidate"
-      ? `search:${selection.jobId}:${selection.ordinal}:${selection.resultId}`
-      : `benchmark:${selection.jobId}:${selection.artifactId}`
+      ? `search:${project.id}:${selection.jobId}:${selection.ordinal}:${selection.resultId}`
+      : `benchmark:${project.id}:${selection.jobId}:${selection.artifactId}`
     : undefined;
+
+  useEffect(() => {
+    sectionCache.current.clear();
+  }, [project.id]);
 
   const loadCatalogue = useCallback(async () => {
     const generation = ++requestGeneration.current;
@@ -118,6 +126,13 @@ export function ResultsWorkspace({
             selection.jobId,
             selection.artifactId,
           );
+      if (
+        value.project_id !== project.id ||
+        value.job_id !== selection.jobId ||
+        (selection.kind === "search_candidate" && value.result_id !== selection.resultId)
+      ) {
+        throw new Error("The backend returned a different immutable result than the one requested.");
+      }
       if (generation !== requestGeneration.current) return;
       setSelected(value);
       onResultsAvailable?.();
@@ -178,6 +193,13 @@ export function ResultsWorkspace({
     setLoadedSection(undefined);
     setSectionLoading(true);
     setSectionError(undefined);
+    const expected = {
+      project: project.id,
+      job: selection.jobId,
+      ordinal: selection.ordinal,
+      resultId: selection.resultId,
+      section: activeSection,
+    };
     void port.getSearchResultSection(
       project.id,
       selection.jobId,
@@ -186,6 +208,17 @@ export function ResultsWorkspace({
       activeSection,
     ).then((value) => {
       if (cancelled) return;
+      const identityMatches =
+        value.project_id === expected.project &&
+        value.job_id === expected.job &&
+        value.candidate_ordinal === expected.ordinal &&
+        value.result_id === expected.resultId &&
+        value.section === expected.section;
+      if (!identityMatches) {
+        setSectionError("The backend returned a section for a different immutable result. It was not displayed.");
+        setSectionLoading(false);
+        return;
+      }
       sectionCache.current.set(cacheKey, value);
       setLoadedSection(value);
       setSectionLoading(false);
@@ -560,7 +593,7 @@ function SelectedResultView({
       )}
 
       {activeKey === "grid_and_trades" && (
-        <LazyResultSection state={stateByKey.get("grid_and_trades")} loaded={loadedSection} loading={sectionLoading} error={sectionError} />
+        <GridTradeSectionView state={stateByKey.get("grid_and_trades")} loaded={loadedSection} loading={sectionLoading} error={sectionError} />
       )}
 
       {activeKey === "performance" && (
@@ -686,6 +719,41 @@ function ResultAvailabilitySection({
       <h3 id={`result-${state.key}-heading`}>{state.label}</h3>
       <p className="result-section__status">{state.status.replaceAll("_", " ")}</p>
       <p>{state.reason}</p>
+    </section>
+  );
+}
+
+function GridTradeSectionView({
+  state,
+  loaded,
+  loading,
+  error,
+}: {
+  state: ResearchSelectedResult["section_states"][number] | undefined;
+  loaded?: ResearchResultSectionResponse;
+  loading: boolean;
+  error?: string;
+}) {
+  if (!state) return null;
+  const gridLoaded = loaded?.section === "grid_and_trades" ? loaded : undefined;
+  return (
+    <section
+      id={`result-section-${state.key}`}
+      className={`result-section result-section--grid card result-section--${state.status}`}
+      aria-labelledby={`result-${state.key}-heading`}
+    >
+      <h3 id={`result-${state.key}-heading`}>{state.label}</h3>
+      {loading && <p role="status" className="muted">Loading the canonical grid and trade trace…</p>}
+      {error && <p role="alert" className="blocker">{error}</p>}
+      {!loading && !error && gridLoaded?.payload.status === "computed" && (
+        <GridTradeEvidence section={gridLoaded.payload} />
+      )}
+      {!loading && !error && gridLoaded?.payload.status === "unavailable" && (
+        <p role="status" className="blocker">
+          Unavailable: {explainReason(gridLoaded.payload.reason_code, gridLoaded.payload.detail)}
+        </p>
+      )}
+      {!loading && !error && !gridLoaded && <p>{state.reason}</p>}
     </section>
   );
 }

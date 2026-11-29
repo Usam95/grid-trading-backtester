@@ -35,6 +35,8 @@ from backend.schemas import (
     GridLabTerminalDispositionEvidence,
     GridLabTransitionPostureEvidence,
     GridLabTurnoverEvidence,
+    GridTradeSectionPayload,
+    GridTradeSectionUnavailable,
     RegimeConfigurationPresentation,
     StudioConfiguration,
     StudioVerifiedRange,
@@ -77,6 +79,10 @@ from backend.research_cache import (
     raw_market_identity,
 )
 from backend.research_timing import ResearchTimingRecorder
+from backend.research_grid_trade_evidence import (
+    build_grid_trade_evidence,
+    grid_trade_source_from_engine,
+)
 
 
 GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION = "gridlab-run-evidence/v4"
@@ -1228,6 +1234,17 @@ def _run_engine(
             if regime_contract is not None
             else None
         )
+    grid_trade_evidence = _grid_trade_evidence_for_run(
+        result=result,
+        candles=data.as_list(),
+        dataset=dataset,
+        snapshot=snapshot,
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        epoch_records=epochs if run_completed else None,
+        transition_records=transition_records if run_completed else None,
+        posture_evidence=posture_evidence,
+    )
     warnings: list[str] = []
     if result.liquidated:
         warnings.append("liquidated")
@@ -1318,6 +1335,7 @@ def _run_engine(
             paired_cycles=ticket48.paired_cycles,
             terminal_disposal=ticket48.terminal_disposal,
             warnings=warnings,
+            grid_trade_evidence=grid_trade_evidence,
         )
     if timing is not None:
         timing.update_counts(
@@ -1331,6 +1349,43 @@ def _run_engine(
             ),
         )
     return evidence
+
+
+def _grid_trade_evidence_for_run(
+    *,
+    result: Any,
+    candles: list[Any],
+    dataset: dict[str, Any],
+    snapshot: dict[str, Any],
+    dataset_identity: str,
+    range_identity: str,
+    epoch_records: list[GridLabEpochEvidence] | None,
+    transition_records: list[GridLabEpochEvidence] | None,
+    posture_evidence: GridLabTransitionPostureEvidence | None,
+) -> GridTradeSectionPayload:
+    """Project the canonical run trace; the browser never receives reconstructed facts."""
+    base_asset = _authoritative_base_asset(dataset, snapshot)
+    quote_asset = dataset.get("quote_asset")
+    if base_asset is None or not quote_asset:
+        return GridTradeSectionUnavailable(
+            reason_code="accounting_projection_unavailable",
+            detail="The authoritative base or quote asset is unavailable, so the canonical trace has no asset identity.",
+        )
+    return build_grid_trade_evidence(
+        grid_trade_source_from_engine(
+            result,
+            candles,
+            symbol=result.symbol,
+            base_asset=base_asset,
+            quote_asset=str(quote_asset),
+            dataset_identity=dataset_identity,
+            range_identity=range_identity,
+            execution_identity=result.execution_provenance.identity,
+            epoch_records=epoch_records,
+            transition_records=transition_records,
+            posture_evidence=posture_evidence,
+        )
+    )
 
 
 def compute_gridlab_run_evidence(

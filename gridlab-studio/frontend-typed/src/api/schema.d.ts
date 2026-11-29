@@ -3527,6 +3527,8 @@ export interface components {
             engine: components["schemas"]["GridLabRunEngineEvidence"];
             /** Epochs */
             epochs: components["schemas"]["GridLabEpochEvidence"][];
+            /** Grid Trade Evidence */
+            grid_trade_evidence?: (components["schemas"]["GridTradeEvidenceSection"] | components["schemas"]["GridTradeSectionUnavailable"]) | null;
             paired_cycles?: components["schemas"]["GridLabPairedCycleEvidence"] | null;
             posture_evidence?: components["schemas"]["GridLabTransitionPostureEvidence"] | null;
             provenance: components["schemas"]["GridLabEvidenceProvenance"];
@@ -3759,6 +3761,811 @@ export interface components {
             take_profit_frac?: number | null;
             /** Upper */
             upper?: number | null;
+        };
+        /** GridTradeAccountingCheckpoint */
+        GridTradeAccountingCheckpoint: {
+            /** Bar Index */
+            bar_index: number;
+            /** Checkpoint Id */
+            checkpoint_id: string;
+            /** Processing Position */
+            processing_position: number;
+            /** Replay Fingerprint */
+            replay_fingerprint: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+        };
+        /** GridTradeAdaptationState */
+        GridTradeAdaptationState: {
+            /** Bar Index */
+            bar_index?: number | null;
+            /** Candidate State */
+            candidate_state?: string | null;
+            /** Confirmed State */
+            confirmed_state?: string | null;
+            /** Decision Outcome */
+            decision_outcome?: string | null;
+            /** Epoch Record Id */
+            epoch_record_id: string;
+            /** Regime State */
+            regime_state?: string | null;
+            /** Requested Action */
+            requested_action?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Timestamp */
+            timestamp?: string | null;
+        };
+        /** GridTradeAmount */
+        GridTradeAmount: {
+            /** Amount */
+            amount: string;
+            /** Asset */
+            asset: string;
+        };
+        /** GridTradeBalance */
+        GridTradeBalance: {
+            /** Account */
+            account: string;
+            /** Native Asset */
+            native_asset: string;
+            /** Quantity */
+            quantity: string;
+        };
+        /** GridTradeCandlePoint */
+        GridTradeCandlePoint: {
+            /** Bar Count */
+            bar_count: number;
+            /** Close */
+            close: number;
+            /** End Bar Index */
+            end_bar_index: number;
+            /**
+             * End Timestamp
+             * Format: date-time
+             */
+            end_timestamp: string;
+            /** Equity At End */
+            equity_at_end: number;
+            /** Event Anchor Ids */
+            event_anchor_ids?: string[];
+            /** High */
+            high: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "exact" | "aggregate";
+            /** Low */
+            low: number;
+            /** Open */
+            open: number;
+            /** Point Id */
+            point_id: string;
+            /** Start Bar Index */
+            start_bar_index: number;
+            /**
+             * Start Timestamp
+             * Format: date-time
+             */
+            start_timestamp: string;
+            /** Volume */
+            volume: number;
+        };
+        /** GridTradeComputed[GridTradeAccountingCheckpoint] */
+        GridTradeComputed_GridTradeAccountingCheckpoint_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeAccountingCheckpoint"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeAdaptationState] */
+        GridTradeComputed_GridTradeAdaptationState_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeAdaptationState"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeCandlePoint] */
+        GridTradeComputed_GridTradeCandlePoint_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeCandlePoint"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeCycle] */
+        GridTradeComputed_GridTradeCycle_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeCycle"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeEpochRecord] */
+        GridTradeComputed_GridTradeEpochRecord_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeEpochRecord"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeFill] */
+        GridTradeComputed_GridTradeFill_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeFill"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeInventoryCheckpoint] */
+        GridTradeComputed_GridTradeInventoryCheckpoint_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeInventoryCheckpoint"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeObligation] */
+        GridTradeComputed_GridTradeObligation_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeObligation"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeOrder] */
+        GridTradeComputed_GridTradeOrder_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeOrder"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradePerformanceLink] */
+        GridTradeComputed_GridTradePerformanceLink_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradePerformanceLink"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeRung] */
+        GridTradeComputed_GridTradeRung_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeRung"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeSafetyEvent] */
+        GridTradeComputed_GridTradeSafetyEvent_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeSafetyEvent"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeTerminalDisposal] */
+        GridTradeComputed_GridTradeTerminalDisposal_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeTerminalDisposal"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeComputed[GridTradeTransition] */
+        GridTradeComputed_GridTradeTransition_: {
+            /**
+             * Coverage
+             * @default complete
+             * @enum {string}
+             */
+            coverage: "complete" | "partial";
+            /** Detail */
+            detail?: string | null;
+            /** Items */
+            items?: components["schemas"]["GridTradeTransition"][];
+            /** Source Identity */
+            source_identity: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+        };
+        /** GridTradeCycle */
+        GridTradeCycle: {
+            /** Acquisition Quote Quantity */
+            acquisition_quote_quantity: string;
+            /** Attributable Fees */
+            attributable_fees?: components["schemas"]["GridTradeAmount"][];
+            /** Closing Fill Event Ids */
+            closing_fill_event_ids?: string[];
+            /** Cycle Id */
+            cycle_id: string;
+            /** Fixed Quote Principal */
+            fixed_quote_principal: string;
+            /** Lot Id */
+            lot_id: string;
+            /** Origin Epoch Id */
+            origin_epoch_id: string;
+            /** Origin Fill Event Ids */
+            origin_fill_event_ids?: string[];
+            /** Origin Order Id */
+            origin_order_id?: string | null;
+            /** Pair Obligation Id */
+            pair_obligation_id: string;
+            /** Proceeds Quote Quantity */
+            proceeds_quote_quantity: string;
+            /** Realized Quote Result */
+            realized_quote_result: string;
+            /** Replacement Order Id */
+            replacement_order_id: string;
+        };
+        /** GridTradeEpochRecord */
+        GridTradeEpochRecord: {
+            /** Bar Index */
+            bar_index?: number | null;
+            /** Epoch Index */
+            epoch_index: number;
+            /** Epoch Record Id */
+            epoch_record_id: string;
+            /** Grid Plan Epoch Id */
+            grid_plan_epoch_id: string;
+            /** Levels */
+            levels?: number | null;
+            /** Lower */
+            lower?: number | null;
+            /** Previous Epoch Index */
+            previous_epoch_index?: number | null;
+            /** Reason */
+            reason?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Timestamp */
+            timestamp?: string | null;
+            /** Upper */
+            upper?: number | null;
+        };
+        /**
+         * GridTradeEvidenceSection
+         * @description Computed Ticket 58 evidence; every dimension is computed or explicitly unavailable.
+         */
+        GridTradeEvidenceSection: {
+            /** Accounting Checkpoints */
+            accounting_checkpoints: components["schemas"]["GridTradeComputed_GridTradeAccountingCheckpoint_"] | components["schemas"]["GridTradeUnavailable"];
+            /** Adaptation States */
+            adaptation_states: components["schemas"]["GridTradeComputed_GridTradeAdaptationState_"] | components["schemas"]["GridTradeUnavailable"];
+            /** Adaptation Transitions */
+            adaptation_transitions: components["schemas"]["GridTradeComputed_GridTradeTransition_"] | components["schemas"]["GridTradeUnavailable"];
+            /** Candles */
+            candles: components["schemas"]["GridTradeComputed_GridTradeCandlePoint_"] | components["schemas"]["GridTradeUnavailable"];
+            /** Cycles */
+            cycles: components["schemas"]["GridTradeComputed_GridTradeCycle_"] | components["schemas"]["GridTradeUnavailable"];
+            /** Epochs */
+            epochs: components["schemas"]["GridTradeComputed_GridTradeEpochRecord_"] | components["schemas"]["GridTradeUnavailable"];
+            /** Fills */
+            fills: components["schemas"]["GridTradeComputed_GridTradeFill_"] | components["schemas"]["GridTradeUnavailable"];
+            identity: components["schemas"]["GridTradeIdentity"];
+            /** Inventory Checkpoints */
+            inventory_checkpoints: components["schemas"]["GridTradeComputed_GridTradeInventoryCheckpoint_"] | components["schemas"]["GridTradeUnavailable"];
+            /** Obligations */
+            obligations: components["schemas"]["GridTradeComputed_GridTradeObligation_"] | components["schemas"]["GridTradeUnavailable"];
+            /** Orders */
+            orders: components["schemas"]["GridTradeComputed_GridTradeOrder_"] | components["schemas"]["GridTradeUnavailable"];
+            /** Performance */
+            performance: components["schemas"]["GridTradeComputed_GridTradePerformanceLink_"] | components["schemas"]["GridTradeUnavailable"];
+            /** Rungs */
+            rungs: components["schemas"]["GridTradeComputed_GridTradeRung_"] | components["schemas"]["GridTradeUnavailable"];
+            /** Safety Events */
+            safety_events: components["schemas"]["GridTradeComputed_GridTradeSafetyEvent_"] | components["schemas"]["GridTradeUnavailable"];
+            sampling: components["schemas"]["GridTradeSampling"];
+            /**
+             * Schema Version
+             * @default grid-trade-evidence/v1
+             * @constant
+             */
+            schema_version: "grid-trade-evidence/v1";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "computed";
+            /** Terminal Disposal */
+            terminal_disposal: components["schemas"]["GridTradeComputed_GridTradeTerminalDisposal_"] | components["schemas"]["GridTradeUnavailable"];
+        };
+        /** GridTradeFee */
+        GridTradeFee: {
+            /** Amount */
+            amount?: string | null;
+            /** Asset */
+            asset?: string | null;
+            /** Detail */
+            detail?: string | null;
+            /** Reason Code */
+            reason_code?: ("legacy_artifact_without_grid_trade_trace" | "run_incomplete_trace" | "accounting_projection_unavailable" | "not_recorded_by_canonical_source" | "fill_not_bound_to_allocation_projection" | "fee_source_mismatch" | "order_not_managed_by_grid_projection" | "per_bar_balance_checkpoints_not_recorded" | "event_budget_exceeded" | "serialization_budget_exceeded" | "source_identity_mismatch") | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "computed" | "unavailable";
+        };
+        /** GridTradeFill */
+        GridTradeFill: {
+            /** Bar Index */
+            bar_index: number;
+            /** Base Quantity */
+            base_quantity: string;
+            fee: components["schemas"]["GridTradeFee"];
+            /** Fill Event Id */
+            fill_event_id: string;
+            /**
+             * Fill Kind
+             * @enum {string}
+             */
+            fill_kind: "partial" | "complete" | "unknown";
+            /** Grid Plan Epoch Id */
+            grid_plan_epoch_id?: string | null;
+            /** Ledger Entry Id */
+            ledger_entry_id?: string | null;
+            /** Lot Id */
+            lot_id?: string | null;
+            /** Order Id */
+            order_id: string;
+            /** Paired Obligation Id */
+            paired_obligation_id?: string | null;
+            /** Price */
+            price: string;
+            /** Quote Quantity */
+            quote_quantity: string;
+            /** Reason */
+            reason: string;
+            /** Rung Id */
+            rung_id?: string | null;
+            /** Sequence In Order */
+            sequence_in_order: number;
+            /** Side */
+            side: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+        };
+        /** GridTradeIdentity */
+        GridTradeIdentity: {
+            /** Admitted End */
+            admitted_end?: string | null;
+            /** Admitted Start */
+            admitted_start?: string | null;
+            /** Base Asset */
+            base_asset: string;
+            /** Dataset Identity */
+            dataset_identity: string;
+            /** Execution Identity */
+            execution_identity: string;
+            /** Quote Asset */
+            quote_asset: string;
+            /** Range Identity */
+            range_identity: string;
+            /** Source Trace Identity */
+            source_trace_identity: string;
+            /** Symbol */
+            symbol: string;
+        };
+        /** GridTradeInventoryCheckpoint */
+        GridTradeInventoryCheckpoint: {
+            /** Balances */
+            balances?: components["schemas"]["GridTradeBalance"][];
+            /** Bar Index */
+            bar_index: number;
+            /** Checkpoint Id */
+            checkpoint_id: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+        };
+        /** GridTradeObligation */
+        GridTradeObligation: {
+            /** Acquisition Quote Quantity */
+            acquisition_quote_quantity: string;
+            /** Attributable Fees */
+            attributable_fees?: components["schemas"]["GridTradeAmount"][];
+            /** Cumulative Net Base Quantity */
+            cumulative_net_base_quantity: string;
+            /** Cumulative Sold Base Quantity */
+            cumulative_sold_base_quantity: string;
+            /** Fixed Quote Principal */
+            fixed_quote_principal: string;
+            /** Lot Id */
+            lot_id: string;
+            /** Obligation Id */
+            obligation_id: string;
+            /** Origin Epoch Id */
+            origin_epoch_id: string;
+            /** Origin Order Id */
+            origin_order_id: string;
+            /** Origin Rung Id */
+            origin_rung_id: string;
+            /** Paired Base Quantity */
+            paired_base_quantity: string;
+            /** Paired Order Id */
+            paired_order_id: string;
+            /** Paired Rung Id */
+            paired_rung_id: string;
+            /** Proceeds Quote Quantity */
+            proceeds_quote_quantity: string;
+            /** Residual Base Quantity */
+            residual_base_quantity: string;
+        };
+        /** GridTradeOrder */
+        GridTradeOrder: {
+            /** Cancel Reason */
+            cancel_reason?: string | null;
+            /** Cancelled Bar Index */
+            cancelled_bar_index?: number | null;
+            /** Cancelled Event Id */
+            cancelled_event_id?: string | null;
+            /** Fill Event Ids */
+            fill_event_ids?: string[];
+            /** Final State */
+            final_state?: string | null;
+            /** Grid Plan Epoch Id */
+            grid_plan_epoch_id?: string | null;
+            /** Lot Id */
+            lot_id?: string | null;
+            /** Managed */
+            managed: boolean;
+            /** Order Id */
+            order_id: string;
+            /** Paired Obligation Id */
+            paired_obligation_id?: string | null;
+            /** Paired Rung Id */
+            paired_rung_id?: string | null;
+            /** Placed Bar Index */
+            placed_bar_index: number;
+            /** Placed Event Id */
+            placed_event_id: string;
+            /**
+             * Placed Timestamp
+             * Format: date-time
+             */
+            placed_timestamp: string;
+            /** Price */
+            price: string;
+            /** Quantity */
+            quantity: string;
+            /** Rung Id */
+            rung_id?: string | null;
+            /** Side */
+            side: string;
+        };
+        /** GridTradePerformanceLink */
+        GridTradePerformanceLink: {
+            /** Bar Count */
+            bar_count: number;
+            /** Final Equity */
+            final_equity: string;
+            /**
+             * Linked Section
+             * @constant
+             */
+            linked_section: "performance";
+            /**
+             * Series Channel
+             * @constant
+             */
+            series_channel: "equity_at_end";
+        };
+        /** GridTradeRung */
+        GridTradeRung: {
+            /** Fixed Quote Principals */
+            fixed_quote_principals?: string[];
+            /** Grid Plan Epoch Id */
+            grid_plan_epoch_id: string;
+            /** Managed Order Ids */
+            managed_order_ids?: string[];
+            /** Paired Rung Id */
+            paired_rung_id: string;
+            /** Placed Prices */
+            placed_prices?: string[];
+            /** Requested Base Quantities */
+            requested_base_quantities?: string[];
+            /** Rung Id */
+            rung_id: string;
+            /** Side */
+            side: string;
+        };
+        /** GridTradeSafetyEvent */
+        GridTradeSafetyEvent: {
+            /** Bar Index */
+            bar_index?: number | null;
+            /** Event Id */
+            event_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "liquidation" | "blocked_exposure_interval" | "late_fill_during_cancellation";
+            /** Last Bar Index */
+            last_bar_index?: number | null;
+            /** Reason */
+            reason?: string | null;
+            /** Source Reference */
+            source_reference: string;
+            /** Timestamp */
+            timestamp?: string | null;
+        };
+        /** GridTradeSampling */
+        GridTradeSampling: {
+            /** Aggregate Point Count */
+            aggregate_point_count: number;
+            /** Aggregation */
+            aggregation: string;
+            /** Bucket Size Bars */
+            bucket_size_bars: number;
+            /** Event Anchor Bar Count */
+            event_anchor_bar_count: number;
+            /** Exact Point Count */
+            exact_point_count: number;
+            /** Point Budget */
+            point_budget: number;
+            /**
+             * Policy
+             * @constant
+             */
+            policy: "event-anchored-ohlcv-buckets/v1";
+            /** Retained Point Count */
+            retained_point_count: number;
+            /** Source Bar Count */
+            source_bar_count: number;
+        };
+        /**
+         * GridTradeSectionUnavailable
+         * @description Section-wide unavailability, for example legacy artifacts or exceeded budgets.
+         */
+        GridTradeSectionUnavailable: {
+            /** Detail */
+            detail: string;
+            /**
+             * Reason Code
+             * @enum {string}
+             */
+            reason_code: "legacy_artifact_without_grid_trade_trace" | "run_incomplete_trace" | "accounting_projection_unavailable" | "not_recorded_by_canonical_source" | "fill_not_bound_to_allocation_projection" | "fee_source_mismatch" | "order_not_managed_by_grid_projection" | "per_bar_balance_checkpoints_not_recorded" | "event_budget_exceeded" | "serialization_budget_exceeded" | "source_identity_mismatch";
+            /**
+             * Schema Version
+             * @default grid-trade-evidence/v1
+             * @constant
+             */
+            schema_version: "grid-trade-evidence/v1";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "unavailable";
+        };
+        /** GridTradeTerminalDisposal */
+        GridTradeTerminalDisposal: {
+            /** Final Base Holdings */
+            final_base_holdings: string;
+            /** Final Base Holdings Status */
+            final_base_holdings_status: string;
+            /** Residual Classifications */
+            residual_classifications?: string[] | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "triggered" | "not_triggered";
+            /** Triggering Event Ids */
+            triggering_event_ids?: string[];
+        };
+        /** GridTradeTransition */
+        GridTradeTransition: {
+            /** Bar Index */
+            bar_index?: number | null;
+            /** Decision Outcome */
+            decision_outcome?: string | null;
+            /** From Epoch Index */
+            from_epoch_index?: number | null;
+            /** Reason */
+            reason?: string | null;
+            /** Regime State */
+            regime_state?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Timestamp */
+            timestamp?: string | null;
+            /** To Epoch Index */
+            to_epoch_index?: number | null;
+            /** Transition Id */
+            transition_id: string;
+            /** Validation Passed */
+            validation_passed?: boolean | null;
+        };
+        /**
+         * GridTradeUnavailable
+         * @description Explicit absence of one evidence dimension, never an empty stand-in.
+         */
+        GridTradeUnavailable: {
+            /** Detail */
+            detail: string;
+            /**
+             * Reason Code
+             * @enum {string}
+             */
+            reason_code: "legacy_artifact_without_grid_trade_trace" | "run_incomplete_trace" | "accounting_projection_unavailable" | "not_recorded_by_canonical_source" | "fill_not_bound_to_allocation_projection" | "fee_source_mismatch" | "order_not_managed_by_grid_projection" | "per_bar_balance_checkpoints_not_recorded" | "event_budget_exceeded" | "serialization_budget_exceeded" | "source_identity_mismatch";
+            /** Source Identity */
+            source_identity?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "unavailable";
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -5376,6 +6183,10 @@ export interface components {
          *     findings.
          */
         ResearchDataSelection: {
+            /** Activation Price */
+            activation_price?: string | null;
+            /** Activation Timestamp */
+            activation_timestamp?: string | null;
             /**
              * Analysis Readiness
              * @enum {string}
@@ -5647,6 +6458,33 @@ export interface components {
              * @default false
              */
             truncated: boolean;
+        };
+        /**
+         * ResearchGridTradeSectionResponse
+         * @description The typed Ticket 58 section envelope; the payload is never an untyped dict.
+         */
+        ResearchGridTradeSectionResponse: {
+            /** Artifact Byte Length */
+            artifact_byte_length?: number | null;
+            /** Artifact Digest */
+            artifact_digest?: string | null;
+            /** Artifact Id */
+            artifact_id?: string | null;
+            /** Candidate Ordinal */
+            candidate_ordinal?: number | null;
+            /** Job Id */
+            job_id: string;
+            /** Payload */
+            payload: components["schemas"]["GridTradeEvidenceSection"] | components["schemas"]["GridTradeSectionUnavailable"];
+            /** Project Id */
+            project_id: string;
+            /** Result Id */
+            result_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            section: "grid_and_trades";
         };
         /** ResearchJob */
         ResearchJob: {
@@ -6257,10 +7095,10 @@ export interface components {
             /** Result Id */
             result_id: string;
             /**
-             * Section
+             * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            section: "overview" | "grid_and_trades" | "performance" | "regimes_and_adaptation" | "robustness" | "evidence_and_audit" | "compare";
+            section: "compare" | "evidence_and_audit" | "overview" | "performance" | "regimes_and_adaptation" | "robustness";
         };
         /** ResearchResultSectionState */
         ResearchResultSectionState: {
@@ -6946,7 +7784,7 @@ export interface components {
              */
             available_quote: string;
             /** Category */
-            category?: ("invalid_input" | "insufficient_declared_principal" | "venue_invalid_plan" | "economically_non_positive_adjacent_cycle" | "unavailable_range" | "unsupported_execution_combination") | null;
+            category?: ("invalid_input" | "insufficient_declared_principal" | "venue_invalid_plan" | "economically_non_positive_adjacent_cycle" | "inactive_fixed_range" | "unavailable_range" | "unsupported_execution_combination") | null;
             /** Checked */
             checked: boolean;
             /** Deferred Reason */
@@ -10060,7 +10898,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ResearchResultSectionResponse"];
+                    "application/json": components["schemas"]["ResearchGridTradeSectionResponse"] | components["schemas"]["ResearchResultSectionResponse"];
                 };
             };
             /** @description Validation Error */

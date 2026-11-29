@@ -20,6 +20,8 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
+from backend.research_grid_trade_evidence import legacy_grid_trade_unavailable
+
 RESULT_ARTIFACT_SCHEMA = "research-trial-artifact/v1"
 # A legacy embedded result can predate the typed evidence envelope entirely.
 # Migration may add this marker to the new immutable projection, but the exact
@@ -392,6 +394,17 @@ def _compact_mapping(value: Any, keys: tuple[str, ...]) -> dict[str, Any]:
     return {key: source[key] for key in keys if key in source}
 
 
+def _grid_trade_summary(value: Any) -> dict[str, Any]:
+    """Compact, identity-free availability of the Ticket 58 section for catalogue state."""
+    if isinstance(value, Mapping) and value.get("status") == "computed":
+        return {"status": "computed"}
+    reason = value.get("reason_code") if isinstance(value, Mapping) else None
+    return {
+        "status": "unavailable",
+        "reason_code": reason or "legacy_artifact_without_grid_trade_trace",
+    }
+
+
 def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
     """Return only the small facts needed for lifecycle/catalogue reads."""
     engine = _mapping(result.get("engine"))
@@ -512,6 +525,7 @@ def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
             ),
         ),
         "available_sections": list(ARTIFACT_SECTIONS),
+        "grid_and_trades": _grid_trade_summary(result.get("grid_trade_evidence")),
         "has_regime_evidence": bool(
             result.get("epochs")
             or result.get("transition_evidence")
@@ -556,12 +570,12 @@ def iter_partition_payloads(
     }
     if result.get("regime_evidence") is not None:
         audit["regime_evidence"] = result.get("regime_evidence")
+    grid_trade = result.get("grid_trade_evidence")
     yield (
         "grid_and_trades",
-        {
-            "engine": _compact_mapping(engine, ("symbol", "rejections", "trades")),
-            "paired_cycles": result.get("paired_cycles", {}),
-        },
+        grid_trade
+        if grid_trade is not None
+        else legacy_grid_trade_unavailable().model_dump(mode="json"),
     )
     yield (
         "performance",

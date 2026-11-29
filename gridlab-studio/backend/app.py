@@ -116,7 +116,7 @@ from backend.schemas import (
     ResearchSearchPreview,
     ResearchSearchRequest,
     ResearchResultsCatalogue,
-    ResearchResultSectionResponse,
+    ResearchResultSectionAnyResponse,
     ResearchSelectedResult,
 )
 from backend import benchmark_registry
@@ -3070,7 +3070,7 @@ def get_research_selected_result(
 @app.get(
     "/api/studio/research/projects/{project_id}/results/"
     "search-jobs/{job_id}/trials/{ordinal}/sections/{section}",
-    response_model=ResearchResultSectionResponse,
+    response_model=ResearchResultSectionAnyResponse,
 )
 def get_research_selected_result_section(
     project_id: str,
@@ -3079,7 +3079,7 @@ def get_research_selected_result_section(
     section: str,
     result_id: str | None = None,
     store: SqliteStudioRunStore = Depends(studio_run_store),
-) -> ResearchResultSectionResponse:
+) -> ResearchResultSectionAnyResponse:
     try:
         return build_search_trial_section(
             project_id,

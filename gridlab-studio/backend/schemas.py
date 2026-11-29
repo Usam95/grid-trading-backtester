@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, Generic, Literal, Optional, TypeVar, Union
 
 from pydantic import (
     AwareDatetime,
@@ -1702,6 +1702,14 @@ ResearchResultSectionKey = Literal[
     "evidence_and_audit",
     "compare",
 ]
+ResearchGenericResultSectionKey = Literal[
+    "overview",
+    "performance",
+    "regimes_and_adaptation",
+    "robustness",
+    "evidence_and_audit",
+    "compare",
+]
 
 
 class ResearchResultLinks(_Block):
@@ -1932,11 +1940,31 @@ class ResearchResultSectionResponse(_Block):
     project_id: str
     job_id: str
     candidate_ordinal: Optional[int] = Field(default=None, ge=0)
-    section: ResearchResultSectionKey
+    section: ResearchGenericResultSectionKey
     artifact_id: Optional[str] = None
     artifact_digest: Optional[str] = None
     artifact_byte_length: Optional[int] = Field(default=None, ge=0)
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class ResearchGridTradeSectionResponse(_Block):
+    """The typed Ticket 58 section envelope; the payload is never an untyped dict."""
+
+    result_id: str
+    project_id: str
+    job_id: str
+    candidate_ordinal: Optional[int] = Field(default=None, ge=0)
+    section: Literal["grid_and_trades"]
+    artifact_id: Optional[str] = None
+    artifact_digest: Optional[str] = None
+    artifact_byte_length: Optional[int] = Field(default=None, ge=0)
+    payload: GridTradeSectionPayload
+
+
+ResearchResultSectionAnyResponse = Annotated[
+    Union[ResearchGridTradeSectionResponse, ResearchResultSectionResponse],
+    Field(discriminator="section"),
+]
 
 
 class ExperimentsJobRequest(_Block):
@@ -3752,6 +3780,362 @@ class GridLabRegimeEvidence(_Block):
         return self
 
 
+GRID_TRADE_EVIDENCE_SCHEMA_VERSION = "grid-trade-evidence/v1"
+GRID_TRADE_SAMPLING_POLICY = "event-anchored-ohlcv-buckets/v1"
+GridTradeReasonCode = Literal[
+    "legacy_artifact_without_grid_trade_trace",
+    "run_incomplete_trace",
+    "accounting_projection_unavailable",
+    "not_recorded_by_canonical_source",
+    "fill_not_bound_to_allocation_projection",
+    "fee_source_mismatch",
+    "order_not_managed_by_grid_projection",
+    "per_bar_balance_checkpoints_not_recorded",
+    "event_budget_exceeded",
+    "serialization_budget_exceeded",
+    "source_identity_mismatch",
+]
+GridTradeItemT = TypeVar("GridTradeItemT", bound="_Block")
+
+
+class GridTradeUnavailable(_Block):
+    """Explicit absence of one evidence dimension, never an empty stand-in."""
+
+    status: Literal["unavailable"] = "unavailable"
+    reason_code: GridTradeReasonCode
+    detail: str
+    source_identity: Optional[str] = None
+
+
+class GridTradeComputed(_Block, Generic[GridTradeItemT]):
+    status: Literal["computed"] = "computed"
+    source_identity: str
+    coverage: Literal["complete", "partial"] = "complete"
+    detail: Optional[str] = None
+    items: list[GridTradeItemT] = Field(default_factory=list)
+
+
+class GridTradeCandlePoint(_Block):
+    point_id: str
+    kind: Literal["exact", "aggregate"]
+    start_bar_index: int = Field(ge=0)
+    end_bar_index: int = Field(ge=0)
+    bar_count: int = Field(ge=1)
+    start_timestamp: datetime
+    end_timestamp: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+    equity_at_end: float
+    event_anchor_ids: list[str] = Field(default_factory=list)
+
+
+class GridTradeEpochRecord(_Block):
+    epoch_record_id: str
+    grid_plan_epoch_id: str
+    epoch_index: int
+    previous_epoch_index: Optional[int] = None
+    status: Optional[str] = None
+    bar_index: Optional[int] = None
+    timestamp: Optional[datetime] = None
+    reason: Optional[str] = None
+    lower: Optional[float] = None
+    upper: Optional[float] = None
+    levels: Optional[int] = None
+
+
+class GridTradeRung(_Block):
+    rung_id: str
+    grid_plan_epoch_id: str
+    side: str
+    paired_rung_id: str
+    placed_prices: list[str] = Field(default_factory=list)
+    requested_base_quantities: list[str] = Field(default_factory=list)
+    fixed_quote_principals: list[str] = Field(default_factory=list)
+    managed_order_ids: list[str] = Field(default_factory=list)
+
+
+class GridTradeOrder(_Block):
+    order_id: str
+    managed: bool
+    grid_plan_epoch_id: Optional[str] = None
+    rung_id: Optional[str] = None
+    paired_rung_id: Optional[str] = None
+    side: str
+    price: str
+    quantity: str
+    placed_event_id: str
+    placed_bar_index: int = Field(ge=0)
+    placed_timestamp: datetime
+    final_state: Optional[str] = None
+    cancelled_event_id: Optional[str] = None
+    cancelled_bar_index: Optional[int] = Field(default=None, ge=0)
+    cancel_reason: Optional[str] = None
+    fill_event_ids: list[str] = Field(default_factory=list)
+    paired_obligation_id: Optional[str] = None
+    lot_id: Optional[str] = None
+
+
+class GridTradeFee(_Block):
+    status: Literal["computed", "unavailable"]
+    asset: Optional[str] = None
+    amount: Optional[str] = None
+    reason_code: Optional[GridTradeReasonCode] = None
+    detail: Optional[str] = None
+
+
+class GridTradeFill(_Block):
+    fill_event_id: str
+    order_id: str
+    sequence_in_order: int = Field(ge=1)
+    bar_index: int = Field(ge=0)
+    timestamp: datetime
+    side: str
+    price: str
+    base_quantity: str
+    quote_quantity: str
+    fill_kind: Literal["partial", "complete", "unknown"]
+    reason: str
+    grid_plan_epoch_id: Optional[str] = None
+    rung_id: Optional[str] = None
+    lot_id: Optional[str] = None
+    ledger_entry_id: Optional[str] = None
+    paired_obligation_id: Optional[str] = None
+    fee: GridTradeFee
+
+
+class GridTradeAmount(_Block):
+    asset: str
+    amount: str
+
+
+class GridTradeCycle(_Block):
+    cycle_id: str
+    pair_obligation_id: str
+    origin_epoch_id: str
+    origin_order_id: Optional[str] = None
+    replacement_order_id: str
+    lot_id: str
+    origin_fill_event_ids: list[str] = Field(default_factory=list)
+    closing_fill_event_ids: list[str] = Field(default_factory=list)
+    acquisition_quote_quantity: str
+    proceeds_quote_quantity: str
+    realized_quote_result: str
+    fixed_quote_principal: str
+    attributable_fees: list[GridTradeAmount] = Field(default_factory=list)
+
+
+class GridTradeObligation(_Block):
+    obligation_id: str
+    origin_order_id: str
+    origin_epoch_id: str
+    origin_rung_id: str
+    paired_rung_id: str
+    paired_order_id: str
+    lot_id: str
+    fixed_quote_principal: str
+    paired_base_quantity: str
+    cumulative_net_base_quantity: str
+    cumulative_sold_base_quantity: str
+    residual_base_quantity: str
+    acquisition_quote_quantity: str
+    proceeds_quote_quantity: str
+    attributable_fees: list[GridTradeAmount] = Field(default_factory=list)
+
+
+class GridTradeTerminalDisposal(_Block):
+    status: Literal["triggered", "not_triggered"]
+    triggering_event_ids: list[str] = Field(default_factory=list)
+    final_base_holdings: str
+    final_base_holdings_status: str
+    residual_classifications: Optional[list[str]] = None
+
+
+class GridTradeBalance(_Block):
+    native_asset: str
+    account: str
+    quantity: str
+
+
+class GridTradeInventoryCheckpoint(_Block):
+    checkpoint_id: str
+    bar_index: int = Field(ge=0)
+    timestamp: datetime
+    balances: list[GridTradeBalance] = Field(default_factory=list)
+
+
+class GridTradeAccountingCheckpoint(_Block):
+    checkpoint_id: str
+    bar_index: int = Field(ge=0)
+    timestamp: datetime
+    processing_position: int = Field(ge=0)
+    replay_fingerprint: str
+
+
+class GridTradeAdaptationState(_Block):
+    epoch_record_id: str
+    bar_index: Optional[int] = None
+    timestamp: Optional[datetime] = None
+    regime_state: Optional[str] = None
+    confirmed_state: Optional[str] = None
+    candidate_state: Optional[str] = None
+    decision_outcome: Optional[str] = None
+    requested_action: Optional[str] = None
+    status: Optional[str] = None
+
+
+class GridTradeTransition(_Block):
+    transition_id: str
+    bar_index: Optional[int] = None
+    timestamp: Optional[datetime] = None
+    from_epoch_index: Optional[int] = None
+    to_epoch_index: Optional[int] = None
+    decision_outcome: Optional[str] = None
+    status: Optional[str] = None
+    reason: Optional[str] = None
+    regime_state: Optional[str] = None
+    validation_passed: Optional[bool] = None
+
+
+class GridTradeSafetyEvent(_Block):
+    event_id: str
+    kind: Literal["liquidation", "blocked_exposure_interval", "late_fill_during_cancellation"]
+    bar_index: Optional[int] = None
+    last_bar_index: Optional[int] = None
+    timestamp: Optional[datetime] = None
+    reason: Optional[str] = None
+    source_reference: str
+
+
+class GridTradePerformanceLink(_Block):
+    linked_section: Literal["performance"]
+    series_channel: Literal["equity_at_end"]
+    bar_count: int = Field(ge=0)
+    final_equity: str
+
+
+class GridTradeSampling(_Block):
+    policy: Literal["event-anchored-ohlcv-buckets/v1"]
+    point_budget: int = Field(ge=1)
+    source_bar_count: int = Field(ge=0)
+    retained_point_count: int = Field(ge=0)
+    exact_point_count: int = Field(ge=0)
+    aggregate_point_count: int = Field(ge=0)
+    event_anchor_bar_count: int = Field(ge=0)
+    bucket_size_bars: int = Field(ge=1)
+    aggregation: str
+
+
+class GridTradeIdentity(_Block):
+    symbol: str
+    base_asset: str
+    quote_asset: str
+    dataset_identity: str
+    range_identity: str
+    execution_identity: str
+    admitted_start: Optional[datetime] = None
+    admitted_end: Optional[datetime] = None
+    source_trace_identity: str
+
+
+GridTradeCandlesDimension = Annotated[
+    Union[GridTradeComputed[GridTradeCandlePoint], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeEpochsDimension = Annotated[
+    Union[GridTradeComputed[GridTradeEpochRecord], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeRungsDimension = Annotated[
+    Union[GridTradeComputed[GridTradeRung], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeOrdersDimension = Annotated[
+    Union[GridTradeComputed[GridTradeOrder], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeFillsDimension = Annotated[
+    Union[GridTradeComputed[GridTradeFill], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeCyclesDimension = Annotated[
+    Union[GridTradeComputed[GridTradeCycle], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeObligationsDimension = Annotated[
+    Union[GridTradeComputed[GridTradeObligation], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeTerminalDisposalDimension = Annotated[
+    Union[GridTradeComputed[GridTradeTerminalDisposal], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeInventoryDimension = Annotated[
+    Union[GridTradeComputed[GridTradeInventoryCheckpoint], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeAccountingDimension = Annotated[
+    Union[GridTradeComputed[GridTradeAccountingCheckpoint], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeAdaptationDimension = Annotated[
+    Union[GridTradeComputed[GridTradeAdaptationState], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeTransitionDimension = Annotated[
+    Union[GridTradeComputed[GridTradeTransition], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradeSafetyDimension = Annotated[
+    Union[GridTradeComputed[GridTradeSafetyEvent], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+GridTradePerformanceDimension = Annotated[
+    Union[GridTradeComputed[GridTradePerformanceLink], GridTradeUnavailable],
+    Field(discriminator="status"),
+]
+
+
+class GridTradeEvidenceSection(_Block):
+    """Computed Ticket 58 evidence; every dimension is computed or explicitly unavailable."""
+
+    status: Literal["computed"] = "computed"
+    schema_version: Literal["grid-trade-evidence/v1"] = GRID_TRADE_EVIDENCE_SCHEMA_VERSION
+    identity: GridTradeIdentity
+    sampling: GridTradeSampling
+    candles: GridTradeCandlesDimension
+    epochs: GridTradeEpochsDimension
+    rungs: GridTradeRungsDimension
+    orders: GridTradeOrdersDimension
+    fills: GridTradeFillsDimension
+    cycles: GridTradeCyclesDimension
+    obligations: GridTradeObligationsDimension
+    terminal_disposal: GridTradeTerminalDisposalDimension
+    inventory_checkpoints: GridTradeInventoryDimension
+    accounting_checkpoints: GridTradeAccountingDimension
+    adaptation_states: GridTradeAdaptationDimension
+    adaptation_transitions: GridTradeTransitionDimension
+    safety_events: GridTradeSafetyDimension
+    performance: GridTradePerformanceDimension
+
+
+class GridTradeSectionUnavailable(_Block):
+    """Section-wide unavailability, for example legacy artifacts or exceeded budgets."""
+
+    status: Literal["unavailable"] = "unavailable"
+    schema_version: Literal["grid-trade-evidence/v1"] = GRID_TRADE_EVIDENCE_SCHEMA_VERSION
+    reason_code: GridTradeReasonCode
+    detail: str
+
+
+GridTradeSectionPayload = Annotated[
+    Union[GridTradeEvidenceSection, GridTradeSectionUnavailable],
+    Field(discriminator="status"),
+]
+
+
 class GridLabRunEvidence(_Block):
     schema_version: str
     provenance: GridLabEvidenceProvenance
@@ -3769,6 +4153,9 @@ class GridLabRunEvidence(_Block):
     paired_cycles: Optional[GridLabPairedCycleEvidence] = None
     terminal_disposal: Optional[GridLabTerminalDispositionEvidence] = None
     warnings: list[str] = Field(default_factory=list)
+    # Absent in evidence serialized before Ticket 58; the projection never
+    # reconstructs missing trace records from equity or price curves.
+    grid_trade_evidence: Optional[GridTradeSectionPayload] = None
 
 
 class GridLabRunJobIdentity(_Block):

@@ -73,15 +73,15 @@ a separate migration feature.
 - [ ] Partial fills, multiple fills in one candle, fees in non-quote assets,
   epoch changes, cancelled orders, terminal disposal, and safety events are
   represented without misleading reconstruction.
-- [ ] Market downsampling retains all material execution/event references and
+- [x] Market downsampling retains all material execution/event references and
   clearly reports source versus returned point counts.
-- [ ] A missing evidence dimension is shown as unavailable, not synthesized.
-- [ ] Navigating between two projects with repeated job/result identifiers cannot
+- [x] A missing evidence dimension is shown as unavailable, not synthesized.
+- [x] Navigating between two projects with repeated job/result identifiers cannot
   render a section cached for the other project, and an incomplete Results port
   is rejected before a detail request.
 - [ ] Performance remains usable on a full-history result under a declared point
   and event budget.
-- [ ] Backend contract/property tests, frontend interaction/accessibility tests,
+- [x] Backend contract/property tests, frontend interaction/accessibility tests,
   and a real-backend browser workflow cover zoom and event drill-down.
 
 ## Non-goals
@@ -131,3 +131,21 @@ Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
 warnings, and risks. This ticket does not independently unblock Ticket 61: report
 the current frontier as Ticket 59 or 60, and keep Ticket 61 blocked until every
 Ticket 53–60 is merged.
+
+## Answer (2026-11-29, branch `codex/ticket-58-grid-trade-explorer`, not merged)
+
+Status: **open**. Implemented and verified against the criteria above that are checked. Unchecked criteria are not met:
+
+- Epoch changes, cancelled managed orders, and a canonical non-quote fee asset are not produced by any canonical run exercised here. They are covered only by synthetic records (`gridlab-studio/frontend-research-v2/src/test/gridTradeFixture.ts`) and the synthetic terminal-disposal case in `gridlab-studio/tests/test_ticket58_grid_trade_evidence.py`. The allocation projection hard-codes the fee asset to the quote asset (`gridlab/src/gridlab/engine/projection_accounting.py`, `filled_order`), so a non-quote fee is not provable from the current engine.
+- Full-history performance under a declared budget was not measured; no production archive exists in this checkout (`.studio/production-archive` is absent).
+- Pan, crosshair, and layer toggles are verified in unit/component tests only, not in the browser.
+
+Canonical trace: `grid_and_trades` now carries a typed `GridTradeSectionPayload` (computed or explicit unavailable per dimension) built by `gridlab-studio/backend/research_grid_trade_evidence.py` from `BacktestEngine` events, fills, and the allocation projection. Sampling retains event-bearing, first, last, and epoch-boundary bars exactly and reports source, retained, exact, aggregate, and anchor counts. Legacy artifacts return `legacy_artifact_without_grid_trade_trace`.
+
+Verification (focused only):
+- `python -m pytest gridlab-studio/tests/test_ticket58_grid_trade_evidence.py gridlab-studio/tests/test_ticket57_results_workspace.py`: 23 passed (synthetic in-memory canonical-engine fixtures).
+- Vitest focused set (explorer, model, Results workspace, client, results): 36 passed (mocked port, fixture payload).
+- `tsc -b`: clean. `ruff check`: clean on changed Python files.
+- Playwright `tests/browser/ticket-58-grid-trades.spec.ts`: 2 passed against the real backend on a canonical-engine seed (`tests/seed-ticket58-grid-trades.py`, synthetic candles, not production evidence): desktop zoom, presets, keyboard zoom, marker/table/inspector selection; 390 px no horizontal overflow and inspector drill-down.
+
+Repository pre-existing defect fixed on the path: `research_results.py` called `_compact_mapping` without importing it, which broke every selected search result (Ticket 57 tests failed on the integration base).

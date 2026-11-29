@@ -11,6 +11,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
+
+from pydantic import TypeAdapter
 from urllib.parse import quote
 
 from backend.benchmark_registry import compare_artifacts
@@ -35,11 +37,16 @@ from backend.schemas import (
     ResearchSearchTrial,
     ResearchSelectedResult,
     ResearchResultSectionResponse,
+    ResearchGridTradeSectionResponse,
+    ResearchResultSectionAnyResponse,
+    GridTradeEvidenceSection,
+    GridTradeSectionPayload,
 )
 from gridlab.data.derived_interval import classify_interval_evidence
 from backend.research_artifacts import (
     ARTIFACT_SECTIONS,
     ResultArtifactIntegrityError,
+    _compact_mapping,
     partition_payloads,
     trial_result_id,
 )
@@ -51,6 +58,9 @@ from backend.studio_runs import SqliteStudioRunStore
 
 
 RESULT_SECTIONS = list(ARTIFACT_SECTIONS)
+_GRID_TRADE_PAYLOAD_ADAPTER: TypeAdapter[GridTradeSectionPayload] = TypeAdapter(
+    GridTradeSectionPayload
+)
 SUPPORTED_JOB_FAMILIES = [
     "selected_configuration_run",
     "parameter_search_family",
@@ -1279,8 +1289,8 @@ def build_search_trial_result(
         ResearchResultSectionState(
             key="grid_and_trades",
             label="Grid & trades",
-            status="unavailable",
-            reason="The interactive evidence explorer is intentionally deferred to Ticket 58.",
+            status="available" if _grid_trade_state(trial.result_summary)[0] == "computed" else "unavailable",
+            reason=_grid_trade_state(trial.result_summary)[1],
         ),
         ResearchResultSectionState(
             key="performance",
@@ -1439,6 +1449,54 @@ def build_search_trial_result(
     return selected
 
 
+def _grid_trade_state(summary: dict[str, Any]) -> tuple[str, str]:
+    """The catalogue state is backend-owned; the browser never infers it from a payload."""
+    grid = _mapping(summary.get("grid_and_trades"))
+    if grid.get("status") == "computed":
+        return (
+            "computed",
+            "Canonical grid and trade evidence is an immutable artifact partition loaded on demand.",
+        )
+    code = str(grid.get("reason_code") or "grid_trade_trace_not_recorded")
+    return "unavailable", f"Unavailable: {code.replace('_', ' ')}."
+
+
+def _section_response(
+    *,
+    section: str,
+    payload: dict[str, Any],
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    result_id: str,
+    execution_identity: str | None,
+    artifact_id: str | None = None,
+    artifact_digest: str | None = None,
+    artifact_byte_length: int | None = None,
+) -> ResearchResultSectionAnyResponse:
+    """Type the one section whose payload is a Ticket 58 evidence contract."""
+    common: dict[str, Any] = {
+        "result_id": result_id,
+        "project_id": project_id,
+        "job_id": job_id,
+        "candidate_ordinal": ordinal,
+        "artifact_id": artifact_id,
+        "artifact_digest": artifact_digest,
+        "artifact_byte_length": artifact_byte_length,
+    }
+    if section != "grid_and_trades":
+        return ResearchResultSectionResponse(section=section, payload=payload, **common)
+    typed = _GRID_TRADE_PAYLOAD_ADAPTER.validate_python(payload)
+    if (
+        isinstance(typed, GridTradeEvidenceSection)
+        and typed.identity.execution_identity != execution_identity
+    ):
+        raise ResultArtifactIntegrityError(
+            "grid and trade trace execution identity does not match the search trial"
+        )
+    return ResearchGridTradeSectionResponse(section="grid_and_trades", payload=typed, **common)
+
+
 def build_search_trial_section(
     project_id: str,
     job_id: str,
@@ -1448,7 +1506,7 @@ def build_search_trial_section(
     *,
     expected_result_id: str | None = None,
     allow_legacy_compatibility: bool = False,
-) -> ResearchResultSectionResponse:
+) -> ResearchResultSectionAnyResponse:
     """Return one exact section, loading only its artifact partition.
 
     Production callers migrate a terminal legacy row before reading it.  The
@@ -1518,16 +1576,17 @@ def build_search_trial_section(
             raise ResultArtifactIntegrityError(
                 "immutable result artifact summary does not match its manifest"
             )
-        return ResearchResultSectionResponse(
-            result_id=result_id,
+        return _section_response(
+            section=section,
+            payload=envelope["payload"],
             project_id=project.id,
             job_id=job.id,
-            candidate_ordinal=ordinal,
-            section=section,
+            ordinal=ordinal,
+            result_id=result_id,
+            execution_identity=trial.execution_identity,
             artifact_id=envelope["artifact_id"],
             artifact_digest=envelope["manifest_digest"],
             artifact_byte_length=envelope["artifact_byte_length"],
-            payload=envelope["payload"],
         )
 
     # Compatibility adapter for an explicitly opted-in direct caller.
@@ -1535,11 +1594,12 @@ def build_search_trial_section(
         raise StaleResultError("the exact search trial evidence is unavailable")
     _detailed, detailed_trial = compatibility_detail
     payload = partition_payloads(detailed_trial.result).get(section, {})
-    return ResearchResultSectionResponse(
-        result_id=result_id,
-        project_id=project.id,
-        job_id=job.id,
-        candidate_ordinal=ordinal,
+    return _section_response(
         section=section,
         payload=payload,
+        project_id=project.id,
+        job_id=job.id,
+        ordinal=ordinal,
+        result_id=result_id,
+        execution_identity=trial.execution_identity,
     )

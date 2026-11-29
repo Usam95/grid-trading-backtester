@@ -72,7 +72,11 @@ export type ResearchResultCandidateSummary = components["schemas"]["ResearchResu
 export type ResearchResultProvenance = components["schemas"]["ResearchResultProvenance"];
 export type ResearchSelectedResult = components["schemas"]["ResearchSelectedResult"];
 export type ResearchResultSectionState = components["schemas"]["ResearchResultSectionState"];
-export type ResearchResultSectionResponse = components["schemas"]["ResearchResultSectionResponse"];
+export type ResearchResultSectionResponse =
+  | components["schemas"]["ResearchGridTradeSectionResponse"]
+  | components["schemas"]["ResearchResultSectionResponse"];
+export type ResearchGridTradeSectionResponse = components["schemas"]["ResearchGridTradeSectionResponse"];
+export type ResearchGridTradeSectionPayload = ResearchGridTradeSectionResponse["payload"];
 
 export type LifecycleState = ResearchProject["lifecycle_state"];
 export type ResumeStep = ResearchProject["resume_step"];
@@ -237,7 +241,8 @@ export function isResearchResultsPort(port: ResearchProjectPort): port is Resear
   const candidate = port as Partial<ResearchResultsPort>;
   return typeof candidate.loadResultsCatalogue === "function" &&
     typeof candidate.getSelectedSearchResult === "function" &&
-    typeof candidate.getBenchmarkResult === "function";
+    typeof candidate.getBenchmarkResult === "function" &&
+    typeof candidate.getSearchResultSection === "function";
 }
 
 /** Distinguishable failure kinds so the shell can explain, not just fail. */

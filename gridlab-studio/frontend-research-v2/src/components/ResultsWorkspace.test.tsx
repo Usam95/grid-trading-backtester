@@ -2,12 +2,16 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { describe, expect, it, vi } from "vitest";
 
 import { ResultsWorkspace } from "./ResultsWorkspace";
+import { isResearchResultsPort } from "../research/port";
 import type {
   ResearchProject,
+  ResearchProjectPort,
+  ResearchResultSectionResponse,
   ResearchResultsCatalogue,
   ResearchResultsPort,
   ResearchSelectedResult,
 } from "../research/port";
+import { evidenceFixture } from "../test/gridTradeFixture";
 import type { ResultSelectionRoute } from "../routing";
 
 const PROJECT: ResearchProject = {
@@ -232,7 +236,7 @@ function selectedResult(compatible = true): ResearchSelectedResult {
     ],
     section_states: [
       { key: "overview", label: "Overview", status: "available", reason: "Backend evidence." },
-      { key: "grid_and_trades", label: "Grid & trades", status: "unavailable", reason: "Available in Ticket 58." },
+      { key: "grid_and_trades", label: "Grid & trades", status: "available", reason: "Canonical grid and trade evidence is available." },
       { key: "performance", label: "Performance", status: "available", reason: "Backend evidence." },
       { key: "regimes_and_adaptation", label: "Regimes & adaptation", status: "summary_only", reason: "Summary only." },
       { key: "robustness", label: "Robustness", status: "unavailable", reason: "Available in Ticket 59." },
@@ -468,5 +472,75 @@ describe("ResultsWorkspace", () => {
     resolveFirst({ ...selectedResult(), result_id: "research-result:first" });
     await Promise.resolve();
     expect(container.querySelector(".result-detail__id")?.textContent).toBe("research-result:second");
+  });
+
+  it("renders the typed Ticket 58 explorer from the backend grid section payload", async () => {
+    const port = resultsPort({
+      getSearchResultSection: vi.fn(async (projectId, jobId, ordinal, resultId, section) => ({
+        project_id: projectId,
+        job_id: jobId,
+        result_id: resultId,
+        candidate_ordinal: ordinal,
+        section,
+        payload: evidenceFixture(),
+      } as ResearchResultSectionResponse)),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="grid_and_trades" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+    expect(await screen.findByRole("img", { name: /Evidence chart/ })).toBeTruthy();
+    expect(within(screen.getByRole("img", { name: /Evidence chart/ })).getByRole("button", { name: /Buy fill 1 of order o1/ })).toBeTruthy();
+  });
+
+  it("never reuses a grid section cached for another project with the same job and result identifiers", async () => {
+    const otherProject: ResearchProject = { ...PROJECT, id: "project-58-other" };
+    const port = resultsPort({
+      getSelectedSearchResult: vi.fn(async (projectId, jobId, _ordinal, resultId) => ({
+        ...selectedResult(), project_id: projectId, job_id: jobId, result_id: resultId,
+      })),
+      getSearchResultSection: vi.fn(async (projectId, jobId, ordinal, resultId, section) => ({
+        project_id: projectId,
+        job_id: jobId,
+        result_id: resultId,
+        candidate_ordinal: ordinal,
+        section,
+        payload: { ...evidenceFixture(), identity: { ...evidenceFixture().identity, dataset_identity: `dataset-of-${projectId}` } },
+      } as ResearchResultSectionResponse)),
+    });
+    const selection = { kind: "search_candidate" as const, jobId: "search-57", ordinal: 0, resultId: "research-result:57" };
+    const { rerender } = render(<ResultsWorkspace port={port} project={PROJECT} section="grid_and_trades" selection={selection} />);
+    await screen.findByRole("img", { name: /Evidence chart/ });
+
+    rerender(<ResultsWorkspace port={port} project={otherProject} section="grid_and_trades" selection={selection} />);
+    await waitFor(() => expect(port.getSearchResultSection).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(port.getSearchResultSection).mock.calls[1][0]).toBe(otherProject.id);
+  });
+
+  it("rejects a section whose identity does not match the requested immutable result", async () => {
+    const port = resultsPort({
+      getSearchResultSection: vi.fn(async (projectId, jobId, ordinal, _resultId, section) => ({
+        project_id: projectId,
+        job_id: jobId,
+        result_id: "research-result:another-result",
+        candidate_ordinal: ordinal,
+        section,
+        payload: evidenceFixture(),
+      } as ResearchResultSectionResponse)),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="grid_and_trades" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("different immutable result");
+    expect(screen.queryByRole("img", { name: /Evidence chart/ })).toBeNull();
+  });
+
+  it("rejects a Results port that cannot load detail sections before the workspace mounts", () => {
+    const incomplete = {
+      loadResultsCatalogue: vi.fn(),
+      getSelectedSearchResult: vi.fn(),
+      getBenchmarkResult: vi.fn(),
+    } as unknown as ResearchProjectPort;
+    expect(isResearchResultsPort(incomplete)).toBe(false);
+    expect(isResearchResultsPort({ ...incomplete, getSearchResultSection: vi.fn() } as unknown as ResearchProjectPort)).toBe(true);
   });
 });
