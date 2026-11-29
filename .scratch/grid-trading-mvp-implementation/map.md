@@ -2,6 +2,17 @@
 
 ## Decisions so far
 
+- Ticket 100 — resolved on `codex/ticket-100-causal-research-execution`, based
+  on the integration head containing Ticket 99. Conservative on-start resting
+  orders now wait until a later candle, and latency/combined transforms preserve
+  valid OHLC with content-bound transform identities. Focused engine, fill,
+  Ticket 16/17/18/20, Ticket 19, Ticket 77 parity, and no-lookahead checks passed.
+  Controlled evidence changed from a bar-0 fill/equity 1005/holdings 1.0 to no
+  fill/equity 1000/holdings 0; historical Ticket 17 economics are invalidated
+  and require a later full-scale rerun. Commit `ea4925e` is not merged or pushed.
+  Ticket 101 is unblocked. See
+  [Ticket 100](issues/100-preserve-causal-canonical-research-execution.md).
+
 - Ticket 83 — resolved (2026-09-06). Search identity mismatches now preserve one
   durable failed attempted trial with the expected/actual identity and stable
   error in both serial and process-parallel execution; parallel abort cleanup
