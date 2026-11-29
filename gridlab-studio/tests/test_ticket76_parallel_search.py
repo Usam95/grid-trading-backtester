@@ -348,7 +348,8 @@ def test_real_canonical_process_worker_uses_spawn_and_stages_immutable_output(
 def test_cancellation_stops_admission_and_reports_no_active_workers(tmp_path: Path) -> None:
     tasks = [_task(tmp_path, ordinal) for ordinal in range(8)]
     started = time.monotonic()
-    report = BoundedProcessPool(2, worker_fn=_slow_worker).run(
+    pool = BoundedProcessPool(2, worker_fn=_slow_worker)
+    report = pool.run(
         tasks,
         should_cancel=lambda: time.monotonic() - started >= 0.25,
     )
@@ -357,6 +358,23 @@ def test_cancellation_stops_admission_and_reports_no_active_workers(tmp_path: Pa
     assert report.snapshot.active_workers == 0
     assert report.snapshot.queued_trials > 0
     assert len(report.results) < len(tasks)
+    assert not any(result.status == "CANCELLED" for result in report.results)
+    assert all(not slot.process.is_alive() for slot in pool._slots)
+
+
+def test_snapshot_counts_active_workers_and_serialized_task_envelope(
+    tmp_path: Path,
+) -> None:
+    task = _task(tmp_path, 0)
+    pool = BoundedProcessPool(1, worker_fn=_slow_worker, max_retries=0)
+
+    report = pool.run([task])
+
+    assert report.snapshot.active_workers_high_water == 1
+    assert report.snapshot.active_workers == 0
+    assert report.snapshot.process_message_bytes >= pool._serialised_size(
+        ("task", task)
+    )
 
 
 def test_killed_worker_is_retried_without_false_completion_or_partial_artifact(

@@ -417,6 +417,28 @@ def test_service_cancellation_outcome_matches_serial_and_process_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     outcomes: dict[str, tuple[object, ...]] = {}
+    diagnostic_write_attempts: list[tuple[str, int]] = []
+    original_record_diagnostics = (
+        SqliteStudioRunStore.record_research_search_trial_diagnostics
+    )
+
+    def record_diagnostics_spy(
+        store: SqliteStudioRunStore,
+        job_id: str,
+        ordinal: int,
+        diagnostics: dict[str, object],
+        **kwargs: object,
+    ):
+        diagnostic_write_attempts.append((job_id, ordinal))
+        return original_record_diagnostics(
+            store, job_id, ordinal, diagnostics, **kwargs
+        )
+
+    monkeypatch.setattr(
+        SqliteStudioRunStore,
+        "record_research_search_trial_diagnostics",
+        record_diagnostics_spy,
+    )
 
     for execution_mode in ("serial", "process-parallel"):
         mode_dir = tmp_path / execution_mode
@@ -577,3 +599,4 @@ def test_service_cancellation_outcome_matches_serial_and_process_paths(
         (1, job.trials[1].configuration_identity, "CANCELLED"),
     )
     assert outcomes["serial"][7:] == (1, 0, 1, False)
+    assert diagnostic_write_attempts == []

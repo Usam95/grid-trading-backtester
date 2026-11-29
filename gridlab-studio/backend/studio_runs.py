@@ -5197,7 +5197,8 @@ class SqliteStudioRunStore:
                 or ordinal >= len(summary.trials)
                 or worker_id is None
                 or lifecycle.worker_id != worker_id
-                or lifecycle.status in {"COMPLETED", "CANCELLED", "FAILED"}
+                or lifecycle.status
+                in {"CANCELLING", "COMPLETED", "CANCELLED", "FAILED"}
             ):
                 self._connection.commit()
                 return None

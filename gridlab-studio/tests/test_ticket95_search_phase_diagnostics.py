@@ -30,6 +30,8 @@ def test_wall_partition_is_exclusive_prioritised_and_sums_to_window():
         }
     )
     assert sum(categories.values()) == pytest.approx(partition["window_seconds"])
+    assert partition["attribution_only"] is True
+    assert partition["causal_or_removable_cost"] is False
 
 
 def test_wall_partition_clips_intervals_outside_the_window():
@@ -141,7 +143,7 @@ def test_staged_phase_diagnostics_keep_cache_counts_and_pool_facts_by_stage():
             "worker_cache_diagnostics": {"hits": 3, "misses": 5},
             "diagnostics": {"mode": "normal"},
         },
-        coordinator_wall_seconds=12.5,
+        parallel_batch_wall_seconds=12.5,
     )
     _accumulate_staged_phase_diagnostics(
         aggregate,
@@ -153,7 +155,7 @@ def test_staged_phase_diagnostics_keep_cache_counts_and_pool_facts_by_stage():
             "worker_cache_diagnostics": {"hits": 1, "misses": 2},
             "diagnostics": {"mode": "normal"},
         },
-        coordinator_wall_seconds=3.5,
+        parallel_batch_wall_seconds=3.5,
     )
     _accumulate_staged_phase_diagnostics(
         aggregate,
@@ -165,17 +167,28 @@ def test_staged_phase_diagnostics_keep_cache_counts_and_pool_facts_by_stage():
             "worker_cache_diagnostics": {"hits": 2, "misses": 0},
             "diagnostics": {"mode": "normal"},
         },
-        coordinator_wall_seconds=4.0,
+        parallel_batch_wall_seconds=4.0,
     )
 
     phases = aggregate["staged_phase_diagnostics"]
     broad = phases["BROAD_EXPLORATION"]
     assert broad["batch_count"] == 2
-    assert broad["coordinator_wall_seconds"] == 16.0
+    assert broad["parallel_batch_wall_seconds"] == 16.0
     assert broad["worker_cache_diagnostics"] == {"hits": 4, "misses": 7}
-    assert broad["process_diagnostics"] == {"mode": "normal"}
+    assert broad["process_diagnostics"]["mode"] == "normal"
+    assert broad["process_diagnostics"]["identity_bearing"] is False
+    assert "trial_timings" not in broad["process_diagnostics"]
     assert broad["pool"]["memory_high_water_bytes"] == 120
     assert broad["pool"]["active_workers"] == 2
+    assert aggregate["process_summary"]["identity_bearing"] is False
+    assert aggregate["process_summary"]["configured_workers_high_water"] == 8
+    assert aggregate["process_summary"]["active_workers_high_water"] == 8
+    assert aggregate["process_summary"]["memory"][
+        "per_process_lifetime_peak_working_set_bytes"
+    ] == 120
+    assert aggregate["process_summary"]["timing"][
+        "parallel_batch_wall_seconds"
+    ] == 20.0
     finalist = phases["FINALIST_REPLAY"]
     assert finalist["worker_cache_diagnostics"] == {"hits": 2, "misses": 0}
     assert finalist["pool"]["configured_workers"] == 2
@@ -214,6 +227,7 @@ def test_profile_report_does_not_label_inclusive_pool_wall_as_phase_time():
     assert "not a phase wall measurement" in report
     assert "total process-pool interval includes pool lifecycle" in report
     assert "exclusive pool categories use coordinator perf-counter intervals" in report
+    assert "attribution only and do not identify causal or removable wall cost" in report
     assert "No final comparison has been run yet" in report
     assert "12.394x" in report
     assert "metric-vector" in report

@@ -287,6 +287,18 @@
   real staged-search test remains environment-blocked by workstation/source
   capacity identity before worker startup; no gate was bypassed. See
   [Ticket 98](issues/98-repair-dead-search-worker-recovery.md).
+- Ticket 99 — resolved on `codex/ticket-99-truthful-search-diagnostics`, based
+  on the integration base containing Tickets 97 and 98. Search diagnostics now
+  distinguish priority attribution from removable wall time, process-lifetime
+  from per-trial memory, and worker execution from post-receipt coordinator
+  processing. Staged process/message/timing summaries use documented sum/max
+  aggregation and retain no cumulative trial timing copies. The reduced-scale
+  three-trial/two-stage service fixture measured 7,299 bytes / 29 SQL writes for
+  BROAD_EXPLORATION and 5,968 bytes / 20 writes for LOCAL_REFINEMENT. Focused
+  Ticket 99, 76, 86, 95, 97, 98, and selected 64 tests passed; known 64/78
+  admission-fixture compatibility failures are recorded
+  in the ticket. Not yet merged. See
+  [Ticket 99](issues/99-make-search-diagnostics-truthful-and-bounded.md).
 
 ## Research Studio consolidation continuation — Tickets 52–67
 

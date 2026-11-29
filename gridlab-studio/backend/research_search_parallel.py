@@ -40,6 +40,7 @@ from backend.research_artifacts import (
 from backend.research_search import decorate_staged_evidence, evaluate_hard_gates
 from backend.research_cache import RESEARCH_CACHE
 from backend.research_timing import (
+    ELAPSED_SCOPE_DEFINITIONS,
     ResearchTimingRecorder,
     wall_interval_recording_enabled,
 )
@@ -120,6 +121,7 @@ class PoolSnapshot:
     process_message_bytes: int
     allocation_tracing_enabled: bool = False
     allocation_trace_high_water_bytes: int = 0
+    active_workers_high_water: int = 0
 
 
 @dataclass(frozen=True)
@@ -190,18 +192,37 @@ def _reset_traced_memory_peak() -> None:
 
 
 def process_memory_diagnostics(
-    *, allocation_tracing: bool, allocation_trace_peak_bytes: int = 0
+    *,
+    allocation_tracing: bool,
+    allocation_trace_peak_bytes: int = 0,
+    process_lifetime_peak_working_set_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Describe operational memory measurements without entering evidence identity."""
+    lifetime_peak = (
+        None
+        if process_lifetime_peak_working_set_bytes is None
+        else max(int(process_lifetime_peak_working_set_bytes), 0)
+    )
     return {
+        "identity_bearing": False,
         "mode": "allocation_tracing" if allocation_tracing else "normal",
         "allocation_tracing_enabled": bool(allocation_tracing),
         "process_memory_metric": "peak_working_set_bytes",
         "allocation_trace_peak_bytes": max(int(allocation_trace_peak_bytes), 0),
+        "memory_measurements": {
+            "units": "bytes",
+            "process_tree_aggregate_peak_working_set_bytes": None,
+            "process_tree_measurement_status": "NOT_MEASURED_BY_SEARCH_POOL",
+            "per_process_lifetime_peak_working_set_bytes": lifetime_peak,
+            "per_trial_peak_working_set_bytes": None,
+            "per_trial_measurement_status": "NOT_MEASURED",
+        },
+        "elapsed_scope_definitions": ELAPSED_SCOPE_DEFINITIONS,
         "limitations": (
             "tracemalloc adds Python allocation-tracing overhead and is diagnostic-only; "
-            "peak_working_set_bytes remains the authoritative process-memory measurement "
-            "and neither measurement changes configuration, evidence, or reuse identity."
+            "the reported working-set peak is a per-process lifetime high-water mark, "
+            "not a process-tree aggregate or a per-trial peak; neither measurement "
+            "changes configuration, evidence, or reuse identity."
         ),
     }
 
@@ -377,7 +398,8 @@ def run_canonical_search_trial(
     started = time.perf_counter()
     cpu_started = time.process_time()
     timing = ResearchTimingRecorder(
-        record_wall_intervals=wall_interval_recording_enabled()
+        record_wall_intervals=wall_interval_recording_enabled(),
+        elapsed_scope_id="process_worker_function_through_staging/v1",
     )
     try:
         if cancel_event.is_set():
@@ -608,7 +630,9 @@ def _run_one_task(
             diagnostics=getattr(exc, "research_timing_diagnostics", None),
         )
     if result.diagnostics is None:
-        fallback_timing = ResearchTimingRecorder()
+        fallback_timing = ResearchTimingRecorder(
+            elapsed_scope_id="process_worker_function_through_staging/v1"
+        )
         fallback_timing.add_duration("canonical_replay", result.elapsed_seconds)
         result = replace(
             result,
@@ -682,6 +706,7 @@ class BoundedProcessPool:
         self._task_wall_seconds = 0.0
         self._cpu_seconds = 0.0
         self._memory_high_water = 0
+        self._active_workers_high_water = 0
         self._allocation_trace_high_water = 0
         self._completed = 0
         self._started_at = 0.0
@@ -749,6 +774,7 @@ class BoundedProcessPool:
             process_message_bytes=self._message_bytes,
             allocation_tracing_enabled=self.allocation_tracing,
             allocation_trace_high_water_bytes=self._allocation_trace_high_water,
+            active_workers_high_water=self._active_workers_high_water,
         )
 
     def _consume_message(self, message: dict[str, Any]) -> None:
@@ -876,6 +902,7 @@ class BoundedProcessPool:
         self._task_wall_seconds = 0.0
         self._cpu_seconds = 0.0
         self._memory_high_water = 0
+        self._active_workers_high_water = 0
         self._allocation_trace_high_water = 0
         self._completed = 0
         self._cancel_requested = False
@@ -923,7 +950,11 @@ class BoundedProcessPool:
                             self._handle_dead(slot, pending)
                             continue
                         pending.popleft()
-                        self._message_bytes += self._serialised_size(task)
+                        self._message_bytes += self._serialised_size(("task", task))
+                        self._active_workers_high_water = max(
+                            self._active_workers_high_water,
+                            sum(candidate.task is not None for candidate in self._slots),
+                        )
                 item = self._next_message(pending)
                 if item is None:
                     continue

@@ -47,6 +47,21 @@ WALL_PARTITION_PRIORITY = (
 )
 POOL_IDLE_WALL_CATEGORY = "pool_startup_dispatch_idle"
 
+ELAPSED_SCOPE_DEFINITIONS = {
+    "serial_trial_body_through_seal/v1": {
+        "includes": ["trial execution", "coordinator processing through durable seal"],
+        "excludes": ["queue wait before trial claim", "dispatch", "pipe wait", "result receipt"],
+    },
+    "process_worker_function_through_staging/v1": {
+        "includes": ["worker function from task start through artifact staging"],
+        "excludes": ["queue wait", "dispatch", "pipe wait", "result receipt", "coordinator processing"],
+    },
+    "process_worker_plus_post_receipt_coordinator/v1": {
+        "includes": ["worker function elapsed", "coordinator callback after result receipt through artifact seal"],
+        "excludes": ["queue wait", "dispatch", "pipe wait", "result receipt latency", "final diagnostic write"],
+    },
+}
+
 
 def wall_interval_recording_enabled() -> bool:
     """Keep detailed wall intervals opt-in for the Ticket 95 profile harness."""
@@ -56,9 +71,15 @@ def wall_interval_recording_enabled() -> bool:
 class ResearchTimingRecorder:
     """Collect bounded phase timings and size/count facts for one trial."""
 
-    def __init__(self, *, record_wall_intervals: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        record_wall_intervals: bool = False,
+        elapsed_scope_id: str = "serial_trial_body_through_seal/v1",
+    ) -> None:
         self._started = time.perf_counter()
         self._record_wall_intervals = record_wall_intervals
+        self._elapsed_scope_id = elapsed_scope_id
         self._wall_intervals: list[list[Any]] = []
         self._durations = {phase: 0.0 for phase in RESEARCH_PHASES}
         self._counts: dict[str, int] = {}
@@ -239,10 +260,7 @@ class ResearchTimingRecorder:
             "phase_durations": dict(self._durations),
             "phase_timings": dict(self._durations),
             "phases": {
-                phase: {
-                    "duration_seconds": duration,
-                    "peak_working_set_bytes": self._peak_working_set_bytes,
-                }
+                phase: {"duration_seconds": duration}
                 for phase, duration in self._durations.items()
             },
             "phase_total_seconds": phase_total,
@@ -252,6 +270,9 @@ class ResearchTimingRecorder:
             "compressed_byte_counts": dict(self._compressed_bytes),
             "peak_working_set_bytes": self._peak_working_set_bytes,
             "process_peak_working_set_bytes": self._peak_working_set_bytes,
+            "peak_working_set_scope": "process_lifetime",
+            "per_trial_peak_working_set_bytes": None,
+            "elapsed_scope_id": self._elapsed_scope_id,
             "engine_timings": dict(self._engine_timings),
             "wall_intervals": [list(item) for item in self._wall_intervals],
             "worker_elapsed_seconds": self._worker_elapsed_seconds,
@@ -323,6 +344,8 @@ def partition_wall_window(
     return {
         "window_seconds": window_end - window_start,
         "categories": totals,
+        "attribution_only": True,
+        "causal_or_removable_cost": False,
     }
 
 

@@ -52,12 +52,14 @@ Per-trial phase durations below are accumulated worker-seconds. Dividing by the 
 | pool: worker_data_preparation | 7.481 | 0.070% |
 | sum of parts | 10732.707 | 100.000% |
 
+These exclusive categories are a priority attribution of overlapping worker and coordinator intervals. When replay overlaps coordinator activity, the priority rule assigns that instant to the coordinator category. The partition is exhaustive and non-overlapping, but its category values are attribution only; they do not identify causal or independently removable end-to-end wall cost.
+
 ## Decision
 
 - Declared 512-trial target: 900.0 s; result `MISSED` (11.925x).
 
 - Selected component: `durable cancellation-status polling (250 ms interval)`.
-- Selection evidence: `4997.568266099972` s of coordinator wall time (`46.56391412264915%` of baseline end-to-end) was spent in `coordinator_control`.
+- Selection evidence: `4997.568266099972` s of coordinator wall time (`46.56391412264915%` of baseline end-to-end) was attributed to `coordinator_control`.
 - That category measured `4997.568266099972` s before and `1837.389346700571` s after.
 
 Single measured component `durable cancellation-status polling (250 ms interval)` was retained: build-independent inputs, per-trial execution identities, all normalized artifact evidence sections, and durable outcomes match; end-to-end time improved by at least 10%; memory and durable-byte guardrails passed. Raw family, result, and artifact hashes remain recorded and differ where they bind source/build provenance or generated fixture snapshot metadata.
