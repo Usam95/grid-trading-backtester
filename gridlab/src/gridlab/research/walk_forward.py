@@ -18,6 +18,10 @@ from typing import Any
 
 from gridlab.api.facade import BacktestSpec, _build_data, run_backtest
 from gridlab.core.models import Candle
+from gridlab.research.execution_policy import (
+    conservative_execution_policy,
+    normalize_research_spec,
+)
 from gridlab.research.grid_search import ParamSpace, grid_search
 
 
@@ -250,7 +254,7 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
     """
     if isinstance(space, dict):
         space = ParamSpace(space)
-    base = _spec_dict(base_spec)
+    base = normalize_research_spec(_spec_dict(base_spec))
     initial_cash = Decimal(str(base.get("initial_cash", 10_000.0)))
     required_allocation = Decimal(str(COMMON_ALLOCATION_USDT))
     if initial_cash != required_allocation:
@@ -354,6 +358,7 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
     artifact = {
         "schema": "walk-forward-return-activity-evidence/v1",
         "provenance": {"computed": True, "kind": "COMPUTED"},
+        "execution_policy": conservative_execution_policy(),
         "selection": {"primary_path": "rolling_primary", "expanding_influences_primary": False,
                        "objective": objective, "candidate_space_identity": _stable_identity("candidate-space/v1", space.space)},
         "validation_policy": {"random_cross_validation": "DISALLOWED", "outcome_aware_interval_removal": "DISALLOWED",

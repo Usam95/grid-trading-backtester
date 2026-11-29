@@ -688,7 +688,10 @@ class BacktestEngine:
             ctx0 = StrategyContext(
                 candles[0], make_account(candles[0], 0), tuple(open_orders.values()), (), 0
             )
-            apply_actions(strategy.on_start(ctx0), candles[0], 0, created_bar=-1)
+            # Seed orders are derived from the candle-zero snapshot, so their
+            # first eligible OHLC observation is candle 1 in conservative mode.
+            # Bootstrap inventory above remains a separate open-price fill.
+            apply_actions(strategy.on_start(ctx0), candles[0], 0, created_bar=0)
 
         # -- main loop ------------------------------------------------------
 

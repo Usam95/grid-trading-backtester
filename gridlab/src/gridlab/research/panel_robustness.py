@@ -37,7 +37,16 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from gridlab.api.facade import run_backtest
-from gridlab.research.adverse_execution import STRESS_NAMES, TRANSFORMS, assumption_of
+from gridlab.research.adverse_execution import (
+    STRESS_NAMES,
+    TRANSFORMS,
+    _assumption_from_transform,
+    assumption_of,
+)
+from gridlab.research.execution_policy import (
+    conservative_execution_policy,
+    normalize_research_spec,
+)
 from gridlab.research.regime_classifiers import (
     TrendParameters,
     VolatilityParameters,
@@ -554,10 +563,11 @@ def _stress(
         drawdown = _metric(out, "max_drawdown")
         identity = _execution_identity(stressed_spec)
         inputs_changed = _candles(stressed_records) != _candles(records)
+        assumption = _assumption_from_transform(name, stressed_spec, records, stressed_records)
         items.append(
             {
                 "name": name,
-                "assumption": assumption_of(name, spec, records),
+                "assumption": assumption,
                 "execution_configuration_identity": identity,
                 "changed_execution_configuration": identity != baseline_identity,
                 "changed_replay_inputs": inputs_changed,
@@ -699,7 +709,7 @@ def panel_regime_adverse_evidence(
     measured cost and says so explicitly.
     """
     started = time.monotonic()
-    base = copy.deepcopy(base or {})
+    base = normalize_research_spec(copy.deepcopy(base or {}))
     space = base.get("panel_space") or {}
     proposed = str(base.get("symbol") or PANEL_SYMBOLS[0]).upper()
     canonical_panel_symbols = tuple(PANEL_SYMBOLS)
@@ -767,6 +777,7 @@ def panel_regime_adverse_evidence(
         stress_items = _insufficient_stress(base, reason)
         incomplete_artifact: dict[str, Any] = {
             "schema": "panel-regime-adverse-evidence/v1",
+            "execution_policy": conservative_execution_policy(),
             "provenance": {
                 "computed": False,
                 "kind": "INCOMPLETE",
@@ -1038,6 +1049,7 @@ def panel_regime_adverse_evidence(
 
     artifact: dict[str, Any] = {
         "schema": "panel-regime-adverse-evidence/v1",
+        "execution_policy": conservative_execution_policy(),
         "provenance": {
             "computed": computed,
             "kind": "COMPUTED" if computed else "INCOMPLETE",

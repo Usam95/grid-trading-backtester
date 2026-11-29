@@ -56,6 +56,7 @@ def test_ticket16_separates_primary_and_expanding_paths() -> None:
     evidence = walk_forward_evidence(spec, {"grid.levels": [8]})
     assert evidence["identity"]["artifact_id"].startswith("sha256:")
     assert evidence["identity"]["report_id"].startswith("sha256:")
+    assert evidence["execution_policy"]["fill_mode"] == "conservative"
     assert evidence["selection"]["expanding_influences_primary"] is False
     assert evidence["validation_policy"]["random_cross_validation"] == "DISALLOWED"
     assert len(evidence["folds"]) == len(evidence["expanding_sensitivity"]) == 8
@@ -82,6 +83,21 @@ def test_ticket16_requires_common_allocation_denominator() -> None:
     }
     with pytest.raises(ValueError, match=r"requires initial_cash to equal 250\.0 USDT; received 10000\.0"):
         walk_forward_evidence(spec, {"grid.levels": [8]})
+
+
+def test_ticket16_rejects_optimistic_fill_mode_before_loading_research_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        walk_forward_module,
+        "_build_data",
+        lambda _spec: pytest.fail("contradictory fill mode must be rejected before data access"),
+    )
+    with pytest.raises(ValueError, match="conservative"):
+        walk_forward_evidence(
+            {"initial_cash": 250.0, "fill": {"mode": "optimistic"}},
+            {"grid.levels": [8]},
+        )
 
 
 def test_ticket16_reset_folds_do_not_compound_returns(monkeypatch: pytest.MonkeyPatch) -> None:

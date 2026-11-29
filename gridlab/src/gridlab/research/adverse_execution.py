@@ -19,6 +19,8 @@ verified to have actually changed the execution path.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 from typing import Any, Callable
 
 STRESS_NAMES = ("fee", "aggressive_execution_cost", "participation_queue", "latency", "combined")
@@ -27,6 +29,7 @@ FEE_MULTIPLIER = 5.0
 PARTICIPATION_FRACTION_OF_ORDER = 0.25
 LATENCY_RANGE_RETAINED = 0.25
 AGGRESSIVE_IMPACT_FRACTION = 0.0015
+TRANSFORM_SCHEMA = "adverse-execution-transform/v1"
 
 Records = list[dict[str, Any]]
 Transform = Callable[[dict[str, Any], Records], tuple[dict[str, Any], Records]]
@@ -117,6 +120,8 @@ def _compressed_range_records(records: Records) -> Records:
         low = float(row.get("low", close) or close)
         item["high"] = close + (high - close) * LATENCY_RANGE_RETAINED
         item["low"] = close - (close - low) * LATENCY_RANGE_RETAINED
+        original_open = float(row.get("open", close) if row.get("open") is not None else close)
+        item["open"] = min(max(original_open, item["low"]), item["high"])
         compressed.append(item)
     return compressed
 
@@ -143,13 +148,59 @@ TRANSFORMS: dict[str, Transform] = {
 }
 
 
-def assumption_of(name: str, spec: dict[str, Any], records: Records) -> dict[str, Any]:
-    """Describe, in the artifact, exactly what the named setting changed."""
-    stressed, stressed_records = TRANSFORMS[name](spec, records)
+def _content_identity(value: Any) -> str:
+    payload = json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+        allow_nan=False,
+    ).encode("utf-8")
+    return f"sha256:{hashlib.sha256(payload).hexdigest()}"
+
+
+def _assumption_from_transform(
+    name: str,
+    stressed: dict[str, Any],
+    source_records: Records,
+    stressed_records: Records,
+) -> dict[str, Any]:
+    source_identity = _content_identity(source_records)
+    transformed_identity = _content_identity(stressed_records)
+    execution_configuration = {key: value for key, value in stressed.items() if key != "data"}
+    transform_identity = _content_identity(
+        {
+            "schema": TRANSFORM_SCHEMA,
+            "name": name,
+            "parameters": {
+                "fee_multiplier": FEE_MULTIPLIER if name in {"fee", "combined"} else None,
+                "participation_fraction_of_order": (
+                    PARTICIPATION_FRACTION_OF_ORDER
+                    if name in {"participation_queue", "combined"}
+                    else None
+                ),
+                "latency_range_retained": (
+                    LATENCY_RANGE_RETAINED if name in {"latency", "combined"} else None
+                ),
+                "aggressive_impact_fraction": (
+                    AGGRESSIVE_IMPACT_FRACTION
+                    if name in {"aggressive_execution_cost", "combined"}
+                    else None
+                ),
+            },
+            "source_records_identity": source_identity,
+            "transformed_records_identity": transformed_identity,
+            "transformed_execution_configuration": execution_configuration,
+        }
+    )
     return {
         "fees": stressed.get("fees", {}),
         "fill": stressed.get("fill", {}),
-        "replay_inputs_transformed": stressed_records != records,
+        "replay_inputs_transformed": stressed_records != source_records,
+        "transform_schema": TRANSFORM_SCHEMA,
+        "source_records_identity": source_identity,
+        "transformed_records_identity": transformed_identity,
+        "transform_identity": transform_identity,
         "description": {
             "fee": f"maker and taker fees multiplied by {FEE_MULTIPLIER}",
             "aggressive_execution_cost": (
@@ -167,3 +218,9 @@ def assumption_of(name: str, spec: dict[str, Any], records: Records) -> dict[str
             "combined": "all adverse assumptions applied together",
         }[name],
     }
+
+
+def assumption_of(name: str, spec: dict[str, Any], records: Records) -> dict[str, Any]:
+    """Describe, in the artifact, exactly what the named setting changed."""
+    stressed, stressed_records = TRANSFORMS[name](spec, records)
+    return _assumption_from_transform(name, stressed, records, stressed_records)

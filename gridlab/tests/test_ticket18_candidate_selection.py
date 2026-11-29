@@ -10,7 +10,12 @@ from gridlab.research.candidate_selection import (
 
 
 def _evidence(passed: bool = True) -> dict:
-    return {"identity": {"artifact_id": "ticket"}, "summary": {"gates": {"upstream": {"passed": passed}}}, "gates": {"upstream": {"passed": passed}}}
+    return {
+        "identity": {"artifact_id": "ticket"},
+        "execution_policy": {"fill_mode": "conservative"},
+        "summary": {"gates": {"upstream": {"passed": passed}}},
+        "gates": {"upstream": {"passed": passed}},
+    }
 
 
 def test_only_approved_dimensions_and_stable_enumeration() -> None:
@@ -74,6 +79,41 @@ def test_duplicate_and_failed_trials_are_retained() -> None:
         ticket16=_evidence(), ticket17=_evidence(), dataset_identities=["dev"], fixed_assumptions={"fees": "fixed"},
         evaluator=lambda _spec, _n: {"metrics": {"deflated_sharpe": 0.99, "total_return": .1, "max_drawdown": -.01, "n_trades": 2}},
     )["trial_family_identity"]
+
+
+def test_ticket18_normalizes_implicit_fill_mode_and_records_it_in_identity() -> None:
+    observed: list[dict] = []
+    artifact = select_candidates(
+        {}, {"grid.levels": [8]}, seed=1, trial_budget=1,
+        ticket16=_evidence(), ticket17=_evidence(), dataset_identities=["dev"],
+        fixed_assumptions={},
+        evaluator=lambda spec, _n: observed.append(spec) or {"metrics": {}},
+    )
+
+    assert observed[0]["fill"]["mode"] == "conservative"
+    assert artifact["execution_policy"]["fill_mode"] == "conservative"
+    assert artifact["identity"]["artifact_id"].startswith("candidate-selection/v1:sha256:")
+
+
+def test_ticket18_rejects_contradictory_optimistic_fill_mode() -> None:
+    with pytest.raises(ValueError, match="conservative"):
+        select_candidates(
+            {"fill": {"mode": "optimistic"}}, {"grid.levels": [8]}, seed=1,
+            trial_budget=1, ticket16=_evidence(), ticket17=_evidence(),
+            dataset_identities=["dev"], fixed_assumptions={},
+        )
+
+
+def test_ticket18_fails_closed_when_upstream_evidence_omits_fill_mode() -> None:
+    ticket16 = _evidence()
+    ticket16.pop("execution_policy")
+    artifact = select_candidates(
+        {}, {"grid.levels": [8]}, seed=1, trial_budget=1,
+        ticket16=ticket16, ticket17=_evidence(), dataset_identities=["dev"],
+        fixed_assumptions={}, evaluator=lambda _spec, _n: {"metrics": {}},
+    )
+
+    assert "ticket16_conservative_fill_mode" in artifact["trials"][0]["failure_reasons"]
 
 
 def test_hard_gates_and_dsr_precede_ranking_and_explain_no_candidate() -> None:

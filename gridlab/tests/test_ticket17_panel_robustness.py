@@ -10,15 +10,16 @@ engine actually did.
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 from importlib import import_module
 
 import pytest
 
-pytestmark = pytest.mark.research_integrity
-
-panel_robustness_module = import_module("gridlab.research.panel_robustness")
-walk_forward_module = import_module("gridlab.research.walk_forward")
-
+from gridlab.config.models import FillConfig, SlippageConfig
+from gridlab.core.enums import OrderType, Side
+from gridlab.core.models import Candle, Order
+from gridlab.execution.fills import resolve_fill
+from gridlab.execution.slippage import SlippageModel
 from gridlab.research import adverse_execution
 from gridlab.research.candidate_selection import select_candidates
 from gridlab.research.panel_robustness import (
@@ -31,6 +32,10 @@ from gridlab.research.panel_robustness import (
 from gridlab.research.regime_classifiers import TrendParameters, VolatilityParameters
 
 from ticket17_panel_fixture import candles, next_start, panel_base
+
+pytestmark = pytest.mark.research_integrity
+panel_robustness_module = import_module("gridlab.research.panel_robustness")
+walk_forward_module = import_module("gridlab.research.walk_forward")
 
 
 def _base(**spec: object) -> dict[str, object]:
@@ -86,6 +91,7 @@ def test_ticket17_evidence_is_computed_not_fixture_backed(evidence: dict) -> Non
     assert provenance["computed"] is True, provenance["unverified_sections"]
     assert provenance["unverified_sections"] == []
     assert set(provenance["computed_sections"]) == set(provenance["required_sections"])
+    assert evidence["execution_policy"]["fill_mode"] == "conservative"
 
 
 def test_ticket17_reports_its_measured_execution_budget(evidence: dict) -> None:
@@ -374,6 +380,116 @@ def test_ticket17_stress_assumptions_are_declared(evidence: dict) -> None:
         assumption = item["assumption"]
         assert assumption["description"]
         assert item["changed_execution_configuration"] or assumption["replay_inputs_transformed"]
+        if item["name"] in {"latency", "combined"}:
+            assert assumption["transform_identity"].startswith("sha256:")
+
+
+@pytest.mark.parametrize("name", ["latency", "combined"])
+@pytest.mark.parametrize(
+    ("side", "open_price"),
+    [(Side.BUY, 90.0), (Side.SELL, 110.0)],
+)
+def test_latency_stress_cannot_gap_fill_from_an_open_outside_its_transformed_range(
+    name: str, side: Side, open_price: float
+) -> None:
+    source = [{
+        "timestamp": "2025-01-01T00:00:00+00:00",
+        "open": open_price,
+        "high": 120.0,
+        "low": 80.0,
+        "close": 100.0,
+        "volume": 10.0,
+    }]
+    _, transformed = adverse_execution.TRANSFORMS[name]({}, source)
+    row = transformed[0]
+    candle = Candle(
+        datetime(2025, 1, 1, tzinfo=timezone.utc),
+        row["open"], row["high"], row["low"], row["close"], row["volume"], index=0,
+    )
+    order = Order("T", side, OrderType.LIMIT, 1.0, price=100.0)
+    fill_config = FillConfig()
+    slippage = SlippageModel(SlippageConfig())
+    fill = resolve_fill(order, candle, fill_config, slippage, market_ref_price=100.0)
+    original = source[0]
+    baseline = Candle(
+        candle.timestamp,
+        original["open"], original["high"], original["low"], original["close"],
+        original["volume"], index=0,
+    )
+    baseline_fill = resolve_fill(order, baseline, fill_config, slippage, market_ref_price=100.0)
+
+    assert fill.filled
+    assert candle.low <= candle.open <= candle.high
+    if side is Side.BUY:
+        assert candle.low <= fill.price <= candle.high
+        assert fill.price >= baseline_fill.price
+    else:
+        assert candle.low <= fill.price <= candle.high
+        assert fill.price <= baseline_fill.price
+
+
+def test_adverse_range_transforms_are_deterministic_and_preserve_valid_ohlc() -> None:
+    from random import Random
+
+    rows = [
+        {"open": 150.0, "high": 160.0, "low": 80.0, "close": 100.0, "volume": 1.0},
+        {"open": 50.0, "high": 120.0, "low": 40.0, "close": 100.0, "volume": 1.0},
+        {"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1.0},
+        {"open": 1e250, "high": 1.1e250, "low": 0.9e250, "close": 1e250, "volume": 1.0},
+    ]
+    random = Random(100)
+    for _ in range(64):
+        close = random.uniform(1.0, 10_000.0)
+        low = random.uniform(0.01, close)
+        high = random.uniform(close, close * 2.0)
+        rows.append({
+            "open": random.uniform(low, high),
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": random.uniform(0.0, 100.0),
+        })
+
+    first = adverse_execution._compressed_range_records(rows)
+    second = adverse_execution._compressed_range_records(rows)
+
+    assert first == second
+    assert all(row["low"] <= row["open"] <= row["high"] for row in first)
+    assert all(row["low"] <= row["close"] <= row["high"] for row in first)
+
+
+def test_adverse_transform_identity_binds_parameters_and_transformed_records() -> None:
+    records = [{"open": 90.0, "high": 120.0, "low": 80.0, "close": 100.0, "volume": 10.0}]
+
+    first = adverse_execution.assumption_of("latency", {}, records)
+    repeated = adverse_execution.assumption_of("latency", {}, records)
+    changed = adverse_execution.assumption_of(
+        "latency", {}, [{**records[0], "close": 101.0}]
+    )
+
+    assert first["transform_identity"].startswith("sha256:")
+    assert first["transform_identity"] == repeated["transform_identity"]
+    assert first["transform_identity"] != changed["transform_identity"]
+
+
+def test_ticket17_rejects_optimistic_fill_mode() -> None:
+    with pytest.raises(ValueError, match="conservative"):
+        panel_regime_adverse_evidence({"fill": {"mode": "optimistic"}})
+
+
+def test_ticket17_incomplete_artifact_still_records_effective_fill_mode() -> None:
+    artifact = panel_regime_adverse_evidence(
+        {
+            "symbol": "TEST",
+            "panel_data": {"TEST": {"kind": "dataframe", "records": []}},
+        }
+    )
+
+    assert artifact["provenance"]["computed"] is False
+    assert artifact["execution_policy"]["fill_mode"] == "conservative"
+    assert artifact["identity"]["execution_configuration_identity"] == (
+        panel_robustness_module._execution_identity({"fill": {"mode": "conservative"}})
+    )
 
 
 # --- Invariants ----------------------------------------------------------

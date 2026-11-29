@@ -17,6 +17,10 @@ from typing import Any, Callable
 from gridlab.research.panel_robustness import (
     REQUIRED_SECTIONS as TICKET17_REQUIRED_SECTIONS,
 )
+from gridlab.research.execution_policy import (
+    conservative_execution_policy,
+    normalize_research_spec,
+)
 
 
 APPROVED_SEARCH_PARAMETERS = (
@@ -176,10 +180,17 @@ def select_candidates(
     evaluator: Callable[[dict[str, Any], int], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build the one stable candidate-selection artifact for development evidence."""
+    execution_policy = conservative_execution_policy()
+    base = normalize_research_spec(base)
     trials = enumerate_trials(search_space, seed=seed, budget=trial_budget)
     unique_count = len({_canonical(t["parameters"]) for t in trials})
     family_id = _identity(
-        {"seed": seed, "budget": trial_budget, "trials": [t["parameters"] for t in trials]},
+        {
+            "seed": seed,
+            "budget": trial_budget,
+            "trials": [t["parameters"] for t in trials],
+            "execution_policy": execution_policy,
+        },
         "trial-family/v1",
     )
     outcomes: list[dict[str, Any]] = []
@@ -202,6 +213,26 @@ def select_candidates(
             dsr = metrics.get("deflated_sharpe")
             gates = _gate_values(ticket16 or {}, "ticket16") + _gate_values(
                 ticket17 or {}, "ticket17"
+            )
+            ticket16_policy = (ticket16 or {}).get("execution_policy")
+            ticket17_policy = (ticket17 or {}).get("execution_policy")
+            gates.extend(
+                [
+                    _gate(
+                        "ticket16_conservative_fill_mode",
+                        isinstance(ticket16_policy, dict)
+                        and ticket16_policy.get("fill_mode") == execution_policy["fill_mode"],
+                        "Ticket 16 evidence must declare the frozen conservative fill mode",
+                        source="ticket16",
+                    ),
+                    _gate(
+                        "ticket17_conservative_fill_mode",
+                        isinstance(ticket17_policy, dict)
+                        and ticket17_policy.get("fill_mode") == execution_policy["fill_mode"],
+                        "Ticket 17 evidence must declare the frozen conservative fill mode",
+                        source="ticket17",
+                    ),
+                ]
             )
             # Ticket 17 provenance fails closed. Absent, fixture-backed, or
             # partially computed evidence must never yield Ticket 20 eligibility:
@@ -265,6 +296,7 @@ def select_candidates(
         "development_only": True,
         "holdout_exposed": False,
         "promotion_allowed": False,
+        "execution_policy": execution_policy,
         "selection_profile_identity": _identity(
             {"approved": APPROVED_SEARCH_PARAMETERS, "bounds": DEFAULT_BOUNDS}, "search-profile/v1"
         ),

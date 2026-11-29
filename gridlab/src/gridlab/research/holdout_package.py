@@ -17,6 +17,13 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Callable, Mapping
 
+from gridlab.research.execution_policy import (
+    CONSERVATIVE_FILL_MODE,
+    conservative_execution_policy,
+    declared_fill_mode,
+    require_conservative_fill_mode,
+)
+
 
 REQUIRED_FREEZE_IDENTITIES = frozenset(
     {
@@ -74,6 +81,7 @@ class HoldoutFreeze:
     family_id: str
     candidate_id: str
     identities: Mapping[str, str]
+    fill_mode: str
     holdout_start: datetime
     holdout_end_exclusive: datetime
 
@@ -84,6 +92,7 @@ class HoldoutFreeze:
         family_id: str,
         candidate_id: str,
         identities: Mapping[str, str],
+        fill_mode: str = CONSERVATIVE_FILL_MODE,
         holdout_start: str,
         holdout_end_exclusive: str,
     ) -> HoldoutFreeze:
@@ -95,6 +104,7 @@ class HoldoutFreeze:
             raise ValueError(f"freeze identities are incomplete: missing={missing}, extra={extra}")
         if any(not value for value in identities.values()):
             raise ValueError("freeze identities cannot be empty")
+        fill_mode = require_conservative_fill_mode(fill_mode)
         start = _time(holdout_start, "holdout_start")
         end = _time(holdout_end_exclusive, "holdout_end_exclusive")
         if end <= start:
@@ -110,6 +120,7 @@ class HoldoutFreeze:
             "family_id": family_id,
             "candidate_id": candidate_id,
             "identities": dict(sorted(identities.items())),
+            "execution_policy": conservative_execution_policy(),
             "holdout_start": start,
             "holdout_end_exclusive": end,
         }
@@ -119,6 +130,7 @@ class HoldoutFreeze:
             family_id=family_id,
             candidate_id=candidate_id,
             identities=MappingProxyType(dict(sorted(identities.items()))),
+            fill_mode=fill_mode,
             holdout_start=start,
             holdout_end_exclusive=end,
         )
@@ -126,6 +138,7 @@ class HoldoutFreeze:
 
 @dataclass(frozen=True, slots=True)
 class HoldoutPathResult:
+    fill_mode: str
     net_return: Decimal
     max_drawdown: Decimal
     fills: int
@@ -157,13 +170,16 @@ class HoldoutPathResult:
         accounting_passed: bool,
         data_passed: bool,
         replay_fingerprint: str,
+        fill_mode: str,
     ) -> HoldoutPathResult:
         counts = (fills, cycles, active_months, decisions)
         if any(isinstance(value, bool) or value < 0 for value in counts):
             raise ValueError("holdout counts must be non-negative integers")
         if not replay_fingerprint.startswith("sha256:"):
             raise ValueError("holdout replay fingerprint must be content identified")
+        fill_mode = declared_fill_mode(fill_mode)
         return cls(
+            fill_mode=fill_mode,
             net_return=_decimal(net_return, "net return"),
             max_drawdown=_decimal(max_drawdown, "maximum drawdown"),
             fills=fills,
@@ -221,6 +237,8 @@ def evaluate_holdout(
     if not isinstance(minute, HoldoutPathResult) or not isinstance(event, HoldoutPathResult):
         raise TypeError("holdout runners must return HoldoutPathResult")
     gates = _path_gates("minute", minute) | _path_gates("event", event)
+    gates["minute.fill_mode_matches_freeze"] = minute.fill_mode == freeze.fill_mode
+    gates["event.fill_mode_matches_freeze"] = event.fill_mode == freeze.fill_mode
     gates["fidelity.return_difference"] = abs(minute.net_return - event.net_return) <= Decimal(
         "0.01"
     )
@@ -230,6 +248,7 @@ def evaluate_holdout(
     unresolved = tuple(name for name, passed in sorted(gates.items()) if not passed)
     payload = {
         "freeze_id": freeze.freeze_id,
+        "execution_policy": conservative_execution_policy(),
         "minute_result": asdict(minute),
         "event_result": asdict(event),
         "gate_matrix": gates,

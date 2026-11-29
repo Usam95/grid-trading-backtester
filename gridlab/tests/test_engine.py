@@ -7,9 +7,16 @@ from decimal import Decimal
 import pytest
 
 from gridlab.config.config import BacktestConfig
-from gridlab.config.models import FeeConfig, FillConfig, MarginConfig, SlippageConfig
-from gridlab.core.actions import EngineAction
-from gridlab.core.enums import FillMode, MarketType, Side
+from gridlab.config.models import (
+    BootstrapConfig,
+    FeeConfig,
+    FillConfig,
+    MarginConfig,
+    SlippageConfig,
+)
+from gridlab.core.actions import ActionType, EngineAction
+from gridlab.core.enums import FillMode, MarketType, OrderType, Side
+from gridlab.core.events import OrderPlacedEvent
 from gridlab.engine.engine import BacktestEngine
 from gridlab.strategy.base import Strategy
 
@@ -52,15 +59,110 @@ def test_buy_limit_fills_next_bar_conservative():
     assert res.fills[0].price == pytest.approx(95.0)
 
 
-def test_conservative_does_not_fill_on_seed_bar_if_only_seed_bar_touches():
-    # Bar 0 already touches 95 but order seeded "before" bar 0 (created_bar=-1)
-    # so it IS eligible on bar 0 in conservative mode (seeds are pre-bar).
+def test_conservative_on_start_order_waits_for_the_candle_after_its_snapshot():
+    # The initial rung is derived from candle 0's close. Its own wick cannot
+    # fill it; the same level is eligible when candle 1 arrives.
     candles = make_candles([100.0, 100.0])
-    candles[0].low = 94.0  # bar 0 dips to 94
-    strat = SeedOnceStrategy([EngineAction.place_limit(Side.BUY, 95.0, 1.0)])
+    candles[0].low = 94.0
+    candles[1].low = 94.0
+
+    class SeedFromSnapshot(Strategy):
+        def on_start(self, ctx):
+            return [EngineAction.place_limit(Side.BUY, ctx.candle.close - 5.0, 1.0)]
+
+        def on_bar(self, ctx):
+            return []
+
     cfg = _cfg(fill=FillConfig(mode=FillMode.CONSERVATIVE))
-    res = BacktestEngine(cfg).run(ds(candles), strat)
-    assert len(res.fills) == 1  # seed eligible on bar 0
+    res = BacktestEngine(cfg).run(ds(candles), SeedFromSnapshot())
+
+    assert [fill.bar_index for fill in res.fills] == [1]
+
+
+def test_conservative_fills_precede_observation_and_new_orders_wait_until_next_candle():
+    candles = make_candles([100.0, 100.0, 100.0])
+    for candle in candles:
+        candle.low = 94.0
+
+    class ObserveAndReplenish(Strategy):
+        def on_start(self, ctx):
+            return [EngineAction.place_limit(Side.BUY, 95.0, 1.0)]
+
+        def on_bar(self, ctx):
+            if ctx.bar_index == 0:
+                assert ctx.fills_this_bar == ()
+                assert ctx.account.base_inventory == 0.0
+            elif ctx.bar_index == 1:
+                assert [fill.bar_index for fill in ctx.fills_this_bar] == [1]
+                assert ctx.account.base_inventory == pytest.approx(1.0)
+                return [EngineAction.place_limit(Side.BUY, 95.0, 1.0)]
+            elif ctx.bar_index == 2:
+                assert [fill.bar_index for fill in ctx.fills_this_bar] == [2]
+                assert ctx.account.base_inventory == pytest.approx(2.0)
+            return []
+
+    result = BacktestEngine(
+        _cfg(fill=FillConfig(mode=FillMode.CONSERVATIVE))
+    ).run(ds(candles), ObserveAndReplenish())
+
+    assert [fill.bar_index for fill in result.fills] == [1, 2]
+    assert result.equity[0] == pytest.approx(1000.0)
+    assert result.equity[1] == pytest.approx(1005.0)
+    assert result.equity[2] == pytest.approx(1010.0)
+
+
+def test_conservative_fill_eligibility_property_covers_varied_creation_bars_and_order_types():
+    candles = make_candles([100.0] * 9)
+    for candle in candles:
+        candle.high = 120.0
+        candle.low = 80.0
+
+    class GeneratedRestingOrders(Strategy):
+        def on_start(self, ctx):
+            return [EngineAction.place_limit(Side.BUY, 95.0, 0.05)]
+
+        def on_bar(self, ctx):
+            if ctx.bar_index >= len(candles) - 1:
+                return []
+            order_type = (OrderType.LIMIT, OrderType.STOP, OrderType.STOP_LIMIT)[
+                ctx.bar_index % 3
+            ]
+            if order_type is OrderType.LIMIT:
+                return [EngineAction.place_limit(Side.BUY, 95.0, 0.05)]
+            if order_type is OrderType.STOP:
+                return [EngineAction.place_stop(Side.SELL, 105.0, 0.05)]
+            return [
+                EngineAction(
+                    ActionType.PLACE_ORDER,
+                    side=Side.BUY,
+                    order_type=OrderType.STOP_LIMIT,
+                    price=100.0,
+                    stop_price=105.0,
+                    qty=0.05,
+                )
+            ]
+
+    config = _cfg(
+        fill=FillConfig(mode=FillMode.CONSERVATIVE),
+        bootstrap=BootstrapConfig(base_fraction=0.5),
+    )
+    result = BacktestEngine(config).run(ds(candles), GeneratedRestingOrders())
+    created_bar_by_order = {
+        event.order_id: event.bar_index
+        for event in result.events
+        if isinstance(event, OrderPlacedEvent)
+    }
+    non_bootstrap_fills = [fill for fill in result.fills if fill.reason != "bootstrap"]
+
+    assert len(non_bootstrap_fills) == len(created_bar_by_order)
+    assert all(
+        fill.bar_index > created_bar_by_order[fill.order_id]
+        for fill in non_bootstrap_fills
+    )
+    assert all(
+        fill.bar_index == created_bar_by_order[fill.order_id] + 1
+        for fill in non_bootstrap_fills
+    )
 
 
 def test_flat_run_trade_pnl_equals_equity_change():
@@ -109,6 +211,17 @@ def test_optimistic_fills_same_bar():
     assert len(res.fills) == 1
 
 
+def test_optimistic_on_start_order_keeps_same_bar_eligibility():
+    candles = make_candles([100.0, 100.0])
+    candles[0].low = 94.0
+    strategy = SeedOnceStrategy([EngineAction.place_limit(Side.BUY, 95.0, 1.0)])
+    cfg = _cfg(fill=FillConfig(mode=FillMode.OPTIMISTIC))
+
+    res = BacktestEngine(cfg).run(ds(candles), strategy)
+
+    assert [fill.bar_index for fill in res.fills] == [0]
+
+
 def test_spot_sell_seed_without_inventory_is_rejected():
     candles = make_candles([100.0, 105.0])
     candles[1].high = 106.0
@@ -129,9 +242,13 @@ def test_bootstrap_inventory_enables_sell():
         fill=FillConfig(mode=FillMode.CONSERVATIVE), bootstrap=BootstrapConfig(base_fraction=0.5)
     )
     res = BacktestEngine(cfg).run(ds(candles), strat)
-    # bootstrap buy + the sell
-    assert any(f.reason == "bootstrap" for f in res.fills)
-    assert any(f.side is Side.SELL and f.reason == "limit" for f in res.fills)
+    # Bootstrap remains an independent candle-0 open-price acquisition. The
+    # strategy's on_start sell is derived from candle 0 and waits until bar 1.
+    bootstrap = next(f for f in res.fills if f.reason == "bootstrap")
+    sell = next(f for f in res.fills if f.side is Side.SELL and f.reason == "limit")
+    assert bootstrap.bar_index == 0
+    assert bootstrap.price == pytest.approx(candles[0].open)
+    assert sell.bar_index == 1
 
 
 def test_engine_result_reports_executed_quote_turnover_by_fill_role():

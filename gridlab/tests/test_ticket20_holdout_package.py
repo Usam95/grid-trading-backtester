@@ -64,6 +64,7 @@ def path(
         accounting_passed=True,
         data_passed=True,
         replay_fingerprint="sha256:" + "a" * 64,
+        fill_mode="conservative",
     )
 
 
@@ -83,6 +84,8 @@ def test_complete_minute_and_event_bundle_is_atomic_and_gate_owned() -> None:
     assert bundle.minute_result.net_return == Decimal("0.05")
     assert bundle.event_result.net_return == Decimal("0.045")
     assert bundle.bundle_id.startswith("sha256:")
+    assert bundle.freeze.fill_mode == "conservative"
+    assert bundle.minute_result.fill_mode == bundle.event_result.fill_mode == "conservative"
 
     with pytest.raises(RuntimeError, match="bundle was not produced"):
         evaluate_holdout(
@@ -105,6 +108,45 @@ def test_path_and_fidelity_gates_fail_closed_with_classified_reasons() -> None:
     assert "minute.completed_cycle_activity" in bundle.unresolved_gates
     assert "fidelity.return_difference" in bundle.unresolved_gates
     assert "fidelity.max_drawdown_difference" in bundle.unresolved_gates
+
+
+def test_ticket20_blocks_a_path_whose_effective_fill_mode_disagrees_with_the_freeze() -> None:
+    def optimistic() -> HoldoutPathResult:
+        return HoldoutPathResult.create(
+            net_return="0.05",
+            max_drawdown="-0.02",
+            fills=30,
+            cycles=12,
+            active_months=8,
+            realized_cycle_result="1.25",
+            ending_inventory="0.01",
+            costs="2.00",
+            decisions=20,
+            risk_passed=True,
+            accounting_passed=True,
+            data_passed=True,
+            replay_fingerprint="sha256:" + "b" * 64,
+            fill_mode="optimistic",
+        )
+    bundle = evaluate_holdout(freeze(), minute_runner=optimistic, event_runner=path)
+    conservative = evaluate_holdout(freeze(), minute_runner=path, event_runner=path)
+
+    assert bundle.status == "BLOCKED"
+    assert "minute.fill_mode_matches_freeze" in bundle.unresolved_gates
+    assert bundle.bundle_id != conservative.bundle_id
+
+
+def test_ticket20_freeze_rejects_optimistic_mode() -> None:
+    frozen = freeze()
+    with pytest.raises(ValueError, match="conservative"):
+        HoldoutFreeze.create(
+            family_id="family",
+            candidate_id="candidate",
+            identities=frozen.identities,
+            fill_mode="optimistic",
+            holdout_start="2025-01-01T00:00:00Z",
+            holdout_end_exclusive="2026-01-01T00:00:00Z",
+        )
 
 
 def test_exposure_consumes_family_and_prevents_runner_up_substitution() -> None:
