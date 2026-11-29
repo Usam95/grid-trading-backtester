@@ -90,7 +90,9 @@ This qualification does not prove profitability, robustness, candidate eligibili
 - Current source-scope identity: `sha256:21c2da8b8ee820aac8df4e19e132fbfa319190f2c3bf0ef5a03547b6db1fbd05`
 - Workload report: [Ticket 95 profile](ticket-95-bounded-search-profile.md)
 - Workload identity: `sha256:3600b08c8ec2eb251913804a9a603293e8fbb8570c243bffcd7321806a9f300b`
-- Baseline end-to-end elapsed: `6996.833616` seconds
+- Pre-optimization comparison baseline end-to-end elapsed: `10732.706561` seconds
+- After-run end-to-end elapsed: `6996.833616` seconds
+- End-to-end wall-time reduction: `34.808%`
 - Declared 512-trial wall-time target: `900.0` seconds; outcome `MISSED`
 - Optimization outcome: `OPTIMIZATION_RETAINED`
 - Final comparison: `OPTIMIZATION_RETAINED`
