@@ -11,9 +11,10 @@ from __future__ import annotations
 import copy
 import time
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from uuid import uuid4
 
 from backend import benchmark_registry
@@ -52,7 +53,11 @@ from backend.research_artifacts import (
     build_artifact_record,
     verify_artifact_record,
 )
-from backend.research_timing import ResearchTimingRecorder
+from backend.research_timing import (
+    ResearchTimingRecorder,
+    partition_wall_window,
+    wall_interval_recording_enabled,
+)
 from backend import research_search_parallel
 from backend.research_search_parallel import (
     BoundedProcessPool,
@@ -89,6 +94,7 @@ from gridlab.data.binance_panel import read_synchronized_production_archive
 ACTIVE_SEARCH_STATUSES = frozenset({"QUEUED", "RUNNING", "RESUMABLE"})
 TERMINAL_SEARCH_STATUSES = frozenset({"COMPLETED", "CANCELLED", "FAILED"})
 _CREATION_LOCK = threading.Lock()
+CANCEL_STATUS_POLL_INTERVAL_SECONDS = 0.25
 
 
 class ResearchSearchServiceError(ValueError):
@@ -101,6 +107,41 @@ class ResearchSearchIdentityMismatch(ResearchSearchServiceError):
 
 class ResearchSearchProgressError(ResearchSearchServiceError):
     """The worker could not persist progress while it owned a replay."""
+
+
+class _CancellationStatusPoller:
+    """Bound durable cancellation reads while keeping coordinator polling cheap."""
+
+    def __init__(
+        self,
+        database: Path,
+        job_id: str,
+        *,
+        interval_seconds: float = CANCEL_STATUS_POLL_INTERVAL_SECONDS,
+    ) -> None:
+        if interval_seconds <= 0:
+            raise ValueError("cancellation poll interval must be positive")
+        self.database = database
+        self.job_id = job_id
+        self.interval_seconds = interval_seconds
+        self._last_checked_at: float | None = None
+        self._cancelled = False
+
+    def is_cancelled(self) -> bool:
+        now = time.monotonic()
+        if (
+            self._last_checked_at is not None
+            and now - self._last_checked_at < self.interval_seconds
+        ):
+            return self._cancelled
+        with SqliteStudioRunStore(self.database) as store:
+            current = store.get_research_search_job_status(self.job_id)
+        self._last_checked_at = time.monotonic()
+        self._cancelled = current is None or current.status in {
+            "CANCELLING",
+            "CANCELLED",
+        }
+        return self._cancelled
 
 
 TrialExecutor = Callable[
@@ -140,6 +181,61 @@ def _record_trial_diagnostics_or_raise(
             "worker lease lost while recording research timings"
         )
     return updated
+
+
+_WALL_BATCH_KEYS = ("wall_partition",)
+
+
+@contextmanager
+def _coordinator_leaf(
+    sink: list[list[Any]], name: str, *, enabled: bool
+) -> Iterator[None]:
+    if not enabled:
+        yield
+        return
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        sink.append([name, started, time.perf_counter()])
+
+
+def _accumulate_staged_phase_diagnostics(
+    aggregate: dict[str, Any],
+    stage: str,
+    batch: dict[str, Any],
+    *,
+    coordinator_wall_seconds: float,
+) -> None:
+    """Keep operational worker/cache facts grouped by durable search stage."""
+    phases = aggregate.setdefault("staged_phase_diagnostics", {})
+    phase = phases.setdefault(
+        stage,
+        {
+            "batch_count": 0,
+            "coordinator_wall_seconds": 0.0,
+            "worker_cache_diagnostics": {},
+            "pool": {},
+        },
+    )
+    phase["batch_count"] += 1
+    phase["coordinator_wall_seconds"] += max(float(coordinator_wall_seconds), 0.0)
+    for key, value in (batch.get("worker_cache_diagnostics") or {}).items():
+        phase["worker_cache_diagnostics"][str(key)] = (
+            phase["worker_cache_diagnostics"].get(str(key), 0) + int(value)
+        )
+    pool = phase["pool"]
+    for key, value in batch.items():
+        if key in {"worker_cache_diagnostics", "diagnostics", *_WALL_BATCH_KEYS}:
+            continue
+        if key in {"memory_high_water_bytes", "process_message_bytes"}:
+            pool[key] = max(int(pool.get(key, 0)), int(value or 0))
+        else:
+            pool[key] = value
+    if "diagnostics" in batch:
+        phase["process_diagnostics"] = batch["diagnostics"]
+    if "wall_partition" in batch:
+        phase.setdefault("wall_partition", []).append(batch["wall_partition"])
 
 
 def _project_or_error(project_id: str, store: SqliteStudioRunStore) -> ResearchProject:
@@ -658,6 +754,10 @@ class ResearchSearchApplicationService:
         bar_total = 0
         completed_results = 0
         worker_cache_diagnostics: dict[str, int] = {}
+        record_wall_intervals = wall_interval_recording_enabled()
+        coordinator_leaves: list[list[Any]] = []
+        worker_intervals: list[list[Any]] = []
+        result_seconds: list[float] = []
 
         def heartbeat(
             snapshot: Any,
@@ -725,17 +825,27 @@ class ResearchSearchApplicationService:
                     "worker lease lost before process admission"
                 )
 
+        cancellation_status = _CancellationStatusPoller(database, job_id)
+
         def cancelled() -> bool:
-            with SqliteStudioRunStore(database) as store:
-                current = store.get_research_search_job_status(job_id)
-            return current is None or current.status in {"CANCELLING", "CANCELLED"}
+            with _coordinator_leaf(
+                coordinator_leaves,
+                "coordinator_control",
+                enabled=record_wall_intervals,
+            ):
+                return cancellation_status.is_cancelled()
 
         # The worker callback carries the real total.  Pool snapshots are
         # intentionally operational and never participate in trial identity.
         def on_worker_progress(
             ordinal: int, completed: int, total: int, snapshot: Any
         ) -> None:
-            heartbeat(snapshot, ordinal=ordinal, completed=completed, total=total)
+            with _coordinator_leaf(
+                coordinator_leaves,
+                "coordinator_heartbeat",
+                enabled=record_wall_intervals,
+            ):
+                heartbeat(snapshot, ordinal=ordinal, completed=completed, total=total)
 
         def on_result(result: WorkerResult, snapshot: Any) -> None:
             nonlocal completed_results
@@ -759,7 +869,11 @@ class ResearchSearchApplicationService:
                     raise ResearchSearchProgressError(
                         f"worker completed trial {result.ordinal} without an artifact reference"
                     )
-                with timing.phase("verification"):
+                with _coordinator_leaf(
+                    coordinator_leaves,
+                    "coordinator_artifact_verification",
+                    enabled=record_wall_intervals,
+                ), timing.phase("verification"):
                     record = read_staged_artifact(
                         reference, expected_job_id=job_id, expected_ordinal=result.ordinal
                     )
@@ -857,7 +971,11 @@ class ResearchSearchApplicationService:
                         "diagnostics": getattr(result, "diagnostics", None) or {},
                     }
                 )
-                with timing.phase("persistence"):
+                with _coordinator_leaf(
+                    coordinator_leaves,
+                    "coordinator_durable_persistence",
+                    enabled=record_wall_intervals,
+                ), timing.phase("persistence"):
                     with SqliteStudioRunStore(database) as store:
                         updated = store.seal_research_search_trial(
                             job_id,
@@ -887,7 +1005,11 @@ class ResearchSearchApplicationService:
                         current_process_peak_working_set_bytes(),
                     ),
                 )
-                with SqliteStudioRunStore(database) as store:
+                with _coordinator_leaf(
+                    coordinator_leaves,
+                    "coordinator_durable_persistence",
+                    enabled=record_wall_intervals,
+                ), SqliteStudioRunStore(database) as store:
                     stored = store.record_research_search_trial_diagnostics(
                         job_id,
                         result.ordinal,
@@ -1013,7 +1135,28 @@ class ResearchSearchApplicationService:
                 raise ResearchSearchProgressError(
                     f"worker returned unsupported status {result.status!r}"
                 )
-            heartbeat(snapshot)
+            with _coordinator_leaf(
+                coordinator_leaves,
+                "coordinator_heartbeat",
+                enabled=record_wall_intervals,
+            ):
+                heartbeat(snapshot)
+
+        def on_result_timed(result: WorkerResult, snapshot: Any) -> None:
+            if not record_wall_intervals:
+                on_result(result, snapshot)
+                return
+            started = time.perf_counter()
+            try:
+                on_result(result, snapshot)
+            finally:
+                result_seconds.append(time.perf_counter() - started)
+                worker_intervals.extend(
+                    list(item)
+                    for item in (getattr(result, "diagnostics", None) or {}).get(
+                        "wall_intervals", []
+                    )
+                )
 
         pool_kwargs: dict[str, Any] = {}
         if diagnostic_mode:
@@ -1022,12 +1165,16 @@ class ResearchSearchApplicationService:
             pool_kwargs["diagnostic_mode"] = True
         pool = BoundedProcessPool(worker_count, **pool_kwargs)
         try:
+            pool_started = time.perf_counter() if record_wall_intervals else None
             report = pool.run(
                 tasks,
                 should_cancel=cancelled,
                 on_progress=on_worker_progress,
-                on_result=on_result,
+                on_result=(
+                    on_result_timed if record_wall_intervals else on_result
+                ),
             )
+            pool_ended = time.perf_counter() if record_wall_intervals else None
         except ResearchSearchIdentityMismatch:
             # The pool admits all queued work as RUNNING before the first
             # result returns. If identity failure aborts the pool, close any
@@ -1088,7 +1235,34 @@ class ResearchSearchApplicationService:
             allocation_trace_peak_bytes=final.allocation_trace_high_water_bytes,
         )
         process_diagnostics["trial_timings"] = timing_diagnostics
-        return {
+        wall_partition = None
+        if pool_started is not None and pool_ended is not None:
+            leaf_seconds: dict[str, float] = {}
+            for name, leaf_started, leaf_ended in coordinator_leaves:
+                leaf_seconds[name] = leaf_seconds.get(name, 0.0) + (
+                    leaf_ended - leaf_started
+                )
+            wall_partition = partition_wall_window(
+                pool_started,
+                pool_ended,
+                [
+                    (str(name), float(leaf_started), float(leaf_ended))
+                    for name, leaf_started, leaf_ended in [
+                        *coordinator_leaves,
+                        *worker_intervals,
+                    ]
+                ],
+            )
+            wall_partition.update(
+                {
+                    "pool_started_perf": pool_started,
+                    "pool_ended_perf": pool_ended,
+                    "coordinator_leaf_seconds": leaf_seconds,
+                    "coordinator_result_seconds": sum(result_seconds),
+                    "worker_interval_count": len(worker_intervals),
+                }
+            )
+        result_diagnostics = {
             "configured_workers": final.configured_workers,
             "active_workers": final.active_workers,
             "queued_trials": final.queued_trials,
@@ -1100,6 +1274,9 @@ class ResearchSearchApplicationService:
             "worker_cache_diagnostics": worker_cache_diagnostics,
             "diagnostics": process_diagnostics,
         }
+        if wall_partition is not None:
+            result_diagnostics["wall_partition"] = wall_partition
+        return result_diagnostics
 
     @staticmethod
     def _refresh_staged_outcomes(job: ResearchSearchJob) -> ResearchSearchJob:
@@ -1820,6 +1997,7 @@ class ResearchSearchApplicationService:
                         root = Path(getattr(repository, "root", DEFAULT_ARCHIVE))
                     else:
                         root = Path(repository_root)
+                    phase_started = time.perf_counter()
                     diagnostics = self._execute_parallel_trials(
                         job_id=job_id,
                         database=database,
@@ -1834,11 +2012,17 @@ class ResearchSearchApplicationService:
                         legacy_compatibility=legacy_compatibility,
                         diagnostic_mode=diagnostic_mode,
                     )
+                    _accumulate_staged_phase_diagnostics(
+                        aggregate_parallel,
+                        current.stage,
+                        diagnostics,
+                        coordinator_wall_seconds=time.perf_counter() - phase_started,
+                    )
                     aggregate_parallel.update(
                         {
                             key: value
                             for key, value in diagnostics.items()
-                            if key != "worker_cache_diagnostics"
+                            if key not in {"worker_cache_diagnostics", "diagnostics", "wall_partition"}
                         }
                     )
                 else:
@@ -1928,13 +2112,32 @@ class ResearchSearchApplicationService:
             with SqliteStudioRunStore(database) as store:
                 final = store.get_research_search_job_status(job_id)
                 if final is not None:
+                    staged_phase_diagnostics = aggregate_parallel.get(
+                        "staged_phase_diagnostics", {}
+                    )
+                    cache_diagnostics = RESEARCH_CACHE.scope_diagnostics(cache_scope)
+                    for stage, phase in staged_phase_diagnostics.items():
+                        for key, value in phase.get(
+                            "worker_cache_diagnostics", {}
+                        ).items():
+                            cache_diagnostics[f"{stage}.{key}"] = int(value)
+                    aggregate_fields = {
+                        key: value
+                        for key, value in aggregate_parallel.items()
+                        if key not in {"staged_phase_diagnostics", "wall_partition"}
+                    }
+                    diagnostics = {
+                        **final.diagnostics,
+                        "staged_phases": staged_phase_diagnostics,
+                    }
+                    if "diagnostics" in aggregate_parallel:
+                        diagnostics["process"] = aggregate_parallel["diagnostics"]
                     store.save_research_search_job(
                         final.model_copy(
                             update={
-                                "cache_diagnostics": {
-                                    **RESEARCH_CACHE.scope_diagnostics(cache_scope),
-                                },
-                                **aggregate_parallel,
+                                "cache_diagnostics": cache_diagnostics,
+                                "diagnostics": diagnostics,
+                                **aggregate_fields,
                                 "eta_confidence": "high"
                                 if final.finalist_ordinals
                                 else "medium",
@@ -2523,6 +2726,7 @@ class ResearchSearchApplicationService:
             with SqliteStudioRunStore(database) as store:
                 current = store.get_research_search_job_status(job_id)
                 if current is not None:
+                    parallel_diagnostics.pop("wall_partition", None)
                     cache_diagnostics = {
                         **RESEARCH_CACHE.scope_diagnostics(cache_scope),
                         **parallel_diagnostics.pop("worker_cache_diagnostics", {}),
