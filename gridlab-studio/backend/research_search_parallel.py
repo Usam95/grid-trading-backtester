@@ -14,13 +14,13 @@ import json
 import multiprocessing as mp
 import os
 import pickle
-import queue
 import shutil
 import tempfile
 import time
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from multiprocessing.connection import wait
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
@@ -477,119 +477,159 @@ def run_canonical_search_trial(
         raise
 
 
+class _ChildCancelSignal:
+    """Cooperative cancel flag fed by coordinator messages on the task pipe.
+
+    The coordinator only sends tasks to idle children, so any message seen while
+    a trial is running is a control message.
+    """
+
+    def __init__(self, connection: Any) -> None:
+        self._connection = connection
+        self._cancelled = False
+
+    def note(self, kind: str) -> None:
+        if kind in {"cancel", "stop"}:
+            self._cancelled = True
+
+    def is_set(self) -> bool:
+        try:
+            while not self._cancelled and self._connection.poll(0):
+                self.note(self._connection.recv()[0])
+        except (EOFError, OSError):
+            self._cancelled = True
+        return self._cancelled
+
+
 def _worker_loop(
-    task_queue: Any,
-    result_queue: Any,
+    connection: Any,
     worker_id: str,
     worker_fn: Callable[[Any, Any, Callable[[int, int], None]], WorkerResult],
-    cancel_event: Any,
     allocation_tracing: bool = False,
 ) -> None:
-    with _allocation_tracing(allocation_tracing):
-        result_queue.put({"kind": "ready", "worker_id": worker_id})
-        while True:
-            task = task_queue.get()
-            if task is None:
-                return
-            result_queue.put(
-                {
-                    "kind": "started",
-                    "worker_id": worker_id,
-                    "job_id": task.job_id,
-                    "ordinal": task.ordinal,
-                }
-            )
-
-            def progress(completed: int, total: int) -> None:
-                result_queue.put(
+    cancel_signal = _ChildCancelSignal(connection)
+    try:
+        with _allocation_tracing(allocation_tracing):
+            connection.send({"kind": "ready", "worker_id": worker_id})
+            while True:
+                kind, payload = connection.recv()
+                if kind in {"stop", "cancel"}:
+                    cancel_signal.note(kind)
+                    if kind == "stop":
+                        return
+                    continue
+                task = payload
+                connection.send(
                     {
-                        "kind": "progress",
+                        "kind": "started",
                         "worker_id": worker_id,
                         "job_id": task.job_id,
                         "ordinal": task.ordinal,
-                        "completed": int(completed),
-                        "total": int(total),
                     }
                 )
+                _run_one_task(
+                    connection, worker_id, worker_fn, cancel_signal, task, allocation_tracing
+                )
+    except (EOFError, OSError):
+        # The coordinator closed its end; there is no one left to report to.
+        return
 
-            started = time.perf_counter()
-            cpu_started = time.process_time()
-            if allocation_tracing:
-                _reset_traced_memory_peak()
-            try:
-                result = worker_fn(task, cancel_event, progress)
-            except SearchWorkerCancelled as exc:
-                discard_staged_trial_staging(
-                    task.staging_root, job_id=task.job_id, ordinal=task.ordinal
-                )
-                result = WorkerResult(
-                    job_id=task.job_id,
-                    ordinal=task.ordinal,
-                    worker_id=worker_id,
-                    status="CANCELLED",
-                    error=str(exc),
-                    elapsed_seconds=time.perf_counter() - started,
-                    cpu_seconds=0.0,
-                    peak_memory_bytes=_process_memory_bytes(),
-                    diagnostics=getattr(exc, "research_timing_diagnostics", None),
-                )
-            except Exception as exc:  # preserve a trial-local failure
-                discard_staged_trial_staging(
-                    task.staging_root, job_id=task.job_id, ordinal=task.ordinal
-                )
-                result = WorkerResult(
-                    job_id=task.job_id,
-                    ordinal=task.ordinal,
-                    worker_id=worker_id,
-                    status="FAILED",
-                    error=f"{type(exc).__name__}: {exc}",
-                    elapsed_seconds=time.perf_counter() - started,
-                    cpu_seconds=max(time.process_time() - cpu_started, 0.0),
-                    peak_memory_bytes=_process_memory_bytes(),
-                    diagnostics=getattr(exc, "research_timing_diagnostics", None),
-                )
-            if result.diagnostics is None:
-                fallback_timing = ResearchTimingRecorder()
-                fallback_timing.add_duration(
-                    "canonical_replay", result.elapsed_seconds
-                )
-                result = replace(
-                    result,
-                    diagnostics=fallback_timing.finalize(
-                        status=result.status,
-                        worker_elapsed_seconds=result.elapsed_seconds,
-                        process_elapsed_seconds=result.elapsed_seconds,
-                        end_to_end_elapsed_seconds=result.elapsed_seconds,
-                        peak_working_set_bytes=result.peak_memory_bytes,
-                    ),
-                )
-            if allocation_tracing:
-                result = replace(
-                    result,
-                    allocation_trace_peak_bytes=max(
-                        result.allocation_trace_peak_bytes,
-                        _traced_memory_peak_bytes(),
-                    ),
-                )
-            if result.worker_id != worker_id:
-                result = replace(result, worker_id=worker_id)
-            result_queue.put(
-                {
-                    "kind": "result",
-                    "worker_id": worker_id,
-                    "payload": result,
-                }
-            )
+
+def _run_one_task(
+    connection: Any,
+    worker_id: str,
+    worker_fn: Callable[[Any, Any, Callable[[int, int], None]], WorkerResult],
+    cancel_signal: _ChildCancelSignal,
+    task: Any,
+    allocation_tracing: bool,
+) -> None:
+    def progress(completed: int, total: int) -> None:
+        connection.send(
+            {
+                "kind": "progress",
+                "worker_id": worker_id,
+                "job_id": task.job_id,
+                "ordinal": task.ordinal,
+                "completed": int(completed),
+                "total": int(total),
+            }
+        )
+
+    started = time.perf_counter()
+    cpu_started = time.process_time()
+    if allocation_tracing:
+        _reset_traced_memory_peak()
+    try:
+        result = worker_fn(task, cancel_signal, progress)
+    except SearchWorkerCancelled as exc:
+        discard_staged_trial_staging(
+            task.staging_root, job_id=task.job_id, ordinal=task.ordinal
+        )
+        result = WorkerResult(
+            job_id=task.job_id,
+            ordinal=task.ordinal,
+            worker_id=worker_id,
+            status="CANCELLED",
+            error=str(exc),
+            elapsed_seconds=time.perf_counter() - started,
+            cpu_seconds=0.0,
+            peak_memory_bytes=_process_memory_bytes(),
+            diagnostics=getattr(exc, "research_timing_diagnostics", None),
+        )
+    except Exception as exc:  # preserve a trial-local failure
+        discard_staged_trial_staging(
+            task.staging_root, job_id=task.job_id, ordinal=task.ordinal
+        )
+        result = WorkerResult(
+            job_id=task.job_id,
+            ordinal=task.ordinal,
+            worker_id=worker_id,
+            status="FAILED",
+            error=f"{type(exc).__name__}: {exc}",
+            elapsed_seconds=time.perf_counter() - started,
+            cpu_seconds=max(time.process_time() - cpu_started, 0.0),
+            peak_memory_bytes=_process_memory_bytes(),
+            diagnostics=getattr(exc, "research_timing_diagnostics", None),
+        )
+    if result.diagnostics is None:
+        fallback_timing = ResearchTimingRecorder()
+        fallback_timing.add_duration("canonical_replay", result.elapsed_seconds)
+        result = replace(
+            result,
+            diagnostics=fallback_timing.finalize(
+                status=result.status,
+                worker_elapsed_seconds=result.elapsed_seconds,
+                process_elapsed_seconds=result.elapsed_seconds,
+                end_to_end_elapsed_seconds=result.elapsed_seconds,
+                peak_working_set_bytes=result.peak_memory_bytes,
+            ),
+        )
+    if allocation_tracing:
+        result = replace(
+            result,
+            allocation_trace_peak_bytes=max(
+                result.allocation_trace_peak_bytes,
+                _traced_memory_peak_bytes(),
+            ),
+        )
+    if result.worker_id != worker_id:
+        result = replace(result, worker_id=worker_id)
+    connection.send({"kind": "result", "worker_id": worker_id, "payload": result})
 
 
 @dataclass
 class _WorkerSlot:
     index: int
     worker_id: str
-    task_queue: Any
+    connection: Any
     process: Any
     task: SearchWorkerTask | None = None
     attempt: int = 0
+    ready: bool = False
+    started_at: float = 0.0
+
+
+WORKER_STARTUP_TIMEOUT_SECONDS = 300.0
 
 
 class BoundedProcessPool:
@@ -619,8 +659,7 @@ class BoundedProcessPool:
             allocation_tracing = diagnostic_mode
         self.allocation_tracing = bool(allocation_tracing)
         self._context = mp.get_context("spawn")
-        self._result_queue: Any | None = None
-        self._cancel_event: Any | None = None
+        self._cancel_requested = False
         self._slots: list[_WorkerSlot] = []
         self._message_bytes = 0
         self._results: list[WorkerResult] = []
@@ -632,24 +671,40 @@ class BoundedProcessPool:
         self._started_at = 0.0
 
     def _start_slot(self, index: int, attempt: int) -> _WorkerSlot:
-        assert self._result_queue is not None
-        assert self._cancel_event is not None
         worker_id = f"research-process-{index + 1}-attempt-{attempt + 1}"
-        task_queue = self._context.Queue(maxsize=1)
+        coordinator_end, child_end = self._context.Pipe(duplex=True)
         process = self._context.Process(
             target=_worker_loop,
-            args=(
-                task_queue,
-                self._result_queue,
-                worker_id,
-                self.worker_fn,
-                self._cancel_event,
-                self.allocation_tracing,
-            ),
+            args=(child_end, worker_id, self.worker_fn, self.allocation_tracing),
             daemon=True,
         )
-        process.start()
-        return _WorkerSlot(index, worker_id, task_queue, process, attempt=attempt)
+        try:
+            process.start()
+        except BaseException:
+            try:
+                child_end.close()
+            except OSError:
+                pass
+            try:
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=1)
+            except (AssertionError, OSError):
+                pass
+            try:
+                coordinator_end.close()
+            except OSError:
+                pass
+            raise
+        child_end.close()
+        return _WorkerSlot(
+            index,
+            worker_id,
+            coordinator_end,
+            process,
+            attempt=attempt,
+            started_at=time.perf_counter(),
+        )
 
     @staticmethod
     def _serialised_size(value: Any) -> int:
@@ -696,6 +751,7 @@ class BoundedProcessPool:
                 slot.process.join(timeout=1)
             replacement = self._start_slot(slot.index, slot.attempt + 1)
             replacement.task = None
+            self._close_connection(slot)
             self._slots[slot.index] = replacement
             if task is not None:
                 discard_staged_trial_staging(
@@ -713,46 +769,74 @@ class BoundedProcessPool:
             slot.process.exitcode,
         )
 
-    def _get_message_or_replace_dead(
+    @staticmethod
+    def _close_connection(slot: _WorkerSlot) -> None:
+        if slot.connection is None:
+            return
+        try:
+            slot.connection.close()
+        except OSError:
+            pass
+        slot.connection = None
+
+    def _handle_dead(self, slot: _WorkerSlot, pending: deque[SearchWorkerTask]) -> None:
+        slot.ready = False
+        slot.process.join(timeout=0.5)
+        if slot.process.is_alive():
+            slot.process.terminate()
+            slot.process.join(timeout=1)
+        self._replace_dead_slot(slot, pending)
+        if self._slots[slot.index] is slot:
+            self._close_connection(slot)
+
+    def _next_message(
         self, pending: deque[SearchWorkerTask]
-    ) -> dict[str, Any] | None:
-        """Drain queued worker messages before declaring a process dead.
+    ) -> tuple[_WorkerSlot, dict[str, Any]] | None:
+        """Return one worker message, or None after a bounded wait.
 
-        ``multiprocessing.Queue`` can deliver a worker's final result just
-        before the child exits.  A dead-process check that runs immediately
-        after a queue timeout must therefore give the queue a short priority
-        window; otherwise a valid result is retried (or raised as a crash).
+        Messages a child already sent are read before liveness is judged, so a
+        result written just before the child exits is never retried as a crash.
+        A dead child is detected through its process sentinel, so the coordinator
+        cannot block on a pipe that no one will read.
         """
-        assert self._result_queue is not None
-        try:
-            return self._result_queue.get(timeout=0.05)
-        except queue.Empty:
-            pass
-
-        try:
-            return self._result_queue.get_nowait()
-        except queue.Empty:
-            pass
-
-        dead_slots = [
-            slot
-            for slot in self._slots
-            if slot.task is not None and not slot.process.is_alive()
-        ]
-        if not dead_slots:
-            return None
-
-        # Let the queue feeder finish the result put before retrying.  This is
-        # deliberately bounded and only runs after a worker has exited.
-        for _ in range(3):
-            time.sleep(0.005)
-            try:
-                return self._result_queue.get_nowait()
-            except queue.Empty:
+        for slot in self._slots:
+            if slot.connection is None:
                 continue
-        for slot in dead_slots:
-            if slot.task is not None and not slot.process.is_alive():
-                self._replace_dead_slot(slot, pending)
+            try:
+                connection_ready = slot.connection.poll(0)
+            except (EOFError, OSError):
+                self._handle_dead(slot, pending)
+                return None
+            if connection_ready:
+                try:
+                    return slot, slot.connection.recv()
+                except (EOFError, OSError):
+                    self._handle_dead(slot, pending)
+                    return None
+        waitables: dict[Any, _WorkerSlot] = {}
+        for slot in self._slots:
+            if slot.connection is None:
+                continue
+            waitables[slot.connection] = slot
+            if slot.process.is_alive():
+                waitables[slot.process.sentinel] = slot
+        if not waitables:
+            return None
+        for handle in wait(list(waitables), timeout=0.05):
+            slot = waitables[handle]
+            if handle is slot.connection:
+                try:
+                    return slot, slot.connection.recv()
+                except (EOFError, OSError):
+                    pass
+            if slot.connection is not None:
+                try:
+                    if slot.connection.poll(0):
+                        return slot, slot.connection.recv()
+                except (EOFError, OSError):
+                    pass
+            self._handle_dead(slot, pending)
+            return None
         return None
 
     def run(
@@ -772,10 +856,15 @@ class BoundedProcessPool:
         self._memory_high_water = 0
         self._allocation_trace_high_water = 0
         self._completed = 0
-        self._result_queue = self._context.Queue()
-        self._cancel_event = self._context.Event()
+        self._cancel_requested = False
         self._started_at = time.perf_counter()
-        self._slots = [self._start_slot(index, 0) for index in range(self.worker_count)]
+        self._slots = []
+        try:
+            for index in range(self.worker_count):
+                self._slots.append(self._start_slot(index, 0))
+        except BaseException:
+            self.shutdown(cancel=True)
+            raise
         pending: deque[SearchWorkerTask] = deque(tasks)
         cancelled = False
         aborted = False
@@ -783,19 +872,33 @@ class BoundedProcessPool:
             while pending or any(slot.task is not None for slot in self._slots):
                 if should_cancel is not None and should_cancel():
                     cancelled = True
-                    self._cancel_event.set()
+                    self._signal_cancel()
                     break
                 for slot in self._slots:
                     if slot.task is None and not slot.process.is_alive():
                         self._replace_dead_slot(slot, pending)
-                    if slot.task is None and pending:
+                    if (
+                        not slot.ready
+                        and slot.process.is_alive()
+                        and time.perf_counter() - slot.started_at
+                        > WORKER_STARTUP_TIMEOUT_SECONDS
+                    ):
+                        self._handle_dead(slot, pending)
+                    if slot.task is None and pending and slot.ready:
                         task = pending.popleft()
                         slot.task = task
-                        slot.task_queue.put(task)
+                        try:
+                            slot.connection.send(("task", task))
+                        except OSError:
+                            slot.task = None
+                            pending.appendleft(task)
+                            self._handle_dead(slot, pending)
+                            continue
                         self._message_bytes += self._serialised_size(task)
-                message = self._get_message_or_replace_dead(pending)
-                if message is None:
+                item = self._next_message(pending)
+                if item is None:
                     continue
+                message_slot, message = item
                 self._consume_message(message)
                 kind = message.get("kind")
                 if kind == "progress":
