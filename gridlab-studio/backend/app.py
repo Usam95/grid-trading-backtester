@@ -476,11 +476,11 @@ def resume_local_research_jobs() -> None:
         store.migrate_research_result_payloads()
     with SqliteStudioRunStore(database) as store:
         search_job_statuses = store.list_research_search_job_statuses()
-        # A cancellation is a durable one-way transition. Startup finalises
-        # persisted CANCELLING rows directly; it never feeds them back into a
-        # worker that could revive them as RUNNING.
+        # Cancellation is a durable one-way transition. Startup finalises
+        # persisted CANCELLING rows and repairs older CANCELLED snapshots with
+        # unfinished trials before reattaching workers.
         for job_id, status in search_job_statuses:
-            if status == "CANCELLING":
+            if status in {"CANCELLING", "CANCELLED"}:
                 store.finalize_cancelling_research_search_job(job_id)
         store.recover_heavy_job_admissions()
         admissions = store.list_heavy_job_admissions()
@@ -2707,23 +2707,7 @@ def _legacy_execute_research_search_job(
                 if current is None:
                     return
                 if current.status in {"CANCELLED", "CANCELLING"}:
-                    store.save_research_search_job(
-                        current.model_copy(
-                            update={
-                                "status": "CANCELLED",
-                                "phase": "CANCELLED",
-                                "progress": min(current.progress, 99),
-                                "updated_at": datetime.now(timezone.utc),
-                                "checkpoint": "cancelled",
-                                "winner_eligible": False,
-                                "worker_history": [
-                                    *current.worker_history,
-                                    {"phase": "CANCELLED", "checkpoint": "cancelled"},
-                                ],
-                            }
-                        ),
-                        allow_legacy_embedded=False,
-                    )
+                    store.finalize_cancelling_research_search_job(job_id)
                     return
                 if (
                     index < len(current.trials)
@@ -2816,25 +2800,7 @@ def _legacy_execute_research_search_job(
             if current is None:
                 return
             if current.status in {"CANCELLED", "CANCELLING"}:
-                now = datetime.now(timezone.utc)
-                store.save_research_search_job(
-                    current.model_copy(
-                        update={
-                            "status": "CANCELLED",
-                            "phase": "CANCELLED",
-                            "progress": min(current.progress, 99),
-                            "updated_at": now,
-                            "completed_at": now,
-                            "checkpoint": "cancelled",
-                            "winner_eligible": False,
-                            "worker_history": [
-                                *current.worker_history,
-                                {"phase": "CANCELLED", "checkpoint": "cancelled"},
-                            ],
-                        }
-                    ),
-                    allow_legacy_embedded=False,
-                )
+                store.finalize_cancelling_research_search_job(job_id)
                 return
             completed_count = sum(item.status == "COMPLETED" for item in current.trials)
             failed_count = sum(
