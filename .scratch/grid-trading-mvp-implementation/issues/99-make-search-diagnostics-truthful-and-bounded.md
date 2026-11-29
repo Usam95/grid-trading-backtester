@@ -198,6 +198,6 @@ Known compatibility warnings remain: Ticket 64/78 staged fixtures can fail
 before reaching execution because their reviewed-plan identity or workstation
 capacity no longer matches the current integration base. These admission gates
 were not weakened. Existing Pydantic schema-shadow and FastAPI/Starlette/httpx
-deprecation warnings also remain. The Ticket is not yet merged into the
-integration base; the feature commit SHA is included in the implementation
-handoff.
+deprecation warnings also remain. Feature commit `5b04b771` was fast-forwarded
+into `codex/regime-aware-research-studio-migration`. The local merge has not
+been pushed.

@@ -297,7 +297,8 @@
   BROAD_EXPLORATION and 5,968 bytes / 20 writes for LOCAL_REFINEMENT. Focused
   Ticket 99, 76, 86, 95, 97, 98, and selected 64 tests passed; known 64/78
   admission-fixture compatibility failures are recorded
-  in the ticket. Not yet merged. See
+  in the ticket. Fast-forward merged locally into
+  `codex/regime-aware-research-studio-migration` at `5b04b771`; not pushed. See
   [Ticket 99](issues/99-make-search-diagnostics-truthful-and-bounded.md).
 
 ## Research Studio consolidation continuation — Tickets 52–67
