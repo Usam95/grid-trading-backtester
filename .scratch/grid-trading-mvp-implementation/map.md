@@ -269,6 +269,16 @@
 
 - Ticket 26 -- resolved (all 9 criteria now met, coordinator-verified after reverting one broken intermediate agent attempt): completed the remaining scope on top of the prior partial state -- a real base/quote balance ledger debited/credited per fill under the project's existing Binance-shaped fee-asset convention (BUY fee in base, SELL fee in quote), a typed ReconciliationCase wired to Ticket 24's exact pattern (paper is self-consistent by construction), all five grid adaptation states fixtured (confirmed-downtrend, confirmed-uptrend, ranging/neutral, insufficient-evidence fail-closed, recovery/re-arm), rate-limit refusal past a configured open-order threshold, ambiguous wildcard-cancel-pattern rejection, and a PaperModeAdapter implementing the same ModeAdapter Protocol as Ticket 21's fake-venue adapter so Paper is now selectable through the identical runtime entry point. 17/17 Ticket 26 tests pass; full Ticket 20-29 sweep has no regressions.
 
+- Ticket 97 — resolved (2026-11-29). Durable cancellation now seals an
+  in-flight completed or failed trial and closes the remaining unfinished trial
+  ledger atomically. Stale stage saves and terminal full-job rewrites are
+  rejected, startup repairs legacy cancelled jobs, and sealed artifact identity
+  is preserved. Ticket 97 focused regressions (10/10), the Ticket 64 store
+  cancellation case, Ticket 76 process-pool cancellation, Ticket 95 250 ms
+  polling, and Ruff pass. Broader compatibility tests retain confirmed
+  integration-base failures in reviewed-plan identity and the missing
+  `_compact_mapping` import. See [Ticket 97](issues/97-preserve-terminal-search-cancellation-consistency.md).
+
 ## Research Studio consolidation continuation — Tickets 52–67
 
 These tickets do **not** introduce a second product specification or replace the
