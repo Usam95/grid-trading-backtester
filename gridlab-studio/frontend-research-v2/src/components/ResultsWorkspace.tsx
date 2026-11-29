@@ -19,8 +19,8 @@ import {
   type ResultSectionKey,
   type ResultSelectionRoute,
 } from "../routing";
-import { explainReason } from "../research/gridTradeModel";
-import { GridTradeEvidence } from "./GridTradeExplorer";
+import { explainReason, exactBarsMatchRange } from "../research/gridTradeModel";
+import { GridTradeEvidence, type GridTradeExpansion } from "./GridTradeExplorer";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -161,6 +161,76 @@ export function ResultsWorkspace({
   }, [selectionKey, loadExactResult, loadCatalogue]);
 
   const activeSection = section ?? "overview";
+  const [expansion, setExpansion] = useState<GridTradeExpansion>({ status: "idle" });
+  const expansionGeneration = useRef(0);
+  useEffect(() => {
+    expansionGeneration.current += 1;
+    setExpansion({ status: "idle" });
+  }, [selectionKey, activeSection, project.id]);
+
+  const onExpandRange = useCallback(
+    async (range: { start: number; end: number }) => {
+      if (!selection || selection.kind !== "search_candidate") return;
+      const gridLoaded = loadedSection?.section === "grid_and_trades" ? loadedSection : undefined;
+      if (!gridLoaded || gridLoaded.payload.status !== "computed") return;
+      const generation = ++expansionGeneration.current;
+      const expected = {
+        project: project.id,
+        job: selection.jobId,
+        ordinal: selection.ordinal,
+        resultId: selection.resultId,
+        artifact: gridLoaded.artifact_id,
+        trace: gridLoaded.payload.identity.source_trace_identity,
+      };
+      setExpansion({ status: "loading", start: range.start, end: range.end });
+      try {
+        const response = await port.getSearchResultBars(
+          project.id,
+          selection.jobId,
+          selection.ordinal,
+          selection.resultId,
+          range.start,
+          range.end,
+        );
+        if (generation !== expansionGeneration.current) return;
+        const identityMatches =
+          response.section === "grid_and_trades" &&
+          response.project_id === expected.project &&
+          response.job_id === expected.job &&
+          response.candidate_ordinal === expected.ordinal &&
+          response.result_id === expected.resultId &&
+          response.artifact_id === expected.artifact &&
+          (response.status === "unavailable" || response.source_trace_identity === expected.trace);
+        if (!identityMatches) {
+          throw new Error("The backend returned exact bars for a different immutable result. They were not displayed.");
+        }
+        if (response.status === "unavailable") {
+          setExpansion({ status: "unavailable", message: explainReason(response.reason_code, response.detail) });
+          return;
+        }
+        const bars = response.bars ?? [];
+        const end = response.end_bar_index ?? range.end;
+        if (!exactBarsMatchRange(bars, range.start, end)) {
+          throw new Error("The backend returned an incomplete exact bar range. It was not displayed.");
+        }
+        setExpansion({ status: "ready", start: range.start, end, bars });
+      } catch (reason) {
+        if (generation !== expansionGeneration.current) return;
+        setExpansion({
+          status: "error",
+          start: range.start,
+          end: range.end,
+          message: errorMessage(reason, "The exact source bars are unavailable."),
+        });
+      }
+    },
+    [loadedSection, port, project.id, selection],
+  );
+
+  const onCollapseExpansion = useCallback(() => {
+    expansionGeneration.current += 1;
+    setExpansion({ status: "idle" });
+  }, []);
   useEffect(() => {
     if (
       !selected ||
@@ -275,6 +345,9 @@ export function ResultsWorkspace({
         loadedSection={loadedSection}
         sectionLoading={sectionLoading}
         sectionError={sectionError}
+        expansion={expansion}
+        onExpand={onExpandRange}
+        onCollapse={onCollapseExpansion}
       />
     );
   }
@@ -508,6 +581,9 @@ function SelectedResultView({
   loadedSection,
   sectionLoading,
   sectionError,
+  expansion,
+  onExpand,
+  onCollapse,
 }: {
   project: ResearchProject;
   result: ResearchSelectedResult;
@@ -515,6 +591,9 @@ function SelectedResultView({
   loadedSection?: ResearchResultSectionResponse;
   sectionLoading: boolean;
   sectionError?: string;
+  expansion: GridTradeExpansion;
+  onExpand: (range: { start: number; end: number }) => void;
+  onCollapse: () => void;
 }) {
   const sectionHref = (key: ResultSectionKey) => {
     const base = result.links.result ?? projectHref(project.id, "results");
@@ -593,7 +672,15 @@ function SelectedResultView({
       )}
 
       {activeKey === "grid_and_trades" && (
-        <GridTradeSectionView state={stateByKey.get("grid_and_trades")} loaded={loadedSection} loading={sectionLoading} error={sectionError} />
+        <GridTradeSectionView
+          state={stateByKey.get("grid_and_trades")}
+          loaded={loadedSection}
+          loading={sectionLoading}
+          error={sectionError}
+          expansion={expansion}
+          onExpand={onExpand}
+          onCollapse={onCollapse}
+        />
       )}
 
       {activeKey === "performance" && (
@@ -728,11 +815,17 @@ function GridTradeSectionView({
   loaded,
   loading,
   error,
+  expansion,
+  onExpand,
+  onCollapse,
 }: {
   state: ResearchSelectedResult["section_states"][number] | undefined;
   loaded?: ResearchResultSectionResponse;
   loading: boolean;
   error?: string;
+  expansion: GridTradeExpansion;
+  onExpand: (range: { start: number; end: number }) => void;
+  onCollapse: () => void;
 }) {
   if (!state) return null;
   const gridLoaded = loaded?.section === "grid_and_trades" ? loaded : undefined;
@@ -746,7 +839,7 @@ function GridTradeSectionView({
       {loading && <p role="status" className="muted">Loading the canonical grid and trade trace…</p>}
       {error && <p role="alert" className="blocker">{error}</p>}
       {!loading && !error && gridLoaded?.payload.status === "computed" && (
-        <GridTradeEvidence section={gridLoaded.payload} />
+        <GridTradeEvidence section={gridLoaded.payload} expansion={expansion} onExpand={onExpand} onCollapse={onCollapse} />
       )}
       {!loading && !error && gridLoaded?.payload.status === "unavailable" && (
         <p role="status" className="blocker">

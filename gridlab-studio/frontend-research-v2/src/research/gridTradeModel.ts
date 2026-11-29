@@ -1,4 +1,4 @@
-import type { ResearchGridTradeSectionPayload } from "./port";
+import type { ResearchGridTradeBarsResponse, ResearchGridTradeSectionPayload } from "./port";
 
 /**
  * Presentation model for the Ticket 58 evidence explorer.  Every fill, order,
@@ -10,7 +10,7 @@ import type { ResearchGridTradeSectionPayload } from "./port";
 export type GridTradeSection = Extract<ResearchGridTradeSectionPayload, { status: "computed" }>;
 type Computed<K extends keyof GridTradeSection> = Extract<GridTradeSection[K], { status: "computed" }>;
 type Unavailable<K extends keyof GridTradeSection> = Extract<GridTradeSection[K], { status: "unavailable" }>;
-type Items<K extends keyof GridTradeSection> = NonNullable<Computed<K>["items"]>;
+type Items<K extends keyof GridTradeSection> = NonNullable<Computed<K> extends { items?: infer I } ? I : never>;
 
 export type GridTradeFill = Items<"fills">[number];
 export type GridTradeOrder = Items<"orders">[number];
@@ -69,6 +69,10 @@ export const REASON_EXPLANATIONS: Record<string, string> = {
     "The material event count exceeds the declared budget, so the trace is withheld rather than truncated.",
   serialization_budget_exceeded: "The typed trace exceeds the declared size budget and is withheld rather than truncated.",
   source_identity_mismatch: "The canonical source records disagree about identity, so this dimension is withheld.",
+  fee_asset_not_recorded_by_canonical_source:
+    "The canonical fill records a fee amount without an asset. The fee asset is withheld rather than assumed to be the quote asset.",
+  exact_source_budget_exceeded:
+    "This result has more source bars than the exact-source budget, so aggregate points cannot be expanded.",
 };
 
 export function explainReason(code: string | null | undefined, detail?: string | null): string {
@@ -286,4 +290,61 @@ export function nearestAdaptationState(
     if (!best || (best.bar_index ?? -1) <= item.bar_index) best = item;
   }
   return best;
+}
+
+export type ExactBar = NonNullable<ResearchGridTradeBarsResponse["bars"]>[number];
+
+/** Aggregate points may be expanded only within the backend's per-request bar budget. */
+export const MAX_EXPANSION_BARS = 4096;
+
+export function expandableRange(point: GridTradeCandlePoint): { start: number; end: number } | null {
+  if (point.kind !== "aggregate" || point.bar_count > MAX_EXPANSION_BARS) return null;
+  return { start: point.start_bar_index, end: point.end_bar_index };
+}
+
+/** Whether returned exact bars form the complete, contiguous range that was requested. */
+export function exactBarsMatchRange(bars: ExactBar[], start: number, end: number): boolean {
+  if (bars.length !== end - start + 1) return false;
+  return bars.every((bar, offset) => bar.bar_index === start + offset);
+}
+
+/**
+ * Replace the aggregate points covered by an expanded range with the backend's exact bars.
+ * Points outside the range are untouched; no candle or event is synthesised here.
+ */
+export function mergeExactBars(
+  points: GridTradeCandlePoint[],
+  expansion: { start: number; end: number; bars: ExactBar[] } | null,
+): GridTradeCandlePoint[] {
+  if (!expansion || expansion.bars.length === 0) return points;
+  const exact: GridTradeCandlePoint[] = expansion.bars.map((bar) => ({
+    point_id: `bar:${bar.bar_index}`,
+    kind: "exact",
+    start_bar_index: bar.bar_index,
+    end_bar_index: bar.bar_index,
+    bar_count: 1,
+    start_timestamp: bar.timestamp,
+    end_timestamp: bar.timestamp,
+    open: bar.open,
+    high: bar.high,
+    low: bar.low,
+    close: bar.close,
+    volume: bar.volume,
+    equity_at_end: bar.equity_at_end,
+    event_anchor_ids: bar.event_anchor_ids ?? [],
+  }));
+  const merged: GridTradeCandlePoint[] = [];
+  let inserted = false;
+  for (const point of points) {
+    const covered = point.start_bar_index >= expansion.start && point.end_bar_index <= expansion.end;
+    if (!covered) {
+      merged.push(point);
+      continue;
+    }
+    if (!inserted) {
+      merged.push(...exact);
+      inserted = true;
+    }
+  }
+  return merged;
 }

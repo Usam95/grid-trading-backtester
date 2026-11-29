@@ -13,6 +13,16 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from pydantic import TypeAdapter
+
+from backend.research_grid_trade_evidence import (
+    MAX_EXACT_BARS_PER_REQUEST,
+    exact_bar_slice,
+)
+from backend.schemas import (
+    GridTradeSectionUnavailable,
+    GridTradeUnavailable,
+    ResearchGridTradeBarsResponse,
+)
 from urllib.parse import quote
 
 from backend.benchmark_registry import compare_artifacts
@@ -1289,7 +1299,9 @@ def build_search_trial_result(
         ResearchResultSectionState(
             key="grid_and_trades",
             label="Grid & trades",
-            status="available" if _grid_trade_state(trial.result_summary)[0] == "computed" else "unavailable",
+            status="available"
+            if _grid_trade_state(trial.result_summary)[0] == "computed"
+            else "unavailable",
             reason=_grid_trade_state(trial.result_summary)[1],
         ),
         ResearchResultSectionState(
@@ -1449,6 +1461,85 @@ def build_search_trial_result(
     return selected
 
 
+def build_search_trial_bar_range(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    start_bar_index: int,
+    end_bar_index: int,
+    store: SqliteStudioRunStore,
+    *,
+    expected_result_id: str | None = None,
+) -> ResearchGridTradeBarsResponse:
+    """Return one bounded exact-bar range from the same immutable artifact as the section.
+
+    Identity is checked by the section boundary first; the stored partition's digest and
+    artifact identity must still match before any bar is returned.
+    """
+    section = build_search_trial_section(
+        project_id,
+        job_id,
+        ordinal,
+        "grid_and_trades",
+        store,
+        expected_result_id=expected_result_id,
+    )
+    typed = section.payload
+    base: dict[str, Any] = {
+        "result_id": section.result_id,
+        "project_id": section.project_id,
+        "job_id": section.job_id,
+        "candidate_ordinal": section.candidate_ordinal,
+        "section": "grid_and_trades",
+        "artifact_id": section.artifact_id,
+        "artifact_digest": section.artifact_digest,
+        "requested_start_bar_index": start_bar_index,
+        "requested_end_bar_index": end_bar_index,
+        "max_bars_per_request": MAX_EXACT_BARS_PER_REQUEST,
+    }
+    if isinstance(typed, GridTradeSectionUnavailable):
+        return ResearchGridTradeBarsResponse(
+            **base,
+            status="unavailable",
+            reason_code=typed.reason_code,
+            detail=typed.detail,
+        )
+    if isinstance(typed.exact_source, GridTradeUnavailable):
+        return ResearchGridTradeBarsResponse(
+            **base,
+            status="unavailable",
+            reason_code=typed.exact_source.reason_code,
+            detail=typed.exact_source.detail,
+        )
+    bar_count = typed.exact_source.bar_count
+    if start_bar_index >= bar_count:
+        raise ValueError("the requested exact bar range starts beyond the source bars")
+    end = min(end_bar_index, bar_count - 1)
+    envelope = store.get_research_search_trial_artifact(
+        project_id,
+        job_id,
+        ordinal,
+        "grid_and_trades",
+        expected_result_id=section.result_id,
+    )
+    if (
+        envelope["artifact_id"] != section.artifact_id
+        or envelope["manifest_digest"] != section.artifact_digest
+    ):
+        raise ResultArtifactIntegrityError(
+            "exact bars are not bound to the immutable artifact of the selected section"
+        )
+    stored = envelope["payload"].get("exact_bars", [])
+    return ResearchGridTradeBarsResponse(
+        **base,
+        status="computed",
+        source_trace_identity=typed.identity.source_trace_identity,
+        start_bar_index=start_bar_index,
+        end_bar_index=end,
+        bars=exact_bar_slice(stored, start_bar_index, end),
+    )
+
+
 def _grid_trade_state(summary: dict[str, Any]) -> tuple[str, str]:
     """The catalogue state is backend-owned; the browser never infers it from a payload."""
     grid = _mapping(summary.get("grid_and_trades"))
@@ -1486,7 +1577,9 @@ def _section_response(
     }
     if section != "grid_and_trades":
         return ResearchResultSectionResponse(section=section, payload=payload, **common)
-    typed = _GRID_TRADE_PAYLOAD_ADAPTER.validate_python(payload)
+    typed = _GRID_TRADE_PAYLOAD_ADAPTER.validate_python(
+        {key: value for key, value in payload.items() if key != "exact_bars"}
+    )
     if (
         isinstance(typed, GridTradeEvidenceSection)
         and typed.identity.execution_identity != execution_identity
@@ -1494,7 +1587,9 @@ def _section_response(
         raise ResultArtifactIntegrityError(
             "grid and trade trace execution identity does not match the search trial"
         )
-    return ResearchGridTradeSectionResponse(section="grid_and_trades", payload=typed, **common)
+    return ResearchGridTradeSectionResponse(
+        section="grid_and_trades", payload=typed, **common
+    )
 
 
 def build_search_trial_section(

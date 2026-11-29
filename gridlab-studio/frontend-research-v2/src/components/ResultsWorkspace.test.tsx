@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ResultsWorkspace } from "./ResultsWorkspace";
 import { isResearchResultsPort } from "../research/port";
 import type {
+  ResearchGridTradeBarsResponse,
   ResearchProject,
   ResearchProjectPort,
   ResearchResultSectionResponse,
@@ -11,7 +12,7 @@ import type {
   ResearchResultsPort,
   ResearchSelectedResult,
 } from "../research/port";
-import { evidenceFixture } from "../test/gridTradeFixture";
+import { evidenceFixture, exactBarsFor, withAggregatePoint } from "../test/gridTradeFixture";
 import type { ResultSelectionRoute } from "../routing";
 
 const PROJECT: ResearchProject = {
@@ -265,6 +266,7 @@ function resultsPort(overrides: Partial<ResearchResultsPort> = {}): ResearchResu
       section,
       payload: {},
     })),
+    getSearchResultBars: vi.fn(async () => ({ status: "unavailable", bars: [] } as unknown as ResearchGridTradeBarsResponse)),
     ...overrides,
   };
 }
@@ -541,6 +543,79 @@ describe("ResultsWorkspace", () => {
       getBenchmarkResult: vi.fn(),
     } as unknown as ResearchProjectPort;
     expect(isResearchResultsPort(incomplete)).toBe(false);
-    expect(isResearchResultsPort({ ...incomplete, getSearchResultSection: vi.fn() } as unknown as ResearchProjectPort)).toBe(true);
+    expect(isResearchResultsPort(incomplete)).toBe(false);
+    expect(isResearchResultsPort({ ...incomplete, getSearchResultSection: vi.fn() } as unknown as ResearchProjectPort)).toBe(false);
+    expect(isResearchResultsPort({ ...incomplete, getSearchResultSection: vi.fn(), getSearchResultBars: vi.fn() } as unknown as ResearchProjectPort)).toBe(true);
+  });
+
+  it("expands one aggregate point to exact bars only when the bars belong to the same immutable result", async () => {
+    const base = evidenceFixture();
+    const bars = vi.fn(async (projectId: string, jobId: string, ordinal: number, resultId: string, start: number, end: number) => ({
+      section: "grid_and_trades",
+      project_id: projectId,
+      job_id: jobId,
+      candidate_ordinal: ordinal,
+      result_id: resultId,
+      artifact_id: "artifact-58",
+      artifact_digest: "digest-58",
+      source_trace_identity: "trace-58",
+      status: "computed",
+      requested_start_bar_index: start,
+      requested_end_bar_index: end,
+      start_bar_index: start,
+      end_bar_index: end,
+      max_bars_per_request: 4096,
+      bars: exactBarsFor(base, start, end),
+    } as unknown as ResearchGridTradeBarsResponse));
+    const port = resultsPort({
+      getSearchResultSection: vi.fn(async (projectId, jobId, ordinal, resultId, section) => ({
+        project_id: projectId,
+        job_id: jobId,
+        result_id: resultId,
+        candidate_ordinal: ordinal,
+        section,
+        artifact_id: "artifact-58",
+        payload: withAggregatePoint(base),
+      } as ResearchResultSectionResponse)),
+      getSearchResultBars: bars,
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="grid_and_trades" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Aggregate of 2 source bars, bars 0 to 1/ }));
+    expect(await screen.findByText(/Exact source bars 0 to 1 are shown/)).toBeTruthy();
+    expect(bars).toHaveBeenCalledWith(PROJECT.id, "search-57", 0, "research-result:57", 0, 1);
+  });
+
+  it("refuses exact bars that belong to a different immutable result", async () => {
+    const base = evidenceFixture();
+    const port = resultsPort({
+      getSearchResultSection: vi.fn(async (projectId, jobId, ordinal, resultId, section) => ({
+        project_id: projectId,
+        job_id: jobId,
+        result_id: resultId,
+        candidate_ordinal: ordinal,
+        section,
+        artifact_id: "artifact-58",
+        payload: withAggregatePoint(base),
+      } as ResearchResultSectionResponse)),
+      getSearchResultBars: vi.fn(async () => ({
+        section: "grid_and_trades",
+        project_id: PROJECT.id,
+        job_id: "search-57",
+        candidate_ordinal: 0,
+        result_id: "research-result:another",
+        artifact_id: "artifact-58",
+        source_trace_identity: "trace-58",
+        status: "computed",
+        bars: exactBarsFor(base, 0, 1),
+      } as unknown as ResearchGridTradeBarsResponse)),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="grid_and_trades" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Aggregate of 2 source bars, bars 0 to 1/ }));
+    expect((await screen.findByRole("alert")).textContent).toContain("different immutable result");
+    expect(screen.queryByText(/Exact source bars 0 to 1 are shown/)).toBeNull();
   });
 });

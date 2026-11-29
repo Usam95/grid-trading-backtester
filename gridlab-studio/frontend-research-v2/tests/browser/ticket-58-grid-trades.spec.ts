@@ -18,38 +18,76 @@ async function openGridTrades(page: Page, request: APIRequestContext): Promise<v
   await expect(page.getByRole("img", { name: /Evidence chart/ })).toBeVisible();
 }
 
-test("explores canonical grid and trade evidence with zoom, presets, and synchronized drill-down", async ({ page, request }, testInfo) => {
+test("drives the canonical grid and trade evidence: pan, zoom, crosshair, layers, aggregate expansion, and drill-down", async ({ page, request }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await openGridTrades(page, request);
 
   const chart = page.getByRole("img", { name: /Evidence chart/ });
+  const surface = page.getByRole("group", { name: /Price, volume, and grid evidence chart/ });
   const fillMarkers = chart.getByRole("button", { name: /fill .* of order/ });
-  await expect(page.getByText(/All 42 source bars are returned as exact candles/)).toBeVisible();
-  const fullCount = await fillMarkers.count();
-  expect(fullCount).toBeGreaterThan(20);
+  await expect(page.getByText(/Showing \d+ points for 5000 source bars/)).toBeVisible();
+  await expect(page.getByText("E1", { exact: true })).toBeVisible();
+  expect(await fillMarkers.count()).toBeGreaterThan(0);
 
   await page.getByRole("button", { name: "Last 25%" }).click();
-  await expect(page.getByText("Showing source bars 30 to 41")).toBeVisible();
-  expect(await fillMarkers.count()).toBeLessThan(fullCount);
+  const presetView = await page.getByText(/Showing source bars \d+ to 4999/).textContent();
+  expect(presetView).toMatch(/Showing source bars \d+ to 4999/);
+  await chart.scrollIntoViewIfNeeded();
+  const box = await chart.boundingBox();
+  expect(box).not.toBeNull();
+  const centerX = box!.x + box!.width / 2;
+  const centerY = box!.y + box!.height / 2;
+  await page.mouse.move(centerX, centerY);
+  await page.mouse.down();
+  await page.mouse.move(centerX + 180, centerY, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator("#grid-trade-chart-help")).not.toHaveText(presetView!);
+  const panned = await page.getByText(/Showing source bars \d+ to/).textContent();
+
+  await page.mouse.move(centerX, centerY);
+  await expect(page.locator(".grid-trade-tooltip")).toBeVisible();
+
+  await page.mouse.wheel(0, 400);
+  await expect(page.getByText(/Showing source bars \d+ to/)).not.toHaveText(panned!);
 
   await page.getByRole("button", { name: "Reset view" }).click();
-  await expect(page.getByText("Showing source bars 0 to 41")).toBeVisible();
-
-  const group = page.getByRole("group", { name: /Price, volume, and grid evidence chart/ });
-  await group.focus();
+  await expect(page.getByText("Showing source bars 0 to 4999")).toBeVisible();
+  await surface.focus();
   await page.keyboard.press("+");
-  await expect(page.getByText(/Showing source bars 0 to 41/)).toHaveCount(0);
+  await expect(page.getByText("Showing source bars 0 to 4999")).toHaveCount(0);
   await page.keyboard.press("Home");
-  await expect(page.getByText("Showing source bars 0 to 41")).toBeVisible();
+  await expect(page.getByText("Showing source bars 0 to 4999")).toBeVisible();
 
+  await page.getByRole("checkbox", { name: "Fill markers" }).uncheck();
+  await expect(chart.getByRole("button", { name: /fill .* of order/ })).toHaveCount(0);
+  await page.getByRole("checkbox", { name: "Fill markers" }).check();
+  await expect(chart.getByRole("button", { name: /fill .* of order/ })).not.toHaveCount(0);
+
+  const aggregate = chart.getByRole("button", { name: /Aggregate of \d+ source bars/ }).first();
+  const aggregateLabel = await aggregate.getAttribute("aria-label");
+  const aggregateCount = await chart.getByRole("button", { name: /Aggregate of \d+ source bars/ }).count();
+  await aggregate.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText(/Exact source bars \d+ to \d+ are shown/)).toBeVisible();
+  expect(await chart.getByRole("button", { name: /Aggregate of \d+ source bars/ }).count()).toBeLessThan(aggregateCount);
+  expect(aggregateLabel).toContain("Press to expand");
+  await page.getByRole("button", { name: "Collapse to aggregate" }).click();
+  await expect(page.getByText(/Exact source bars \d+ to \d+ are shown/)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Reset view" }).click();
+  await page.getByLabel("Show").selectOption("orders");
+  const table = page.getByRole("table");
+  await expect(table.getByText(/cancelled/).first()).toBeVisible();
+
+  await page.getByLabel("Show").selectOption("all");
   await page.getByRole("button", { name: "Inspect Buy fill 1 of order" }).first().click();
   const inspector = page.getByRole("complementary", { name: "Evidence inspector" });
   await expect(inspector.getByText("Engine fill")).toBeVisible();
-  await expect(inspector.getByText("Ledger entry", { exact: true })).toBeVisible();
+  await expect(inspector.getByText("Fee asset", { exact: true })).toBeVisible();
+  await expect(inspector.getByText(/Unavailable: the canonical fill does not record the asset/)).toBeVisible();
   await expect(chart.locator('[aria-pressed="true"]')).toHaveCount(1);
 
   await page.screenshot({ path: testInfo.outputPath("ticket-58-desktop.png"), fullPage: true });
-  await inspector.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("ticket-58-selected-event-inspector.png") });
 });
 

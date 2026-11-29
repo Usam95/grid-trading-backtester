@@ -8353,6 +8353,31 @@
             ],
             "title": "Epochs"
           },
+          "exact_bars": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeExactBar"
+            },
+            "title": "Exact Bars",
+            "type": "array"
+          },
+          "exact_source": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeExactSourceComputed",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeExactSourceComputed"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Exact Source"
+          },
           "fills": {
             "discriminator": {
               "mapping": {
@@ -8532,83 +8557,156 @@
           "adaptation_states",
           "adaptation_transitions",
           "safety_events",
-          "performance"
+          "performance",
+          "exact_source"
         ],
         "title": "GridTradeEvidenceSection",
         "type": "object"
       },
-      "GridTradeFee": {
+      "GridTradeExactBar": {
         "properties": {
-          "amount": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Amount"
+          "bar_index": {
+            "minimum": 0.0,
+            "title": "Bar Index",
+            "type": "integer"
           },
-          "asset": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Asset"
+          "close": {
+            "title": "Close",
+            "type": "number"
           },
-          "detail": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Detail"
+          "equity_at_end": {
+            "title": "Equity At End",
+            "type": "number"
           },
-          "reason_code": {
-            "anyOf": [
-              {
-                "enum": [
-                  "legacy_artifact_without_grid_trade_trace",
-                  "run_incomplete_trace",
-                  "accounting_projection_unavailable",
-                  "not_recorded_by_canonical_source",
-                  "fill_not_bound_to_allocation_projection",
-                  "fee_source_mismatch",
-                  "order_not_managed_by_grid_projection",
-                  "per_bar_balance_checkpoints_not_recorded",
-                  "event_budget_exceeded",
-                  "serialization_budget_exceeded",
-                  "source_identity_mismatch"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason Code"
+          "event_anchor_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Event Anchor Ids",
+            "type": "array"
+          },
+          "high": {
+            "title": "High",
+            "type": "number"
+          },
+          "low": {
+            "title": "Low",
+            "type": "number"
+          },
+          "open": {
+            "title": "Open",
+            "type": "number"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "volume": {
+            "title": "Volume",
+            "type": "number"
+          }
+        },
+        "required": [
+          "bar_index",
+          "timestamp",
+          "open",
+          "high",
+          "low",
+          "close",
+          "volume",
+          "equity_at_end"
+        ],
+        "title": "GridTradeExactBar",
+        "type": "object"
+      },
+      "GridTradeExactSourceComputed": {
+        "properties": {
+          "bar_count": {
+            "minimum": 0.0,
+            "title": "Bar Count",
+            "type": "integer"
+          },
+          "max_bars_per_request": {
+            "minimum": 1.0,
+            "title": "Max Bars Per Request",
+            "type": "integer"
           },
           "status": {
-            "enum": [
-              "computed",
-              "unavailable"
-            ],
+            "const": "computed",
+            "default": "computed",
             "title": "Status",
             "type": "string"
           }
         },
         "required": [
-          "status"
+          "bar_count",
+          "max_bars_per_request"
         ],
-        "title": "GridTradeFee",
+        "title": "GridTradeExactSourceComputed",
+        "type": "object"
+      },
+      "GridTradeFeeComputed": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "asset": {
+            "title": "Asset",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset",
+          "amount"
+        ],
+        "title": "GridTradeFeeComputed",
+        "type": "object"
+      },
+      "GridTradeFeeUnavailable": {
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "reason_code": {
+            "enum": [
+              "legacy_artifact_without_grid_trade_trace",
+              "run_incomplete_trace",
+              "accounting_projection_unavailable",
+              "not_recorded_by_canonical_source",
+              "fill_not_bound_to_allocation_projection",
+              "fee_source_mismatch",
+              "order_not_managed_by_grid_projection",
+              "per_bar_balance_checkpoints_not_recorded",
+              "event_budget_exceeded",
+              "serialization_budget_exceeded",
+              "source_identity_mismatch",
+              "fee_asset_not_recorded_by_canonical_source",
+              "exact_source_budget_exceeded"
+            ],
+            "title": "Reason Code",
+            "type": "string"
+          },
+          "status": {
+            "const": "unavailable",
+            "default": "unavailable",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason_code",
+          "detail"
+        ],
+        "title": "GridTradeFeeUnavailable",
         "type": "object"
       },
       "GridTradeFill": {
@@ -8623,7 +8721,22 @@
             "type": "string"
           },
           "fee": {
-            "$ref": "#/components/schemas/GridTradeFee"
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeFeeComputed",
+                "unavailable": "#/components/schemas/GridTradeFeeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeFeeComputed"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeFeeUnavailable"
+              }
+            ],
+            "title": "Fee"
           },
           "fill_event_id": {
             "title": "Fill Event Id",
@@ -9322,7 +9435,9 @@
               "per_bar_balance_checkpoints_not_recorded",
               "event_budget_exceeded",
               "serialization_budget_exceeded",
-              "source_identity_mismatch"
+              "source_identity_mismatch",
+              "fee_asset_not_recorded_by_canonical_source",
+              "exact_source_budget_exceeded"
             ],
             "title": "Reason Code",
             "type": "string"
@@ -9527,7 +9642,9 @@
               "per_bar_balance_checkpoints_not_recorded",
               "event_budget_exceeded",
               "serialization_budget_exceeded",
-              "source_identity_mismatch"
+              "source_identity_mismatch",
+              "fee_asset_not_recorded_by_canonical_source",
+              "exact_source_budget_exceeded"
             ],
             "title": "Reason Code",
             "type": "string"
@@ -14618,6 +14735,176 @@
           "generated_at"
         ],
         "title": "ResearchDurableJobSummaryResponse",
+        "type": "object"
+      },
+      "ResearchGridTradeBarsResponse": {
+        "description": "One bounded, identity-checked range of exact source bars from an immutable result.",
+        "properties": {
+          "artifact_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Digest"
+          },
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
+          "bars": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeExactBar"
+            },
+            "title": "Bars",
+            "type": "array"
+          },
+          "candidate_ordinal": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Ordinal"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "end_bar_index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Bar Index"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "max_bars_per_request": {
+            "minimum": 1.0,
+            "title": "Max Bars Per Request",
+            "type": "integer"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "legacy_artifact_without_grid_trade_trace",
+                  "run_incomplete_trace",
+                  "accounting_projection_unavailable",
+                  "not_recorded_by_canonical_source",
+                  "fill_not_bound_to_allocation_projection",
+                  "fee_source_mismatch",
+                  "order_not_managed_by_grid_projection",
+                  "per_bar_balance_checkpoints_not_recorded",
+                  "event_budget_exceeded",
+                  "serialization_budget_exceeded",
+                  "source_identity_mismatch",
+                  "fee_asset_not_recorded_by_canonical_source",
+                  "exact_source_budget_exceeded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "requested_end_bar_index": {
+            "minimum": 0.0,
+            "title": "Requested End Bar Index",
+            "type": "integer"
+          },
+          "requested_start_bar_index": {
+            "minimum": 0.0,
+            "title": "Requested Start Bar Index",
+            "type": "integer"
+          },
+          "result_id": {
+            "title": "Result Id",
+            "type": "string"
+          },
+          "section": {
+            "const": "grid_and_trades",
+            "title": "Section",
+            "type": "string"
+          },
+          "source_trace_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Trace Identity"
+          },
+          "start_bar_index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Bar Index"
+          },
+          "status": {
+            "enum": [
+              "computed",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result_id",
+          "project_id",
+          "job_id",
+          "section",
+          "status",
+          "requested_start_bar_index",
+          "requested_end_bar_index",
+          "max_bars_per_request"
+        ],
+        "title": "ResearchGridTradeBarsResponse",
         "type": "object"
       },
       "ResearchGridTradeSectionResponse": {
@@ -24006,6 +24293,115 @@
           }
         },
         "summary": "Get Research Selected Result"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/sections/grid_and_trades/bars": {
+      "get": {
+        "operationId": "get_research_grid_trade_bars_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__sections_grid_and_trades_bars_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start_bar",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Start Bar",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end_bar",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "End Bar",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "result_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchGridTradeBarsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Grid Trade Bars"
       }
     },
     "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/sections/{section}": {

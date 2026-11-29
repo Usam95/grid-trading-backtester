@@ -1,9 +1,10 @@
 """Seed one canonical-engine Ticket 58 result for the real-backend browser contract.
 
-The engine run is real: a deterministic synthetic candle series is executed by
-the canonical BacktestEngine with the allocation projection, and the typed trace
-is projected by the backend projection.  The data is synthetic and is not
-production evidence.
+The engine run is real: a deterministic synthetic 5,000-bar series drifts out of its
+grid plan, so the canonical GridStrategy re-plans (recenter epochs), cancels open
+managed orders, and fills.  The backend projection builds the typed trace, which the
+Results route serves from the migrated immutable artifact.  The data is synthetic and
+is not production evidence.
 """
 
 from __future__ import annotations
@@ -27,10 +28,12 @@ from gridlab.engine.projection_accounting import (  # noqa: E402
     GridProjectionAccountingContext,
 )
 from gridlab.strategy.grid import GridStrategy  # noqa: E402
-from gridlab.strategy.policies.range import StaticRange  # noqa: E402
+from gridlab.strategy.policies.range import RollingRange  # noqa: E402
+from gridlab.strategy.policies.recenter import DriftRecenter  # noqa: E402
 from gridlab.strategy.policies.sizing import FixedBaseSizing  # noqa: E402
 from gridlab.strategy.policies.spacing import ArithmeticSpacing  # noqa: E402
 
+from backend.gridlab_runs import grid_plan_epoch_records  # noqa: E402
 from backend.research_grid_trade_evidence import (  # noqa: E402
     build_grid_trade_evidence,
     grid_trade_source_from_engine,
@@ -49,22 +52,23 @@ from backend.studio_runs import SqliteStudioRunStore  # noqa: E402
 PROJECT_ID = "ticket-58-browser-grid"
 JOB_ID = "ticket-58-browser-search"
 EXECUTION_IDENTITY = "execution-ticket-58-browser"
-PATTERN = [100.0, 100.0, 60.0, 110.0, 110.0, 70.0, 110.0]
-CYCLES = 6
+BARS = 5000
 
 
 def _candles() -> list[Candle]:
     started = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    closes = PATTERN * CYCLES
+    pattern = [0.0, 0.0, -1.5, 1.0, 1.5, -1.0, 0.5]
     candles: list[Candle] = []
-    previous = closes[0]
-    for index, close in enumerate(closes):
+    previous = 100.0
+    for index in range(BARS):
+        base = 100.0 if index < BARS * 0.3 else 100.0 + (index - BARS * 0.3) * (60.0 / (BARS * 0.3))
+        close = base + pattern[index % 7]
         candles.append(
             Candle(
-                timestamp=started + timedelta(hours=index),
+                timestamp=started + timedelta(minutes=index),
                 open=previous,
-                high=max(previous, close),
-                low=min(previous, close),
+                high=max(previous, close) + 0.2,
+                low=min(previous, close) - 0.2,
                 close=close,
                 volume=1000.0,
                 index=index,
@@ -74,8 +78,7 @@ def _candles() -> list[Candle]:
     return candles
 
 
-def _canonical_result():
-    candles = _candles()
+def _canonical_result(candles: list[Candle]):
     config = BacktestConfig(
         symbol="BTCEUR",
         quote_currency="EUR",
@@ -95,24 +98,26 @@ def _canonical_result():
         )
     )
     strategy = GridStrategy(
-        range_policy=StaticRange(60.0, 120.0),
+        range_policy=RollingRange(fallback_pct=0.1, lookback=50),
         spacing_policy=ArithmeticSpacing(),
-        sizing_policy=FixedBaseSizing(1.0),
+        sizing_policy=FixedBaseSizing(0.5),
         levels=6,
         direction="long",
+        recenter_policy=DriftRecenter(0.1),
     )
     result = BacktestEngine(config).run(
         InMemoryDataSource(symbol="BTCEUR", _candles=candles),
         strategy,
         accounting=accounting,
     )
-    return result, candles
+    return result, strategy
 
 
 def main() -> None:
     database = ROOT / "gridlab-studio" / ".studio" / "playwright.sqlite3"
     now = datetime(2026, 8, 30, 10, 0, tzinfo=timezone.utc)
-    result, candles = _canonical_result()
+    candles = _candles()
+    result, strategy = _canonical_result(candles)
     section = build_grid_trade_evidence(
         grid_trade_source_from_engine(
             result,
@@ -123,9 +128,10 @@ def main() -> None:
             dataset_identity="dataset-ticket-58-browser",
             range_identity="range-ticket-58-browser",
             execution_identity=EXECUTION_IDENTITY,
-            epoch_records=None,
+            epoch_records=grid_plan_epoch_records(strategy.epochs),
             transition_records=None,
             posture_evidence=None,
+            adaptation_policy_present=False,
         )
     )
     if not hasattr(section, "candles"):

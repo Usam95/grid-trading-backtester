@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal
@@ -42,7 +42,10 @@ from backend.schemas import (
     GridTradeCycle,
     GridTradeEpochRecord,
     GridTradeEvidenceSection,
-    GridTradeFee,
+    GridTradeExactBar,
+    GridTradeExactSourceComputed,
+    GridTradeFeeComputed,
+    GridTradeFeeUnavailable,
     GridTradeFill,
     GridTradeIdentity,
     GridTradeInventoryCheckpoint,
@@ -62,6 +65,9 @@ from backend.schemas import (
 DEFAULT_GRID_TRADE_POINT_BUDGET = 4096
 GRID_TRADE_EVENT_REFERENCE_BUDGET = 50_000
 GRID_TRADE_SECTION_BYTE_BUDGET = 8 * 1024 * 1024
+# Declared representative full-history size; exact bars are persisted only up to this bound.
+EXACT_SOURCE_BAR_BUDGET = 100_000
+MAX_EXACT_BARS_PER_REQUEST = 4096
 _QUANTITY_TOLERANCE = 1e-9
 _DISPOSAL_FILL_REASONS = frozenset({"flatten", "liquidation"})
 
@@ -89,6 +95,11 @@ class GridTradeSourceEvidence:
     epoch_records: Sequence[GridLabEpochEvidence] | None
     transition_records: Sequence[GridLabEpochEvidence] | None
     posture_evidence: GridLabTransitionPostureEvidence | None
+    # The engine Fill records no fee asset.  The allocation projection's asset is a
+    # projection default, so fee assets are presented only when a source declares them.
+    fee_asset_recorded_by_source: bool
+    # A regime adaptation policy produced adaptation states and transitions.
+    adaptation_policy_present: bool
 
 
 def grid_trade_source_from_engine(
@@ -104,6 +115,7 @@ def grid_trade_source_from_engine(
     epoch_records: Sequence[GridLabEpochEvidence] | None,
     transition_records: Sequence[GridLabEpochEvidence] | None,
     posture_evidence: GridLabTransitionPostureEvidence | None,
+    adaptation_policy_present: bool = False,
 ) -> GridTradeSourceEvidence:
     """Adapt one canonical ``EngineResult`` without copying or deriving its facts."""
     projection = result.allocation_projection
@@ -127,6 +139,8 @@ def grid_trade_source_from_engine(
         epoch_records=epoch_records,
         transition_records=transition_records,
         posture_evidence=posture_evidence,
+        fee_asset_recorded_by_source=False,
+        adaptation_policy_present=adaptation_policy_present,
     )
 
 
@@ -314,7 +328,7 @@ def build_grid_trade_evidence(
     for index, event in fill_events:
         fill_ids_by_order[event.fill.order_id].append(f"fill-event:{index}")
 
-    fee_by_fill_event: dict[int, GridTradeFee] = {}
+    fee_by_fill_event: dict[int, Any] = {}
     ledger_by_fill_event: dict[int, FillRecord] = {}
     fills_per_order: dict[str, list[tuple[int, OrderFilledEvent]]] = defaultdict(list)
     for index, event in fill_events:
@@ -328,8 +342,7 @@ def build_grid_trade_evidence(
         counts_match = len(records) == len(engine_fills)
         for position, (index, event) in enumerate(engine_fills):
             if projection is None:
-                fee_by_fill_event[index] = GridTradeFee(
-                    status="unavailable",
+                fee_by_fill_event[index] = GridTradeFeeUnavailable(
                     reason_code="accounting_projection_unavailable",
                     detail=f"Fee identity requires the canonical allocation projection: {accounting_reason}.",
                 )
@@ -337,8 +350,7 @@ def build_grid_trade_evidence(
             if not counts_match or not _quantities_match(
                 float(records[position].base_quantity), event.fill.qty
             ):
-                fee_by_fill_event[index] = GridTradeFee(
-                    status="unavailable",
+                fee_by_fill_event[index] = GridTradeFeeUnavailable(
                     reason_code="fill_not_bound_to_allocation_projection",
                     detail="The engine fill could not be bound one-to-one to an allocation ledger entry.",
                 )
@@ -346,14 +358,21 @@ def build_grid_trade_evidence(
             record = records[position]
             ledger_by_fill_event[index] = record
             if not _quantities_match(float(record.fee_quantity), event.fill.fee):
-                fee_by_fill_event[index] = GridTradeFee(
-                    status="unavailable",
+                fee_by_fill_event[index] = GridTradeFeeUnavailable(
                     reason_code="fee_source_mismatch",
                     detail="The allocation ledger fee disagrees with the canonical engine fill fee.",
                 )
                 continue
-            fee_by_fill_event[index] = GridTradeFee(
-                status="computed",
+            if not source.fee_asset_recorded_by_source:
+                fee_by_fill_event[index] = GridTradeFeeUnavailable(
+                    reason_code="fee_asset_not_recorded_by_canonical_source",
+                    detail=(
+                        "The canonical fill records a fee amount without an asset. The allocation "
+                        "ledger asset is a projection default and is not presented as observed."
+                    ),
+                )
+                continue
+            fee_by_fill_event[index] = GridTradeFeeComputed(
                 asset=record.fee_asset,
                 amount=_text(record.fee_quantity),
             )
@@ -572,6 +591,15 @@ def build_grid_trade_evidence(
             ],
         )
 
+    if not source.adaptation_policy_present:
+        adaptation_states = _unavailable(
+            "not_recorded_by_canonical_source",
+            "No regime adaptation policy ran for this run, so no adaptation states were recorded.",
+        )
+        transitions_dimension = _unavailable(
+            "not_recorded_by_canonical_source",
+            "No regime adaptation policy ran for this run, so no adaptation transitions were recorded.",
+        )
     if projection is None:
         cycles_dimension: Any = _unavailable(
             "accounting_projection_unavailable",
@@ -808,6 +836,33 @@ def build_grid_trade_evidence(
         anchor(epochs[index].bar_index, f"late-fill-record:{index}")
     for bar in list(anchors):
         anchors[bar] = list(dict.fromkeys(anchors[bar]))
+    if bar_count <= EXACT_SOURCE_BAR_BUDGET:
+        exact_bars = [
+            GridTradeExactBar(
+                bar_index=index,
+                timestamp=candle.timestamp,
+                open=candle.open,
+                high=candle.high,
+                low=candle.low,
+                close=candle.close,
+                volume=candle.volume,
+                equity_at_end=float(source.equity[index]),
+                event_anchor_ids=list(anchors.get(index, [])),
+            )
+            for index, candle in enumerate(candles)
+        ]
+        exact_source: Any = GridTradeExactSourceComputed(
+            bar_count=bar_count,
+            max_bars_per_request=MAX_EXACT_BARS_PER_REQUEST,
+        )
+    else:
+        exact_bars = []
+        exact_source = _unavailable(
+            "exact_source_budget_exceeded",
+            f"{bar_count} source bars exceed the {EXACT_SOURCE_BAR_BUDGET}-bar exact-source "
+            "budget, so aggregate points cannot be expanded to exact bars.",
+        )
+
     try:
         segments, bucket = plan_candle_segments(bar_count, anchors.keys(), point_budget)
     except GridTradeBudgetExceeded as exc:
@@ -924,8 +979,13 @@ def build_grid_trade_evidence(
         adaptation_transitions=transitions_dimension,
         safety_events=safety_dimension,
         performance=performance_dimension,
+        exact_source=exact_source,
+        exact_bars=exact_bars,
     )
-    serialized_bytes = len(section.model_dump_json().encode("utf-8"))
+    # Exact bars are bounded by EXACT_SOURCE_BAR_BUDGET; the serialization budget governs the rest.
+    serialized_bytes = len(
+        section.model_copy(update={"exact_bars": []}).model_dump_json().encode("utf-8")
+    )
     if serialized_bytes > GRID_TRADE_SECTION_BYTE_BUDGET:
         return GridTradeSectionUnavailable(
             reason_code="serialization_budget_exceeded",
@@ -935,6 +995,31 @@ def build_grid_trade_evidence(
             ),
         )
     return section
+
+
+def exact_bar_slice(
+    stored: Sequence[Mapping[str, Any]], start_bar_index: int, end_bar_index: int
+) -> list[GridTradeExactBar]:
+    """Validate and return one inclusive exact bar range from stored bars.
+
+    Only the requested slice is validated into models, so a large stored partition is
+    never fully materialised for a small request.  A gap or misnumbered bar raises.
+    """
+    if start_bar_index < 0 or end_bar_index < start_bar_index:
+        raise ValueError("the exact bar range must be non-negative and ordered")
+    if end_bar_index - start_bar_index + 1 > MAX_EXACT_BARS_PER_REQUEST:
+        raise ValueError(
+            f"the exact bar range exceeds the {MAX_EXACT_BARS_PER_REQUEST}-bar request budget"
+        )
+    selected = list(stored[start_bar_index : end_bar_index + 1])
+    if len(selected) != end_bar_index - start_bar_index + 1 or any(
+        item.get("bar_index") != start_bar_index + offset
+        for offset, item in enumerate(selected)
+    ):
+        raise ValueError(
+            "the stored exact bars are not contiguous at the requested range"
+        )
+    return [GridTradeExactBar.model_validate(item) for item in selected]
 
 
 def legacy_grid_trade_unavailable() -> GridTradeSectionUnavailable:

@@ -27,7 +27,8 @@ from gridlab.engine.projection_accounting import (
     GridProjectionAccountingContext,
 )
 from gridlab.strategy.grid import GridStrategy
-from gridlab.strategy.policies.range import StaticRange
+from gridlab.strategy.policies.range import RollingRange, StaticRange
+from gridlab.strategy.policies.recenter import DriftRecenter
 from gridlab.strategy.policies.sizing import FixedBaseSizing
 from gridlab.strategy.policies.spacing import ArithmeticSpacing
 
@@ -35,17 +36,20 @@ from backend.research_artifacts import (
     ResultArtifactIntegrityError,
     iter_partition_payloads,
 )
-from backend.gridlab_runs import _grid_trade_evidence_for_run
+from backend.gridlab_runs import _grid_trade_evidence_for_run, grid_plan_epoch_records
 from backend.research_grid_trade_evidence import (
     GridTradeBudgetExceeded,
     GridTradeSourceEvidence,
     build_grid_trade_evidence,
+    exact_bar_slice,
     grid_trade_source_from_engine,
     plan_candle_segments,
 )
 from backend.research_results import _section_response
 from backend.schemas import (
     GridTradeEvidenceSection,
+    GridTradeFeeComputed,
+    GridTradeFeeUnavailable,
     GridTradeSectionPayload,
     GridTradeSectionUnavailable,
     ResearchGridTradeSectionResponse,
@@ -233,9 +237,8 @@ def test_same_candle_fills_stay_distinct_and_resolve_to_engine_and_ledger_identi
     bound = [fill for fill in fills if fill.ledger_entry_id is not None]
     assert bound, "expected allocation-projection ledger identities for grid fills"
     for fill in bound:
-        assert fill.fee.status == "computed"
-        assert fill.fee.asset == "EUR"
-        assert fill.fee.amount is not None
+        assert fill.fee.status == "unavailable"
+        assert fill.fee.reason_code == "fee_asset_not_recorded_by_canonical_source"
         assert fill.grid_plan_epoch_id is not None
         assert fill.rung_id is not None
         assert fill.fill_kind in {"complete", "partial", "unknown"}
@@ -267,7 +270,6 @@ def test_partial_fills_are_distinct_observations_and_unbound_fee_is_unavailable(
     partial = next(fill for fill in fills if fill.fill_kind == "partial")
     assert partial.fee.status == "unavailable"
     assert partial.fee.reason_code == "accounting_projection_unavailable"
-    assert partial.fee.asset is None and partial.fee.amount is None
     assert partial.ledger_entry_id is None and partial.grid_plan_epoch_id is None
 
     assert section.cycles.status == "unavailable"
@@ -288,7 +290,10 @@ def test_missing_source_identity_returns_explicit_unavailable_not_partial_eviden
 def test_incomplete_run_trace_leaves_adaptation_dimensions_unavailable() -> None:
     result, candles = _engine_run([100.0, 110.0, 80.0, 80.0, 110.0])
     section = build_grid_trade_evidence(
-        _source(result, candles, epoch_records=None, transition_records=None)
+        replace(
+            _source(result, candles, epoch_records=None, transition_records=None),
+            adaptation_policy_present=True,
+        )
     )
     assert isinstance(section, GridTradeEvidenceSection)
     assert section.adaptation_states.status == "unavailable"
@@ -419,3 +424,196 @@ def test_run_path_projection_binds_identity_and_route_rejects_a_different_execut
         execution_identity=result.execution_provenance.identity,
     )
     assert isinstance(typed, ResearchGridTradeSectionResponse)
+
+
+def _recenter_run(bars: int = 5000):
+    """Canonical non-regime grid whose price escapes the plan, so the strategy re-plans."""
+    started = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    pattern = [0.0, 0.0, -1.5, 1.0, 1.5, -1.0, 0.5]
+    candles: list[Candle] = []
+    previous = 100.0
+    for index in range(bars):
+        base = (
+            100.0
+            if index < bars * 0.3
+            else 100.0 + (index - bars * 0.3) * (60.0 / (bars * 0.3))
+        )
+        close = base + pattern[index % 7]
+        candles.append(
+            Candle(
+                timestamp=started + timedelta(minutes=index),
+                open=previous,
+                high=max(previous, close) + 0.2,
+                low=min(previous, close) - 0.2,
+                close=close,
+                volume=1000.0,
+                index=index,
+            )
+        )
+        previous = close
+    strategy = GridStrategy(
+        range_policy=RollingRange(fallback_pct=0.1, lookback=50),
+        spacing_policy=ArithmeticSpacing(),
+        sizing_policy=FixedBaseSizing(0.5),
+        levels=6,
+        direction="long",
+        recenter_policy=DriftRecenter(0.1),
+    )
+    config = BacktestConfig(
+        symbol="BTCEUR",
+        quote_currency="EUR",
+        initial_cash=1000.0,
+        fees=FeeConfig(0.001, 0.001),
+        slippage=SlippageConfig(0.0, 0.0),
+        fill=FillConfig(mode=FillMode.CONSERVATIVE),
+    )
+    accounting = GridProjectionAccounting(
+        GridProjectionAccountingContext(
+            run_id="run:ticket58-recenter",
+            allocation_id="allocation:ticket58-recenter",
+            base_asset="BTC",
+            quote_asset="EUR",
+            venue_quantity_step="0.00000001",
+            venue_minimum_quantity="0.00000001",
+        )
+    )
+    result = BacktestEngine(config).run(
+        InMemoryDataSource(symbol="BTCEUR", _candles=candles),
+        strategy,
+        accounting=accounting,
+    )
+    return result, candles, strategy
+
+
+def test_recenter_epochs_and_cancellations_flow_from_the_canonical_run_to_the_typed_partition() -> (
+    None
+):
+    result, candles, strategy = _recenter_run()
+    section = _grid_trade_evidence_for_run(
+        result=result,
+        candles=candles,
+        dataset={"base_asset": "BTC", "quote_asset": "EUR"},
+        snapshot={},
+        dataset_identity="dataset:ticket58-recenter",
+        range_identity="range:ticket58-recenter",
+        epoch_records=grid_plan_epoch_records(strategy.epochs),
+        transition_records=None,
+        posture_evidence=None,
+        adaptation_policy_present=False,
+    )
+    assert isinstance(section, GridTradeEvidenceSection)
+    assert len(section.epochs.items) >= 2
+    assert {item.epoch_index for item in section.epochs.items} == set(
+        range(len(section.epochs.items))
+    )
+    assert section.epochs.items[1].previous_epoch_index == 0
+    assert "recenter" in {item.reason for item in section.epochs.items}
+    assert all(
+        record["reason"] in {"initial", "recenter"} for record in strategy.epochs
+    )
+
+    cancelled = [
+        order
+        for order in section.orders.items
+        if order.cancelled_event_id is not None and order.cancel_reason is not None
+    ]
+    assert cancelled, "the recenter rebuild must cancel open managed orders"
+    assert all(order.managed for order in cancelled)
+    assert section.adaptation_states.status == "unavailable"
+    assert section.adaptation_states.reason_code == "not_recorded_by_canonical_source"
+
+    dumped = section.model_dump(mode="json")
+    partition = dict(iter_partition_payloads({"grid_trade_evidence": dumped}))[
+        "grid_and_trades"
+    ]
+    validated = _PAYLOAD_ADAPTER.validate_python(partition)
+    assert isinstance(validated, GridTradeEvidenceSection)
+    response = _section_response(
+        section="grid_and_trades",
+        payload=partition,
+        project_id="project:ticket58",
+        job_id="job:ticket58",
+        ordinal=0,
+        result_id="result:ticket58",
+        execution_identity=result.execution_provenance.identity,
+    )
+    assert isinstance(response, ResearchGridTradeSectionResponse)
+    assert response.payload.exact_bars == []
+    assert response.payload.exact_source.bar_count == len(candles)
+
+
+def test_fee_union_rejects_contradictory_states_and_withholds_unproven_assets() -> None:
+    assert GridTradeFeeComputed(asset="BTC", amount="0.1").status == "computed"
+    assert (
+        GridTradeFeeUnavailable(reason_code="fee_source_mismatch", detail="x").status
+        == "unavailable"
+    )
+    with pytest.raises(ValueError):
+        TypeAdapter(GridTradeFeeComputed).validate_python(
+            {"status": "computed", "amount": "0.1"}
+        )
+    with pytest.raises(ValueError):
+        TypeAdapter(GridTradeFeeUnavailable).validate_python(
+            {"status": "unavailable", "asset": "EUR"}
+        )
+
+    result, candles = _engine_run([100.0, 100.0, 60.0, 110.0, 110.0, 70.0, 110.0])
+    unproven = build_grid_trade_evidence(_source(result, candles))
+    assert all(
+        fill.fee.status == "unavailable"
+        and fill.fee.reason_code == "fee_asset_not_recorded_by_canonical_source"
+        for fill in unproven.fills.items
+    )
+    declared = build_grid_trade_evidence(
+        replace(_source(result, candles), fee_asset_recorded_by_source=True)
+    )
+    bound = [fill for fill in declared.fills.items if fill.ledger_entry_id is not None]
+    assert bound and all(
+        fill.fee.status == "computed" and fill.fee.asset == "EUR" for fill in bound
+    )
+
+
+def test_one_aggregated_point_expands_to_exactly_its_source_bars_with_events_retained() -> (
+    None
+):
+    result, candles = _engine_run([100.0, 100.0, 60.0, 110.0, 110.0, 70.0, 110.0] * 6)
+    section = build_grid_trade_evidence(_source(result, candles), point_budget=40)
+    assert isinstance(section, GridTradeEvidenceSection)
+    aggregate = next(
+        point for point in section.candles.items if point.kind == "aggregate"
+    )
+    assert len(section.exact_bars) == len(candles)
+
+    stored = [bar.model_dump(mode="json") for bar in section.exact_bars]
+    expanded = exact_bar_slice(
+        stored, aggregate.start_bar_index, aggregate.end_bar_index
+    )
+    window = candles[aggregate.start_bar_index : aggregate.end_bar_index + 1]
+    assert [bar.bar_index for bar in expanded] == list(
+        range(aggregate.start_bar_index, aggregate.end_bar_index + 1)
+    )
+    assert expanded[0].open == window[0].open and expanded[-1].close == window[-1].close
+    assert max(bar.high for bar in expanded) == aggregate.high
+    assert min(bar.low for bar in expanded) == aggregate.low
+    assert sum(bar.volume for bar in expanded) == aggregate.volume
+
+    fill_bars = {fill.bar_index for fill in section.fills.items}
+    anchored = {bar.bar_index for bar in section.exact_bars if bar.event_anchor_ids}
+    assert fill_bars <= anchored
+    with pytest.raises(ValueError):
+        exact_bar_slice(stored, 3, 1)
+    with pytest.raises(ValueError):
+        exact_bar_slice(stored[:5], 0, 9)
+
+
+def test_exact_source_beyond_its_budget_is_explicitly_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import backend.research_grid_trade_evidence as module
+
+    monkeypatch.setattr(module, "EXACT_SOURCE_BAR_BUDGET", 10)
+    result, candles = _engine_run([100.0, 100.0, 60.0, 110.0, 110.0, 70.0, 110.0] * 6)
+    section = build_grid_trade_evidence(_source(result, candles))
+    assert section.exact_source.status == "unavailable"
+    assert section.exact_source.reason_code == "exact_source_budget_exceeded"
+    assert section.exact_bars == []

@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
 import {
   REASON_EXPLANATIONS,
   RANGE_PRESET_LABELS,
   adaptationBands,
   clampViewport,
+  expandableRange,
   explainReason,
+  mergeExactBars,
+  type ExactBar,
   fillKindLabel,
   fillReasonLabel,
   fullViewport,
@@ -95,8 +98,35 @@ function matchesFilter(entry: EvidenceEntry, filter: EventFilter): boolean {
   }
 }
 
-export function GridTradeEvidence({ section }: { section: GridTradeSection }) {
-  const points: GridTradeCandlePoint[] = itemsOf(section.candles);
+export type GridTradeExpansion =
+  | { status: "idle" }
+  | { status: "loading"; start: number; end: number }
+  | { status: "ready"; start: number; end: number; bars: ExactBar[] }
+  | { status: "error"; start: number; end: number; message: string }
+  | { status: "unavailable"; message: string };
+
+const IDLE_EXPANSION: GridTradeExpansion = { status: "idle" };
+
+export function GridTradeEvidence({
+  section,
+  expansion = IDLE_EXPANSION,
+  onExpand,
+  onCollapse,
+}: {
+  section: GridTradeSection;
+  expansion?: GridTradeExpansion;
+  onExpand?: (range: { start: number; end: number }) => void;
+  onCollapse?: () => void;
+}) {
+  const sectionPoints: GridTradeCandlePoint[] = itemsOf(section.candles);
+  const points = useMemo(
+    () =>
+      mergeExactBars(
+        sectionPoints,
+        expansion.status === "ready" ? { start: expansion.start, end: expansion.end, bars: expansion.bars } : null,
+      ),
+    [sectionPoints, expansion],
+  );
   const pointCount = points.length;
   const index = useMemo(() => indexEvidence(section), [section]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -113,12 +143,19 @@ export function GridTradeEvidence({ section }: { section: GridTradeSection }) {
   const pinchDistance = useRef<number | null>(null);
 
   useEffect(() => {
-    setViewport(fullViewport(pointCount));
+    setViewport(fullViewport(sectionPoints.length));
     setSelectedId(null);
     setHovered(null);
-  }, [section, pointCount]);
+  }, [section]);
 
-  const current = (viewport.end - viewport.start + 1 > 0 ? viewport : fullViewport(pointCount));
+  useEffect(() => {
+    if (expansion.status !== "ready") return;
+    const first = pointIndexForBar(points, expansion.start);
+    const last = pointIndexForBar(points, expansion.end);
+    if (first >= 0 && last >= first) setViewport(clampViewport({ start: first, end: last }, points.length));
+  }, [expansion, points]);
+
+  const current = clampViewport(viewport, pointCount);
   const visibleStart = points[current.start];
   const visibleEnd = points[current.end];
   const visiblePoints = points.slice(current.start, current.end + 1);
@@ -242,14 +279,26 @@ export function GridTradeEvidence({ section }: { section: GridTradeSection }) {
     setAnnouncement(`Range set to ${RANGE_PRESET_LABELS[preset]}.`);
   };
 
-  const onWheel = (event: WheelEvent<SVGSVGElement>) => {
+  const onWheel = (event: WheelEvent) => {
     if (pointCount === 0) return;
     event.preventDefault();
-    const rect = event.currentTarget.getBoundingClientRect();
+    const rect = (event.currentTarget as Element).getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
     const anchor = current.start + ratio * (current.end - current.start);
     setViewport(zoomViewport(current, pointCount, Math.round(anchor), event.deltaY < 0 ? 0.8 : 1.25));
   };
+
+  const hasChart = pointCount > 0;
+  const wheelListener = useRef<(event: WheelEvent) => void>(() => undefined);
+  wheelListener.current = onWheel;
+  useEffect(() => {
+    const svg = chartRef.current;
+    if (!svg) return;
+    // Non-passive so zooming never also scrolls the page.
+    const listener = (event: WheelEvent) => wheelListener.current(event);
+    svg.addEventListener("wheel", listener, { passive: false });
+    return () => svg.removeEventListener("wheel", listener);
+  }, [hasChart]);
 
   const onPointerDown = (event: PointerEvent<SVGSVGElement>) => {
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -316,6 +365,18 @@ export function GridTradeEvidence({ section }: { section: GridTradeSection }) {
   return (
     <div className="grid-trade-explorer">
       <p className="grid-trade-explorer__sampling" role="status">{samplingDisclosure(section)}</p>
+      {expansion.status !== "idle" && (
+        <div className="grid-trade-explorer__expansion" role={expansion.status === "error" ? "alert" : "status"}>
+          {expansion.status === "loading" && <span>Loading exact source bars {expansion.start} to {expansion.end} from the immutable artifact…</span>}
+          {expansion.status === "ready" && (
+            <>
+              <span>Exact source bars {expansion.start} to {expansion.end} are shown. Event markers in this range are unchanged.</span>{" "}
+              <button type="button" className="button button--ghost" onClick={onCollapse}>Collapse to aggregate</button>
+            </>
+          )}
+          {(expansion.status === "error" || expansion.status === "unavailable") && <span>{expansion.message}</span>}
+        </div>
+      )}
       <div className="grid-trade-explorer__toolbar" role="toolbar" aria-label="Chart range and layers">
         <div className="grid-trade-explorer__presets" role="group" aria-label="Range presets">
           {(Object.keys(RANGE_PRESET_LABELS) as RangePreset[]).map((preset) => (
@@ -362,7 +423,6 @@ export function GridTradeEvidence({ section }: { section: GridTradeSection }) {
           viewBox={`0 0 ${WIDTH} 410`}
           role="img"
           aria-label={`Evidence chart with ${visiblePoints.length} points, ${markers.length} visible fills`}
-          onWheel={onWheel}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
@@ -428,7 +488,29 @@ export function GridTradeEvidence({ section }: { section: GridTradeSection }) {
             const bottom = yForPrice(Math.min(point.open, point.close));
             const up = point.close >= point.open;
             return (
-              <g key={point.point_id} className={point.kind === "aggregate" ? "grid-trade-candle grid-trade-candle--aggregate" : "grid-trade-candle"}>
+              <g
+                key={point.point_id}
+                className={point.kind === "aggregate" ? "grid-trade-candle grid-trade-candle--aggregate" : "grid-trade-candle"}
+                role={expandableRange(point) && onExpand ? "button" : undefined}
+                tabIndex={expandableRange(point) && onExpand ? 0 : undefined}
+                aria-label={
+                  point.kind === "aggregate"
+                    ? `Aggregate of ${point.bar_count} source bars, bars ${point.start_bar_index} to ${point.end_bar_index}${expandableRange(point) && onExpand ? ". Press to expand to exact source bars" : ". Exact expansion is unavailable for this range"}`
+                    : undefined
+                }
+                onClick={() => {
+                  const range = expandableRange(point);
+                  if (range && onExpand) onExpand(range);
+                }}
+                onKeyDown={(event) => {
+                  const range = expandableRange(point);
+                  if (range && onExpand && (event.key === "Enter" || event.key === " ")) {
+                    event.preventDefault();
+                    onExpand(range);
+                  }
+                }}
+              >
+
                 <line x1={x} x2={x} y1={yForPrice(point.high)} y2={yForPrice(point.low)} className="grid-trade-wick" />
                 <rect
                   x={x - candleWidth / 2}
@@ -615,13 +697,15 @@ function Inspector({ section, entry, order }: { section: GridTradeSection; entry
     rows.push(["Base quantity", fill.base_quantity]);
     rows.push(["Quote amount", fill.quote_quantity]);
     rows.push(["Order", `${fill.order_id} (fill ${fill.sequence_in_order}, marker ${order + 1} on this bar)`]);
-    rows.push(["Ledger entry", fill.ledger_entry_id ?? explainReason(fill.fee.reason_code, fill.fee.detail)]);
+    rows.push(["Ledger entry", fill.ledger_entry_id ?? "Not bound to an allocation ledger entry"]);
     rows.push(["Grid plan epoch", fill.grid_plan_epoch_id ?? "Not bound to a managed grid order"]);
     rows.push(["Rung", fill.rung_id ?? "Not bound to a managed grid order"]);
     rows.push(["Lot", fill.lot_id ?? "Not recorded"]);
     rows.push(["Fill kind", fillKindLabel(fill.fill_kind)]);
     rows.push(["Engine reason", fillReasonLabel(fill.reason)]);
-    rows.push(["Fee", fill.fee.status === "computed" ? `${fill.fee.amount} ${fill.fee.asset}` : `Unavailable: ${explainReason(fill.fee.reason_code, fill.fee.detail)}`]);
+    rows.push(["Fee asset", fill.fee.status === "computed" ? fill.fee.asset : "Unavailable: the canonical fill does not record the asset, so it is not assumed"]);
+    rows.push(["Fee amount", fill.fee.status === "computed" ? fill.fee.amount : "Withheld without a proven fee asset"]);
+    if (fill.fee.status === "unavailable") rows.push(["Fee reason", explainReason(fill.fee.reason_code, fill.fee.detail)]);
     const obligation = fill.paired_obligation_id ? itemsOf(section.obligations).find((item) => item.obligation_id === fill.paired_obligation_id) : undefined;
     const cycle = obligation ? itemsOf(section.cycles).find((item) => item.pair_obligation_id === obligation.obligation_id) : undefined;
     rows.push(["Paired obligation", obligation ? `${obligation.obligation_id}; residual ${obligation.residual_base_quantity}` : fill.paired_obligation_id ?? "None recorded"]);

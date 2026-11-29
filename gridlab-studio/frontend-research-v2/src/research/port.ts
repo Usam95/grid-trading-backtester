@@ -77,6 +77,7 @@ export type ResearchResultSectionResponse =
   | components["schemas"]["ResearchResultSectionResponse"];
 export type ResearchGridTradeSectionResponse = components["schemas"]["ResearchGridTradeSectionResponse"];
 export type ResearchGridTradeSectionPayload = ResearchGridTradeSectionResponse["payload"];
+export type ResearchGridTradeBarsResponse = components["schemas"]["ResearchGridTradeBarsResponse"];
 
 export type LifecycleState = ResearchProject["lifecycle_state"];
 export type ResumeStep = ResearchProject["resume_step"];
@@ -191,6 +192,15 @@ export interface ResearchResultsPort {
     resultId: string,
     section: ResearchResultSectionResponse["section"],
   ): Promise<ResearchResultSectionResponse>;
+  /** Bounded exact source bars of one immutable grid trace; never the whole history. */
+  getSearchResultBars(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+    startBarIndex: number,
+    endBarIndex: number,
+  ): Promise<ResearchGridTradeBarsResponse>;
 }
 
 export function isResearchDataPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchDataPort {
@@ -242,7 +252,8 @@ export function isResearchResultsPort(port: ResearchProjectPort): port is Resear
   return typeof candidate.loadResultsCatalogue === "function" &&
     typeof candidate.getSelectedSearchResult === "function" &&
     typeof candidate.getBenchmarkResult === "function" &&
-    typeof candidate.getSearchResultSection === "function";
+    typeof candidate.getSearchResultSection === "function" &&
+    typeof candidate.getSearchResultBars === "function";
 }
 
 /** Distinguishable failure kinds so the shell can explain, not just fail. */

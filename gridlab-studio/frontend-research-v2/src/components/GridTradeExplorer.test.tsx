@@ -1,8 +1,14 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { GridTradeEvidence } from "./GridTradeExplorer";
-import { evidenceFixture } from "../test/gridTradeFixture";
+import {
+  exactBarsMatchRange,
+  expandableRange,
+  itemsOf,
+  mergeExactBars,
+} from "../research/gridTradeModel";
+import { evidenceFixture, exactBarsFor, withAggregatePoint } from "../test/gridTradeFixture";
 
 function chart() {
   return within(screen.getByRole("img", { name: /Evidence chart/ }));
@@ -21,14 +27,69 @@ describe("GridTradeEvidence explorer", () => {
     ]);
   });
 
-  it("selects a table row, marks the chart marker, and shows the exact non-quote fee", () => {
+  it("selects a table row, marks the chart marker, and states that the fee asset is unavailable rather than assumed", () => {
     render(<GridTradeEvidence section={evidenceFixture()} />);
     fireEvent.click(screen.getByRole("button", { name: "Inspect Buy fill 2 of order o1" }));
 
     expect(chart().getByRole("button", { name: /Buy fill 2 of order o1/ }).getAttribute("aria-pressed")).toBe("true");
     const inspector = screen.getByRole("complementary", { name: "Evidence inspector" });
-    expect(within(inspector).getByText("0.0005 BTC")).toBeTruthy();
+    expect(within(inspector).getByText("Unavailable: the canonical fill does not record the asset, so it is not assumed", { selector: "dd" })).toBeTruthy();
+    expect(within(inspector).getByText("Withheld without a proven fee asset", { selector: "dd" })).toBeTruthy();
     expect(within(inspector).getByText("fill-event:2", { selector: "dd" })).toBeTruthy();
+  });
+
+  it("merges only bounded, contiguous, fully covered ranges into exact points", () => {
+    const base = evidenceFixture();
+    const points = itemsOf(withAggregatePoint(base).candles);
+    expect(expandableRange(points[0])).toEqual({ start: 0, end: 1 });
+    expect(expandableRange(points[2])).toBeNull();
+    expect(expandableRange({ ...points[0], bar_count: 5000, kind: "aggregate" })).toBeNull();
+    expect(exactBarsMatchRange(exactBarsFor(base, 0, 1), 0, 1)).toBe(true);
+    expect(exactBarsMatchRange(exactBarsFor(base, 0, 1).slice(1), 0, 1)).toBe(false);
+    const merged = mergeExactBars(points, { start: 0, end: 1, bars: exactBarsFor(base, 0, 1) });
+    expect(merged.map((point) => point.point_id).slice(0, 2)).toEqual(["bar:0", "bar:1"]);
+    expect(merged.length).toBe(points.length + 1);
+  });
+
+  it("expands one aggregate point by requesting exactly its source range", () => {
+    const onExpand = vi.fn();
+    render(<GridTradeEvidence section={withAggregatePoint(evidenceFixture())} onExpand={onExpand} />);
+    fireEvent.click(chart().getByRole("button", { name: /Aggregate of 2 source bars, bars 0 to 1/ }));
+    expect(onExpand).toHaveBeenCalledWith({ start: 0, end: 1 });
+  });
+
+  it("renders returned exact bars in place of the aggregate and keeps the range disclosed", () => {
+    const base = evidenceFixture();
+    const section = withAggregatePoint(base);
+    render(
+      <GridTradeEvidence
+        section={section}
+        expansion={{ status: "ready", start: 0, end: 1, bars: exactBarsFor(base, 0, 1) }}
+        onExpand={() => undefined}
+        onCollapse={() => undefined}
+      />,
+    );
+    expect(chart().queryByRole("button", { name: /Aggregate of 2 source bars/ })).toBeNull();
+    expect(screen.getByText(/Exact source bars 0 to 1 are shown/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Collapse to aggregate" })).toBeTruthy();
+  });
+
+  it("announces a failed or unavailable exact expansion instead of rendering fabricated candles", () => {
+    const { rerender } = render(
+      <GridTradeEvidence
+        section={withAggregatePoint(evidenceFixture())}
+        expansion={{ status: "error", start: 0, end: 1, message: "The backend could not return the bars." }}
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toContain("The backend could not return the bars.");
+    rerender(
+      <GridTradeEvidence
+        section={withAggregatePoint(evidenceFixture())}
+        expansion={{ status: "unavailable", message: "The exact-source budget is exceeded." }}
+      />,
+    );
+    expect(screen.getByText("The exact-source budget is exceeded.")).toBeTruthy();
+    expect(chart().queryAllByRole("button", { name: /Aggregate of 2 source bars/ })).toHaveLength(0);
   });
 
   it("operates a chart marker from the keyboard and surfaces an unbound fee as withheld", () => {
@@ -39,7 +100,7 @@ describe("GridTradeEvidence explorer", () => {
     fireEvent.keyDown(marker, { key: "Enter" });
 
     const inspector = screen.getByRole("complementary", { name: "Evidence inspector" });
-    expect(within(inspector).getByText(/^Unavailable: This engine fill could not be matched one-to-one/)).toBeTruthy();
+    expect(within(inspector).getByText(/This engine fill could not be matched one-to-one/, { selector: "dd" })).toBeTruthy();
     expect(within(inspector).getByText(/Fill kind unknown: no placement record binds the order quantity\./, { selector: "dd" })).toBeTruthy();
   });
 

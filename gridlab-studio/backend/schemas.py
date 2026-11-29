@@ -3794,6 +3794,8 @@ GridTradeReasonCode = Literal[
     "event_budget_exceeded",
     "serialization_budget_exceeded",
     "source_identity_mismatch",
+    "fee_asset_not_recorded_by_canonical_source",
+    "exact_source_budget_exceeded",
 ]
 GridTradeItemT = TypeVar("GridTradeItemT", bound="_Block")
 
@@ -3878,12 +3880,46 @@ class GridTradeOrder(_Block):
     lot_id: Optional[str] = None
 
 
-class GridTradeFee(_Block):
-    status: Literal["computed", "unavailable"]
-    asset: Optional[str] = None
-    amount: Optional[str] = None
-    reason_code: Optional[GridTradeReasonCode] = None
-    detail: Optional[str] = None
+class GridTradeFeeComputed(_Block):
+    status: Literal["computed"] = "computed"
+    asset: str
+    amount: str
+
+
+class GridTradeFeeUnavailable(_Block):
+    status: Literal["unavailable"] = "unavailable"
+    reason_code: GridTradeReasonCode
+    detail: str
+
+
+GridTradeFee = Annotated[
+    Union[GridTradeFeeComputed, GridTradeFeeUnavailable],
+    Field(discriminator="status"),
+]
+
+
+class GridTradeExactBar(_Block):
+    bar_index: int = Field(ge=0)
+    timestamp: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+    equity_at_end: float
+    event_anchor_ids: list[str] = Field(default_factory=list)
+
+
+class GridTradeExactSourceComputed(_Block):
+    status: Literal["computed"] = "computed"
+    bar_count: int = Field(ge=0)
+    max_bars_per_request: int = Field(ge=1)
+
+
+GridTradeExactSourceDimension = Annotated[
+    Union[GridTradeExactSourceComputed, GridTradeUnavailable],
+    Field(discriminator="status"),
+]
 
 
 class GridTradeFill(_Block):
@@ -4119,6 +4155,32 @@ class GridTradeEvidenceSection(_Block):
     adaptation_transitions: GridTradeTransitionDimension
     safety_events: GridTradeSafetyDimension
     performance: GridTradePerformanceDimension
+    exact_source: GridTradeExactSourceDimension
+    # Exact source bars live in the immutable partition and are returned only through
+    # the bounded bar-range route; the initial section response omits them.
+    exact_bars: list[GridTradeExactBar] = Field(default_factory=list)
+
+
+class ResearchGridTradeBarsResponse(_Block):
+    """One bounded, identity-checked range of exact source bars from an immutable result."""
+
+    result_id: str
+    project_id: str
+    job_id: str
+    candidate_ordinal: Optional[int] = Field(default=None, ge=0)
+    section: Literal["grid_and_trades"]
+    artifact_id: Optional[str] = None
+    artifact_digest: Optional[str] = None
+    source_trace_identity: Optional[str] = None
+    status: Literal["computed", "unavailable"]
+    reason_code: Optional[GridTradeReasonCode] = None
+    detail: Optional[str] = None
+    requested_start_bar_index: int = Field(ge=0)
+    requested_end_bar_index: int = Field(ge=0)
+    start_bar_index: Optional[int] = Field(default=None, ge=0)
+    end_bar_index: Optional[int] = Field(default=None, ge=0)
+    max_bars_per_request: int = Field(ge=1)
+    bars: list[GridTradeExactBar] = Field(default_factory=list)
 
 
 class GridTradeSectionUnavailable(_Block):

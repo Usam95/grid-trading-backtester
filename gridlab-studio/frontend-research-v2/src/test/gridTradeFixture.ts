@@ -1,4 +1,4 @@
-import type { GridTradeSection } from "../research/gridTradeModel";
+import { itemsOf, type GridTradeSection } from "../research/gridTradeModel";
 
 /**
  * Canonical-shaped Ticket 58 fixture for component and model tests.  It is
@@ -110,7 +110,7 @@ export function evidenceFixture(): GridTradeSection {
           lot_id: "lot:o1",
           ledger_entry_id: "fill:o1:1",
           paired_obligation_id: null,
-          fee: { status: "computed", asset: "EUR", amount: "0.048" },
+          fee: { status: "unavailable", reason_code: "fee_asset_not_recorded_by_canonical_source", detail: "Asset not recorded." },
         },
         {
           fill_event_id: "fill-event:2",
@@ -129,7 +129,7 @@ export function evidenceFixture(): GridTradeSection {
           lot_id: "lot:o1",
           ledger_entry_id: null,
           paired_obligation_id: null,
-          fee: { status: "computed", asset: "BTC", amount: "0.0005" },
+          fee: { status: "unavailable", reason_code: "fee_asset_not_recorded_by_canonical_source", detail: "Asset not recorded." },
         },
         {
           fill_event_id: "fill-event:3",
@@ -172,4 +172,46 @@ export function evidenceFixture(): GridTradeSection {
     },
     performance: { status: "computed", source_identity: "p", items: [{ linked_section: "performance", series_channel: "equity_at_end", bar_count: 6, final_equity: "1005" }] },
   } as unknown as GridTradeSection;
+}
+
+/** Replaces bars 0-1 with one aggregate point, as the backend returns for a wider range. */
+export function withAggregatePoint(section: GridTradeSection): GridTradeSection {
+  const candles = itemsOf(section.candles);
+  const first = candles[0];
+  const second = candles[1];
+  const aggregate = {
+    ...first,
+    point_id: "aggregate:0-1",
+    kind: "aggregate" as const,
+    end_bar_index: 1,
+    bar_count: 2,
+    end_timestamp: second.end_timestamp,
+    high: Math.max(first.high, second.high),
+    low: Math.min(first.low, second.low),
+    close: second.close,
+    volume: first.volume + second.volume,
+    equity_at_end: second.equity_at_end,
+  };
+  return {
+    ...section,
+    sampling: { ...section.sampling, retained_point_count: candles.length - 1, exact_point_count: candles.length - 2, aggregate_point_count: 1 },
+    candles: { ...section.candles, items: [aggregate, ...candles.slice(2)] },
+  } as GridTradeSection;
+}
+
+/** The exact bars the backend returns for an inclusive range, built from the same fixture candles. */
+export function exactBarsFor(section: GridTradeSection, start: number, end: number) {
+  return itemsOf(section.candles)
+    .slice(start, end + 1)
+    .map((point) => ({
+      bar_index: point.start_bar_index,
+      timestamp: point.start_timestamp,
+      open: point.open,
+      high: point.high,
+      low: point.low,
+      close: point.close,
+      volume: point.volume,
+      equity_at_end: point.equity_at_end,
+      event_anchor_ids: point.event_anchor_ids ?? [],
+    }));
 }

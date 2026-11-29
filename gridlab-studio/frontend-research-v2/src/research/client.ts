@@ -33,6 +33,7 @@ import {
   type ResearchJobVisibilityPort,
   type ResearchResultsPort,
   type ResearchResultSectionResponse,
+  type ResearchGridTradeBarsResponse,
   type ResearchResultsCatalogue,
   type ResearchSelectedResult,
 } from "./port";
@@ -362,6 +363,21 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
     return requestJson<ResearchResultSectionResponse>(
       `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/search-jobs/` +
       `${encodeURIComponent(jobId)}/trials/${ordinal}/sections/${encodeURIComponent(section)}${query}`,
+    );
+  }
+
+  getSearchResultBars(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+    startBarIndex: number,
+    endBarIndex: number,
+  ): Promise<ResearchGridTradeBarsResponse> {
+    const query = `?result_id=${encodeURIComponent(resultId)}&start_bar=${startBarIndex}&end_bar=${endBarIndex}`;
+    return requestJson<ResearchGridTradeBarsResponse>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/search-jobs/` +
+      `${encodeURIComponent(jobId)}/trials/${ordinal}/sections/grid_and_trades/bars${query}`,
     );
   }
 }

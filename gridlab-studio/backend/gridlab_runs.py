@@ -1234,6 +1234,7 @@ def _run_engine(
             if regime_contract is not None
             else None
         )
+    regime_present = bool(raw_snapshots)
     grid_trade_evidence = _grid_trade_evidence_for_run(
         result=result,
         candles=data.as_list(),
@@ -1241,9 +1242,14 @@ def _run_engine(
         snapshot=snapshot,
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
-        epoch_records=epochs if run_completed else None,
-        transition_records=transition_records if run_completed else None,
+        epoch_records=(epochs if run_completed else None)
+        if regime_present
+        else grid_plan_epoch_records(raw_epoch_records),
+        transition_records=(transition_records if run_completed else None)
+        if regime_present
+        else None,
         posture_evidence=posture_evidence,
+        adaptation_policy_present=regime_present,
     )
     warnings: list[str] = []
     if result.liquidated:
@@ -1351,6 +1357,27 @@ def _run_engine(
     return evidence
 
 
+def grid_plan_epoch_records(
+    raw_records: list[dict[str, Any]],
+) -> list[GridLabEpochEvidence]:
+    """Typed plan-epoch records from the canonical strategy trace (non-regime grids).
+
+    Records are appended once per plan build, so the immediate predecessor is the
+    preceding index; no other fact is derived.
+    """
+    records: list[GridLabEpochEvidence] = []
+    for record in raw_records:
+        if record.get("grid_plan_epoch_id") is None:
+            continue
+        index = int(record["epoch_index"])
+        records.append(
+            GridLabEpochEvidence.model_validate(
+                {**record, "previous_epoch_index": index - 1 if index > 0 else None}
+            )
+        )
+    return records
+
+
 def _grid_trade_evidence_for_run(
     *,
     result: Any,
@@ -1362,6 +1389,7 @@ def _grid_trade_evidence_for_run(
     epoch_records: list[GridLabEpochEvidence] | None,
     transition_records: list[GridLabEpochEvidence] | None,
     posture_evidence: GridLabTransitionPostureEvidence | None,
+    adaptation_policy_present: bool = False,
 ) -> GridTradeSectionPayload:
     """Project the canonical run trace; the browser never receives reconstructed facts."""
     base_asset = _authoritative_base_asset(dataset, snapshot)
@@ -1384,6 +1412,7 @@ def _grid_trade_evidence_for_run(
             epoch_records=epoch_records,
             transition_records=transition_records,
             posture_evidence=posture_evidence,
+            adaptation_policy_present=adaptation_policy_present,
         )
     )
 
