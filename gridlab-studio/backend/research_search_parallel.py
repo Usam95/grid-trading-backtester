@@ -134,16 +134,27 @@ class SearchWorkerCancelled(RuntimeError):
 
 
 class WorkerCrashedError(RuntimeError):
-    """A worker exited without returning an outcome for its claimed trial."""
+    """A worker exited before producing an outcome for its assigned trial."""
 
-    def __init__(self, worker_id: str, ordinal: int, exitcode: int | None) -> None:
+    def __init__(
+        self,
+        worker_id: str,
+        ordinal: int | None,
+        exitcode: int | None,
+        *,
+        configuration_identity: str | None = None,
+    ) -> None:
         self.worker_id = worker_id
         self.ordinal = ordinal
         self.exitcode = exitcode
-        super().__init__(
-            f"research worker {worker_id} exited before sealing trial {ordinal} "
-            f"(exitcode={exitcode})"
-        )
+        self.configuration_identity = configuration_identity
+        if ordinal is None:
+            message = f"research worker {worker_id} exited without an assigned trial"
+        else:
+            message = (
+                f"research worker {worker_id} exited before sealing trial {ordinal}"
+            )
+        super().__init__(f"{message} (exitcode={exitcode})")
 
 
 @contextmanager
@@ -770,8 +781,14 @@ class BoundedProcessPool:
             )
         raise WorkerCrashedError(
             slot.worker_id,
-            task.ordinal if task is not None else pending[0].ordinal,
+            task.ordinal if task is not None else None,
             slot.process.exitcode,
+            configuration_identity=(
+                str(task.trial["configuration_identity"])
+                if task is not None
+                and task.trial.get("configuration_identity") is not None
+                else None
+            ),
         )
 
     @staticmethod
@@ -879,9 +896,11 @@ class BoundedProcessPool:
                     cancelled = True
                     self._signal_cancel()
                     break
-                for slot in self._slots:
+                for slot_index in range(len(self._slots)):
+                    slot = self._slots[slot_index]
                     if slot.task is None and not slot.process.is_alive():
                         self._replace_dead_slot(slot, pending)
+                        continue
                     if (
                         not slot.ready
                         and slot.process.is_alive()
@@ -889,16 +908,21 @@ class BoundedProcessPool:
                         > WORKER_STARTUP_TIMEOUT_SECONDS
                     ):
                         self._handle_dead(slot, pending)
+                        continue
                     if slot.task is None and pending and slot.ready:
-                        task = pending.popleft()
+                        task = pending[0]
                         slot.task = task
                         try:
+                            if slot.connection is None:
+                                raise OSError(
+                                    "research worker connection is unavailable"
+                                )
                             slot.connection.send(("task", task))
-                        except OSError:
+                        except (EOFError, OSError):
                             slot.task = None
-                            pending.appendleft(task)
                             self._handle_dead(slot, pending)
                             continue
+                        pending.popleft()
                         self._message_bytes += self._serialised_size(task)
                 item = self._next_message(pending)
                 if item is None:
@@ -931,6 +955,7 @@ class BoundedProcessPool:
                             str(message.get("worker_id")),
                             result.ordinal,
                             None,
+                            configuration_identity=result.engine_configuration_identity,
                         )
                     slot.task = None
                     self._results.append(result)

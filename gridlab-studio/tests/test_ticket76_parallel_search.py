@@ -31,6 +31,7 @@ from backend.research_search_parallel import (
     conservative_worker_count,
     discard_staged_artifact,
     read_staged_artifact,
+    run_canonical_search_trial,
 )
 from backend.studio_runs import SqliteStudioRunStore
 from backend.studio_analysis import DatasetAnalysisService
@@ -119,6 +120,26 @@ def _crashing_worker(
     partial.mkdir(parents=True, exist_ok=True)
     (partial / "partial-worker-output").write_bytes(b"incomplete")
     os._exit(23)
+
+
+def _canonical_worker_with_fixed_snapshot_time(
+    task: SearchWorkerTask, cancel_event: object, progress: object
+) -> WorkerResult:
+    import backend.gridlab_runs as gridlab_runs
+
+    original_datetime = gridlab_runs.datetime
+
+    class FixedDatetime(original_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            fixed = original_datetime(2024, 1, 1, tzinfo=timezone.utc)
+            return fixed if tz is None else fixed.astimezone(tz)
+
+    gridlab_runs.datetime = FixedDatetime
+    try:
+        return run_canonical_search_trial(task, cancel_event, progress)
+    finally:
+        gridlab_runs.datetime = original_datetime
 
 
 @pytest.mark.parametrize("workers", [1, 2, 4])
@@ -243,8 +264,27 @@ def test_real_canonical_process_worker_uses_spawn_and_stages_immutable_output(
         trial["configuration_identity"] = f"ticket76-real-engine-configuration-{ordinal}"
         tasks.append(replace(task, ordinal=ordinal, trial=trial))
 
-    report = BoundedProcessPool(2).run(tasks)
+    serial_tasks = [
+        replace(task, staging_root=str(tmp_path / "serial-staging")) for task in tasks
+    ]
+    parallel_tasks = [
+        replace(task, staging_root=str(tmp_path / "parallel-staging")) for task in tasks
+    ]
+    several_tasks = [
+        replace(task, staging_root=str(tmp_path / "several-staging")) for task in tasks
+    ]
+    serial_report = BoundedProcessPool(
+        1, worker_fn=_canonical_worker_with_fixed_snapshot_time
+    ).run(serial_tasks)
+    report = BoundedProcessPool(
+        2, worker_fn=_canonical_worker_with_fixed_snapshot_time
+    ).run(parallel_tasks)
+    several_report = BoundedProcessPool(
+        4, worker_fn=_canonical_worker_with_fixed_snapshot_time
+    ).run(several_tasks)
     assert report.snapshot.configured_workers == 2
+    assert serial_report.snapshot.configured_workers == 1
+    assert several_report.snapshot.configured_workers == 4
     assert report.snapshot.throughput_per_second > 0
     assert report.snapshot.cpu_utilization_percent > 0
     assert report.snapshot.memory_high_water_bytes >= 0
@@ -257,18 +297,52 @@ def test_real_canonical_process_worker_uses_spawn_and_stages_immutable_output(
         f"memory_high_water={report.snapshot.memory_high_water_bytes} bytes, "
         f"messages={report.snapshot.process_message_bytes} bytes"
     )
-    assert [result.ordinal for result in report.results] == [0, 1, 2]
-    for result in report.results:
-        assert result.status == "COMPLETED", result.error
-        assert result.engine_configuration_identity == engine_preview.effective_identity
-        assert result.artifact_reference is not None
-        record = read_staged_artifact(
-            result.artifact_reference,
-            expected_job_id=task.job_id,
-            expected_ordinal=result.ordinal,
+
+    def artifact_signature(run_report):
+        signature = []
+        for result in run_report.results:
+            assert result.status == "COMPLETED", result.error
+            assert (
+                result.engine_configuration_identity
+                == engine_preview.effective_identity
+            )
+            assert result.artifact_reference is not None
+            record = read_staged_artifact(
+                result.artifact_reference,
+                expected_job_id=task.job_id,
+                expected_ordinal=result.ordinal,
+            )
+            assert record["summary"]["provenance"]["computed"] is True
+            signature.append(
+                (
+                    result.ordinal,
+                    result.status,
+                    result.engine_configuration_identity,
+                    result.execution_identity,
+                    result.result_summary,
+                    result.artifact_reference["artifact_digest"],
+                )
+            )
+            discard_staged_artifact(result.artifact_reference)
+        return tuple(signature)
+
+    serial_signature = artifact_signature(serial_report)
+    parallel_signature = artifact_signature(report)
+    several_signature = artifact_signature(several_report)
+    assert [row[:4] for row in serial_signature] == [
+        row[:4] for row in parallel_signature
+    ]
+    assert [row[:4] for row in serial_signature] == [
+        row[:4] for row in several_signature
+    ]
+    for serial_row, parallel_row, several_row in zip(
+        serial_signature, parallel_signature, several_signature
+    ):
+        assert serial_row[4] == parallel_row[4] == several_row[4]
+        assert serial_row[5] == parallel_row[5] == several_row[5], (
+            f"artifact digest differs for ordinal {serial_row[0]}"
         )
-        assert record["summary"]["provenance"]["computed"] is True
-        discard_staged_artifact(result.artifact_reference)
+    assert [row[0] for row in parallel_signature] == [0, 1, 2]
 
 
 def test_cancellation_stops_admission_and_reports_no_active_workers(tmp_path: Path) -> None:

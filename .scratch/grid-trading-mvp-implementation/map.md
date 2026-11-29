@@ -278,6 +278,15 @@
   polling, and Ruff pass. Broader compatibility tests retain confirmed
   integration-base failures in reviewed-plan identity and the missing
   `_compact_mapping` import. See [Ticket 97](issues/97-preserve-terminal-search-cancellation-consistency.md).
+- Ticket 98 — resolved on `codex/ticket-98-dead-worker-recovery`, based on the
+  Ticket 97 integration base. Worker replacement now restarts dispatch against
+  the authoritative slot table, dequeues only after a successful pipe send, and
+  reports exhausted startup/idle failures without trial attribution. Deterministic
+  lifecycle faults, Ticket 96 transport guarantees, 1/2/4-worker real-spawn
+  artifact parity, focused durable-search cases, and staging cleanup passed. A
+  real staged-search test remains environment-blocked by workstation/source
+  capacity identity before worker startup; no gate was bypassed. See
+  [Ticket 98](issues/98-repair-dead-search-worker-recovery.md).
 
 ## Research Studio consolidation continuation — Tickets 52–67
 
