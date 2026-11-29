@@ -941,13 +941,17 @@ class BoundedProcessPool:
                     )
                     if on_result is not None:
                         on_result(result, self._snapshot(len(pending)))
-                elif kind not in {"ready", "started"}:
+                elif kind == "ready":
+                    message_slot.ready = True
+                elif kind != "started":
                     raise ValueError(f"unknown research process message: {kind!r}")
             if cancelled:
                 for slot in self._slots:
                     slot.task = None
                 return ParallelRunReport(
-                    tuple(self._results), self._snapshot(len(pending)), cancelled=True
+                    tuple(sorted(self._results, key=lambda item: item.ordinal)),
+                    self._snapshot(len(pending)),
+                    cancelled=True,
                 )
             return ParallelRunReport(
                 tuple(sorted(self._results, key=lambda item: item.ordinal)),
@@ -955,35 +959,37 @@ class BoundedProcessPool:
             )
         except BaseException:
             aborted = True
-            if self._cancel_event is not None:
-                self._cancel_event.set()
+            self._signal_cancel()
             raise
         finally:
             self.shutdown(cancel=cancelled or aborted)
 
+    def _signal_cancel(self) -> None:
+        self._cancel_requested = True
+        for slot in self._slots:
+            if slot.connection is None or not slot.process.is_alive():
+                continue
+            try:
+                slot.connection.send(("cancel", None))
+            except OSError:
+                pass
+
     def shutdown(self, *, cancel: bool = False) -> None:
         for slot in self._slots:
-            if cancel:
-                if slot.process.is_alive():
-                    slot.process.terminate()
-            elif slot.process.is_alive():
-                try:
-                    slot.task_queue.put(None, timeout=0.2)
-                except (queue.Full, OSError):
-                    slot.process.terminate()
+            if cancel or slot.connection is None or not slot.process.is_alive():
+                continue
+            try:
+                slot.connection.send(("stop", None))
+            except OSError:
+                pass
+        for slot in self._slots:
+            if cancel and slot.process.is_alive():
+                slot.process.terminate()
             slot.process.join(timeout=2)
             if slot.process.is_alive():
                 slot.process.terminate()
                 slot.process.join(timeout=1)
-            try:
-                slot.task_queue.close()
-            except (AttributeError, OSError):
-                pass
-        if self._result_queue is not None:
-            try:
-                self._result_queue.close()
-            except (AttributeError, OSError):
-                pass
+            self._close_connection(slot)
 
 
 def read_staged_artifact(
