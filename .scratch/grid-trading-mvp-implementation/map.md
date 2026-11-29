@@ -34,8 +34,18 @@
   spawn-pool transport with per-worker duplex pipes, bounded sentinel-aware
   cleanup, explicit startup readiness, coordinator-loss exit, deterministic
   cancellation results, and focused failure-mode regressions. Post-reboot
-  interpreter checks and repeated 64-trial runs at 2, 4, and 8 workers passed;
-  Ticket 95 is unblocked, but its instrumented baseline was not resumed here.
+  interpreter checks and repeated 64-trial runs at 2, 4, and 8 workers passed.
+  Ticket 95 was subsequently resumed and resolved; see its decision below.
+
+- Ticket 95 — resolved (2026-11-29). One 512-trial synthetic SOLEUR/90-day
+  production-path baseline and one after-run measured a 34.808% wall-time
+  reduction from throttling durable cancellation-status reads to 250 ms. All
+  normalized evidence across seven artifact sections, per-trial execution
+  identities, gates, ranking, and durable lifecycle outcomes matched. Aggregate
+  peak RSS fell 9.685%; durable bytes rose 0.0027%. The 900-second target remains
+  missed at 7.774x, full 10,000-trial canonical replay remains UNQUALIFIED, and
+  no profitability or trading-authority claim follows. See
+  `analysis-reports/ticket-95-bounded-search-profile.md`.
 
 - Ticket 68 — resolved (2026-08-30). Long canonical replays now emit durable
   heartbeat/progress facts, retain honest trial counters, use range-scaled
@@ -370,8 +380,11 @@ current checkout, the ticket files and this snapshot are authoritative:
   snapshot; Ticket 92 remains **BOUNDED** rather than generally qualified.
 - Tickets 94–95 are the lean correctness/performance follow-up from the
   2026-09-27 backtesting-efficiency analysis. Ticket 94 is resolved and merged
-  into the integration branch; Ticket 95 is unblocked. They support but do not
-  replace or reorder the V2 product sequence `58 -> 59 -> 60 -> 61`.
+  into the integration branch; Ticket 95 is resolved after one controlled
+  512-trial baseline/after comparison retained a measured cancellation-polling
+  optimization. The after-run improved 34.808% but still missed the 900-second
+  target by 7.774x. They support but do not replace or reorder the V2 product
+  sequence `58 -> 59 -> 60 -> 61`.
 
 ## Lean research correctness and performance follow-up — Tickets 94–95
 
@@ -382,7 +395,7 @@ bounded production workload improves by at least 10% end to end with unchanged
 economic and lifecycle evidence.
 
 - [Ticket 94 — Preserve derived-interval identity and reject inactive grid ranges](issues/94-preserve-derived-interval-identity-and-reject-inactive-ranges.md) — resolved and merged into the integration branch.
-- [Ticket 95 — Profile and reduce bounded-search waste](issues/95-profile-and-reduce-bounded-search-waste.md) — claimed; unblocked after Ticket 96 resolution.
+- [Ticket 95 — Profile and reduce bounded-search waste](issues/95-profile-and-reduce-bounded-search-waste.md) — resolved (2026-11-29); retained the measured cancellation-polling optimization after a 34.808% wall-time reduction with equivalent normalized evidence.
 - [Ticket 96 — Diagnose and restore reliable Windows spawn-pool execution](issues/96-diagnose-and-restore-reliable-windows-spawn-pool.md) — resolved (2026-11-29); the pipe transport and bounded failure handling are verified on the post-reboot workstation.
 
 The execution order is `94 -> 95`. Tickets 58 and 59 remain independently

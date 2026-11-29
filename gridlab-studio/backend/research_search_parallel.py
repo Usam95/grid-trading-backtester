@@ -39,7 +39,10 @@ from backend.research_artifacts import (
 )
 from backend.research_search import decorate_staged_evidence, evaluate_hard_gates
 from backend.research_cache import RESEARCH_CACHE
-from backend.research_timing import ResearchTimingRecorder
+from backend.research_timing import (
+    ResearchTimingRecorder,
+    wall_interval_recording_enabled,
+)
 from backend.schemas import GridLabRunRequest, ResearchSearchTrial
 from backend.studio_analysis import DatasetAnalysisService
 from gridlab.data.binance_panel import read_synchronized_production_archive
@@ -362,7 +365,9 @@ def run_canonical_search_trial(
     """Execute one canonical trial and stage only its immutable artifact."""
     started = time.perf_counter()
     cpu_started = time.process_time()
-    timing = ResearchTimingRecorder()
+    timing = ResearchTimingRecorder(
+        record_wall_intervals=wall_interval_recording_enabled()
+    )
     try:
         if cancel_event.is_set():
             raise SearchWorkerCancelled("search cancellation requested")

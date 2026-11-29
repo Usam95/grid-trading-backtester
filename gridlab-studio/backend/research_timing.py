@@ -9,11 +9,13 @@ unattributed coordinator/clock overhead; it is not a research decision gate.
 from __future__ import annotations
 
 import time
+import os
 from contextlib import contextmanager
 from typing import Any, Iterator
 
 
 RESEARCH_TIMING_SCHEMA_VERSION = "research-phase-timings/v1"
+WALL_INTERVALS_ENVIRONMENT_VARIABLE = "GRIDLAB_TICKET95_RECORD_WALL_INTERVALS"
 RESEARCH_PHASES = (
     "data_preparation",
     "canonical_replay",
@@ -26,13 +28,38 @@ RESEARCH_PHASES = (
     "persistence",
 )
 _RECONCILIATION_TOLERANCE = 0.02
+# Wall-partition priority: when several intervals are active at one instant, the
+# earliest category here owns that instant.  Coordinator leaves are disjoint on
+# the coordinator thread; worker phases overlap across workers.
+WALL_PARTITION_PRIORITY = (
+    "coordinator_artifact_verification",
+    "coordinator_durable_persistence",
+    "coordinator_heartbeat",
+    "coordinator_control",
+    "canonical_replay",
+    "evidence_construction",
+    "hard_gate_evaluation",
+    "model_projection",
+    "data_preparation",
+    "artifact_encoding_compression",
+    "verification",
+    "staging",
+)
+POOL_IDLE_WALL_CATEGORY = "pool_startup_dispatch_idle"
+
+
+def wall_interval_recording_enabled() -> bool:
+    """Keep detailed wall intervals opt-in for the Ticket 95 profile harness."""
+    return os.environ.get(WALL_INTERVALS_ENVIRONMENT_VARIABLE) == "1"
 
 
 class ResearchTimingRecorder:
     """Collect bounded phase timings and size/count facts for one trial."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, record_wall_intervals: bool = False) -> None:
         self._started = time.perf_counter()
+        self._record_wall_intervals = record_wall_intervals
+        self._wall_intervals: list[list[Any]] = []
         self._durations = {phase: 0.0 for phase in RESEARCH_PHASES}
         self._counts: dict[str, int] = {}
         self._raw_bytes: dict[str, int] = {}
@@ -53,7 +80,10 @@ class ResearchTimingRecorder:
         try:
             yield
         finally:
-            self._durations[name] += max(time.perf_counter() - started, 0.0)
+            ended = time.perf_counter()
+            self._durations[name] += max(ended - started, 0.0)
+            if self._record_wall_intervals:
+                self._wall_intervals.append([name, started, ended])
 
     def add_duration(self, name: str, seconds: float) -> None:
         if name not in self._durations:
@@ -146,6 +176,9 @@ class ResearchTimingRecorder:
             if isinstance(source, dict):
                 target.update({str(k): max(int(v), 0) for k, v in source.items()})
         self._engine_timings = dict(diagnostics.get("engine_timings", self._engine_timings))
+        intervals = diagnostics.get("wall_intervals")
+        if isinstance(intervals, list):
+            self._wall_intervals = [list(item) for item in intervals]
         self._peak_working_set_bytes = max(
             self._peak_working_set_bytes,
             int(diagnostics.get("peak_working_set_bytes", 0)),
@@ -220,6 +253,7 @@ class ResearchTimingRecorder:
             "peak_working_set_bytes": self._peak_working_set_bytes,
             "process_peak_working_set_bytes": self._peak_working_set_bytes,
             "engine_timings": dict(self._engine_timings),
+            "wall_intervals": [list(item) for item in self._wall_intervals],
             "worker_elapsed_seconds": self._worker_elapsed_seconds,
             "process_elapsed_seconds": self._process_elapsed_seconds,
             "end_to_end_elapsed_seconds": self._end_to_end_elapsed_seconds,
@@ -241,6 +275,55 @@ class ResearchTimingRecorder:
                 "Wall-clock timings are diagnostic-only and are excluded from evidence, reuse, gates, and candidate status."
             ],
         }
+
+
+def partition_wall_window(
+    window_start: float,
+    window_end: float,
+    intervals: list[tuple[str, float, float]],
+) -> dict[str, Any]:
+    """Split a wall window into exclusive categories that sum to the window.
+
+    Each instant is owned by the highest-priority interval active at that instant
+    (see WALL_PARTITION_PRIORITY); instants covered by no interval belong to
+    POOL_IDLE_WALL_CATEGORY.  Times are perf-counter values from one host.
+    """
+    if window_end < window_start:
+        raise ValueError("wall window end precedes its start")
+    rank = {name: index for index, name in enumerate(WALL_PARTITION_PRIORITY)}
+    events: list[tuple[float, int, str]] = []
+    for name, start, end in intervals:
+        clipped_start = max(float(start), window_start)
+        clipped_end = min(float(end), window_end)
+        if clipped_end <= clipped_start:
+            continue
+        events.append((clipped_start, 1, name))
+        events.append((clipped_end, -1, name))
+    events.sort(key=lambda event: (event[0], event[1]))
+
+    active: dict[str, int] = {}
+    totals: dict[str, float] = {}
+
+    def owner() -> str:
+        live = [name for name, count in active.items() if count > 0]
+        if not live:
+            return POOL_IDLE_WALL_CATEGORY
+        return min(live, key=lambda name: (rank.get(name, len(rank)), name))
+
+    cursor = window_start
+    for instant, delta, name in events:
+        if instant > cursor:
+            category = owner()
+            totals[category] = totals.get(category, 0.0) + (instant - cursor)
+            cursor = instant
+        active[name] = active.get(name, 0) + delta
+    if window_end > cursor:
+        category = owner()
+        totals[category] = totals.get(category, 0.0) + (window_end - cursor)
+    return {
+        "window_seconds": window_end - window_start,
+        "categories": totals,
+    }
 
 
 def _optional_seconds(value: Any) -> float | None:
