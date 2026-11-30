@@ -42,7 +42,23 @@ TRIAL_FAMILY_BUDGET_SECONDS = {512: 15.0 * 60.0}
 STAGED_FAMILY_BUDGET_SECONDS = 60.0
 CAPACITY_REPORT_IDENTITY_SCHEMA = "ticket-79-capacity-report/v1"
 CAPACITY_BOUNDARY_VERSION = "research-capacity-boundaries/v1"
-CAPACITY_IMPLEMENTATION_IDENTITY_SCHEMA = "research-capacity-implementation/v1"
+CAPACITY_IMPLEMENTATION_IDENTITY_SCHEMA = "research-capacity-implementation/v2"
+_CAPACITY_IMPLEMENTATION_SOURCE_PATHS = (
+    Path("gridlab-studio/backend/research_capacity.py"),
+    Path("gridlab-studio/backend/research_search.py"),
+    Path("gridlab-studio/backend/research_search_service.py"),
+    Path("gridlab-studio/backend/research_search_parallel.py"),
+    Path("gridlab-studio/backend/research_cache.py"),
+    Path("gridlab-studio/backend/research_artifacts.py"),
+    Path("gridlab-studio/backend/research_identity.py"),
+    Path("gridlab-studio/backend/studio_runs.py"),
+    Path("gridlab-studio/backend/schemas.py"),
+    Path("gridlab-studio/backend/app.py"),
+    Path("gridlab/src/gridlab/engine/compiled.py"),
+    Path("gridlab/src/gridlab/canonical"),
+)
+_CAPACITY_DEPENDENCY_LOCKFILES = (Path("uv.lock"),)
+_CAPACITY_DEPENDENCY_IDENTITY_SCHEMA = "research-capacity-dependencies/v2"
 
 # These are deliberately conservative admission facts, not a second execution
 # implementation.  The long replay measurements prove one selected canonical
@@ -128,6 +144,12 @@ def declared_capacity_boundaries() -> dict[str, Any]:
     }
 
 
+def _normalized_text_file_digest(path: Path) -> str:
+    """Hash text inputs independently of Git checkout line-ending conversion."""
+    normalized = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.sha256(normalized).hexdigest()
+
+
 def capacity_implementation_identity(root: Path | None = None) -> str | None:
     """Identify the source scope that can change this admission decision.
 
@@ -139,22 +161,8 @@ def capacity_implementation_identity(root: Path | None = None) -> str | None:
     """
 
     repository_root = root or Path(__file__).resolve().parents[2]
-    relative_paths = (
-        Path("gridlab-studio/backend/research_capacity.py"),
-        Path("gridlab-studio/backend/research_search.py"),
-        Path("gridlab-studio/backend/research_search_service.py"),
-        Path("gridlab-studio/backend/research_search_parallel.py"),
-        Path("gridlab-studio/backend/research_cache.py"),
-        Path("gridlab-studio/backend/research_artifacts.py"),
-        Path("gridlab-studio/backend/research_identity.py"),
-        Path("gridlab-studio/backend/studio_runs.py"),
-        Path("gridlab-studio/backend/schemas.py"),
-        Path("gridlab-studio/backend/app.py"),
-        Path("gridlab/src/gridlab/engine/compiled.py"),
-        Path("gridlab/src/gridlab/canonical"),
-    )
     entries: dict[str, str] = {}
-    for relative in relative_paths:
+    for relative in _CAPACITY_IMPLEMENTATION_SOURCE_PATHS:
         path = repository_root / relative
         try:
             if path.is_dir():
@@ -162,9 +170,9 @@ def capacity_implementation_identity(root: Path | None = None) -> str | None:
             else:
                 files = [path]
             for item in files:
-                entries[item.relative_to(repository_root).as_posix()] = hashlib.sha256(
-                    item.read_bytes()
-                ).hexdigest()
+                entries[item.relative_to(repository_root).as_posix()] = (
+                    _normalized_text_file_digest(item)
+                )
         except OSError:
             return None
     return content_identity(CAPACITY_IMPLEMENTATION_IDENTITY_SCHEMA, entries)
@@ -249,22 +257,17 @@ def workstation_identity() -> str:
     )
 
 
-def dependency_identity() -> str | None:
-    """Identify the lockfiles that a capacity qualification depends on."""
-    root = Path(__file__).resolve().parents[2]
-    lockfiles = (
-        Path("uv.lock"),
-        Path("gridlab-studio/frontend-typed/pnpm-lock.yaml"),
-        Path("gridlab-studio/frontend-research-v2/pnpm-lock.yaml"),
-    )
+def dependency_identity(root: Path | None = None) -> str | None:
+    """Identify backend Python dependencies that can affect Search capacity."""
+    repository_root = root or Path(__file__).resolve().parents[2]
     entries: dict[str, str] = {}
-    for relative in lockfiles:
-        path = root / relative
+    for relative in _CAPACITY_DEPENDENCY_LOCKFILES:
+        path = repository_root / relative
         try:
-            entries[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+            entries[relative.as_posix()] = _normalized_text_file_digest(path)
         except OSError:
             return None
-    return content_identity("research-capacity-dependencies/v1", entries)
+    return content_identity(_CAPACITY_DEPENDENCY_IDENTITY_SCHEMA, entries)
 
 
 def _capacity_report_core(payload: dict[str, Any]) -> dict[str, Any]:

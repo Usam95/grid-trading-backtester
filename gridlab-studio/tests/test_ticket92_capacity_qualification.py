@@ -6,10 +6,12 @@ from datetime import timedelta
 from pathlib import Path
 
 from backend.research_capacity import (
+    _CAPACITY_IMPLEMENTATION_SOURCE_PATHS,
     CAPACITY_WORKLOAD_VERSION,
     JOB_METADATA_BUDGET_BYTES,
     capacity_admission_for_plan,
     capacity_implementation_identity,
+    dependency_identity,
     load_capacity_calibration,
     _source_revision_is_compatible,
 )
@@ -98,6 +100,72 @@ def test_capacity_scope_identity_is_required_even_when_source_revision_matches()
     }
 
     assert _source_revision_is_compatible("HEAD", payload) is False
+
+
+def test_capacity_admission_fails_closed_for_invalid_identity_on_one_trial() -> None:
+    calibration = _bounded_calibration().model_copy(update={"status": "UNQUALIFIED"})
+    decision = capacity_admission_for_plan(
+        execution_mode="parameter_search",
+        available_bars=1_000,
+        requested_trial_count=1,
+        replayable_trial_count=1,
+        projected_canonical_trial_count=1,
+        raw_combination_count=1,
+        finalist_count=0,
+        storage_estimate_bytes=1_000 * 256,
+        calibration=calibration,
+    )
+
+    assert decision["admitted"] is False
+    assert decision["status"] == "UNQUALIFIED"
+    assert any("current workstation/source identity" in reason for reason in decision["reasons"])
+
+
+def test_capacity_scope_identity_normalizes_checkout_line_endings(tmp_path: Path) -> None:
+    def write_source_scope(root: Path, newline: bytes) -> None:
+        for relative in _CAPACITY_IMPLEMENTATION_SOURCE_PATHS:
+            path = root / relative
+            if relative.suffix:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"source_value = 1" + newline)
+            else:
+                path.mkdir(parents=True, exist_ok=True)
+                (path / "identity.py").write_bytes(b"source_value = 1" + newline)
+
+    crlf_root = tmp_path / "crlf"
+    lf_root = tmp_path / "lf"
+    write_source_scope(crlf_root, b"\r\n")
+    write_source_scope(lf_root, b"\n")
+
+    assert capacity_implementation_identity(crlf_root) == capacity_implementation_identity(lf_root)
+
+    changed_source = lf_root / "gridlab-studio/backend/research_search.py"
+    changed_source.write_bytes(b"source_value = 2\n")
+    assert capacity_implementation_identity(crlf_root) != capacity_implementation_identity(lf_root)
+
+
+def test_dependency_identity_ignores_frontend_locks_and_checkout_line_endings(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "dependencies"
+    runtime_lock = root / "uv.lock"
+    typed_lock = root / "gridlab-studio/frontend-typed/pnpm-lock.yaml"
+    research_lock = root / "gridlab-studio/frontend-research-v2/pnpm-lock.yaml"
+    runtime_lock.parent.mkdir(parents=True)
+    typed_lock.parent.mkdir(parents=True)
+    research_lock.parent.mkdir(parents=True)
+    runtime_lock.write_bytes(b"runtime-package = 1\r\n")
+    typed_lock.write_bytes(b"frontend-package = 1\r\n")
+    research_lock.write_bytes(b"research-frontend-package = 1\r\n")
+    crlf_identity = dependency_identity(root)
+
+    runtime_lock.write_bytes(b"runtime-package = 1\n")
+    typed_lock.write_bytes(b"frontend-package = 2\n")
+    research_lock.write_bytes(b"research-frontend-package = 3\n")
+    assert dependency_identity(root) == crlf_identity
+
+    runtime_lock.write_bytes(b"runtime-package = 2\n")
+    assert dependency_identity(root) != crlf_identity
 
 
 def test_plan_rejects_a_search_range_outside_the_capacity_envelope() -> None:
