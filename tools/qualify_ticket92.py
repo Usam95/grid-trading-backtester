@@ -13,6 +13,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,16 @@ def _git(*args: str) -> str:
 def _source_status() -> tuple[str, bool]:
     dirty = bool(_git("status", "--short"))
     return ("dirty" if dirty else "clean"), dirty
+
+
+def _record_completion(payload: dict[str, Any]) -> None:
+    completed_at = datetime.now().astimezone().isoformat()
+    payload["generated_at"] = completed_at
+    payload["completion"] = {
+        "completed_at": completed_at,
+        "exit_code": 0,
+        "status": "COMPLETED",
+    }
 
 
 def _bounded_production_probe() -> dict[str, Any]:
@@ -303,6 +314,7 @@ def main() -> None:
         }
     )
     payload["calibration"]["report_identity"] = capacity_report_identity(payload)
+    _record_completion(payload)
     JSON_PATH.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     MARKDOWN_PATH.write_text(_render(payload), encoding="utf-8")
     print(

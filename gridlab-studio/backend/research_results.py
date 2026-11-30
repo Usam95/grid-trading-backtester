@@ -142,6 +142,11 @@ def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _compact_mapping(value: Any, keys: tuple[str, ...]) -> dict[str, Any]:
+    source = _mapping(value)
+    return {key: source[key] for key in keys if key in source}
+
+
 def _list_of_strings(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []

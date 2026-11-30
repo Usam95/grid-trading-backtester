@@ -99,6 +99,51 @@ def test_report_records_nonzero_stage_duration_and_cold_warm_timing(tmp_path) ->
     )
 
 
+def test_search_artifact_retrieval_uses_exact_lazy_overview_section() -> None:
+    result_id = "research-result:ticket104"
+    artifact_id = "research-artifact:ticket104"
+    digest = "sha256:sealed-ticket104"
+    calls = []
+
+    class Response:
+        status_code = 200
+        text = ""
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    class Client:
+        def get(self, path, **kwargs):
+            calls.append((path, kwargs))
+            if len(calls) == 1:
+                return Response({"result_id": result_id})
+            return Response({
+                "result_id": result_id,
+                "section": "overview",
+                "artifact_id": artifact_id,
+                "artifact_digest": digest,
+                "payload": {"engine": {"metrics": {"total_return": 0.1}}},
+            })
+
+    result, artifact = e2e._retrieve_search_result_artifact(
+        Client(), "project", "job", 0
+    )
+
+    assert result["result_id"] == artifact["result_id"] == result_id
+    assert artifact["artifact_id"] == artifact_id
+    assert artifact["artifact_digest"] == digest
+    assert calls == [
+        ("/api/studio/research/projects/project/results/search-jobs/job/trials/0", {}),
+        (
+            "/api/studio/research/projects/project/results/search-jobs/job/trials/0/sections/overview",
+            {"params": {"result_id": result_id}},
+        ),
+    ]
+
+
 def test_recovery_profile_explains_non_applicable_workflow_stages(tmp_path, monkeypatch) -> None:
     report = PipelineReport.for_profile(
         "recovery",

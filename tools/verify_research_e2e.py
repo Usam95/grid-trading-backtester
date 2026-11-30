@@ -754,18 +754,15 @@ def _worker(profile: str, run_dir: Path, source_archive: Path | None = None,
                 catalogue = client.get(f"/api/studio/research/projects/{project_id}/results/catalogue")
                 if catalogue.status_code != 200:
                     raise RuntimeError(f"results catalogue: {catalogue.status_code} {catalogue.text}")
-                result = client.get(
-                    f"/api/studio/research/projects/{project_id}/results/search-jobs/{job['id']}/trials/0")
-                if result.status_code != 200:
-                    raise RuntimeError(f"result retrieval: {result.status_code} {result.text}")
-                result_body = result.json()
-                if not result_body.get("artifact_digest") or not result_body.get("result_id"):
-                    raise RuntimeError("immutable result and artifact identities were not returned")
+                result_body, artifact_body = _retrieve_search_result_artifact(
+                    client, project_id, job["id"], 0
+                )
                 record("artifacts", StageStatus.PASSED,
                        ["result catalogue and sealed trial artifact retrieved through Studio API",
-                        f"artifact_digest={result_body['artifact_digest']}"],
+                        f"artifact_digest={artifact_body['artifact_digest']}"],
                        output_identities={"result": result_body["result_id"],
-                                          "artifact_digest": result_body["artifact_digest"]})
+                                          "artifact": artifact_body["artifact_id"],
+                                          "artifact_digest": artifact_body["artifact_digest"]})
 
             if not search_admitted:
                 # The search admission gate correctly refuses to use stale
@@ -915,6 +912,42 @@ def _wait(fetch, terminal: set[str], timeout: float):
             return last
         time.sleep(.1)
     raise TimeoutError(f"job did not terminate within {timeout}s: {last.text if last else 'not observed'}")
+
+
+def _retrieve_search_result_artifact(
+    client: Any, project_id: str, job_id: str, ordinal: int
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    result_path = (
+        f"/api/studio/research/projects/{project_id}/results/"
+        f"search-jobs/{job_id}/trials/{ordinal}"
+    )
+    result = client.get(result_path)
+    if result.status_code != 200:
+        raise RuntimeError(f"result retrieval: {result.status_code} {result.text}")
+    result_body = result.json()
+    result_id = result_body.get("result_id")
+    if not result_id:
+        raise RuntimeError("immutable result identity was not returned")
+
+    artifact = client.get(
+        f"{result_path}/sections/overview", params={"result_id": result_id}
+    )
+    if artifact.status_code != 200:
+        raise RuntimeError(
+            f"sealed overview artifact retrieval: {artifact.status_code} {artifact.text}"
+        )
+    artifact_body = artifact.json()
+    if (
+        artifact_body.get("result_id") != result_id
+        or artifact_body.get("section") != "overview"
+        or not artifact_body.get("artifact_id")
+        or not artifact_body.get("artifact_digest")
+        or not isinstance(artifact_body.get("payload"), dict)
+    ):
+        raise RuntimeError(
+            "sealed overview artifact identity, digest, or payload was not returned"
+        )
+    return result_body, artifact_body
 
 
 def _record_gaps(report: PipelineReport) -> None:

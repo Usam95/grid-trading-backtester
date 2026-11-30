@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from tools import qualify_ticket92
@@ -35,6 +35,21 @@ def _bounded_calibration() -> ResearchCapacityCalibration:
         report_identity="ticket92-report",
         eta_confidence="medium",
     )
+
+
+def test_qualification_completion_metadata_is_refreshed() -> None:
+    payload = {"completion": {"completed_at": "2026-09-03T05:03:47+02:00"}}
+
+    before = datetime.now().astimezone()
+    qualify_ticket92._record_completion(payload)
+    after = datetime.now().astimezone()
+
+    completion = payload["completion"]
+    completed_at = datetime.fromisoformat(completion["completed_at"])
+    assert before <= completed_at <= after
+    assert payload["generated_at"] == completion["completed_at"]
+    assert completion["status"] == "COMPLETED"
+    assert completion["exit_code"] == 0
 
 
 def test_bounded_canonical_search_is_admitted_inside_measured_envelope() -> None:
@@ -121,6 +136,37 @@ def test_capacity_admission_fails_closed_for_invalid_identity_on_one_trial() -> 
     assert decision["admitted"] is False
     assert decision["status"] == "UNQUALIFIED"
     assert any("current workstation/source identity" in reason for reason in decision["reasons"])
+
+
+def test_stale_capacity_report_identity_is_denied_for_a_one_trial_plan(
+    tmp_path: Path,
+) -> None:
+    report_path = (
+        Path(__file__).resolve().parents[2]
+        / "analysis-reports/research-capacity-qualification.json"
+    )
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    payload["environment"]["capacity_implementation_identity"] = "sha256:stale"
+    payload["qualification"]["capacity_implementation_identity"] = "sha256:stale"
+    invalid_report = tmp_path / "stale-capacity-report.json"
+    invalid_report.write_text(json.dumps(payload), encoding="utf-8")
+
+    calibration = load_capacity_calibration(invalid_report)
+    decision = capacity_admission_for_plan(
+        execution_mode="parameter_search",
+        available_bars=1_000,
+        requested_trial_count=1,
+        replayable_trial_count=1,
+        projected_canonical_trial_count=1,
+        raw_combination_count=1,
+        finalist_count=0,
+        storage_estimate_bytes=1_000 * 256,
+        calibration=calibration,
+    )
+
+    assert calibration.status == "UNQUALIFIED"
+    assert decision["admitted"] is False
+    assert decision["status"] == "UNQUALIFIED"
 
 
 def test_requalification_finds_historical_unqualified_capacity_measurements(
