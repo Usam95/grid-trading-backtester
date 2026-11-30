@@ -24,6 +24,8 @@ sys.path.insert(0, str(ROOT / "gridlab" / "src"))
 sys.path.insert(0, str(ROOT / "gridlab-studio"))
 
 from backend.research_capacity import (  # noqa: E402
+    _CAPACITY_DEPENDENCY_LOCKFILES,
+    _CAPACITY_IMPLEMENTATION_SOURCE_PATHS,
     CAPACITY_CALIBRATION_SCHEMA_VERSION,
     CAPACITY_QUALIFICATION_SCHEMA_VERSION,
     CAPACITY_REPORT_RELATIVE_PATH,
@@ -48,7 +50,11 @@ def _git(*args: str) -> str:
 
 
 def _source_status() -> tuple[str, bool]:
-    dirty = bool(_git("status", "--short"))
+    paths = [
+        *(path.as_posix() for path in _CAPACITY_IMPLEMENTATION_SOURCE_PATHS),
+        *(path.as_posix() for path in _CAPACITY_DEPENDENCY_LOCKFILES),
+    ]
+    dirty = bool(_git("status", "--short", "--", *paths))
     return ("dirty" if dirty else "clean"), dirty
 
 

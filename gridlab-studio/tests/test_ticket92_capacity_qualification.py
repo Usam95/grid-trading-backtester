@@ -52,6 +52,26 @@ def test_qualification_completion_metadata_is_refreshed() -> None:
     assert completion["exit_code"] == 0
 
 
+def test_qualification_source_status_ignores_unrelated_worktree_edits(
+    monkeypatch,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def fake_git(*args: str) -> str:
+        calls.append(args)
+        return ""
+
+    monkeypatch.setattr(qualify_ticket92, "_git", fake_git)
+
+    assert qualify_ticket92._source_status() == ("clean", False)
+    assert len(calls) == 1
+    assert calls[0][:3] == ("status", "--short", "--")
+    assert set(calls[0][3:]) == {
+        *(path.as_posix() for path in _CAPACITY_IMPLEMENTATION_SOURCE_PATHS),
+        "uv.lock",
+    }
+
+
 def test_bounded_canonical_search_is_admitted_inside_measured_envelope() -> None:
     decision = capacity_admission_for_plan(
         execution_mode="parameter_search",
