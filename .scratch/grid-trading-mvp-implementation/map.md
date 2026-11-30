@@ -9,9 +9,25 @@
   Ticket 16/17/18/20, Ticket 19, Ticket 77 parity, and no-lookahead checks passed.
   Controlled evidence changed from a bar-0 fill/equity 1005/holdings 1.0 to no
   fill/equity 1000/holdings 0; historical Ticket 17 economics are invalidated
-  and require a later full-scale rerun. Commit `ea4925e` is not merged or pushed.
-  Ticket 101 is unblocked. See
+  and require a later full-scale rerun. Commit `ea4925e` is contained in required
+  integration base `9a20ab3` on `codex/regime-aware-research-studio-migration`.
+  Ticket 101's prerequisite was verified against that base. See
   [Ticket 100](issues/100-preserve-causal-canonical-research-execution.md).
+
+- Ticket 101 — resolved on `codex/ticket-101-development-holdout-isolation`.
+  The shared fold-geometry contract derives 48 development months
+  `[2021-07-01, 2025-07-01)` and a separate 12-month holdout
+  `[2025-07-01, 2026-07-01)` from the 60-month source window. Ticket 16–18
+  engine inputs stop before the holdout; source, development, and locked-holdout
+  identities are distinct and deterministic. Holdout-only shocks leave Ticket
+  17 development sections and Ticket 18 metrics unchanged; missing development
+  fails closed while missing holdout is reported separately. Focused Ticket
+  16/17/18, route, boundary, identity, and derived-interval regressions passed.
+  Historical Ticket 16/17/18 artifacts and Ticket 20 decisions relying on them
+  require requalification; prior artifacts remain intact. Implementation commit
+  `c2615129cb6e9923aed0a7c80d35fe1f2dd79436` is not merged into the integration
+  base, so Ticket 102 remains blocked until that merge. See
+  [Ticket 101](issues/101-isolate-development-evidence-from-holdout.md).
 
 - Ticket 83 — resolved (2026-09-06). Search identity mismatches now preserve one
   durable failed attempted trial with the expected/actual identity and stable
