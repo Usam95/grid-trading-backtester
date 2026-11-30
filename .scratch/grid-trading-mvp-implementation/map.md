@@ -25,8 +25,9 @@
   16/17/18, route, boundary, identity, and derived-interval regressions passed.
   Historical Ticket 16/17/18 artifacts and Ticket 20 decisions relying on them
   require requalification; prior artifacts remain intact. Implementation commit
-  `c2615129cb6e9923aed0a7c80d35fe1f2dd79436` is not merged into the integration
-  base, so Ticket 102 remains blocked until that merge. See
+  `c2615129cb6e9923aed0a7c80d35fe1f2dd79436` and resolution commit
+  `9a94d896804eb910da9e247df6997bfdcf261aad` were fast-forwarded into the
+  integration base on 2026-11-30. Ticket 102 is now unblocked. See
   [Ticket 101](issues/101-isolate-development-evidence-from-holdout.md).
 
 - Ticket 83 — resolved (2026-09-06). Search identity mismatches now preserve one

@@ -194,6 +194,9 @@ overwritten. No gates or thresholds were changed and no full-scale panel
 qualification was attempted; the existing Ticket 17 panel result remains
 non-passing.
 
-The implementation is committed on the feature branch but is **not merged** into
-`codex/regime-aware-research-studio-migration`. Ticket 102 remains blocked until
-this commit is merged into that integration base.
+The implementation commit and resolution record were fast-forwarded into
+`codex/regime-aware-research-studio-migration` on 2026-11-30. The integration
+branch now contains implementation commit
+`c2615129cb6e9923aed0a7c80d35fe1f2dd79436` and resolution commit
+`9a94d896804eb910da9e247df6997bfdcf261aad`. No remote push was performed.
+Ticket 102 is unblocked and may proceed from the updated integration base.
