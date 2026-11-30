@@ -16,8 +16,12 @@ from gridlab.data.derived_interval import derived_interval_identity
 from gridlab.research.panel_robustness import (
     EvidenceCancelled,
     PANEL_SYMBOLS,
+    ROLLING_FOLDS,
     REQUIRED_MONTHS,
+    TEST_MONTHS,
+    TRAIN_MONTHS,
 )
+from gridlab.research.development_holdout import add_months, month_start, window_month_counts
 
 
 PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = "gridlab/ticket-46/panel-robustness-job/v1"
@@ -33,6 +37,7 @@ class ResolvedPanelSymbol:
     partition_identities: tuple[str, ...]
     status: str
     reason: str | None = None
+    holdout_status: str = "NOT_READY"
 
 
 @dataclass(frozen=True)
@@ -46,15 +51,12 @@ class ResolvedPanelRobustnessExecution:
     resampling_contract: dict[str, Any]
     symbols: tuple[ResolvedPanelSymbol, ...]
 
-
-def _month_start(value: datetime) -> datetime:
-    stamp = value.astimezone(timezone.utc)
-    return datetime(stamp.year, stamp.month, 1, tzinfo=timezone.utc)
-
-
-def _add_months(value: datetime, count: int) -> datetime:
-    index = value.year * 12 + value.month - 1 + count
-    return datetime(index // 12, index % 12 + 1, 1, tzinfo=timezone.utc)
+    @property
+    def development_end(self) -> datetime:
+        development_months = window_month_counts(
+            TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS
+        )[0]
+        return add_months(self.window_start, development_months)
 
 
 def _range_covers(item: dict[str, Any], start: datetime, end: datetime) -> bool:
@@ -95,12 +97,16 @@ def resolve_panel_robustness_request(
         )
 
     proposed_symbol = str(proposed_dataset["symbol"]).upper()
-    window_end = _month_start(request.end)
+    window_end = month_start(request.end)
     if window_end <= request.start.astimezone(timezone.utc):
         raise ValueError(
             "the selected verified range does not contain a full closed month for Ticket 17 evidence"
         )
-    window_start = _add_months(window_end, -REQUIRED_MONTHS)
+    window_start = add_months(window_end, -REQUIRED_MONTHS)
+    development_months = window_month_counts(
+        TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS
+    )[0]
+    development_end = add_months(window_start, development_months)
     specification = request.base.to_spec()
     specification["symbol"] = proposed_symbol
 
@@ -139,7 +145,8 @@ def resolve_panel_robustness_request(
         # daily-coverage gate distinct from strict replay (Ticket 19).
         coverage_ranges = dataset.get("analysis_ranges") or dataset.get("verified_ranges", [])
         if not any(
-            _range_covers(item, window_start, window_end) for item in coverage_ranges
+            _range_covers(item, window_start, development_end)
+            for item in coverage_ranges
         ):
             available = (
                 ", ".join(f"{item['start']}..{item['end']}" for item in coverage_ranges)
@@ -155,8 +162,9 @@ def resolve_panel_robustness_request(
                     status="INSUFFICIENT_COVERAGE",
                     reason=(
                         f"verified local production coverage does not contain the required "
-                        f"{REQUIRED_MONTHS}-month window {window_start.isoformat()}.."
-                        f"{window_end.isoformat()}; available verified ranges: {available}"
+                        f"{development_months}-month development window "
+                        f"{window_start.isoformat()}..{development_end.isoformat()}; "
+                        f"available verified ranges: {available}"
                     ),
                 )
             )
@@ -169,6 +177,14 @@ def resolve_panel_robustness_request(
                     dataset, window_start, window_end
                 ),
                 status="VERIFIED",
+                holdout_status=(
+                    "READY"
+                    if any(
+                        _range_covers(item, development_end, window_end)
+                        for item in coverage_ranges
+                    )
+                    else "NOT_READY"
+                ),
             )
         )
 
@@ -425,11 +441,21 @@ def build_panel_robustness_base(
                 },
             }
             continue
+        include_holdout = item.holdout_status == "READY"
+        snapshot_end = resolved.window_end if include_holdout else resolved.development_end
         snapshot = panel_repository.create_analysis_snapshot(
-            item.dataset_id, resolved.window_start, resolved.window_end
+            item.dataset_id, resolved.window_start, snapshot_end
         )
         minute_candles = load_production_analysis_snapshot_candles(
             Path(snapshot["manifest_path"])
+        )
+        resampling_contract = (
+            resolved.resampling_contract
+            if include_holdout
+            else {
+                **resolved.resampling_contract,
+                "window_end": snapshot_end.isoformat(),
+            }
         )
         panel_data[item.symbol] = resample_panel_minutes(
             symbol=item.symbol,
@@ -437,10 +463,11 @@ def build_panel_robustness_base(
             source_manifest_identity=str(snapshot["manifest_sha256"]),
             partition_identities=list(snapshot["partition_identities"]),
             start=resolved.window_start,
-            end=resolved.window_end,
+            end=snapshot_end,
             candles=minute_candles,
-            contract=resolved.resampling_contract,
+            contract=resampling_contract,
         )
+        panel_data[item.symbol]["holdout_archive_status"] = item.holdout_status
 
     base["symbol"] = resolved.proposed_symbol
     base["panel_data"] = panel_data

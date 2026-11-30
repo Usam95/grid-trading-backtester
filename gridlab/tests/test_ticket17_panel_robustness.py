@@ -71,6 +71,7 @@ def _strip_identities(artifact: dict) -> dict:
     """
     stripped = copy.deepcopy(artifact)
     stripped.pop("identity", None)
+    stripped.pop("data_window_contracts", None)
     stripped["provenance"].pop("dataset_identities", None)
     stripped["provenance"].pop("execution_budget", None)
     for item in stripped["panel"]["symbol_results"]:
@@ -203,7 +204,7 @@ def test_ticket17_incomplete_symbol_coverage_fails_closed() -> None:
     assert "panel.symbol_results" in artifact["provenance"]["unverified_sections"]
     for item in artifact["panel"]["symbol_results"]:
         assert item["status"] == "INSUFFICIENT_COVERAGE"
-        assert str(REQUIRED_MONTHS) in item["reason"]
+        assert "development months" in item["reason"]
         assert item["flow_adjusted_return"] is None
     assert artifact["panel"]["breadth_rule"]["passed"] is False
 
@@ -714,7 +715,11 @@ def test_ticket17_preserves_dataset_identities(evidence: dict) -> None:
     identities = evidence["provenance"]["dataset_identities"]
     assert identities
     for symbol, identity in identities.items():
-        assert identity.startswith("dataset/v1:sha256:")
+        assert identity.startswith("sha256:")
+        window_contract = evidence["data_window_contracts"][symbol]
+        assert identity == window_contract["development"]["dataset_identity"]
+        assert identity != window_contract["source_dataset_identity"]
+        assert identity != window_contract["locked_holdout"]["dataset_identity"]
         match = next(
             item for item in evidence["panel"]["symbol_results"] if item["symbol"] == symbol
         )
@@ -726,7 +731,18 @@ def test_ticket17_dataset_identity_tracks_the_data_not_the_symbol_name(evidence:
     altered = _base()
     proposed = str(altered["symbol"])
     records = list(altered["panel_data"][proposed]["records"])  # type: ignore[index]
-    records[-1] = {**records[-1], "close": float(records[-1]["close"]) * 1.05}
+    development_end = datetime.fromisoformat(
+        evidence["data_window_contracts"][proposed]["development"]["end_exclusive"]
+    )
+    development_index = next(
+        index
+        for index, row in enumerate(records)
+        if datetime.fromisoformat(str(row["timestamp"])) < development_end
+    )
+    records[development_index] = {
+        **records[development_index],
+        "close": float(records[development_index]["close"]) * 1.05,
+    }
     altered["panel_data"][proposed] = {"kind": "dataframe", "records": records}  # type: ignore[index]
     altered["data"] = altered["panel_data"][proposed]  # type: ignore[index]
 
@@ -743,7 +759,7 @@ def test_ticket17_dataset_identity_tracks_the_data_not_the_symbol_name(evidence:
 
 def _selection(ticket17: dict | None) -> dict:
     return select_candidates(
-        {"symbol": "BTCEUR", "grid": {"levels": 8, "lower": 90.0, "upper": 110.0}},
+        _base(grid={"levels": 8, "lower": 90.0, "upper": 110.0}),
         {"grid.levels": [8, 10]},
         seed=7,
         trial_budget=2,

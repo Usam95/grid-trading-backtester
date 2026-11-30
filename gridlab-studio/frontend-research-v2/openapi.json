@@ -11546,6 +11546,29 @@
       "ResearchDataSelection": {
         "description": "A durable, backend-owned record of one project's bound market data.\n\nThis is a retrievable record, not a transient hash: refreshing the project\nresolves the same selection and identities. Every field is a backend fact\ncaptured at bind time; the browser never invents identity, readiness, or\nfindings.",
         "properties": {
+          "activation_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activation Price"
+          },
+          "activation_timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activation Timestamp"
+          },
           "analysis_readiness": {
             "enum": [
               "ready",
@@ -15692,6 +15715,7 @@
                   "insufficient_declared_principal",
                   "venue_invalid_plan",
                   "economically_non_positive_adjacent_cycle",
+                  "inactive_fixed_range",
                   "unavailable_range",
                   "unsupported_execution_combination"
                 ],

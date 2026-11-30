@@ -23,6 +23,13 @@ from gridlab.research.execution_policy import (
     normalize_research_spec,
 )
 from gridlab.research.grid_search import ParamSpace, grid_search
+from gridlab.research.development_holdout import (
+    add_months,
+    month_start,
+    split_records,
+    verify_pre_sliced_development,
+    window_month_counts,
+)
 
 
 ROLLING_FOLDS = 8
@@ -31,30 +38,23 @@ TEST_MONTHS = 3
 COMMON_ALLOCATION_USDT = 250.0
 
 
+def _development_month_count() -> int:
+    return window_month_counts(TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS)[0]
+
+
 def _stable_identity(kind: str, value: Any) -> str:
     payload = json.dumps(value, sort_keys=True, default=str, separators=(",", ":"))
     return f"{kind}:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
-
-
-def _month_start(value: datetime) -> datetime:
-    value = value.astimezone(timezone.utc)
-    return datetime(value.year, value.month, 1, tzinfo=timezone.utc)
-
-
-def _add_months(value: datetime, count: int) -> datetime:
-    index = value.year * 12 + value.month - 1 + count
-    return datetime(index // 12, index % 12 + 1, 1, tzinfo=timezone.utc)
 
 
 def _fold_windows(candles: list[Candle]) -> list[dict[str, Any]]:
     """Build only calendar windows; never drop an interval based on its result."""
     if not candles:
         raise ValueError("walk-forward evidence requires non-empty data")
-    months = {_month_start(c.timestamp) for c in candles}
-    start = _month_start(candles[0].timestamp)
-    # Keep the following twelve months sealed for the later holdout ticket.
-    required = TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS + 12
-    expected = [_add_months(start, i) for i in range(required)]
+    months = {month_start(c.timestamp) for c in candles}
+    start = month_start(candles[0].timestamp)
+    required = _development_month_count()
+    expected = [add_months(start, i) for i in range(required)]
     missing = [month.isoformat() for month in expected if month not in months]
     if missing:
         raise ValueError(
@@ -63,9 +63,9 @@ def _fold_windows(candles: list[Candle]) -> list[dict[str, Any]]:
         )
     windows = []
     for fold in range(ROLLING_FOLDS):
-        train_start = _add_months(start, fold * TEST_MONTHS)
-        train_end = _add_months(train_start, TRAIN_MONTHS)
-        test_end = _add_months(train_end, TEST_MONTHS)
+        train_start = add_months(start, fold * TEST_MONTHS)
+        train_end = add_months(train_start, TRAIN_MONTHS)
+        test_end = add_months(train_end, TEST_MONTHS)
         windows.append({
             "fold": fold + 1,
             "training_start": train_start,
@@ -263,7 +263,63 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
             f"USDT; received {float(initial_cash)}"
         )
     source = _build_data(BacktestSpec.from_dict(base))
-    candles = list(source.candles())
+    source_candles = list(source.candles())
+    raw_data = base.get("data") if isinstance(base.get("data"), dict) else {}
+    declared_window_contract = (
+        base.get("development_holdout_contract")
+        or raw_data.get("development_holdout_contract")
+    )
+    if isinstance(declared_window_contract, dict):
+        split = verify_pre_sliced_development(
+            _candles_to_records(source_candles),
+            declared_window_contract,
+            training_months=TRAIN_MONTHS,
+            rolling_folds=ROLLING_FOLDS,
+            test_months=TEST_MONTHS,
+        )
+    else:
+        split = split_records(
+            _candles_to_records(source_candles),
+            training_months=TRAIN_MONTHS,
+            rolling_folds=ROLLING_FOLDS,
+            test_months=TEST_MONTHS,
+            source_start=raw_data.get("start"),
+            source_end=raw_data.get("end_exclusive"),
+            source_origin_identity=(
+                raw_data.get("source_dataset_id")
+            ),
+            source_dataset_identity=(
+                raw_data.get("dataset_identity")
+                or raw_data.get("source_dataset_identity")
+            ),
+            symbol=str(base.get("symbol") or raw_data.get("symbol") or "UNKNOWN"),
+            interval=str(
+                raw_data.get("interval")
+                or raw_data.get("interval_minutes")
+                or "unknown"
+            ),
+            calendar=raw_data.get("calendar")
+            if isinstance(raw_data.get("calendar"), dict)
+            else None,
+        )
+    window_contract = split.contract
+    if window_contract["development"]["status"] != "READY":
+        missing = window_contract["development"].get("missing_months") or []
+        raise ValueError(
+            "walk-forward development range is incomplete; missing calendar months: "
+            + (", ".join(missing) if missing else "verified coverage is incomplete")
+        )
+    development_start = datetime.fromisoformat(
+        window_contract["development"]["start"]
+    ).astimezone(timezone.utc)
+    development_end = datetime.fromisoformat(
+        window_contract["development"]["end_exclusive"]
+    ).astimezone(timezone.utc)
+    candles = [
+        candle
+        for candle in source_candles
+        if development_start <= candle.timestamp.astimezone(timezone.utc) < development_end
+    ]
     windows = _fold_windows(candles)
     rolling: list[dict[str, Any]] = []
     expanding: list[dict[str, Any]] = []
@@ -352,12 +408,26 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
         "expanding_sensitivity": expanding_summary,
         "gates": {"rolling_primary": rolling_gates, "expanding_sensitivity": expanding_gates},
         "common_allocation_denominator": COMMON_ALLOCATION_USDT,
-        "holdout": {"status": "SEALED", "start": _add_months(windows[0]["training_start"], 48).isoformat(),
-                    "end_exclusive": _add_months(windows[0]["training_start"], 60).isoformat()},
+        "holdout": {
+            "status": (
+                "SEALED"
+                if window_contract["locked_holdout"]["status"] == "READY"
+                else "NOT_READY"
+            ),
+            "start": window_contract["locked_holdout"]["start"],
+            "end_exclusive": window_contract["locked_holdout"]["end_exclusive"],
+            "dataset_identity": window_contract["locked_holdout"].get("dataset_identity"),
+        },
     }
     artifact = {
         "schema": "walk-forward-return-activity-evidence/v1",
-        "provenance": {"computed": True, "kind": "COMPUTED"},
+        "provenance": {
+            "computed": True,
+            "kind": "COMPUTED",
+            "development_only": window_contract["development_only"],
+            "holdout_exposed": window_contract["holdout_exposed"],
+        },
+        "data_window_contract": window_contract,
         "execution_policy": conservative_execution_policy(),
         "selection": {"primary_path": "rolling_primary", "expanding_influences_primary": False,
                        "objective": objective, "candidate_space_identity": _stable_identity("candidate-space/v1", space.space)},

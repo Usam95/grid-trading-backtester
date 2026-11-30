@@ -5376,6 +5376,10 @@ export interface components {
          *     findings.
          */
         ResearchDataSelection: {
+            /** Activation Price */
+            activation_price?: string | null;
+            /** Activation Timestamp */
+            activation_timestamp?: string | null;
             /**
              * Analysis Readiness
              * @enum {string}
@@ -6946,7 +6950,7 @@ export interface components {
              */
             available_quote: string;
             /** Category */
-            category?: ("invalid_input" | "insufficient_declared_principal" | "venue_invalid_plan" | "economically_non_positive_adjacent_cycle" | "unavailable_range" | "unsupported_execution_combination") | null;
+            category?: ("invalid_input" | "insufficient_declared_principal" | "venue_invalid_plan" | "economically_non_positive_adjacent_cycle" | "inactive_fixed_range" | "unavailable_range" | "unsupported_execution_combination") | null;
             /** Checked */
             checked: boolean;
             /** Deferred Reason */

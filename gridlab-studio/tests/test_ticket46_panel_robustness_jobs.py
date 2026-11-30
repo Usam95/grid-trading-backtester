@@ -503,7 +503,7 @@ def test_ticket46_gap_metadata_propagates_into_ticket17_regime_coverage() -> Non
 
     artifact = panel_regime_adverse_evidence(base)
 
-    assert artifact["provenance"]["computed"] is True
+    assert artifact["provenance"]["computed"] is True, artifact["panel"]["symbol_results"]
     assert artifact["regimes"]["coverage_complete"] is False
     assert "missing bucket" in artifact["regimes"]["coverage_note"]
     assert artifact["gates"]["regime_coverage_complete"]["passed"] is False
@@ -545,7 +545,7 @@ def test_ticket46_resolution_includes_a_distinct_proposed_symbol() -> None:
     assert len(resolved.evaluation_symbols) == len(PANEL_SYMBOLS) + 1
 
 
-def test_ticket46_incomplete_verified_coverage_records_a_fail_closed_reason() -> None:
+def test_ticket101_partial_holdout_coverage_keeps_development_admitted() -> None:
     short_end = datetime(2024, 6, 1, tzinfo=timezone.utc)
     archive = {
         "datasets": [
@@ -577,8 +577,9 @@ def test_ticket46_incomplete_verified_coverage_records_a_fail_closed_reason() ->
     )
 
     missing = next(item for item in resolved.symbols if item.symbol == "ADAEUR")
-    assert missing.status == "INSUFFICIENT_COVERAGE"
-    assert "required 60-month window" in str(missing.reason)
+    assert missing.status == "VERIFIED"
+    assert missing.holdout_status == "NOT_READY"
+    assert missing.reason is None
 
 
 def test_ticket46_production_job_with_insufficient_coverage_completes_incomplete(
@@ -800,6 +801,52 @@ def test_ticket46_real_production_loader_path_yields_computed_true(
     assert job["status"] == "COMPLETED", job
     assert job["result"]["provenance"]["computed"] is True
     assert job["result"]["provenance"]["unverified_sections"] == []
+
+
+def test_ticket101_panel_route_runs_development_when_holdout_is_not_archived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source_start = datetime(2023, 11, 1, tzinfo=timezone.utc)
+    development_end = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    source_end = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    _write_fixture_archive(tmp_path, start=source_start, end=development_end)
+
+    import backend.panel_robustness_jobs as pr_jobs
+
+    panel_module = importlib.import_module("gridlab.research.panel_robustness")
+    wf_module = importlib.import_module("gridlab.research.walk_forward")
+    for module in (wf_module, panel_module, pr_jobs):
+        monkeypatch.setattr(module, "TRAIN_MONTHS", 1)
+        monkeypatch.setattr(module, "TEST_MONTHS", 1)
+        monkeypatch.setattr(module, "ROLLING_FOLDS", 1)
+    monkeypatch.setattr(panel_module, "REQUIRED_MONTHS", 14)
+    monkeypatch.setattr(pr_jobs, "REQUIRED_MONTHS", 14)
+
+    request = _job_request(tmp_path)
+    request["start"] = source_start.isoformat()
+    request["end"] = source_end.isoformat()
+    resolved = resolve_panel_robustness_request(
+        app_module.PanelRobustnessJobRequest.model_validate(request),
+        service.read_synchronized_production_archive(tmp_path),
+    )
+    assert [(item.symbol, item.status, item.holdout_status) for item in resolved.symbols] == [
+        (symbol, "VERIFIED", "NOT_READY") for symbol in PANEL_SYMBOLS
+    ], [(item.symbol, item.status, item.reason) for item in resolved.symbols]
+    with _client(tmp_path) as client:
+        created = client.post("/api/studio/panel-robustness/jobs", json=request)
+        assert created.status_code == 202, created.text
+        job = _wait_for_job(client, created.json()["id"])
+
+    assert job["status"] == "COMPLETED", job
+    artifact = job["result"]
+    contract = artifact["data_window_contracts"]["BTCEUR"]
+    assert artifact["provenance"]["computed"] is True, json.dumps(contract["development"], sort_keys=True)
+    assert contract["development"]["status"] == "READY"
+    assert contract["development"]["end_exclusive"] == development_end.isoformat()
+    assert contract["locked_holdout"]["start"] == development_end.isoformat()
+    assert contract["locked_holdout"]["end_exclusive"] == source_end.isoformat()
+    assert contract["locked_holdout"]["status"] == "NOT_READY"
+    assert contract["development"]["engine_input_max_timestamp"] < development_end.isoformat()
 
 
 def test_ticket49_partial_day_emits_daily_bar_with_gap_tracking() -> None:

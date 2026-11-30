@@ -47,6 +47,11 @@ from gridlab.research.execution_policy import (
     conservative_execution_policy,
     normalize_research_spec,
 )
+from gridlab.research.development_holdout import (
+    DERIVATION_POLICY,
+    split_records,
+    window_month_counts,
+)
 from gridlab.research.regime_classifiers import (
     TrendParameters,
     VolatilityParameters,
@@ -70,7 +75,13 @@ ADAPTATION_STATES = ("RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND
 
 #: Derived from the canonical Ticket 16 fold geometry rather than guessed, so a
 #: symbol is never declared panel-eligible on a calendar walk-forward rejects.
-REQUIRED_MONTHS = TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS + 12
+REQUIRED_MONTHS = window_month_counts(
+    TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS
+)[1]
+
+
+def _development_month_count() -> int:
+    return window_month_counts(TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS)[0]
 
 COMMON_ALLOCATION_USDT = 250.0
 CONCENTRATION_LIMIT = 0.35
@@ -158,6 +169,102 @@ def _series_calendar(base: dict[str, Any], symbol: str) -> dict[str, Any]:
     return dict(calendar) if isinstance(calendar, dict) else {}
 
 
+def _development_panel_data(
+    base: dict[str, Any], symbols: tuple[str, ...]
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Split each declared source series once before any Ticket 17 computation."""
+    panel_data = copy.deepcopy(base.get("panel_data") or {})
+    proposed = str(base.get("symbol") or "").upper()
+    if (
+        proposed not in panel_data
+        and isinstance(base.get("data"), dict)
+        and base["data"].get("records")
+    ):
+        panel_data[proposed] = copy.deepcopy(base["data"])
+    panel_contract = base.get("panel_contract") or {}
+    coverage_window = panel_contract.get("coverage_window") or {}
+    contracts: dict[str, dict[str, Any]] = {}
+    derivation_policy = str(
+        panel_contract.get("contract_identity")
+        or panel_contract.get("kind")
+        or DERIVATION_POLICY
+    )
+    for symbol in symbols:
+        series = panel_data.get(symbol)
+        if not isinstance(series, dict):
+            continue
+        records = series.get("records")
+        if not isinstance(records, list):
+            records = []
+        resampling = series.get("resampling") or {}
+        source_start = (
+            coverage_window.get("start")
+            or resampling.get("window_start")
+            or series.get("start")
+        )
+        source_end = (
+            coverage_window.get("end_exclusive")
+            or coverage_window.get("end")
+            or resampling.get("window_end")
+            or series.get("end_exclusive")
+        )
+        try:
+            split = split_records(
+                records,
+                training_months=TRAIN_MONTHS,
+                rolling_folds=ROLLING_FOLDS,
+                test_months=TEST_MONTHS,
+                source_start=source_start,
+                source_end=source_end,
+                source_origin_identity=(
+                    series.get("source_dataset_id")
+                    or series.get("source_dataset_identity")
+                ),
+                source_dataset_identity=series.get("dataset_identity"),
+                symbol=symbol,
+                interval=str(resampling.get("target_interval") or series.get("interval") or "unknown"),
+                derivation_policy=derivation_policy,
+                calendar=series.get("calendar")
+                if isinstance(series.get("calendar"), dict)
+                else None,
+            )
+        except ValueError as exc:
+            series["records"] = []
+            series["status"] = "INSUFFICIENT_COVERAGE"
+            series["reason"] = str(series.get("reason") or exc)
+            continue
+
+        contract = split.contract
+        contracts[symbol] = contract
+        development = contract["development"]
+        original_calendar = series.get("calendar")
+        calendar = dict(original_calendar) if isinstance(original_calendar, dict) else {}
+        calendar["missing_bucket_starts"] = list(development["missing_buckets"])
+        calendar["coverage_complete"] = bool(development["calendar_complete"])
+        calendar["coverage_note"] = (
+            "development calendar is complete"
+            if development["calendar_complete"]
+            else "development calendar contains missing bucket(s)"
+        )
+        series["records"] = [dict(record) for record in split.development_records]
+        series["dataset_identity"] = development["dataset_identity"]
+        series["range_identity"] = development["range_identity"]
+        series["calendar"] = calendar
+        series["development_holdout_contract"] = contract
+        if development["status"] != "READY":
+            series["status"] = "INSUFFICIENT_COVERAGE"
+            series["reason"] = (
+                "development range is incomplete; missing calendar months: "
+                + (", ".join(development["missing_months"]) or "verified coverage is incomplete")
+            )
+
+    base["panel_data"] = panel_data
+    if proposed in panel_data:
+        base["data"] = panel_data[proposed]
+    base["development_holdout_contracts"] = contracts
+    return panel_data, contracts
+
+
 def _candles(records: Records) -> Records:
     fields = ("timestamp", "open", "high", "low", "close", "volume")
     return [{key: row[key] for key in fields if key in row} for row in records]
@@ -172,6 +279,8 @@ def _spec_for(base: dict[str, Any], symbol: str, records: Records) -> dict[str, 
     spec = copy.deepcopy(base)
     spec.pop("panel_data", None)
     spec.pop("panel_space", None)
+    spec.pop("development_holdout_contracts", None)
+    spec.pop("development_holdout_contract", None)
     base_symbol = str(base.get("symbol") or "").upper()
     spec["symbol"] = symbol
     spec["initial_cash"] = float(base.get("initial_cash") or COMMON_ALLOCATION_USDT)
@@ -212,7 +321,11 @@ def _execution_identity(spec: dict[str, Any]) -> str:
 
 
 def _configuration_identity(spec: dict[str, Any]) -> str:
-    without_data = {key: value for key, value in spec.items() if key != "data"}
+    without_data = {
+        key: value
+        for key, value in spec.items()
+        if key not in {"data", "development_holdout_contract", "development_holdout_contracts"}
+    }
     return _identity("configuration/v1", without_data)
 
 
@@ -321,7 +434,7 @@ def _panel_symbol_result(
             "status": "INSUFFICIENT_COVERAGE",
             "reason": reason,
             "calendar_months": 0,
-            "required_months": REQUIRED_MONTHS,
+            "required_months": _development_month_count(),
             "rolling_passed": False,
             "expanding_passed": False,
             "flow_adjusted_return": None,
@@ -332,19 +445,19 @@ def _panel_symbol_result(
     result: dict[str, Any] = {
         "symbol": symbol,
         "calendar_months": len(months),
-        "required_months": REQUIRED_MONTHS,
+        "required_months": _development_month_count(),
         "calendar_coverage": f"{months[0][0]}-{months[0][1]:02d}..{months[-1][0]}-{months[-1][1]:02d}",
         "dataset_identity": _series_dataset_identity(base, symbol, records),
         "configuration_identity": _configuration_identity(spec),
         "execution_configuration_identity": _execution_identity(spec),
     }
 
-    if len(months) < REQUIRED_MONTHS:
+    if len(months) < _development_month_count():
         result.update(
             status="INSUFFICIENT_COVERAGE",
             reason=(
-                f"{len(months)} verified months is below the {REQUIRED_MONTHS} months the "
-                "canonical walk-forward fold geometry requires"
+                f"{len(months)} verified months is below the {_development_month_count()} "
+                "development months the canonical walk-forward fold geometry requires"
             ),
             rolling_passed=False,
             expanding_passed=False,
@@ -353,6 +466,9 @@ def _panel_symbol_result(
         return result
 
     try:
+        contract = (base.get("development_holdout_contracts") or {}).get(symbol)
+        if isinstance(contract, dict):
+            spec["development_holdout_contract"] = contract
         evidence = walk_forward_evidence(spec, space)
     except (ValueError, KeyError) as exc:
         # Recorded, never swallowed: an unexplained gap must be visible.
@@ -714,6 +830,7 @@ def panel_regime_adverse_evidence(
     proposed = str(base.get("symbol") or PANEL_SYMBOLS[0]).upper()
     canonical_panel_symbols = tuple(PANEL_SYMBOLS)
     symbols = tuple(dict.fromkeys((*canonical_panel_symbols, proposed)))
+    _, data_window_contracts = _development_panel_data(base, symbols)
 
     def _tick(stage: str, fraction: float) -> None:
         if should_cancel is not None and should_cancel():
@@ -740,15 +857,19 @@ def panel_regime_adverse_evidence(
     # --- Proposed-symbol contiguous run -----------------------------------
     _tick("primary-run", 0.6)
     primary_records = _records(base, proposed)
-    if not primary_records:
+    primary_window_contract = data_window_contracts.get(proposed) or {}
+    primary_development = primary_window_contract.get("development") or {}
+    if not primary_records or primary_development.get("status") != "READY":
         primary_reason = _series_reason(base, proposed)
         if primary_reason is None and proposed not in (base.get("panel_data") or {}):
             raise ValueError(
                 f"Ticket 17 requires declared candles for the proposed symbol {proposed}"
             )
         reason = primary_reason or (
-            f"the proposed symbol {proposed} has no declared candles for the requested "
-            "coverage window"
+            "the proposed symbol "
+            + proposed
+            + " development range is incomplete; missing calendar months: "
+            + (", ".join(primary_development.get("missing_months") or []) or "verified coverage is incomplete")
         )
         unverified.extend(
             [
@@ -777,6 +898,7 @@ def panel_regime_adverse_evidence(
         stress_items = _insufficient_stress(base, reason)
         incomplete_artifact: dict[str, Any] = {
             "schema": "panel-regime-adverse-evidence/v1",
+            "data_window_contracts": data_window_contracts,
             "execution_policy": conservative_execution_policy(),
             "provenance": {
                 "computed": False,
@@ -1049,6 +1171,7 @@ def panel_regime_adverse_evidence(
 
     artifact: dict[str, Any] = {
         "schema": "panel-regime-adverse-evidence/v1",
+        "data_window_contracts": data_window_contracts,
         "execution_policy": conservative_execution_policy(),
         "provenance": {
             "computed": computed,

@@ -4030,8 +4030,9 @@ class CandidateSelectionArtifact(_Block):
 
     schema: Literal["candidate-selection-artifact/v1"]  # type: ignore[assignment]
     status: Literal["ELIGIBLE_FOR_TICKET_20_HANDOFF", "NO_ELIGIBLE_CANDIDATE"]
-    development_only: Literal[True]
-    holdout_exposed: Literal[False]
+    development_only: bool
+    holdout_exposed: bool
+    data_window_contract: dict[str, Any]
     promotion_allowed: Literal[False]
     selection_profile_identity: str
     trial_family_identity: str

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from datetime import datetime, timezone
 
 from gridlab.research.candidate_selection import (
     APPROVED_SEARCH_PARAMETERS,
@@ -15,6 +16,34 @@ def _evidence(passed: bool = True) -> dict:
         "execution_policy": {"fill_mode": "conservative"},
         "summary": {"gates": {"upstream": {"passed": passed}}},
         "gates": {"upstream": {"passed": passed}},
+    }
+
+
+def _development_base() -> dict:
+    records = []
+    for index in range(48):
+        absolute_month = 2021 * 12 + 6 + index
+        timestamp = datetime(
+            absolute_month // 12,
+            absolute_month % 12 + 1,
+            1,
+            tzinfo=timezone.utc,
+        )
+        price = 100.0 + (index % 4)
+        records.append(
+            {
+                "timestamp": timestamp.isoformat(),
+                "open": price,
+                "high": price + 1.0,
+                "low": price - 1.0,
+                "close": price,
+                "volume": 10.0,
+            }
+        )
+    return {
+        "symbol": "TESTUSDT",
+        "initial_cash": 250.0,
+        "data": {"kind": "dataframe", "records": records},
     }
 
 
@@ -84,7 +113,7 @@ def test_duplicate_and_failed_trials_are_retained() -> None:
 def test_ticket18_normalizes_implicit_fill_mode_and_records_it_in_identity() -> None:
     observed: list[dict] = []
     artifact = select_candidates(
-        {}, {"grid.levels": [8]}, seed=1, trial_budget=1,
+        _development_base(), {"grid.levels": [8]}, seed=1, trial_budget=1,
         ticket16=_evidence(), ticket17=_evidence(), dataset_identities=["dev"],
         fixed_assumptions={},
         evaluator=lambda spec, _n: observed.append(spec) or {"metrics": {}},
@@ -98,7 +127,7 @@ def test_ticket18_normalizes_implicit_fill_mode_and_records_it_in_identity() -> 
 def test_ticket18_rejects_contradictory_optimistic_fill_mode() -> None:
     with pytest.raises(ValueError, match="conservative"):
         select_candidates(
-            {"fill": {"mode": "optimistic"}}, {"grid.levels": [8]}, seed=1,
+            {**_development_base(), "fill": {"mode": "optimistic"}}, {"grid.levels": [8]}, seed=1,
             trial_budget=1, ticket16=_evidence(), ticket17=_evidence(),
             dataset_identities=["dev"], fixed_assumptions={},
         )
@@ -108,7 +137,7 @@ def test_ticket18_fails_closed_when_upstream_evidence_omits_fill_mode() -> None:
     ticket16 = _evidence()
     ticket16.pop("execution_policy")
     artifact = select_candidates(
-        {}, {"grid.levels": [8]}, seed=1, trial_budget=1,
+        _development_base(), {"grid.levels": [8]}, seed=1, trial_budget=1,
         ticket16=ticket16, ticket17=_evidence(), dataset_identities=["dev"],
         fixed_assumptions={}, evaluator=lambda _spec, _n: {"metrics": {}},
     )
@@ -118,7 +147,7 @@ def test_ticket18_fails_closed_when_upstream_evidence_omits_fill_mode() -> None:
 
 def test_hard_gates_and_dsr_precede_ranking_and_explain_no_candidate() -> None:
     artifact = select_candidates(
-        {}, {"grid.levels": [8]}, seed=1, trial_budget=1,
+        _development_base(), {"grid.levels": [8]}, seed=1, trial_budget=1,
         ticket16=_evidence(False), ticket17=_evidence(), dataset_identities=["dev"], fixed_assumptions={},
         evaluator=lambda _spec, _n: {"metrics": {"deflated_sharpe": 0.99, "total_return": 9, "max_drawdown": 0, "n_trades": 9}},
     )
@@ -144,7 +173,7 @@ def test_invalid_and_failed_trials_remain_auditable() -> None:
     assert invalid["trials"][0]["outcome"] == "INVALID"
 
     failed = select_candidates(
-        {},
+        _development_base(),
         {"grid.levels": [8]},
         seed=1,
         trial_budget=1,

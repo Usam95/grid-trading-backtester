@@ -21,6 +21,12 @@ from gridlab.research.execution_policy import (
     conservative_execution_policy,
     normalize_research_spec,
 )
+from gridlab.research.development_holdout import (
+    DERIVATION_POLICY,
+    split_records,
+    verify_pre_sliced_development,
+)
+from gridlab.research.walk_forward import ROLLING_FOLDS, TEST_MONTHS, TRAIN_MONTHS
 
 
 APPROVED_SEARCH_PARAMETERS = (
@@ -167,6 +173,63 @@ def _gate_values(evidence: dict[str, Any], source: str) -> list[dict[str, Any]]:
     return result
 
 
+def _development_input(base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return a candidate base containing only verified development candles."""
+    spec = deepcopy(base)
+    data = spec.get("data") if isinstance(spec.get("data"), dict) else {}
+    records = data.get("records")
+    if not isinstance(records, list):
+        return spec, {
+            "schema": "development-holdout-calendar/v1",
+            "policy": DERIVATION_POLICY,
+            "status": "UNVERIFIED",
+            "reason": "candidate evaluation requires declared calendar candle records",
+            "development_only": False,
+            "holdout_exposed": True,
+        }
+
+    declared_contract = (
+        spec.get("development_holdout_contract")
+        or data.get("development_holdout_contract")
+    )
+    if isinstance(declared_contract, dict):
+        split = verify_pre_sliced_development(
+            records,
+            declared_contract,
+            training_months=TRAIN_MONTHS,
+            rolling_folds=ROLLING_FOLDS,
+            test_months=TEST_MONTHS,
+        )
+    else:
+        split = split_records(
+            records,
+            training_months=TRAIN_MONTHS,
+            rolling_folds=ROLLING_FOLDS,
+            test_months=TEST_MONTHS,
+            source_start=data.get("start"),
+            source_end=data.get("end_exclusive"),
+            source_origin_identity=data.get("source_dataset_id"),
+            source_dataset_identity=(
+                data.get("dataset_identity") or data.get("source_dataset_identity")
+            ),
+            symbol=str(spec.get("symbol") or data.get("symbol") or "UNKNOWN"),
+            interval=str(data.get("interval") or data.get("interval_minutes") or "unknown"),
+            calendar=data.get("calendar") if isinstance(data.get("calendar"), dict) else None,
+        )
+
+    window_contract = split.contract
+    spec["development_holdout_contract"] = window_contract
+    spec["data"] = {
+        **data,
+        "kind": "dataframe",
+        "records": deepcopy(split.development_records),
+        "dataset_identity": window_contract["development"].get("dataset_identity"),
+        "range_identity": window_contract["development"].get("range_identity"),
+        "development_holdout_contract": window_contract,
+    }
+    return spec, window_contract
+
+
 def select_candidates(
     base: dict[str, Any],
     search_space: dict[str, list[Any]],
@@ -182,6 +245,7 @@ def select_candidates(
     """Build the one stable candidate-selection artifact for development evidence."""
     execution_policy = conservative_execution_policy()
     base = normalize_research_spec(base)
+    development_base, data_window_contract = _development_input(base)
     trials = enumerate_trials(search_space, seed=seed, budget=trial_budget)
     unique_count = len({_canonical(t["parameters"]) for t in trials})
     family_id = _identity(
@@ -204,8 +268,19 @@ def select_candidates(
             trial["outcome"] = "INVALID"
             outcomes.append(trial)
             continue
+        if data_window_contract.get("development", {}).get("status") != "READY":
+            trial.update(
+                {
+                    "outcome": "FAILED",
+                    "failure_reasons": [
+                        "development range is incomplete; candidate evaluation is fail-closed"
+                    ],
+                }
+            )
+            outcomes.append(trial)
+            continue
         try:
-            spec = deepcopy(base)
+            spec = deepcopy(development_base)
             for key, value in trial["parameters"].items():
                 _set_path(spec, key, value)
             result = evaluator(spec, unique_count) if evaluator else {}
@@ -293,8 +368,9 @@ def select_candidates(
     artifact = {
         "schema": "candidate-selection-artifact/v1",
         "status": status,
-        "development_only": True,
-        "holdout_exposed": False,
+        "development_only": bool(data_window_contract.get("development_only")),
+        "holdout_exposed": bool(data_window_contract.get("holdout_exposed", True)),
+        "data_window_contract": data_window_contract,
         "promotion_allowed": False,
         "execution_policy": execution_policy,
         "selection_profile_identity": _identity(
