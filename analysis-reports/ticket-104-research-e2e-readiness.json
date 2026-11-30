@@ -20,6 +20,12 @@
     "latest_admitted_month_end": "2025-07-01",
     "production_holdout_opened": false
   },
+  "execution_prerequisites": {
+    "manual_database_preparation": false,
+    "smoke_and_integration_require_local_verified_soleur_archive": true,
+    "missing_archive_outcome": "dataset stage BLOCKED with a preserved report",
+    "fresh_checkout_without_archive_exercises_data_to_run_path": false
+  },
   "execution": {
     "engine_identity": "sha256:0712696496bee26578189c86f2d6dfa4ba09471629585e7098e415fbe489aae8",
     "kernel_identity": "gridlab-numba-resting-order-match/v3"

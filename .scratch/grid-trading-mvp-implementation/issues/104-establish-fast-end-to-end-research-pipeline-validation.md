@@ -23,6 +23,9 @@ gaps without weakening any production gate.
       executable `recovery` profiles.
 - [x] Each profile uses isolated state, preserves machine-readable and
       human-readable reports, and refuses to overwrite a non-empty report path.
+- [x] Profiles require no manual database preparation; the verified local
+      archive prerequisite for smoke/integration is documented, and its absence
+      produces an explicit `BLOCKED` dataset result.
 - [x] All 20 declared workflow stages have an evidence-backed status; blocked
       dependencies cannot be reported as passed.
 - [x] Smoke uses the durable Studio APIs, validated configuration/data, a real
@@ -45,7 +48,9 @@ gaps without weakening any production gate.
 ## Answer
 
 Implemented on `codex/ticket-104-research-e2e-validation`, based on integration
-commit `c8ba39dfd985421bead655fae315dc2ff29f888a`. The branch is not merged.
+commit `c8ba39dfd985421bead655fae315dc2ff29f888a`. Implementation commit:
+`1f8770df8b57886ef9b3cb39cb4b8dc15b9582fb` (`test(research): establish fast
+end-to-end pipeline validation`). The branch is not merged.
 The reusable entry point is `tools/verify_research_e2e.py`; usage and limits are
 documented in `docs/testing/research-e2e-validation.md`. The evidence-backed
 stage matrix, identities, resource measurements, and readiness verdict are in
@@ -70,6 +75,10 @@ candidate gate contracts pass only at their isolated contract boundaries.
 These are readiness findings, not claims that a candidate qualifies. No real
 locked holdout was read, no candidate was promoted, and no Paper, Testnet, or
 live authority was created.
+
+Smoke and integration need a local verified SOLEUR archive partition. With no
+archive, the runner still creates an actionable `BLOCKED` report but cannot
+exercise the data-to-run path; no manual database preparation is needed.
 
 Ticket 105 owns current-identity capacity requalification. Ticket 106 owns the
 project-scoped route integration and depends on Tickets 60 and 103. The

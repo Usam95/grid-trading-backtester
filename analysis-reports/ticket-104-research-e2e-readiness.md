@@ -45,6 +45,11 @@ process access after an unprivileged attempt timed out at API startup. That fail
 attempt and its worker log were preserved. Smoke and integration returned exit
 code 1 because required stages were honestly `BLOCKED`; recovery returned 0.
 
+Smoke and integration require a local verified SOLEUR monthly archive
+partition. The runner needs no database preparation and emits a structured
+`BLOCKED` dataset result if that input is absent. A fresh checkout without the
+archive cannot exercise the data-to-run path until the archive is supplied.
+
 | Profile | CLI wall | Worker wall | Cold Studio startup | First canonical job | Warm replay | Result |
 | --- | ---: | ---: | ---: | ---: | --- | --- |
 | smoke (target <60s) | 7.742s | 6.487s | 3.032s | 1.815s | Not measured | Search blocked; independent canonical run passed |
@@ -155,15 +160,16 @@ report are lower than the aggregate child workload.
 
 ## Commands and preserved evidence
 
-Executed from the feature worktree with the repository `.venv` interpreter and
-the verified archive at `gridlab-studio/.studio/production-archive`:
+The linked worktree had no local `.venv`, so these exact commands used the base
+checkout's interpreter and read-only archive. From another checkout, substitute
+that checkout's virtual-environment interpreter and archive path.
 
 ```powershell
-.\.venv\Scripts\python.exe tools\verify_research_e2e.py --profile smoke --source-archive gridlab-studio\.studio\production-archive --report-dir .artifacts\research-e2e\final-smoke-elevated
-.\.venv\Scripts\python.exe tools\verify_research_e2e.py --profile integration --source-archive gridlab-studio\.studio\production-archive --report-dir .artifacts\research-e2e\final-integration-elevated
-.\.venv\Scripts\python.exe tools\verify_research_e2e.py --profile recovery --report-dir .artifacts\research-e2e\final-recovery-rerun
-.\.venv\Scripts\python.exe -m pytest gridlab-studio/tests/test_ticket104_research_e2e.py -q --basetemp .artifacts\pytest-ticket104-final
-.\.venv\Scripts\ruff.exe check tools/verify_research_e2e.py gridlab-studio/tests/test_ticket104_research_e2e.py gridlab-studio/tests/test_ticket64_research_job_lifecycle.py gridlab/tests/test_ticket101_development_holdout.py
+& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' tools\verify_research_e2e.py --profile smoke --source-archive 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\gridlab-studio\.studio\production-archive' --report-dir .artifacts\research-e2e\final-smoke-elevated
+& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' tools\verify_research_e2e.py --profile integration --source-archive 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\gridlab-studio\.studio\production-archive' --report-dir .artifacts\research-e2e\final-integration-elevated
+& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' tools\verify_research_e2e.py --profile recovery --report-dir .artifacts\research-e2e\final-recovery-rerun
+& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' -m pytest gridlab-studio/tests/test_ticket104_research_e2e.py -q --basetemp .artifacts\pytest-ticket104-final
+& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\ruff.exe' check tools/verify_research_e2e.py gridlab-studio/tests/test_ticket104_research_e2e.py gridlab-studio/tests/test_ticket64_research_job_lifecycle.py gridlab/tests/test_ticket101_development_holdout.py
 ```
 
 The final focused runner tests passed (**6 passed**) and Ruff passed. The first

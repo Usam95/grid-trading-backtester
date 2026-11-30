@@ -61,7 +61,9 @@
 
 - Ticket 104 — resolved on `codex/ticket-104-research-e2e-validation`, based on
   integration commit `c8ba39dfd985421bead655fae315dc2ff29f888a`; feature branch
-  not merged. Added isolated bounded `smoke`, `integration`, and `recovery`
+  not merged. Implementation commit `1f8770df8b57886ef9b3cb39cb4b8dc15b9582fb`
+  (`test(research): establish fast end-to-end pipeline validation`). Added
+  isolated bounded `smoke`, `integration`, and `recovery`
   profiles, machine and human reports, stage dependency enforcement, identity
   and resource measurements, and cleanup-safe timeout reporting. Smoke completed
   in 7.742s, integration in 119.059s, and recovery in 162.766s (5/5 recovery
