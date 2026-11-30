@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from backend.research_search import build_search_identity, build_search_plan
+import backend.research_search as search_module
 from backend.schemas import ResearchSearchDomain, ResearchSearchJob, ResearchSearchRequest
 from backend.studio_runs import SqliteStudioRunStore
 import backend.research_search_service as service_module
@@ -222,8 +223,16 @@ def test_stale_claim_can_resume_without_reviving_cancellation(tmp_path: Path) ->
 
 
 def test_service_cancellation_during_engine_preserves_attempt_and_stops_next_trial(tmp_path: Path, monkeypatch) -> None:
+    # Capacity is independently checked by the E2E profile; this test injects
+    # an explicit bounded admission so it can focus on cancellation lifecycle.
+    monkeypatch.setattr(
+        search_module,
+        "capacity_admission_for_plan",
+        lambda **_kwargs: {"admitted": True, "reasons": [], "warnings": []},
+    )
     database, job = _job(tmp_path, statuses=["PENDING", "PENDING"])
     project, selection, configuration, benchmark = _inputs()
+    benchmark = benchmark.model_copy(update={"artifact_ids": ["artifact-56"]})
     monkeypatch.setattr(service_module, "_dependencies", lambda _project_id, _store: (project, selection, configuration, benchmark))
 
     class FakeRepository:
@@ -263,13 +272,21 @@ def test_service_cancellation_during_engine_preserves_attempt_and_stops_next_tri
     assert final.attempted_trials == 1
     assert final.completed_trials == 1
     assert final.trials[0].status == "COMPLETED"
-    assert final.trials[1].status == "PENDING"
+    assert final.trials[1].status == "CANCELLED"
     assert final.winner_eligible is False
 
 
 def test_service_resume_skips_completed_checkpoint(tmp_path: Path, monkeypatch) -> None:
+    # Capacity is independently checked by the E2E profile; this test injects
+    # an explicit bounded admission so it can focus on restart reattachment.
+    monkeypatch.setattr(
+        search_module,
+        "capacity_admission_for_plan",
+        lambda **_kwargs: {"admitted": True, "reasons": [], "warnings": []},
+    )
     database, job = _job(tmp_path, statuses=["COMPLETED", "PENDING"])
     project, selection, configuration, benchmark = _inputs()
+    benchmark = benchmark.model_copy(update={"artifact_ids": ["artifact-56"]})
     monkeypatch.setattr(service_module, "_dependencies", lambda _project_id, _store: (project, selection, configuration, benchmark))
 
     class FakeRepository:

@@ -59,6 +59,22 @@
   evaluated. The feature branch is not merged. See
   [Ticket 103](issues/103-enforce-atomic-holdout-consumption-and-admission.md).
 
+- Ticket 104 — resolved on `codex/ticket-104-research-e2e-validation`, based on
+  integration commit `c8ba39dfd985421bead655fae315dc2ff29f888a`; feature branch
+  not merged. Added isolated bounded `smoke`, `integration`, and `recovery`
+  profiles, machine and human reports, stage dependency enforcement, identity
+  and resource measurements, and cleanup-safe timeout reporting. Smoke completed
+  in 7.742s, integration in 119.059s, and recovery in 162.766s (5/5 recovery
+  groups passed). Search remains correctly blocked by stale capacity evidence;
+  the Studio project flow lacks candidate-scoped holdout and package routes, and
+  one-month validation data cannot establish production walk-forward/panel
+  evidence. No real holdout was accessed. Evidence and full stage matrix are in
+  [Ticket 104 readiness](../../analysis-reports/ticket-104-research-e2e-readiness.md)
+  and its JSON companion. Ticket 105 is the next unblocked capacity
+  requalification; Ticket 106 is blocked by Tickets 60 and 103 and owns the
+  missing project-scoped routes. See
+  [Ticket 104](issues/104-establish-fast-end-to-end-research-pipeline-validation.md).
+
 - Ticket 83 — resolved (2026-09-06). Search identity mismatches now preserve one
   durable failed attempted trial with the expected/actual identity and stable
   error in both serial and process-parallel execution; parallel abort cleanup
