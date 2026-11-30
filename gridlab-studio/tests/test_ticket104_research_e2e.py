@@ -144,6 +144,52 @@ def test_search_artifact_retrieval_uses_exact_lazy_overview_section() -> None:
     ]
 
 
+def test_search_artifact_retrieval_covers_every_completed_trial() -> None:
+    calls = []
+
+    class Response:
+        status_code = 200
+        text = ""
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    class Client:
+        def get(self, path, **kwargs):
+            calls.append((path, kwargs))
+            ordinal = int(path.rsplit("/", 1)[1]) if "/sections/" not in path else int(
+                path.split("/trials/", 1)[1].split("/", 1)[0]
+            )
+            if "/sections/" not in path:
+                return Response({"result_id": f"result-{ordinal}"})
+            return Response({
+                "result_id": f"result-{ordinal}",
+                "section": "overview",
+                "artifact_id": f"artifact-{ordinal}",
+                "artifact_digest": f"digest-{ordinal}",
+                "payload": {"ordinal": ordinal},
+            })
+
+    retrieved = e2e._retrieve_search_result_artifacts(
+        Client(), "project", "job", 2
+    )
+
+    assert [ordinal for ordinal, _result, _artifact in retrieved] == [0, 1]
+    assert [artifact["artifact_digest"] for _ordinal, _result, artifact in retrieved] == [
+        "digest-0",
+        "digest-1",
+    ]
+    assert [path for path, _kwargs in calls] == [
+        "/api/studio/research/projects/project/results/search-jobs/job/trials/0",
+        "/api/studio/research/projects/project/results/search-jobs/job/trials/0/sections/overview",
+        "/api/studio/research/projects/project/results/search-jobs/job/trials/1",
+        "/api/studio/research/projects/project/results/search-jobs/job/trials/1/sections/overview",
+    ]
+
+
 def test_recovery_profile_explains_non_applicable_workflow_stages(tmp_path, monkeypatch) -> None:
     report = PipelineReport.for_profile(
         "recovery",

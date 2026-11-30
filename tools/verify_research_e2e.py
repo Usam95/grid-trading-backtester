@@ -754,15 +754,26 @@ def _worker(profile: str, run_dir: Path, source_archive: Path | None = None,
                 catalogue = client.get(f"/api/studio/research/projects/{project_id}/results/catalogue")
                 if catalogue.status_code != 200:
                     raise RuntimeError(f"results catalogue: {catalogue.status_code} {catalogue.text}")
-                result_body, artifact_body = _retrieve_search_result_artifact(
-                    client, project_id, job["id"], 0
+                retrieved = _retrieve_search_result_artifacts(
+                    client,
+                    project_id,
+                    job["id"],
+                    int(report.trial_accounting["completed_trials"]),
                 )
+                result_body, artifact_body = retrieved[0][1:]
                 record("artifacts", StageStatus.PASSED,
-                       ["result catalogue and sealed trial artifact retrieved through Studio API",
-                        f"artifact_digest={artifact_body['artifact_digest']}"],
+                       ["result catalogue and every completed trial's sealed artifact retrieved through Studio API",
+                        *[
+                            f"trial={ordinal}; artifact_id={artifact['artifact_id']}; "
+                            f"artifact_digest={artifact['artifact_digest']}"
+                            for ordinal, _result, artifact in retrieved
+                        ]],
                        output_identities={"result": result_body["result_id"],
                                           "artifact": artifact_body["artifact_id"],
-                                          "artifact_digest": artifact_body["artifact_digest"]})
+                                          "artifact_digest": artifact_body["artifact_digest"],
+                                          "retrieval_ordinals": ",".join(
+                                              str(ordinal) for ordinal, _result, _artifact in retrieved
+                                          )})
 
             if not search_admitted:
                 # The search admission gate correctly refuses to use stale
@@ -948,6 +959,20 @@ def _retrieve_search_result_artifact(
             "sealed overview artifact identity, digest, or payload was not returned"
         )
     return result_body, artifact_body
+
+
+def _retrieve_search_result_artifacts(
+    client: Any, project_id: str, job_id: str, completed_trial_count: int
+) -> list[tuple[int, dict[str, Any], dict[str, Any]]]:
+    if completed_trial_count < 1:
+        raise RuntimeError("completed Search job has no trial artifacts to retrieve")
+    return [
+        (
+            ordinal,
+            *(_retrieve_search_result_artifact(client, project_id, job_id, ordinal)),
+        )
+        for ordinal in range(completed_trial_count)
+    ]
 
 
 def _record_gaps(report: PipelineReport) -> None:
