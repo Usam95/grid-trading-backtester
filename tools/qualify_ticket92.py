@@ -57,12 +57,19 @@ def _bounded_production_probe() -> dict[str, Any]:
 
 
 def _old_report() -> tuple[dict[str, Any], str]:
-    # Prefer the parent report after Ticket 92 has been committed. This keeps
-    # reruns from stacking qualification metadata and warnings onto their own
-    # output while still working from the Ticket 79 predecessor on a fresh
-    # working tree.
+    # Find the newest historical report that predates Ticket 92 qualification.
+    # Looking only at HEAD and HEAD^ fails once qualification has been committed
+    # and later tickets update the report without replacing its source-bound raw
+    # measurements. Those measurements are reused; the bounded production probe
+    # below is rerun against the current identity.
     payload: dict[str, Any] | None = None
-    for revision in ("HEAD^", "HEAD"):
+    revisions = _git(
+        "log",
+        "--format=%H",
+        "--",
+        CAPACITY_REPORT_RELATIVE_PATH.as_posix(),
+    ).splitlines()
+    for revision in revisions:
         try:
             raw = subprocess.check_output(
                 [
@@ -75,9 +82,7 @@ def _old_report() -> tuple[dict[str, Any], str]:
         except subprocess.CalledProcessError:
             continue
         candidate = json.loads(raw.decode("utf-8"))
-        if candidate.get("qualification", {}).get("schema_version") != (
-            "ticket92-research-capacity-qualification/v1"
-        ):
+        if "qualification" not in candidate:
             payload = candidate
             break
     if payload is None:

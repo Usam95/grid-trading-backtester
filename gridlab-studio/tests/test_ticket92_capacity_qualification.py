@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from pathlib import Path
 
+from tools import qualify_ticket92
 from backend.research_capacity import (
     _CAPACITY_IMPLEMENTATION_SOURCE_PATHS,
     CAPACITY_WORKLOAD_VERSION,
@@ -119,6 +121,35 @@ def test_capacity_admission_fails_closed_for_invalid_identity_on_one_trial() -> 
     assert decision["admitted"] is False
     assert decision["status"] == "UNQUALIFIED"
     assert any("current workstation/source identity" in reason for reason in decision["reasons"])
+
+
+def test_requalification_finds_historical_unqualified_capacity_measurements(
+    monkeypatch,
+) -> None:
+    reports = {
+        "current": {
+            "qualification": {"schema_version": "ticket92-research-capacity-qualification/v1"},
+            "calibration": {"report_identity": "current-report"},
+        },
+        "previous-qualified": {
+            "qualification": {"schema_version": "ticket92-research-capacity-qualification/v1"},
+            "calibration": {"report_identity": "previous-report"},
+        },
+        "ticket79": {"calibration": {"report_identity": "ticket79-report"}},
+    }
+
+    def fake_check_output(command, **_kwargs):
+        if command[:2] == ["git", "log"]:
+            return "current\nprevious-qualified\nticket79\n"
+        revision = command[2].split(":", maxsplit=1)[0]
+        return json.dumps(reports[revision]).encode("utf-8")
+
+    monkeypatch.setattr(qualify_ticket92.subprocess, "check_output", fake_check_output)
+
+    report, identity = qualify_ticket92._old_report()
+
+    assert report == reports["ticket79"]
+    assert identity == "ticket79-report"
 
 
 def test_capacity_scope_identity_normalizes_checkout_line_endings(tmp_path: Path) -> None:
