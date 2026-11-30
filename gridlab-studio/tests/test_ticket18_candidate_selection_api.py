@@ -2,8 +2,10 @@ import asyncio
 from datetime import datetime, timezone
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from backend.app import app
+from gridlab.research.holdout_package import HoldoutFreeze
 
 
 def _monthly_records() -> list[dict[str, object]]:
@@ -88,3 +90,19 @@ def test_ticket102_candidate_route_uses_identity_bound_selector() -> None:
         item["execution_configuration_identity"] for item in payload["trials"]
     }
     assert len(identities) == 2
+
+
+def test_ticket103_unverified_candidate_handoff_cannot_create_a_holdout_freeze():
+    payload = TestClient(app).post(
+        "/api/research/candidate-selection",
+        json={"search_space": {"grid.levels": [8]}, "trial_budget": 1},
+    ).json()
+
+    assert payload["data_window_contract"]["status"] == "UNVERIFIED"
+    assert payload["ticket20_handoff_eligible"] is False
+    with pytest.raises(ValueError):
+        HoldoutFreeze.from_candidate_handoff(
+            ticket16_artifact={},
+            candidate_selection_artifact=payload,
+            execution_identities={},
+        )
