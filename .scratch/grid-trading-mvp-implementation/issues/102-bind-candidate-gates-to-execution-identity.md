@@ -110,8 +110,10 @@ work began. Ticket 102 is implemented on
 `codex/ticket-102-candidate-evidence-binding`, based on
 `5c1c4e09992a12e82e255f736131a32ce785ddb2`. Implementation commit:
 `2c62054be443a45dd8ffc58b70cc66b9fd252c22` (`fix(research): bind candidate
-gates to execution identity`). Ticket 102 is **not merged** into the integration
-branch.
+gates to execution identity`). The implementation and resolution commits were
+fast-forwarded into `codex/regime-aware-research-studio-migration` on 2026-11-30;
+no merge commit was created. The integration tip after that fast-forward was
+`38e899e0afae46b8c867c623a99558f6537cb57a`.
 
 ### Identity and red/green evidence
 

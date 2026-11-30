@@ -40,8 +40,9 @@
   two-month window and one fold; zero positive paired-cycle value means it does
   not qualify candidate economics. No full-scale candidate-specific production
   evidence was produced, so current posture remains `NO_ELIGIBLE_CANDIDATE`.
-  Implementation commit `2c62054be443a45dd8ffc58b70cc66b9fd252c22` is not
-  merged into the integration branch. See
+  Implementation commit `2c62054be443a45dd8ffc58b70cc66b9fd252c22` and
+  resolution commit `38e899e0afae46b8c867c623a99558f6537cb57a` were fast-forwarded
+  into the integration branch on 2026-11-30; no merge commit was created. See
   [Ticket 102](issues/102-bind-candidate-gates-to-execution-identity.md).
 
 - Ticket 83 — resolved (2026-09-06). Search identity mismatches now preserve one
