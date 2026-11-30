@@ -389,9 +389,9 @@ def test_ticket101_ticket17_engine_receives_development_records_only(monkeypatch
         observed.append(records)
         assert max(datetime.fromisoformat(str(row["timestamp"])) for row in records) < DEVELOPMENT_END
 
-    def panel_run(spec: dict) -> dict:
+    def panel_run(spec: dict, **kwargs) -> dict:
         check(spec)
-        return original_panel_run(spec)
+        return original_panel_run(spec, **kwargs)
 
     def search(spec: dict, *args, **kwargs):
         check(spec)

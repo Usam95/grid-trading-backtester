@@ -35,6 +35,11 @@ python tools/verify_baseline.py
 
 `--dist loadfile` keeps each test module in one worker, preserving module-scoped fixtures and avoiding duplicated expensive fixtures across workers. Do not use parallelism as a reason to weaken assertions or replace real execution.
 
+For bounded Research Studio workflow integration and recovery checks, use the
+validation-only profiles documented in
+[research-e2e-validation.md](research-e2e-validation.md). Their blocked stages
+are readiness evidence and must not be bypassed to make a run appear green.
+
 ## Classification and evidence meaning
 
 `research_integrity` marks the complete Ticket 16 walk-forward, Ticket 17 panel/regime/adverse, and Ticket 46 production-panel modules. This ensures data identity, resampling, durable-job behavior, fail-closed coverage, and evidence sensitivity travel together when research semantics change. Marker selection changes scheduling only; it does not change assertions or evidence inputs.
