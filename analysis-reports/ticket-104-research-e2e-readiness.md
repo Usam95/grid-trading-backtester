@@ -1,200 +1,128 @@
 # Ticket 104 — Research pipeline validation and readiness
 
-**Date:** 2026-11-30
+**Updated:** 2026-12-01
 
-**Branch:** `codex/ticket-104-research-e2e-validation`
+**Integration base:** `codex/regime-aware-research-studio-migration`
 
-**Integration base:** `codex/regime-aware-research-studio-migration` at `c8ba39dfd985421bead655fae315dc2ff29f888a`
+**Ticket 105 branch:** `codex/ticket-105-requalify-bounded-search-capacity`
+
 **Qualification:** `VALIDATION_ONLY`
 
-Vocabulary follows the [Operator Studio glossary](../docs/domain/operator-studio/CONTEXT.md)
-and [Trading Engine glossary](../docs/domain/trading-engine/CONTEXT.md).
+## Current verdict after Ticket 105
 
-## Verdict
+Bounded Search capacity is requalified as **BOUNDED** for the measured source, dependencies, and workstation. The one-trial smoke and two-configuration integration profile were admitted by the unchanged production capacity boundary and executed through the durable Research Search service. Search artifacts were sealed, persisted, and retrieved. Both profile runs remain permanently `VALIDATION_ONLY`; candidate promotion remains blocked.
 
-Ticket 104's repeatable validation capability is implemented. The smoke and
-integration profiles met their wall-time targets, and all five recovery groups
-passed. The production research workflow is **not ready for candidate promotion**:
-the current workstation/source capacity qualification rejects Search preview,
-and the Studio project flow does not expose candidate-scoped holdout or package
-routes. The validation records those blocks and leaves the production gate
-unchanged.
+The integration command exits `1` because later walk-forward, panel, candidate, holdout, and package stages remain blocked or unimplemented. Its Search stages and bounded integration controls passed with no Search failure. No production holdout was read, no large-scale campaign was started, and no production limit or financial threshold changed.
 
-No locked production holdout bytes were copied, opened, evaluated, or consumed.
-No real candidate admission was allowed. Contract-level positive controls use
-synthetic evidence and establish store/API contracts only; they do not establish
-economic qualification. No Paper, Testnet, or live authority was created.
+## Capacity identity and admission findings
 
-## Source and input identity
+- Capacity report identity: `sha256:23fcc1ac4b624e97be6a3b30715b9117a1d2da97f3d2419e0469177e996461ff`; completion: `2026-12-01T00:14:48.912530+01:00`.
+- Source revision: `44285bdab58fc7632ff691db945e1acfff1da598`; capacity source status: `clean`.
+- Search implementation identity: `sha256:cc209f58c90844374cd2262b2eb08a9e5ef514b94f65d47d230e9d6b45f3234e`.
+- Dependency identity: `sha256:6de9f27afd4830b1cc03ce9a3072db00b5b17df1e86fccd88c5e6f57fff534b5` (`uv.lock` only).
+- Workstation identity: `sha256:6e58472ffe0d3d365dcd3c38f6ad45e6f1005b062e8701f3b22c5e28e07290df`; matches the prior capacity evidence.
+- Workload identity: `sha256:8d5108f70a6e0a5f8156224257d2e9597c845b29465194795f8a0b2f98a605c3`; decision: **BOUNDED**.
+- Requalification duration: 17.072s; aggregate process-tree peak working set 188,923,904 B; temporary storage peak 1,662,976 B.
 
-- Source commit at profile execution: `c8ba39dfd985421bead655fae315dc2ff29f888a`.
-- Source status: dirty feature worktree; source tree identity:
-  `20a038c7ce7959a02814648a3770640533593786553ef83d9fcb204a82b676a8`.
-- Dependency identity: `4a50bf228d49e52a71ac0873399441fd51be6b512128871c2e4080bfe43df27e`.
-- Dataset identity: `17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7`;
-  verified `monthly_archive` SOLEUR partition for 2021-05, ending before the
-  locked holdout start `2025-07-01`. The runner copied only that development
-  partition to isolated run archives.
-- Canonical engine identity: `sha256:0712696496bee26578189c86f2d6dfa4ba09471629585e7098e415fbe489aae8`.
-- Execution kernel: `gridlab-numba-resting-order-match/v3`.
-- The 60-marker Ticket 101 split contract is synthetic and labeled as such; its
-  locked-holdout values are not stored or used.
+The prior evidence became invalid because Ticket 104 changed five files in the declared Search execution/admission source scope: `backend/app.py`, `research_search_parallel.py`, `research_search_service.py`, `schemas.py`, and `studio_runs.py`. The workstation identity did not change. The old source digest also hashed raw text bytes, so equivalent CRLF/LF checkouts could cause false invalidation; the new digest normalizes line endings. The previous dependency identity included two unrelated frontend lockfiles; the new identity uses `uv.lock` only. Documentation, frontend source, frontend lockfiles, and test files do not participate in the Search source scope.
 
-## Profile results
+The exact source scope is `research_capacity.py`, `research_search.py`, `research_search_service.py`, `research_search_parallel.py`, `research_cache.py`, `research_artifacts.py`, `research_identity.py`, `studio_runs.py`, `schemas.py`, `app.py`, `gridlab/engine/compiled.py`, and `gridlab/canonical/*.py`. Any change within one listed file invalidates the source digest, including an unrelated hunk in a mixed module such as `app.py` or `schemas.py`; the source identity is conservative at whole-file granularity. `uv.lock` includes development dependencies, so a test-only package version change can also requalify. This is a confirmed false-positive mechanism, though Ticket 105's refresh took 17.072 seconds because the expensive historical measurements were reused. If that cost grows, isolate capacity-critical contracts into a small module and derive an exact backend runtime dependency closure; do not weaken the fail-closed identity check.
+Capacity admission binds implementation/dependency/workload/data/Search/build/workstation/report identities and checks demand inputs (mode, bars, requested/replayable/projected trial counts, raw combinations, finalists, and estimated storage). Search execution separately binds the engine/build provenance, project configuration, dataset/range, benchmark, normalized search family, deterministic policy, and seed. The exact per-trial execution identity is not a calibration key; it remains checked by the authoritative Search execution and artifact/provenance path.
 
-The final profile runs were invoked with the read-only archive path shown below.
-The local API uses a Windows socketpair; the run required the approved local
-process access after an unprivileged attempt timed out at API startup. That failed
-attempt and its worker log were preserved. Smoke and integration returned exit
-code 1 because required stages were honestly `BLOCKED`; recovery returned 0.
+One-trial admission uses the same BOUNDED calibration/report as larger declared workloads; the architecture does not define a separate lightweight validation admission class. It does support strictly bounded one-trial execution through the normal production admission decision. No bypass or relaxed limit was added. The existing report still leaves 10,000 full canonical replays `UNQUALIFIED`.
 
-Smoke and integration require a local verified SOLEUR monthly archive
-partition. The runner needs no database preparation and emits a structured
-`BLOCKED` dataset result if that input is absent. A fresh checkout without the
-archive cannot exercise the data-to-run path until the archive is supplied.
+## Current smoke and integration measurements
 
-| Profile | CLI wall | Worker wall | Cold Studio startup | First canonical job | Warm replay | Result |
-| --- | ---: | ---: | ---: | ---: | --- | --- |
-| smoke (target <60s) | 7.742s | 6.487s | 3.032s | 1.815s | Not measured | Search blocked; independent canonical run passed |
-| integration (target <300s) | 119.059s | 117.484s | 3.546s | 1.820s | Not measured | Search and downstream Studio stages blocked; bounded controls passed |
-| recovery (bound 1,200s) | 162.766s | 161.892s | Not applicable | Not applicable | Not measured | 5/5 recovery groups passed |
+| Profile | Total profile | Target | Cold Search startup | Search job wait | Artifact retrieval | Trial accounting | Run storage | Peak process-tree memory | Peak temp storage |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| smoke | 21.303s | <60s | 5.732s | 11.223s | 0.120s | 1/1/1/1 (requested/planned/executed/completed) | 1,693,649 B | 636,960,768 B | 0 B |
+| integration | 211.555s | <300s | 5.655s | 16.817s | 0.163s | 2/2/2/2 (requested/planned/executed/completed) | 2,405,567 B | 1,451,474,944 B | 4,428,683 B |
 
-Warm execution is explicitly null because these profiles do not submit a second
-same-worker replay. The 93.330s process-parallel contract suite is reported as a
-separate control and is not labeled warm engine throughput.
+The smoke run completed in 21.303s against its <60s target. Integration completed its end-to-end profile in 211.555s against <300s (88.445s headroom). Instrumented outer wall times were 21.917s and 212.105s. Integration's embedded Ticket 76 process-parallel contract took 155.074s against its 160s sublimit, leaving about 4.9s margin; this is the tightest timing target and should be reassessed before raising it or broadening that control.
 
-### Workflow stage outcomes
+| Integration control | Result | Time | Scope |
+| --- | --- | ---: | --- |
+| Ticket 76 process-parallel worker contract | PASSED | 155.074s | Contract suite, separate from the admitted two-configuration Search family |
+| Candidate evidence and hard-gate controls | PASSED | 23.676s | Synthetic/development controls only |
+| Atomic holdout/package lifecycle controls | PASSED | 6.453s | Synthetic contract inputs; no production holdout read |
+| Studio holdout/package route inventory | BLOCKED | Not measured | Project-scoped routes remain absent |
 
-| Stage | Smoke | Integration |
+
+Cold Search startup was 5.732s (smoke) and 5.655s (integration). The first actual Search job took 11.223s and 16.817s respectively. Trial diagnostics report smoke worker-plus-receipt/seal time 5.508s, canonical replay 1.728s, and artifact encoding 0.622s. Integration ran two configurations (`grid.levels` 8 and 10); worker-plus-receipt/seal times were 6.257s and 11.374s in parallel, canonical replay durations 2.167s and 7.575s, and artifact encoding 0.612s and 0.553s. These per-trial wall times overlap in the process-parallel profile and are not serial throughput estimates.
+
+The production Search planner validated the parameter domain, produced a two-trial family, executed static feasibility and configuration-identity deduplication (two unique configurations, zero duplicates/rejections), admitted durable submission, and ran actual process workers. Each profile persisted terminal accounting; Search job state was `COMPLETED`. The integration job configured 2 process workers with an observed high-water of 2. Both trial artifacts are sealed and durably bound; the runner retrieved the ordinal-0 artifact through the lazy overview API, while the ordinal-1 binding is verified from the durable store.
+
+### Prior-to-current stage comparison
+
+Statuses and stage durations below compare Ticket 104's original runs with the Ticket 105 reruns. `NOT_APPLICABLE` is profile scope, not a pass.
+
+| Stage | Smoke before → after | Integration before → after |
 | --- | --- | --- |
-| Project creation and reopening | PASSED | PASSED |
-| Dataset resolution and binding | PASSED | PASSED |
-| Development/holdout separation | PASSED | PASSED |
-| Strategy configuration identity | PASSED | PASSED |
-| Benchmark compatibility | PASSED | PASSED |
-| Parameter-domain validation and planning | BLOCKED | BLOCKED |
-| Static feasibility and deduplication | BLOCKED | BLOCKED |
-| Durable search submission/admission | BLOCKED | BLOCKED |
-| Canonical strategy execution | PASSED (independent durable GridLab run) | PASSED (independent durable GridLab run) |
-| Progress and durable trial accounting | PASSED | PASSED |
-| Immutable research artifact sealing/retrieval | BLOCKED | BLOCKED |
-| Development walk-forward evaluation | NOT_APPLICABLE | BLOCKED (insufficient calendar) |
-| Panel/regime/adverse robustness | NOT_APPLICABLE | BLOCKED (one-symbol archive) |
-| Candidate-specific evidence binding | NOT_APPLICABLE | BLOCKED (no project handoff) |
-| Hard gates, ranking, candidate selection | NOT_APPLICABLE | BLOCKED (`NO_ELIGIBLE_CANDIDATE` remains valid) |
-| Candidate freeze | NOT_APPLICABLE | BLOCKED |
-| Atomic holdout consumption | NOT_APPLICABLE | BLOCKED (Studio route absent) |
-| Minute/event holdout replay | NOT_APPLICABLE | BLOCKED |
-| Candidate package preparation/admission | NOT_APPLICABLE | NOT_IMPLEMENTED at Studio boundary |
-| Research Studio integration | BLOCKED (search path not reached) | BLOCKED (search path not reached) |
+| project | PASSED (0.025s) → PASSED (0.056s) | PASSED (0.030s) → PASSED (0.051s) |
+| dataset | PASSED (0.168s) → PASSED (0.693s) | PASSED (0.161s) → PASSED (0.659s) |
+| separation | PASSED (0.003s) → PASSED (0.005s) | PASSED (0.002s) → PASSED (0.005s) |
+| configuration | PASSED (0.648s) → PASSED (0.044s) | PASSED (0.554s) → PASSED (0.078s) |
+| benchmark | PASSED (0.440s) → PASSED (0.821s) | PASSED (0.401s) → PASSED (0.814s) |
+| planning | BLOCKED (0.630s) → PASSED (0.855s) | BLOCKED (0.575s) → PASSED (0.644s) |
+| feasibility | BLOCKED (0.000s) → PASSED (0.000s) | BLOCKED (0.000s) → PASSED (0.000s) |
+| durable_submission | BLOCKED (0.000s) → PASSED (0.954s) | BLOCKED (0.000s) → PASSED (0.716s) |
+| canonical_execution | PASSED (2.310s) → PASSED (11.223s) | PASSED (2.318s) → PASSED (16.817s) |
+| progress | PASSED (0.000s) → PASSED (0.000s) | PASSED (0.000s) → PASSED (0.000s) |
+| artifacts | BLOCKED (0.000s) → PASSED (0.120s) | BLOCKED (0.000s) → PASSED (0.163s) |
+| walk_forward | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
+| panel_robustness | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
+| evidence_binding | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
+| candidate_selection | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
+| candidate_freeze | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
+| holdout_consumption | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
+| holdout_replay | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
+| package | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | NOT_IMPLEMENTED (0.000s) → NOT_IMPLEMENTED (0.000s) |
+| studio_integration | BLOCKED (4.319s) → PASSED (14.939s) | BLOCKED (4.130s) → PASSED (20.121s) |
 
-The recovery profile marks these 20 workflow stages `NOT_APPLICABLE` and runs
-five independent controls instead:
+### Search identities and safety
 
-| Recovery/control group | Status | Wall time |
-| --- | --- | ---: |
-| Worker failure and recovery (Tickets 98/76) | PASSED | 93.358s |
-| Cancellation and terminal consistency (Ticket 97) | PASSED | 10.439s |
-| Backend restart and reattachment (Tickets 64/91) | PASSED | 16.033s |
-| Artifact and holdout integrity (Tickets 88/103/20) | PASSED | 27.317s |
-| Duplicate/lost trial prevention (Tickets 98/99) | PASSED | 14.690s |
+- Dataset identity: `17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7`; only the verified pre-holdout SOLEUR 2021-05 monthly partition was copied into isolated run-local archives.
+- Search engine: `gridlab-engine/1.0.0`; service: `backend.research_search_service canonical executor`.
+- Smoke configuration identity: `research-config/v1:sha256:2e6b96399e4a181a1dd3490e48c47f0f88cd76fade6a972396d033a257e40f62`; family: `sha256:4c0651d9bfceb2b7eb81e8bdb234b4c49f5cc10b327152290ca1cd9915b8b4a3`.
+- Integration configuration identity: `research-config/v1:sha256:fd5ebf23706b1ee2c4751f4550ec4724ef23231095737119d512db5bfc18b11d`; family: `sha256:32defc57be7f722d11508cea2d13236edd840f072f15db12f889abc6d5736d4c`.
+- Integration persisted job: `a10961b8-cbcf-4b40-b147-3379f3d25c7a`; process pool configured/peak active: 2/2.
+- Integration artifact bindings: 2; overview route retrieval ordinals: [0]. Trial configuration identities: `research-config/v1:sha256:483e154ab32e01f93ccb1c7d55c761e99a9eb7aab0d25b8d91b7d3cc8ea59196`, `research-config/v1:sha256:e45c3e777523c57d3d25181bb2f8f97da158b87fe228f90b4b9787f94c5ed921`. Sealed manifest digests: `6d69db810c4f1b305fdd0c160f6b2b6d2077bfa53a87cb343050bf1d47b945c3`, `30fbe4a72c221ce5334ba9bd6da1a425374115d44823132fe841fb03d02f46be`; compressed artifact bytes: 652,179, 656,520.
+- Profile qualification remains `VALIDATION_ONLY`; `real_candidate_admission_allowed=false`; locked production holdout read/consumed=false; no operational authority.
+- Search provenance is auditable and identity-bound. The profile tree was dirty during execution, so portable candidate evidence remains withheld.
+- `load_capacity_calibration` and one-trial admission remain fail-closed when the scope identity is stale; a regression mutates the bound identity and verifies `UNQUALIFIED` rejection.
 
-### Candidate and execution controls
+### Remaining actual integration blockers
 
-The integration profile's isolated controls passed:
+1. The single verified SOLEUR month cannot satisfy production walk-forward calendar requirements; the required five-symbol panel archive is also absent.
+2. Candidate-specific Ticket 16–18 evidence is not bound into a project-scoped handoff, and the Studio holdout-evaluation and package routes are absent. Synthetic Ticket 103/20 lifecycle controls passing does not close those route gaps.
 
-- Ticket 76 process-parallel canonical worker contract: **PASSED**, 93.330s.
-- Tickets 101/102/18 candidate evidence, identity, hard-gate, and ineligible
-  handoff controls: **PASSED**, 12.837s.
-- Tickets 103/20 atomic synthetic holdout and package lifecycle controls:
-  **PASSED**, 4.753s. No production holdout was read.
-- Studio route inventory: **BLOCKED** for
-  `/api/studio/research/projects/{project_id}/holdout/evaluate` and
-  `/api/studio/research/projects/{project_id}/packages`.
+No follow-up ticket implementation was started. Ticket 106 remains outside this work.
 
-The successful GridLab run is not reported as a Search trial or Ticket 56
-immutable search artifact. Search trial accounting is zero executed, planned,
-completed, rejected, failed, and reused trials; requested budget was one for
-smoke and two for integration. The measured result hashes and job IDs are in the
-machine report.
+### Previous recovery evidence retained from Ticket 104
 
-### Resource measurements
+Recovery remains 162.766s / 1,200s bound with 5/5 recovery groups passing: worker failure/recovery 93.358s, cancellation/terminal consistency 10.439s, restart/reattachment 16.033s, artifact/holdout integrity 27.317s, and duplicate/lost trial prevention 14.690s. These controls were not rerun by Ticket 105.
 
-| Profile | CPU time | Current RSS | Peak RSS | Run-local storage | Free disk |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| smoke | 5.250s | 255,078,400 B | 276,819,968 B | 5,838,836 B | 22,724,780,032 B |
-| integration | 5.641s | 254,533,632 B | 275,927,040 B | 5,843,825 B | 22,716,751,872 B |
-| recovery | 0.516s | 39,907,328 B | 41,218,048 B | 23,523 B | 22,741,991,424 B |
+### Regression checks
 
-These are observed process and isolated run-storage measurements on the current
-machine, not capacity qualification. The large process-parallel test accounts
-for most integration wall time while worker process CPU and RSS in the parent
-report are lower than the aggregate child workload.
+- `test_ticket92_capacity_qualification.py`: 14 passed, including stale-identity fail-closed admission and source-scope tests.
+- `test_ticket104_research_e2e.py`: 8 passed, including lazy sealed-overview artifact retrieval.
+- `test_ticket57_results_workspace.py` excluding the known baseline failure: 10 passed. The full module has one failure, `test_result_identity_binds_the_persisted_evidence_payload`; the same test fails on the clean Ticket 104 baseline because terminal job snapshots are immutable. Ticket 105 does not change that store contract.
+- Ruff passed for the modified Python implementation and test files.
 
-## Confirmed findings and remaining limits
+### Commands and preserved evidence
 
-1. **Capacity qualification is stale for this source/workstation identity.**
-   Preview returned `capacity evidence is not valid for the current
-   workstation/source identity`. Search was not submitted; the production
-   capacity boundary was not bypassed. Ticket 105 owns requalification.
-2. **The Search artifact path was not reached.** The standalone durable GridLab
-   run stored and retrieved `GridLabRunEvidence` with stable result JSON hash
-   `7845da882a1f76b69a38c87cb1ce5eb6bce4a46b013b78059de02ef90b19f2bc` in the
-   integration profile. This is not a Ticket 56 artifact. Smoke's result hash is
-   recorded in the machine report.
-3. **Production walk-forward/panel evidence was not computed.** The validation
-   project binds one SOLEUR month, not the required walk-forward calendar or
-   five-symbol panel. Ticket 101 split geometry was exercised separately using
-   60 synthetic markers; this does not prove real-calendar evidence.
-4. **Studio candidate holdout/package integration is incomplete.** Ticket 103's
-   store contracts pass, but the project-scoped evaluation and package routes
-   are absent. Ticket 106 follows Tickets 60 and 103.
-5. **No production defect remains from the initial recovery rerun.** The first
-   recovery attempt exposed two lifecycle tests coupled to workstation
-   capacity and an outdated `PENDING` expectation after cancellation. Explicit
-   test-only bounded admission and the existing terminal `CANCELLED` semantics
-   corrected those regressions; the final lifecycle group passed. Production
-   capacity behavior and financial rules were not changed.
-6. **Timeout cleanup is now bounded and report-preserving.** An unprivileged
-   sandbox attempt blocked Studio startup and exposed an unhandled cleanup wait.
-   The runner now tries the OS-level kill fallback and writes a timeout report
-   even when cleanup cannot be confirmed. Its regression tests passed after the
-   three profile runs; normal profile paths are unchanged by this follow-up.
-
-## Commands and preserved evidence
-
-The linked worktree had no local `.venv`, so these exact commands used the base
-checkout's interpreter and read-only archive. From another checkout, substitute
-that checkout's virtual-environment interpreter and archive path.
+The capacity qualifier reused source-bound historical replay/trial evidence and reran only its bounded 32-trial production service/store probe. It executed 32 trials, sealed 32 artifact bindings, reattached/reused all 32 with zero re-executions. The 10,000-trial full canonical replay remains unqualified.
 
 ```powershell
-& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' tools\verify_research_e2e.py --profile smoke --source-archive 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\gridlab-studio\.studio\production-archive' --report-dir .artifacts\research-e2e\final-smoke-elevated
-& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' tools\verify_research_e2e.py --profile integration --source-archive 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\gridlab-studio\.studio\production-archive' --report-dir .artifacts\research-e2e\final-integration-elevated
-& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' tools\verify_research_e2e.py --profile recovery --report-dir .artifacts\research-e2e\final-recovery-rerun
-& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' -m pytest gridlab-studio/tests/test_ticket104_research_e2e.py -q --basetemp .artifacts\pytest-ticket104-final
-& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\ruff.exe' check tools/verify_research_e2e.py gridlab-studio/tests/test_ticket104_research_e2e.py gridlab-studio/tests/test_ticket64_research_job_lifecycle.py gridlab/tests/test_ticket101_development_holdout.py
+& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' tools\qualify_ticket92.py
+& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' tools\verify_research_e2e.py --profile smoke --source-archive 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\gridlab-studio\.studio\production-archive' --report-dir .artifacts\research-e2e\ticket105-smoke-complete
+& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' tools\verify_research_e2e.py --profile integration --source-archive 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\gridlab-studio\.studio\production-archive' --report-dir .artifacts\research-e2e\ticket105-integration-final
 ```
 
-The final focused runner tests passed (**6 passed**) and Ruff passed. The first
-recovery report, failed sandbox-start attempt, and their logs remain under
-`.artifacts/research-e2e/`; no run evidence was deleted. Machine-readable
-summary: [ticket-104-research-e2e-readiness.json](ticket-104-research-e2e-readiness.json).
+Profile JSON and sampled process-tree measurements are preserved under `.artifacts/research-e2e/ticket105-*` and `.artifacts/ticket105-measurements/`. Ticket 104's pre-requalification state is retained in `previous_profiles` in the machine-readable report.
 
-The three end-to-end profile reports bind source tree identity
-`20a038c7ce7959a02814648a3770640533593786553ef83d9fcb204a82b676a8`. The
-post-run timeout cleanup hardening is separately covered by the final six-test
-focused run. No frontend or verification-baseline suite was changed or run.
+## Ticket 104 baseline before Ticket 105
 
-## Recommended next work
+Before requalification, smoke took 7.742s and integration 119.059s. Search preview was blocked by stale capacity identity; planning, feasibility, durable Search submission, and immutable Search artifact retrieval did not run. The old canonical execution stage was a separate GridLab run and is not evidence for the Search pipeline. The baseline preserved five successful recovery groups and the same downstream walk-forward, panel, candidate-handoff, holdout-route, and package-route gaps.
 
-- **Ticket 105** — Requalify bounded Search capacity against the current exact
-  source/workstation identity. Do not change any admission limit.
-- **Ticket 106** — After Tickets 60 and 103, connect exact candidate handoff to
-  the existing atomic holdout/package store through project-scoped Studio APIs.
-- A larger verified development calendar and the required panel archive are
-  needed before real walk-forward/panel stages can be exercised. The one-month
-  validation fixture is not a substitute.
-
-Ticket 104 establishes validation and an honest readiness assessment; it does
-not make the entire pipeline ready for candidate decisions. The feature branch
-is not merged.
+The current machine report preserves the full prior stage arrays and reports current results separately. No production holdout bytes were copied, opened, evaluated, or consumed. No real candidate admission or Paper/Testnet/live authority was granted.

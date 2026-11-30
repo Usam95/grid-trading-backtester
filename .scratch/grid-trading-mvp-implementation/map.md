@@ -72,10 +72,26 @@
   one-month validation data cannot establish production walk-forward/panel
   evidence. No real holdout was accessed. Evidence and full stage matrix are in
   [Ticket 104 readiness](../../analysis-reports/ticket-104-research-e2e-readiness.md)
-  and its JSON companion. Ticket 105 is the next unblocked capacity
-  requalification; Ticket 106 is blocked by Tickets 60 and 103 and owns the
-  missing project-scoped routes. See
+  and its JSON companion. Ticket 105 was the next unblocked capacity
+  requalification and has since been resolved below. The missing
+  project-scoped routes remain blocked by Tickets 60 and 103. See
   [Ticket 104](issues/104-establish-fast-end-to-end-research-pipeline-validation.md).
+
+- Ticket 105 — resolved on `codex/ticket-105-requalify-bounded-search-capacity`,
+  based on `codex/regime-aware-research-studio-migration`; feature branch not
+  merged. Capacity source/dependency identity was narrowed to Search and
+  canonical execution inputs, line endings were normalized, and unrelated
+  frontend locks/docs/tests no longer invalidate capacity scope. The current
+  workstation qualified `BOUNDED`; requalification took 17.072s and reused the
+  historical large-workload measurements. Actual durable Search smoke completed
+  1/1 trials in 21.303s; integration completed 2/2 distinct configurations in
+  211.555s with two active process workers. Artifacts were sealed and persisted,
+  and the representative result was retrieved through the Studio API. Both
+  profiles remain `VALIDATION_ONLY`; the 10,000-trial full canonical replay is
+  still unqualified. Walk-forward/panel data and candidate-scoped holdout/package
+  routes remain the next integration blockers. No holdout was accessed. See
+  [Ticket 105](issues/105-requalify-bounded-search-capacity-for-current-identity.md)
+  and the updated [Ticket 104 readiness report](../../analysis-reports/ticket-104-research-e2e-readiness.md).
 
 - Ticket 83 — resolved (2026-09-06). Search identity mismatches now preserve one
   durable failed attempted trial with the expected/actual identity and stable
