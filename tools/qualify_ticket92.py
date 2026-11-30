@@ -171,7 +171,7 @@ def _render(payload: dict[str, Any]) -> str:
             f"- Current report source revision at measurement: `{qualification['source_revision']}`; current capacity-scope identity: `{qualification['capacity_implementation_identity']}`.",
             f"- Dependency identity: `{qualification['dependency_identity']}`; workload identity: `{qualification['workload_identity']}`; data/input identity: `{qualification['data_identity']}`; search identity: `{qualification['search_identity']}`.",
             f"- Reused predecessor report `{qualification['predecessor_report_identity']}` only as source-bound historical measurements. A changed economic, engine, build, dependency, data, or search identity invalidates artifact reuse; the existing exact cache identity remains authoritative.",
-            "- The repository was dirty because unrelated user-owned build/test files were present. The capacity source scope is content-identified, and any change within that scope invalidates this report.",
+            f"- Capacity source status at measurement: `{qualification['capacity_scope_status']}`. Only the declared Search source paths and `uv.lock` determine this status; unrelated documentation, frontend, test, and report edits do not mark capacity inputs dirty.",
             "",
             "## Operational measurement scope",
             "",
