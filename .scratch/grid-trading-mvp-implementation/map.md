@@ -30,6 +30,20 @@
   integration base on 2026-11-30. Ticket 102 is now unblocked. See
   [Ticket 101](issues/101-isolate-development-evidence-from-holdout.md).
 
+- Ticket 102 — resolved on `codex/ticket-102-candidate-evidence-binding`.
+  Tickets 16–18 now share a normalized execution-configuration identity bound to
+  the exact development dataset; Ticket 17's producer-owned 17-gate manifest and
+  all panel development dataset identities are enforced before ranking. Missing,
+  stale, mismatched, incomplete, and explicitly fixture-backed evidence fails
+  closed. Focused Ticket 16/17/18, identity/provenance/accounting, API, and
+  fixture-backed reduced-scale route tests pass. The reduced route used a
+  two-month window and one fold; zero positive paired-cycle value means it does
+  not qualify candidate economics. No full-scale candidate-specific production
+  evidence was produced, so current posture remains `NO_ELIGIBLE_CANDIDATE`.
+  Implementation commit `2c62054be443a45dd8ffc58b70cc66b9fd252c22` is not
+  merged into the integration branch. See
+  [Ticket 102](issues/102-bind-candidate-gates-to-execution-identity.md).
+
 - Ticket 83 — resolved (2026-09-06). Search identity mismatches now preserve one
   durable failed attempted trial with the expected/actual identity and stable
   error in both serial and process-parallel execution; parallel abort cleanup
