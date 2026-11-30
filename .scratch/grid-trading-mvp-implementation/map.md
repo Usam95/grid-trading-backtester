@@ -45,6 +45,20 @@
   into the integration branch on 2026-11-30; no merge commit was created. See
   [Ticket 102](issues/102-bind-candidate-gates-to-execution-identity.md).
 
+- Ticket 103 — resolved on `codex/ticket-103-atomic-holdout`
+  (`142b02c13f04ee3a27674ffa2b8120187c060e15`): the existing SQLite store
+  claims the family, exact verified Ticket 16/18 finalist handoff, holdout range,
+  freeze, and bundle intent before either runner starts. A controlled two-
+  connection interleaving rejects the runner-up before its callbacks; atomic
+  minute/event sealing, explicit restart recovery, same-state package byte
+  identity, transition allowlists, and independent admission hashes are covered.
+  Legacy records remain readable but cannot authorize new evaluations. The
+  current Studio API has no holdout-evaluation/package route; its unverified
+  candidate-selection response cannot create a freeze. Focused Ticket 103/20
+  engine and Ticket 18 API regressions passed (44); no real locked holdout was
+  evaluated. The feature branch is not merged. See
+  [Ticket 103](issues/103-enforce-atomic-holdout-consumption-and-admission.md).
+
 - Ticket 83 — resolved (2026-09-06). Search identity mismatches now preserve one
   durable failed attempted trial with the expected/actual identity and stable
   error in both serial and process-parallel execution; parallel abort cleanup
