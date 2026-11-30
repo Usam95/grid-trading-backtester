@@ -849,6 +849,68 @@ def test_ticket101_panel_route_runs_development_when_holdout_is_not_archived(
     assert contract["development"]["engine_input_max_timestamp"] < development_end.isoformat()
 
 
+def test_ticket102_reduced_scale_panel_route_binds_different_real_configurations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fixture archive + two-month development / one-fold route; not full-scale evidence."""
+    source_start = datetime(2023, 11, 1, tzinfo=timezone.utc)
+    development_end = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    source_end = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    _write_fixture_archive(tmp_path, start=source_start, end=development_end)
+
+    import backend.panel_robustness_jobs as pr_jobs
+
+    panel_module = importlib.import_module("gridlab.research.panel_robustness")
+    wf_module = importlib.import_module("gridlab.research.walk_forward")
+    for module in (wf_module, panel_module, pr_jobs):
+        monkeypatch.setattr(module, "TRAIN_MONTHS", 1)
+        monkeypatch.setattr(module, "TEST_MONTHS", 1)
+        monkeypatch.setattr(module, "ROLLING_FOLDS", 1)
+    monkeypatch.setattr(panel_module, "REQUIRED_MONTHS", 14)
+    monkeypatch.setattr(pr_jobs, "REQUIRED_MONTHS", 14)
+
+    first_request = _job_request(tmp_path, levels=10, quote_size=20.0)
+    first_request["start"] = source_start.isoformat()
+    first_request["end"] = source_end.isoformat()
+    second_request = _job_request(tmp_path, levels=16, quote_size=35.0)
+    second_request["start"] = source_start.isoformat()
+    second_request["end"] = source_end.isoformat()
+
+    with _client(tmp_path) as client:
+        first_response = client.post(
+            "/api/studio/panel-robustness/jobs", json=first_request
+        )
+        second_response = client.post(
+            "/api/studio/panel-robustness/jobs", json=second_request
+        )
+        assert first_response.status_code == 202, first_response.text
+        assert second_response.status_code == 202, second_response.text
+        first = _wait_for_job(client, first_response.json()["id"])
+        second = _wait_for_job(client, second_response.json()["id"])
+
+    assert first["status"] == second["status"] == "COMPLETED"
+    first_artifact = first["result"]
+    second_artifact = second["result"]
+    assert first_artifact["provenance"]["computed"] is True
+    assert second_artifact["provenance"]["computed"] is True
+    assert first_artifact["identity"]["execution_configuration_identity"] != (
+        second_artifact["identity"]["execution_configuration_identity"]
+    )
+    assert _strip_identities(first_artifact) != _strip_identities(second_artifact)
+    first_panel_returns = {
+        item["symbol"]: item.get("flow_adjusted_return")
+        for item in first_artifact["panel"]["symbol_results"]
+    }
+    second_panel_returns = {
+        item["symbol"]: item.get("flow_adjusted_return")
+        for item in second_artifact["panel"]["symbol_results"]
+    }
+    assert first_panel_returns != second_panel_returns, (
+        first_panel_returns,
+        second_panel_returns,
+    )
+
+
 def test_ticket49_partial_day_emits_daily_bar_with_gap_tracking() -> None:
     """Test A: a middle day missing some minutes still emits a daily bar and is counted as a
     tolerated sub-daily gap, not a missing bucket."""

@@ -30,12 +30,26 @@ from gridlab.research.development_holdout import (
     verify_pre_sliced_development,
     window_month_counts,
 )
+from gridlab.research.execution_identity import execution_configuration_identity
 
 
 ROLLING_FOLDS = 8
 TRAIN_MONTHS = 24
 TEST_MONTHS = 3
 COMMON_ALLOCATION_USDT = 250.0
+REQUIRED_SECTIONS = ("folds", "summary.gates", "data_window_contract")
+
+REQUIRED_HARD_GATE_MANIFEST = (
+    {"name": "rolling_positive_quarters", "path": "summary.gates.rolling_primary.positive_quarters", "check": "passed"},
+    {"name": "rolling_median_quarterly_return", "path": "summary.gates.rolling_primary.median_quarterly_return", "check": "passed"},
+    {"name": "rolling_linked_annualized_return", "path": "summary.gates.rolling_primary.linked_annualized_return", "check": "passed"},
+    {"name": "rolling_completed_cycles", "path": "summary.gates.rolling_primary.completed_cycles", "check": "passed"},
+    {"name": "expanding_positive_quarters", "path": "summary.gates.expanding_sensitivity.positive_quarters", "check": "passed"},
+    {"name": "expanding_linked_annualized_return", "path": "summary.gates.expanding_sensitivity.linked_annualized_return", "check": "passed"},
+    {"name": "expanding_completed_cycles", "path": "summary.gates.expanding_sensitivity.completed_cycles", "check": "passed"},
+    {"name": "finalized_cycle_provenance", "path": "folds", "check": "fold_cycle_provenance"},
+    {"name": "computed_provenance", "path": "provenance", "check": "computed_provenance"},
+)
 
 
 def _development_month_count() -> int:
@@ -140,40 +154,60 @@ def _reset_proof(
 
 
 def _completed_cycle_evidence(result: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
-    trades = result.get("trades", [])
-    native_fee_events = result.get("native_asset_fees", {})
+    paired_cycles = result.get("paired_cycles")
+    cycle_provenance = result.get("paired_cycle_provenance")
+    cycles_are_valid = (
+        isinstance(paired_cycles, list)
+        and all(
+            isinstance(cycle, dict)
+            and cycle.get("status") == "FINALIZED"
+            and isinstance(cycle.get("cycle_id"), str)
+            and bool(cycle.get("cycle_id"))
+            and isinstance(cycle.get("paired_obligation_id"), str)
+            and bool(cycle.get("paired_obligation_id"))
+            for cycle in paired_cycles
+        )
+    )
+    provenance_valid = (
+        isinstance(paired_cycles, list)
+        and cycles_are_valid
+        and isinstance(cycle_provenance, dict)
+        and cycle_provenance.get("available") is True
+        and cycle_provenance.get("source") == "canonical-allocation-projection/v1"
+        and isinstance(cycle_provenance.get("identity"), str)
+        and bool(cycle_provenance.get("identity"))
+        and cycle_provenance.get("count") == len(paired_cycles)
+    )
     cycles = []
-    for index, trade in enumerate(trades, start=1):
-        if not (trade.get("paired_cycle_finalized", True) and trade.get("closed_at")):
-            continue
-        # The candle engine exposes only finalized trades. Treat each as one
-        # cumulative paired obligation and retain an explicit fee attribution.
-        native_asset_fees = {}
-        fee_asset = trade.get("fee_asset") or trade.get("native_fee_asset")
-        fee_quantity = trade.get("fee_quantity") or trade.get("native_fee_quantity")
-        if fee_asset and fee_quantity is not None:
-            native_asset_fees[str(fee_asset)] = str(Decimal(str(fee_quantity)))
-        if isinstance(native_fee_events, dict):
-            cycle_fees = native_fee_events.get(str(index), native_fee_events.get(index, {}))
-            if isinstance(cycle_fees, dict):
-                native_asset_fees.update({str(asset): str(Decimal(str(amount))) for asset, amount in cycle_fees.items()})
+    for cycle in paired_cycles if cycles_are_valid and isinstance(paired_cycles, list) else []:
+        obligation_id = cycle["paired_obligation_id"]
+        cycle_id = cycle["cycle_id"]
         cycles.append({
-            "cycle_id": f"cycle:{index}",
-            "paired_obligation_id": trade.get("paired_obligation_id", f"paired:{index}"),
-            "provenance_available": bool(trade.get("paired_obligation_id")),
+            "cycle_id": cycle_id,
+            "paired_obligation_id": obligation_id,
+            "provenance_available": provenance_valid,
             "status": "FINALIZED",
-            "entry_at": trade.get("opened_at"),
-            "exit_at": trade.get("closed_at"),
-            "net_result": trade.get("pnl"),
-            "native_asset_fees": native_asset_fees,
-            "quote_fee_attribution": str(Decimal(str(result.get("metrics", {}).get("fees_paid", 0.0))) / max(1, len(trades))),
+            "entry_at": cycle.get("entry_at"),
+            "exit_at": cycle.get("exit_at"),
+            "net_result": cycle.get("realized_quote_result"),
+            "native_asset_fees": cycle.get("attributable_fees") or {},
+            "quote_fee_attribution": str(
+                Decimal(str(result.get("metrics", {}).get("fees_paid", 0.0)))
+                / max(1, len(paired_cycles or []))
+            ),
         })
     return {
         "completed_cumulative_paired_cycles": cycles,
         "completed_cycle_count": len(cycles),
         "open_or_unfinalized_excluded": True,
+        "provenance": {
+            "computed": provenance_valid,
+            "source": cycle_provenance.get("source") if isinstance(cycle_provenance, dict) else None,
+            "identity": cycle_provenance.get("identity") if isinstance(cycle_provenance, dict) else None,
+            "reported_count": cycle_provenance.get("count") if isinstance(cycle_provenance, dict) else None,
+        },
         "fee_attribution": "native_asset_fees_are_retained_per_finalized_cycle; quote fees are allocated deterministically",
-        "native_fee_source": "cycle_fill_evidence_or_explicit_result.native_asset_fees",
+        "native_fee_source": "canonical_allocation_projection.completed_cycles",
         "allocation_identity": _stable_identity("allocation-denominator/v1", {
             "initial_cash": spec.get("initial_cash", 10_000.0),
             "symbol": spec.get("symbol", "BTCUSDT"),
@@ -337,7 +371,11 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
         rolling_spec["data"] = {"kind": "dataframe", "records": _candles_to_records(test)}
         for key, value in selected.items():
             _set_path(rolling_spec, key, value)
-        primary = run_backtest(rolling_spec, include_trades=True)
+        primary = run_backtest(
+            rolling_spec,
+            include_trades=True,
+            include_paired_cycle_evidence=True,
+        )
         test_records = _candles_to_records(test)
         rolling.append(_fold_result(primary, rolling_spec, window, path="rolling_primary", params=selected,
                                     reset=_reset_proof(window["fold"], window, rolling_spec["data"]["records"],
@@ -352,7 +390,11 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
         sensitivity_spec["data"] = {"kind": "dataframe", "records": _candles_to_records(test)}
         for key, value in sensitivity_params.items():
             _set_path(sensitivity_spec, key, value)
-        sensitivity = run_backtest(sensitivity_spec, include_trades=True)
+        sensitivity = run_backtest(
+            sensitivity_spec,
+            include_trades=True,
+            include_paired_cycle_evidence=True,
+        )
         expanding.append(_fold_result(sensitivity, sensitivity_spec, window, path="expanding_sensitivity",
                                       params=sensitivity_params,
                                       reset=_reset_proof(window["fold"], window, sensitivity_spec["data"]["records"],
@@ -424,6 +466,12 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
         "provenance": {
             "computed": True,
             "kind": "COMPUTED",
+            "computed_sections": list(REQUIRED_SECTIONS),
+            "required_sections": list(REQUIRED_SECTIONS),
+            "unverified_sections": [],
+            "required_gate_manifest": [
+                dict(gate) for gate in REQUIRED_HARD_GATE_MANIFEST
+            ],
             "development_only": window_contract["development_only"],
             "holdout_exposed": window_contract["holdout_exposed"],
         },
@@ -437,9 +485,18 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
         "expanding_sensitivity": expanding,
         "summary": summary,
     }
+    development_dataset_identity = window_contract["development"].get(
+        "dataset_identity"
+    )
     artifact["identity"] = {
         "artifact_id": _stable_identity("sha256", artifact),
         "report_id": _stable_identity("sha256", {"report": artifact}),
+        "execution_configuration_identity": execution_configuration_identity(
+            base,
+            development_dataset_identity=development_dataset_identity,
+            interval=window_contract.get("interval"),
+        ),
+        "development_dataset_identity": development_dataset_identity,
     }
     return artifact
 

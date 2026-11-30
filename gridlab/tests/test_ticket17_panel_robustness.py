@@ -22,6 +22,7 @@ from gridlab.execution.fills import resolve_fill
 from gridlab.execution.slippage import SlippageModel
 from gridlab.research import adverse_execution
 from gridlab.research.candidate_selection import select_candidates
+from gridlab.research.execution_identity import execution_configuration_identity
 from gridlab.research.panel_robustness import (
     EvidenceCancelled,
     PANEL_SYMBOLS,
@@ -488,8 +489,14 @@ def test_ticket17_incomplete_artifact_still_records_effective_fill_mode() -> Non
 
     assert artifact["provenance"]["computed"] is False
     assert artifact["execution_policy"]["fill_mode"] == "conservative"
+    assert artifact["provenance"]["required_gate_manifest"] == [
+        dict(gate) for gate in panel_robustness_module.REQUIRED_HARD_GATE_MANIFEST
+    ]
     assert artifact["identity"]["execution_configuration_identity"] == (
-        panel_robustness_module._execution_identity({"fill": {"mode": "conservative"}})
+        execution_configuration_identity(
+            {"symbol": "TEST", "fill": {"mode": "conservative"}},
+            development_dataset_identity=None,
+        )
     )
 
 
@@ -547,7 +554,7 @@ def test_ticket17_panel_aggregation_does_not_compound_reset_fold_returns(
     monkeypatch.setattr(
         panel_robustness_module,
         "_run",
-        lambda spec: {
+        lambda spec, **_kwargs: {
             "metrics": {"total_return": 0.1, "final_equity": 260.0, "max_drawdown": -0.1},
             "trades": [],
             "benchmarks": {"buy_and_hold": {"total_return": 0.05}},
@@ -754,20 +761,68 @@ def test_ticket17_dataset_identity_tracks_the_data_not_the_symbol_name(evidence:
     )
 
 
+def test_ticket102_ticket16_ticket17_and_ticket18_share_execution_identity(
+    evidence: dict,
+) -> None:
+    """Synthetic monthly fixture; this asserts identity plumbing, not economics."""
+    base = _base()
+    ticket16 = walk_forward_module.walk_forward_evidence(
+        base, {"grid.levels": [10]}
+    )
+    proposed = str(base["symbol"])
+    selection = select_candidates(
+        base,
+        {},
+        seed=7,
+        trial_budget=1,
+        ticket16=ticket16,
+        ticket17=evidence,
+        dataset_identities=[
+            evidence["provenance"]["dataset_identities"][proposed]
+        ],
+        fixed_assumptions={},
+        evaluator=lambda _spec, _count: {},
+    )
+
+    ticket16_identity = ticket16["identity"]["execution_configuration_identity"]
+    ticket17_identity = evidence["identity"]["execution_configuration_identity"]
+    ticket18_identity = selection["trials"][0]["execution_configuration_identity"]
+    development_identity = evidence["identity"]["development_dataset_identity"]
+    assert ticket16_identity == ticket17_identity == ticket18_identity
+    assert ticket16["identity"]["development_dataset_identity"] == development_identity
+    assert selection["trials"][0]["development_dataset_identity"] == development_identity
+    panel_dataset_gate = next(
+        gate
+        for gate in selection["trials"][0]["gates"]
+        if gate["name"] == "ticket17_panel_development_dataset_identities"
+    )
+    assert panel_dataset_gate["passed"] is True
+
+
 # --- Candidate selection gating -----------------------------------------
 
 
 def _selection(ticket17: dict | None) -> dict:
+    base = _base()
     return select_candidates(
-        _base(grid={"levels": 8, "lower": 90.0, "upper": 110.0}),
-        {"grid.levels": [8, 10]},
+        base,
+        {},
         seed=7,
-        trial_budget=2,
-        ticket16={"summary": {"gates": {}}},
+        trial_budget=1,
+        ticket16={},
         ticket17=ticket17 or {},
         dataset_identities=["dataset/v1:sha256:test"],
         fixed_assumptions={},
-        evaluator=lambda spec, count: {"metrics": {"deflated_sharpe": 0.99}},
+        evaluator=lambda spec, count: {
+            "metrics": {"deflated_sharpe": 0.99},
+            "paired_cycles": [],
+            "paired_cycle_provenance": {
+                "available": True,
+                "source": "canonical-allocation-projection/v1",
+                "identity": "fixture-cycle-ledger",
+                "count": 0,
+            },
+        },
     )
 
 
@@ -779,9 +834,12 @@ def _gate_of(selection: dict, name: str) -> dict:
     raise AssertionError(f"gate {name} was never evaluated")
 
 
-def test_ticket17_computed_provenance_allows_eligibility(evidence: dict) -> None:
-    """The gate must be able to pass, or the blocking tests below prove nothing."""
+def test_ticket17_computed_provenance_gate_can_pass_without_overriding_failed_economics(
+    evidence: dict,
+) -> None:
+    """Computed provenance is distinct from the artifact's actual gate outcome."""
     assert _gate_of(_selection(evidence), "ticket17_computed_provenance")["passed"] is True
+    assert all(trial["outcome"] != "ELIGIBLE" for trial in _selection(evidence)["trials"])
 
 
 def test_ticket17_fixture_provenance_blocks_candidate_eligibility(evidence: dict) -> None:

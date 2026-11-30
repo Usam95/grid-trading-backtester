@@ -15,18 +15,27 @@ from copy import deepcopy
 from typing import Any, Callable
 
 from gridlab.research.panel_robustness import (
+    PANEL_SYMBOLS,
+    REQUIRED_HARD_GATE_MANIFEST as TICKET17_REQUIRED_HARD_GATES,
     REQUIRED_SECTIONS as TICKET17_REQUIRED_SECTIONS,
 )
 from gridlab.research.execution_policy import (
     conservative_execution_policy,
     normalize_research_spec,
 )
+from gridlab.research.execution_identity import execution_configuration_identity
 from gridlab.research.development_holdout import (
     DERIVATION_POLICY,
     split_records,
     verify_pre_sliced_development,
 )
-from gridlab.research.walk_forward import ROLLING_FOLDS, TEST_MONTHS, TRAIN_MONTHS
+from gridlab.research.walk_forward import (
+    REQUIRED_HARD_GATE_MANIFEST as TICKET16_REQUIRED_HARD_GATES,
+    REQUIRED_SECTIONS as TICKET16_REQUIRED_SECTIONS,
+    ROLLING_FOLDS,
+    TEST_MONTHS,
+    TRAIN_MONTHS,
+)
 
 
 APPROVED_SEARCH_PARAMETERS = (
@@ -76,6 +85,16 @@ DSR_THRESHOLD = 0.95
 def _identity(value: Any, prefix: str) -> str:
     raw = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()
     return f"{prefix}:sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
+def _artifact_id(artifact: Any) -> str | None:
+    if not isinstance(artifact, dict):
+        return None
+    identity = artifact.get("identity")
+    if not isinstance(identity, dict):
+        return None
+    artifact_id = identity.get("artifact_id")
+    return artifact_id if isinstance(artifact_id, str) else None
 
 
 def _canonical(value: Any) -> str:
@@ -173,6 +192,322 @@ def _gate_values(evidence: dict[str, Any], source: str) -> list[dict[str, Any]]:
     return result
 
 
+def _artifact_for_identity(
+    evidence: dict[str, Any], execution_identity: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Resolve one artifact from a direct value or an identity-keyed evidence map."""
+    if not isinstance(evidence, dict):
+        return None, "upstream artifact is not an object"
+    evidence_map = evidence.get("by_execution_configuration_identity")
+    if evidence_map is not None:
+        if not isinstance(evidence_map, dict):
+            return None, "upstream identity map is malformed"
+        artifact = evidence_map.get(execution_identity)
+        if not isinstance(artifact, dict):
+            return None, "no upstream artifact is bound to this execution identity"
+    else:
+        artifact = evidence
+
+    identity = artifact.get("identity")
+    if not isinstance(identity, dict):
+        return None, "upstream artifact identity is missing"
+    actual = identity.get("execution_configuration_identity")
+    if actual != execution_identity:
+        return None, f"execution identity mismatch: expected {execution_identity}, received {actual!r}"
+    return artifact, None
+
+
+def _development_contract_is_bound(
+    artifact: dict[str, Any], *, source: str, symbol: str, dataset_identity: str
+) -> tuple[bool, str]:
+    if source == "ticket16":
+        contract = artifact.get("data_window_contract")
+    else:
+        contracts = artifact.get("data_window_contracts")
+        contract = contracts.get(symbol) if isinstance(contracts, dict) else None
+    if not isinstance(contract, dict):
+        return False, f"{source} development data-window contract is missing"
+    development = contract.get("development")
+    if (
+        contract.get("development_only") is not True
+        or contract.get("holdout_exposed") is not False
+        or not isinstance(development, dict)
+        or development.get("status") != "READY"
+        or development.get("dataset_identity") != dataset_identity
+    ):
+        return False, f"{source} development data-window identity is missing, stale, or mismatched"
+    return True, "development data-window identity matches"
+
+
+def _development_identity_is_bound(
+    artifact: dict[str, Any], dataset_identity: str
+) -> tuple[bool, str]:
+    identity = artifact.get("identity")
+    if not isinstance(identity, dict):
+        return False, "upstream development dataset identity is missing"
+    actual = identity.get("development_dataset_identity")
+    if actual != dataset_identity:
+        return False, f"development dataset identity mismatch: expected {dataset_identity!r}, received {actual!r}"
+    return True, "development dataset identity matches"
+
+
+def _ticket17_panel_datasets_are_bound(
+    artifact: dict[str, Any], *, proposed_symbol: str, primary_dataset_identity: str
+) -> tuple[bool, str]:
+    contracts = artifact.get("data_window_contracts")
+    provenance = artifact.get("provenance")
+    identities = provenance.get("dataset_identities") if isinstance(provenance, dict) else None
+    if not isinstance(contracts, dict) or not isinstance(identities, dict):
+        return False, "ticket17 panel development dataset identities are missing"
+    symbols = set(PANEL_SYMBOLS) | {proposed_symbol}
+    if set(contracts) != symbols or set(identities) != symbols:
+        return False, "ticket17 panel development dataset identity set is incomplete or stale"
+    for symbol in sorted(symbols):
+        contract = contracts.get(symbol)
+        development = contract.get("development") if isinstance(contract, dict) else None
+        dataset_identity = (
+            development.get("dataset_identity")
+            if isinstance(development, dict)
+            else None
+        )
+        if (
+            not isinstance(contract, dict)
+            or contract.get("development_only") is not True
+            or contract.get("holdout_exposed") is not False
+            or not isinstance(development, dict)
+            or development.get("status") != "READY"
+            or not isinstance(dataset_identity, str)
+            or not dataset_identity
+            or identities.get(symbol) != dataset_identity
+        ):
+            return False, f"ticket17 development dataset identity for {symbol} is missing or mismatched"
+    if contracts[proposed_symbol]["development"].get("dataset_identity") != primary_dataset_identity:
+        return False, "ticket17 proposed-symbol development dataset identity does not match this trial"
+    return True, "ticket17 panel development dataset identities match"
+
+
+def _path_value(value: Any, dotted: str) -> Any:
+    current = value
+    for part in dotted.split("."):
+        if not isinstance(current, dict) or part not in current:
+            return None
+        current = current[part]
+    return current
+
+
+def _finite_number(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _required_manifest_gates(
+    evidence: dict[str, Any] | None,
+    *,
+    source: str,
+    manifest: tuple[dict[str, Any], ...],
+) -> list[dict[str, Any]]:
+    artifact = evidence if isinstance(evidence, dict) else {}
+    provenance = artifact.get("provenance")
+    declared = provenance.get("required_gate_manifest") if isinstance(provenance, dict) else None
+    manifest_matches = declared == [dict(item) for item in manifest]
+    gates = [
+        _gate(
+            f"{source}_gate_manifest",
+            manifest_matches,
+            f"{source} must declare the producer-owned complete hard-gate manifest",
+            source=source,
+        )
+    ]
+    for descriptor in manifest:
+        name = str(descriptor["name"])
+        value = _path_value(artifact, str(descriptor["path"]))
+        mode = descriptor["check"]
+        passed = False
+        if mode == "passed":
+            passed = isinstance(value, dict) and value.get("passed") is True
+        elif mode == "true":
+            passed = value is True
+        elif mode == "fields":
+            expected_fields = descriptor.get("fields", {})
+            passed = isinstance(value, dict) and bool(expected_fields) and all(
+                value.get(field) is expected for field, expected in expected_fields.items()
+            )
+        elif mode == "named_values":
+            rows = value if isinstance(value, list) else []
+            key = str(descriptor["key"])
+            names = list(descriptor.get("names") or [])
+            by_name = {
+                row.get(key): row
+                for row in rows
+                if isinstance(row, dict) and isinstance(row.get(key), str)
+            }
+            field = str(descriptor["field"])
+            passed = (
+                len(by_name) == len(rows)
+                and set(by_name) == set(names)
+                and all(by_name[item].get(field) is descriptor.get("expected") for item in names)
+            )
+        elif mode == "named_fields":
+            rows = value if isinstance(value, list) else []
+            key = str(descriptor["key"])
+            names = list(descriptor.get("names") or [])
+            by_name = {
+                row.get(key): row
+                for row in rows
+                if isinstance(row, dict) and isinstance(row.get(key), str)
+            }
+            expected_fields = descriptor.get("fields", {})
+            passed = (
+                len(by_name) == len(rows)
+                and set(by_name) == set(names)
+                and all(
+                    by_name[item].get(field) is expected
+                    for item in names
+                    for field, expected in expected_fields.items()
+                )
+            )
+        elif mode == "children_passed":
+            names = list(descriptor.get("names") or [])
+            passed = isinstance(value, dict) and bool(names) and all(
+                isinstance(value.get(item), dict)
+                and value[item].get("passed") is True
+                for item in names
+            )
+        elif mode == "positive_paired_cycles":
+            cycle_provenance = value.get("cycle_provenance") if isinstance(value, dict) else None
+            count = value.get("cycles") if isinstance(value, dict) else None
+            cycle_count = _finite_number(count)
+            cycle_value = _finite_number(
+                cycle_provenance.get("cycle_realized_result")
+                if isinstance(cycle_provenance, dict)
+                else None
+            )
+            cycle_ids = cycle_provenance.get("cycle_ids") if isinstance(cycle_provenance, dict) else None
+            obligation_ids = (
+                cycle_provenance.get("paired_obligation_ids")
+                if isinstance(cycle_provenance, dict)
+                else None
+            )
+            passed = (
+                isinstance(value, dict)
+                and (_finite_number(value.get("value")) or 0.0) > 0
+                and (_finite_number(value.get("flow_adjusted_return")) or 0.0) > 0
+                and cycle_count is not None
+                and cycle_count > 0
+                and cycle_count.is_integer()
+                and isinstance(cycle_provenance, dict)
+                and cycle_provenance.get("computed") is True
+                and cycle_provenance.get("source") == "canonical-allocation-projection/v1"
+                and isinstance(cycle_provenance.get("identity"), str)
+                and bool(cycle_provenance.get("identity"))
+                and cycle_provenance.get("count") == int(cycle_count)
+                and cycle_value is not None
+                and cycle_value > 0
+                and cycle_provenance.get("matches_trade_ledger") is True
+                and isinstance(cycle_ids, list)
+                and isinstance(obligation_ids, list)
+                and len(cycle_ids) == int(cycle_count)
+                and len(obligation_ids) == int(cycle_count)
+                and all(isinstance(item, str) and item for item in cycle_ids)
+                and all(isinstance(item, str) and item for item in obligation_ids)
+                and len(set(cycle_ids)) == len(cycle_ids)
+                and len(set(obligation_ids)) == len(obligation_ids)
+            )
+        elif mode == "computed_provenance":
+            prov = value if isinstance(value, dict) else {}
+            required_sections = set(
+                TICKET17_REQUIRED_SECTIONS
+                if source == "ticket17"
+                else TICKET16_REQUIRED_SECTIONS
+            )
+            passed = (
+                prov.get("computed") is True
+                and prov.get("kind") == "COMPUTED"
+                and not prov.get("unverified_sections")
+                and set(prov.get("required_sections") or []) == required_sections
+                and set(prov.get("computed_sections") or []) == required_sections
+                and prov.get("fixture_backed") is not True
+            )
+        elif mode == "fold_cycle_provenance":
+            folds = value if isinstance(value, list) else []
+            passed = len(folds) == ROLLING_FOLDS and all(
+                _fold_cycle_provenance_is_valid(fold) for fold in folds
+            )
+        gates.append(
+            _gate(
+                f"{source}_{name}",
+                passed,
+                f"{source} required gate {name} is missing, incomplete, or failed",
+                source=source,
+            )
+        )
+    return gates
+
+
+def _fold_cycle_provenance_is_valid(fold: Any) -> bool:
+    accounting = fold.get("cycle_accounting") if isinstance(fold, dict) else None
+    if not isinstance(accounting, dict):
+        return False
+    provenance = accounting.get("provenance")
+    cycles = accounting.get("completed_cumulative_paired_cycles")
+    count = accounting.get("completed_cycle_count")
+    return (
+        isinstance(provenance, dict)
+        and provenance.get("computed") is True
+        and provenance.get("source") == "canonical-allocation-projection/v1"
+        and isinstance(provenance.get("identity"), str)
+        and bool(provenance.get("identity"))
+        and isinstance(cycles, list)
+        and count == len(cycles)
+        and all(
+            isinstance(cycle, dict)
+            and cycle.get("status") == "FINALIZED"
+            and cycle.get("provenance_available") is True
+            and isinstance(cycle.get("cycle_id"), str)
+            and bool(cycle.get("cycle_id"))
+            and isinstance(cycle.get("paired_obligation_id"), str)
+            and bool(cycle.get("paired_obligation_id"))
+            for cycle in cycles
+        )
+    )
+
+
+def _candidate_cycle_provenance_is_valid(result: dict[str, Any]) -> bool:
+    provenance = result.get("paired_cycle_provenance")
+    cycles = result.get("paired_cycles")
+    if not isinstance(provenance, dict) or not isinstance(cycles, list):
+        return False
+    count = _finite_number(provenance.get("count"))
+    cycle_ids = [
+        item.get("cycle_id") for item in cycles if isinstance(item, dict)
+    ]
+    obligation_ids = [
+        item.get("paired_obligation_id") for item in cycles if isinstance(item, dict)
+    ]
+    return (
+        provenance.get("available") is True
+        and provenance.get("source") == "canonical-allocation-projection/v1"
+        and isinstance(provenance.get("identity"), str)
+        and bool(provenance.get("identity"))
+        and count is not None
+        and count >= 0
+        and count.is_integer()
+        and int(count) == len(cycles)
+        and len(cycle_ids) == len(cycles)
+        and len(obligation_ids) == len(cycles)
+        and all(isinstance(item, str) and item for item in cycle_ids)
+        and all(isinstance(item, str) and item for item in obligation_ids)
+        and len(set(cycle_ids)) == len(cycle_ids)
+        and len(set(obligation_ids)) == len(obligation_ids)
+        and all(item.get("status") == "FINALIZED" for item in cycles)
+    )
+
+
 def _development_input(base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return a candidate base containing only verified development candles."""
     spec = deepcopy(base)
@@ -245,7 +580,13 @@ def select_candidates(
     """Build the one stable candidate-selection artifact for development evidence."""
     execution_policy = conservative_execution_policy()
     base = normalize_research_spec(base)
+    ticket16 = ticket16 if isinstance(ticket16, dict) else {}
+    ticket17 = ticket17 if isinstance(ticket17, dict) else {}
     development_base, data_window_contract = _development_input(base)
+    development_dataset_identity = (
+        data_window_contract.get("development", {}).get("dataset_identity")
+    )
+    development_interval = data_window_contract.get("interval")
     trials = enumerate_trials(search_space, seed=seed, budget=trial_budget)
     unique_count = len({_canonical(t["parameters"]) for t in trials})
     family_id = _identity(
@@ -259,6 +600,16 @@ def select_candidates(
     )
     outcomes: list[dict[str, Any]] = []
     for trial in trials:
+        candidate_spec = deepcopy(development_base)
+        for key, value in trial["parameters"].items():
+            _set_path(candidate_spec, key, value)
+        expected_execution_identity = execution_configuration_identity(
+            candidate_spec,
+            development_dataset_identity=development_dataset_identity,
+            interval=development_interval,
+        )
+        trial["execution_configuration_identity"] = expected_execution_identity
+        trial["development_dataset_identity"] = development_dataset_identity
         if trial["duplicate"]:
             trial["outcome"] = "DUPLICATE"
             trial["failure_reasons"] = ["duplicate configuration retained in trial family"]
@@ -280,17 +631,130 @@ def select_candidates(
             outcomes.append(trial)
             continue
         try:
-            spec = deepcopy(development_base)
-            for key, value in trial["parameters"].items():
-                _set_path(spec, key, value)
-            result = evaluator(spec, unique_count) if evaluator else {}
-            metrics = result.get("metrics", result)
+            spec = candidate_spec
+            evaluated = evaluator(spec, unique_count) if evaluator else {}
+            result = evaluated if isinstance(evaluated, dict) else {}
+            raw_metrics = result.get("metrics", result)
+            metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
             dsr = metrics.get("deflated_sharpe")
-            gates = _gate_values(ticket16 or {}, "ticket16") + _gate_values(
-                ticket17 or {}, "ticket17"
+            ticket16_evidence, ticket16_binding_error = _artifact_for_identity(
+                ticket16 or {}, expected_execution_identity
             )
-            ticket16_policy = (ticket16 or {}).get("execution_policy")
-            ticket17_policy = (ticket17 or {}).get("execution_policy")
+            ticket17_evidence, ticket17_binding_error = _artifact_for_identity(
+                ticket17 or {}, expected_execution_identity
+            )
+            gates = _gate_values(ticket16_evidence or {}, "ticket16") + _gate_values(
+                ticket17_evidence or {}, "ticket17"
+            )
+            gates.extend(
+                [
+                    _gate(
+                        "ticket16_execution_identity",
+                        ticket16_evidence is not None,
+                        ticket16_binding_error or "Ticket 16 execution identity matches this trial",
+                        source="ticket16",
+                    ),
+                    _gate(
+                        "ticket17_execution_identity",
+                        ticket17_evidence is not None,
+                        ticket17_binding_error or "Ticket 17 execution identity matches this trial",
+                        source="ticket17",
+                    ),
+                ]
+            )
+            ticket16_dataset_bound, ticket16_dataset_reason = (
+                _development_contract_is_bound(
+                    ticket16_evidence or {},
+                    source="ticket16",
+                    symbol=str(spec.get("symbol") or "UNKNOWN").upper(),
+                    dataset_identity=str(development_dataset_identity or ""),
+                )
+                if ticket16_evidence is not None
+                else (False, ticket16_binding_error or "ticket16 evidence is unavailable")
+            )
+            ticket17_dataset_bound, ticket17_dataset_reason = (
+                _development_contract_is_bound(
+                    ticket17_evidence or {},
+                    source="ticket17",
+                    symbol=str(spec.get("symbol") or "UNKNOWN").upper(),
+                    dataset_identity=str(development_dataset_identity or ""),
+                )
+                if ticket17_evidence is not None
+                else (False, ticket17_binding_error or "ticket17 evidence is unavailable")
+            )
+            ticket16_identity_dataset_bound, ticket16_identity_dataset_reason = (
+                _development_identity_is_bound(
+                    ticket16_evidence, str(development_dataset_identity or "")
+                )
+                if ticket16_evidence is not None
+                else (False, ticket16_binding_error or "ticket16 evidence is unavailable")
+            )
+            ticket17_identity_dataset_bound, ticket17_identity_dataset_reason = (
+                _development_identity_is_bound(
+                    ticket17_evidence, str(development_dataset_identity or "")
+                )
+                if ticket17_evidence is not None
+                else (False, ticket17_binding_error or "ticket17 evidence is unavailable")
+            )
+            ticket17_panel_datasets_bound, ticket17_panel_datasets_reason = (
+                _ticket17_panel_datasets_are_bound(
+                    ticket17_evidence,
+                    proposed_symbol=str(spec.get("symbol") or "UNKNOWN").upper(),
+                    primary_dataset_identity=str(development_dataset_identity or ""),
+                )
+                if ticket17_evidence is not None
+                else (False, ticket17_binding_error or "ticket17 evidence is unavailable")
+            )
+            gates.extend(
+                [
+                    _gate(
+                        "ticket16_development_dataset_identity",
+                        ticket16_dataset_bound,
+                        ticket16_dataset_reason,
+                        source="ticket16",
+                    ),
+                    _gate(
+                        "ticket17_development_dataset_identity",
+                        ticket17_dataset_bound,
+                        ticket17_dataset_reason,
+                        source="ticket17",
+                    ),
+                    _gate(
+                        "ticket16_identity_development_dataset",
+                        ticket16_identity_dataset_bound,
+                        ticket16_identity_dataset_reason,
+                        source="ticket16",
+                    ),
+                    _gate(
+                        "ticket17_identity_development_dataset",
+                        ticket17_identity_dataset_bound,
+                        ticket17_identity_dataset_reason,
+                        source="ticket17",
+                    ),
+                    _gate(
+                        "ticket17_panel_development_dataset_identities",
+                        ticket17_panel_datasets_bound,
+                        ticket17_panel_datasets_reason,
+                        source="ticket17",
+                    ),
+                ]
+            )
+            gates.extend(
+                _required_manifest_gates(
+                    ticket16_evidence,
+                    source="ticket16",
+                    manifest=TICKET16_REQUIRED_HARD_GATES,
+                )
+            )
+            gates.extend(
+                _required_manifest_gates(
+                    ticket17_evidence,
+                    source="ticket17",
+                    manifest=TICKET17_REQUIRED_HARD_GATES,
+                )
+            )
+            ticket16_policy = (ticket16_evidence or {}).get("execution_policy")
+            ticket17_policy = (ticket17_evidence or {}).get("execution_policy")
             gates.extend(
                 [
                     _gate(
@@ -309,37 +773,71 @@ def select_candidates(
                     ),
                 ]
             )
-            # Ticket 17 provenance fails closed. Absent, fixture-backed, or
-            # partially computed evidence must never yield Ticket 20 eligibility:
-            # missing provenance is unknown, and unknown is not safe.
-            provenance = (ticket17 or {}).get("provenance")
-            verified_sections = (
-                set(provenance.get("computed_sections") or [])
-                if isinstance(provenance, dict)
-                else set()
+            final_equity = _finite_number(
+                metrics.get("final_equity", result.get("final_equity"))
             )
-            ticket17_computed = (
-                isinstance(provenance, dict)
-                and provenance.get("computed") is True
-                and provenance.get("kind") == "COMPUTED"
-                and not provenance.get("unverified_sections")
-                and set(TICKET17_REQUIRED_SECTIONS).issubset(verified_sections)
+            drawdown = _finite_number(
+                metrics.get("max_drawdown", result.get("max_drawdown"))
             )
-            gates.append(
-                _gate(
-                    "ticket17_computed_provenance",
-                    ticket17_computed,
-                    "Ticket 17 must declare every required section as computed before Ticket 20 handoff",
-                    source="ticket17",
-                )
+            total_return = _finite_number(
+                metrics.get("total_return", result.get("total_return"))
             )
-            gates.append(
-                _gate(
-                    "dsr_credibility",
-                    dsr is not None and math.isfinite(float(dsr)) and float(dsr) >= DSR_THRESHOLD,
-                    "DSR confidence must be at least 0.95 across the nonduplicated trial family",
-                    source="ticket18",
-                )
+            trade_count = _finite_number(metrics.get("n_trades", result.get("n_trades")))
+            dsr_value = _finite_number(dsr)
+            development = data_window_contract.get("development")
+            gates.extend(
+                [
+                    _gate(
+                        "candidate_final_equity",
+                        final_equity is not None and final_equity >= 0,
+                        "final equity must be present, finite, and non-negative",
+                        source="ticket18",
+                    ),
+                    _gate(
+                        "candidate_drawdown",
+                        drawdown is not None,
+                        "drawdown must be present and finite",
+                        source="ticket18",
+                    ),
+                    _gate(
+                        "candidate_total_return",
+                        total_return is not None,
+                        "total return must be present and finite",
+                        source="ticket18",
+                    ),
+                    _gate(
+                        "candidate_trade_count",
+                        trade_count is not None and trade_count >= 0 and trade_count.is_integer(),
+                        "trade count must be present, finite, and non-negative",
+                        source="ticket18",
+                    ),
+                    _gate(
+                        "candidate_calendar_completeness",
+                        isinstance(development, dict)
+                        and development.get("calendar_complete") is True,
+                        "development calendar completeness must be explicitly verified",
+                        source="ticket18",
+                    ),
+                    _gate(
+                        "candidate_development_boundary",
+                        data_window_contract.get("development_only") is True
+                        and data_window_contract.get("holdout_exposed") is False,
+                        "candidate inputs must be development-only with no holdout exposure",
+                        source="ticket18",
+                    ),
+                    _gate(
+                        "candidate_cycle_provenance",
+                        _candidate_cycle_provenance_is_valid(result),
+                        "candidate result must include exact canonical paired-cycle provenance",
+                        source="ticket18",
+                    ),
+                    _gate(
+                        "dsr_credibility",
+                        dsr_value is not None and dsr_value >= DSR_THRESHOLD,
+                        "DSR confidence must be at least 0.95 across the nonduplicated trial family",
+                        source="ticket18",
+                    ),
+                ]
             )
             failed = [g["name"] for g in gates if not g["passed"]]
             trial.update(
@@ -347,6 +845,14 @@ def select_candidates(
                     "outcome": "GATE_FAILED" if failed else "ELIGIBLE",
                     "metrics": metrics,
                     "dsr": dsr,
+                    "execution_configuration_identity": expected_execution_identity,
+                    "development_dataset_identity": development_dataset_identity,
+                    "upstream_evidence": {
+                        "ticket16_artifact_id": _artifact_id(ticket16_evidence),
+                        "ticket17_artifact_id": _artifact_id(ticket17_evidence),
+                        "execution_configuration_identity": expected_execution_identity,
+                        "development_dataset_identity": development_dataset_identity,
+                    },
                     "gates": gates,
                     "failure_reasons": failed,
                 }
@@ -392,8 +898,8 @@ def select_candidates(
             "nonduplicated_trial_count": unique_count,
         },
         "upstream": {
-            "ticket16_artifact_id": ticket16.get("identity", {}).get("artifact_id"),
-            "ticket17_artifact_id": ticket17.get("identity", {}).get("artifact_id"),
+            "ticket16_artifact_id": _artifact_id(ticket16),
+            "ticket17_artifact_id": _artifact_id(ticket17),
         },
         "trials": outcomes,
         "recommended_candidate": finalist,

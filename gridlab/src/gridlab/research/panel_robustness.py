@@ -47,6 +47,7 @@ from gridlab.research.execution_policy import (
     conservative_execution_policy,
     normalize_research_spec,
 )
+from gridlab.research.execution_identity import execution_configuration_identity
 from gridlab.research.development_holdout import (
     DERIVATION_POLICY,
     split_records,
@@ -104,6 +105,33 @@ REQUIRED_SECTIONS = (
     "concentration",
     "stress",
     "invariants",
+)
+REQUIRED_INVARIANTS = (
+    "accounting",
+    "inventory",
+    "cycles",
+    "fees",
+    "replay",
+    "safety",
+)
+REQUIRED_HARD_GATE_MANIFEST = (
+    {"name": "panel_breadth", "path": "panel.breadth_rule.passed", "check": "true"},
+    {"name": "positive_regime_cells", "path": "gates.positive_regime_cells.passed", "check": "true"},
+    {"name": "sideways_aggregate", "path": "gates.sideways_aggregate.passed", "check": "true"},
+    {"name": "adverse_cells_within_risk", "path": "gates.adverse_cells_within_risk.passed", "check": "true"},
+    {"name": "regime_coverage_gate", "path": "gates.regime_coverage_complete.passed", "check": "true"},
+    {"name": "regime_coverage_complete", "path": "regimes.coverage_complete", "check": "true"},
+    {"name": "calendar_coverage_complete", "path": "regimes.calendar_coverage_complete", "check": "true"},
+    {"name": "concentration", "path": "concentration.passed", "check": "true"},
+    {"name": "adaptation_state_coverage", "path": "adaptation.states", "check": "named_values", "key": "state", "names": list(ADAPTATION_STATES), "field": "covered", "expected": True},
+    {"name": "downtrend_no_chase", "path": "adaptation.downtrend_no_chase.passed", "check": "true"},
+    {"name": "uncertain_evidence_freeze", "path": "adaptation.uncertain_evidence_freeze.passed", "check": "true"},
+    {"name": "adverse_stress_settings", "path": "stress.settings", "check": "named_fields", "key": "name", "names": list(STRESS_NAMES), "fields": {"changed_execution_path": True, "within_risk": True}},
+    {"name": "every_stress_path_changed", "path": "stress.every_setting_changed_execution_path", "check": "true"},
+    {"name": "combined_stress", "path": "stress.combined", "check": "fields", "fields": {"positive": True, "within_risk": True, "terminal_stop": False}},
+    {"name": "invariants", "path": "invariants", "check": "children_passed", "names": list(REQUIRED_INVARIANTS)},
+    {"name": "realized_paired_cycle_evidence", "path": "economics.positive_realized_paired_cycle_evidence", "check": "positive_paired_cycles"},
+    {"name": "computed_provenance", "path": "provenance", "check": "computed_provenance"},
 )
 
 Records = list[dict[str, Any]]
@@ -329,8 +357,14 @@ def _configuration_identity(spec: dict[str, Any]) -> str:
     return _identity("configuration/v1", without_data)
 
 
-def _run(spec: dict[str, Any]) -> dict[str, Any]:
-    return run_backtest(spec, include_trades=True)
+def _run(
+    spec: dict[str, Any], *, include_paired_cycle_evidence: bool = False
+) -> dict[str, Any]:
+    return run_backtest(
+        spec,
+        include_trades=True,
+        include_paired_cycle_evidence=include_paired_cycle_evidence,
+    )
 
 
 def _metric(out: dict[str, Any], name: str, default: float = 0.0) -> float:
@@ -924,6 +958,9 @@ def panel_regime_adverse_evidence(
                     ),
                     "supports_progress_and_cancellation": True,
                 },
+                "required_gate_manifest": [
+                    copy.deepcopy(gate) for gate in REQUIRED_HARD_GATE_MANIFEST
+                ],
             },
             "method": {
                 "selection": "frozen-before-outcomes",
@@ -1061,12 +1098,17 @@ def panel_regime_adverse_evidence(
             "report_id": _identity("sha256", incomplete_artifact),
             "schema_identity": _identity("schema", "panel-regime-adverse-evidence/v1"),
             "configuration_identity": _configuration_identity(base),
-            "execution_configuration_identity": _execution_identity(base),
+            "execution_configuration_identity": execution_configuration_identity(
+                base,
+                development_dataset_identity=primary_development.get("dataset_identity"),
+                interval=primary_window_contract.get("interval"),
+            ),
+            "development_dataset_identity": primary_development.get("dataset_identity"),
         }
         return incomplete_artifact
     primary_spec = _spec_for(base, proposed, primary_records)
     initial_cash = float(primary_spec["initial_cash"])
-    primary = _run(primary_spec)
+    primary = _run(primary_spec, include_paired_cycle_evidence=True)
     trades = _trades(primary)
 
     if _ledger_truncated(primary):
@@ -1133,6 +1175,48 @@ def panel_regime_adverse_evidence(
     dominated = any(share > CONCENTRATION_LIMIT for share in shares)
 
     realized_total = sum(float(t.get("pnl", 0.0) or 0.0) for t in trades)
+    paired_cycles = primary.get("paired_cycles")
+    pair_cycle_report = primary.get("paired_cycle_provenance")
+    if not isinstance(paired_cycles, list):
+        paired_cycles = []
+    cycle_ids = [
+        item.get("cycle_id") for item in paired_cycles if isinstance(item, dict)
+    ]
+    obligation_ids = [
+        item.get("paired_obligation_id")
+        for item in paired_cycles
+        if isinstance(item, dict)
+    ]
+    cycle_results: list[float] = []
+    cycle_values_valid = True
+    for item in paired_cycles:
+        if not isinstance(item, dict) or item.get("status") != "FINALIZED":
+            cycle_values_valid = False
+            continue
+        try:
+            cycle_results.append(float(item["realized_quote_result"]))
+        except (KeyError, TypeError, ValueError):
+            cycle_values_valid = False
+    cycle_realized_total = sum(cycle_results)
+    cycle_trace_valid = (
+        isinstance(pair_cycle_report, dict)
+        and pair_cycle_report.get("available") is True
+        and pair_cycle_report.get("source") == "canonical-allocation-projection/v1"
+        and isinstance(pair_cycle_report.get("identity"), str)
+        and bool(pair_cycle_report.get("identity"))
+        and pair_cycle_report.get("count") == len(paired_cycles)
+        and len(cycle_ids) == len(paired_cycles)
+        and len(obligation_ids) == len(paired_cycles)
+        and all(isinstance(value, str) and value for value in cycle_ids)
+        and all(isinstance(value, str) and value for value in obligation_ids)
+        and len(set(cycle_ids)) == len(cycle_ids)
+        and cycle_values_valid
+    )
+    cycle_result_matches_ledger = (
+        cycle_trace_valid and abs(cycle_realized_total - realized_total) <= 1e-7
+    )
+    if not cycle_result_matches_ledger:
+        unverified.append("economics")
     # Months whose history was too short to classify belong to no analytical
     # cell. Their economics must be visible rather than silently dropped, or the
     # nine cells would appear to account for more than the run actually earned.
@@ -1208,6 +1292,9 @@ def panel_regime_adverse_evidence(
                 ),
                 "supports_progress_and_cancellation": True,
             },
+            "required_gate_manifest": [
+                copy.deepcopy(gate) for gate in REQUIRED_HARD_GATE_MANIFEST
+            ],
         },
         "method": {
             "selection": "frozen-before-outcomes",
@@ -1274,7 +1361,25 @@ def panel_regime_adverse_evidence(
             "positive_realized_paired_cycle_evidence": {
                 "value": realized_total,
                 "flow_adjusted_return": realized_total / initial_cash,
-                "cycles": len(trades),
+                "cycles": len(paired_cycles),
+                "cycle_provenance": {
+                    "computed": cycle_trace_valid,
+                    "source": (
+                        pair_cycle_report.get("source")
+                        if isinstance(pair_cycle_report, dict)
+                        else None
+                    ),
+                    "identity": (
+                        pair_cycle_report.get("identity")
+                        if isinstance(pair_cycle_report, dict)
+                        else None
+                    ),
+                    "count": len(paired_cycles),
+                    "cycle_ids": cycle_ids,
+                    "paired_obligation_ids": obligation_ids,
+                    "cycle_realized_result": cycle_realized_total,
+                    "matches_trade_ledger": cycle_result_matches_ledger,
+                },
                 "separate_gate": True,
             },
             "regime_attribution": {
@@ -1356,6 +1461,11 @@ def panel_regime_adverse_evidence(
         "report_id": _identity("sha256", artifact),
         "schema_identity": _identity("schema", "panel-regime-adverse-evidence/v1"),
         "configuration_identity": _configuration_identity(primary_spec),
-        "execution_configuration_identity": _execution_identity(primary_spec),
+        "execution_configuration_identity": execution_configuration_identity(
+            primary_spec,
+            development_dataset_identity=primary_development.get("dataset_identity"),
+            interval=primary_window_contract.get("interval"),
+        ),
+        "development_dataset_identity": primary_development.get("dataset_identity"),
     }
     return artifact

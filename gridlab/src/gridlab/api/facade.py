@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Optional
+import hashlib
+import json
 
 import numpy as np
 import pandas as pd
@@ -25,6 +27,10 @@ from gridlab.config.models import (
 from gridlab.core.enums import FillMode, MarketType, PositionSide
 from gridlab.data.source import DataSource, InMemoryDataSource, from_dataframe, synthetic
 from gridlab.engine.engine import BacktestEngine, EngineResult
+from gridlab.engine.projection_accounting import (
+    GridProjectionAccounting,
+    GridProjectionAccountingContext,
+)
 from gridlab.execution.exchange_rules import preset as exchange_preset
 from gridlab.indicators.indicators import atr, ema, adx, rsi
 from gridlab.results.benchmarks import buy_and_hold, dca_benchmark
@@ -237,6 +243,37 @@ def _trades_to_dicts(trades, limit: int = 1000) -> list[dict]:
 
 def result_to_dict(result: EngineResult, metrics: dict, benchmarks: dict,
                    *, include_trades: bool = True) -> dict:
+    projection = result.allocation_projection
+    paired_cycles = []
+    if projection is not None:
+        paired_cycles = [
+            {
+                "cycle_id": cycle.cycle_id,
+                "paired_obligation_id": cycle.pair_obligation_id,
+                "origin_epoch_id": cycle.origin_epoch_id,
+                "lot_id": cycle.lot_id,
+                "acquisition_quote_quantity": str(cycle.acquisition_quote_quantity),
+                "proceeds_quote_quantity": str(cycle.proceeds_quote_quantity),
+                "attributable_fees": {
+                    str(asset): str(amount)
+                    for asset, amount in cycle.attributable_fees
+                },
+                "realized_quote_result": str(cycle.realized_quote_result),
+                "replacement_order_id": cycle.replacement_order_id,
+                "fixed_quote_principal": str(cycle.fixed_quote_principal),
+                "status": "FINALIZED",
+            }
+            for cycle in projection.completed_cycles
+        ]
+    paired_cycle_provenance = {
+        "available": bool(result.paired_cycle_evidence_available and projection is not None),
+        "source": "canonical-allocation-projection/v1" if projection is not None else None,
+        "identity": projection.fingerprint if projection is not None else None,
+        "run_id": projection.run_id if projection is not None else None,
+        "allocation_id": projection.allocation_id if projection is not None else None,
+        "count": len(paired_cycles),
+        "unavailable_reason": result.paired_cycle_evidence_unavailable_reason,
+    }
     return {
         "symbol": result.symbol,
         "bars": result.bars,
@@ -248,6 +285,8 @@ def result_to_dict(result: EngineResult, metrics: dict, benchmarks: dict,
         "price_curve": _downsample(result.close),
         "rejections": result.rejections,
         "trades": _trades_to_dicts(result.closed_trades) if include_trades else [],
+        "paired_cycles": paired_cycles,
+        "paired_cycle_provenance": paired_cycle_provenance,
         "liquidated": result.liquidated,
         "economic_fingerprint": result.economic_fingerprint,
         "execution_provenance": result.execution_provenance.as_dict(),
@@ -258,18 +297,21 @@ def result_to_dict(result: EngineResult, metrics: dict, benchmarks: dict,
 # --------------------------------------------------------------------------
 
 def run_backtest(spec: dict | BacktestSpec, *, with_report: bool = False,
-                 include_trades: bool = True, execution: str | None = None) -> dict:
+                 include_trades: bool = True, execution: str | None = None,
+                 include_paired_cycle_evidence: bool = False) -> dict:
     """Run a single backtest from a declarative spec. Returns a JSON-ready dict."""
     if isinstance(spec, dict):
         spec = BacktestSpec.from_dict(spec)
     data = _build_data(spec)
     return run_backtest_with_data(
         spec, data, with_report=with_report, include_trades=include_trades,
-        execution=execution)
+        execution=execution,
+        include_paired_cycle_evidence=include_paired_cycle_evidence)
 
 def run_backtest_with_data(spec: BacktestSpec, data: DataSource, *,
                            with_report: bool, include_trades: bool,
-                           execution: str | None = None) -> dict:
+                           execution: str | None = None,
+                           include_paired_cycle_evidence: bool = False) -> dict:
     """Run a backtest against a caller-supplied, deterministic data source."""
     config = _build_config(spec)
     gc = GridConfig(**spec.grid)
@@ -281,7 +323,17 @@ def run_backtest_with_data(spec: BacktestSpec, data: DataSource, *,
 
     strategy = _build_strategy(spec)
     engine = BacktestEngine(config)
-    result = engine.run(data, strategy, execution=execution or spec.execution)
+    accounting = (
+        _research_projection_accounting(spec, config)
+        if include_paired_cycle_evidence
+        else None
+    )
+    result = engine.run(
+        data,
+        strategy,
+        accounting=accounting,
+        execution=execution or spec.execution,
+    )
 
     metrics = compute_metrics(result, n_trials=spec.n_trials)
     benchmarks = {
@@ -309,3 +361,65 @@ def _config_summary(spec: BacktestSpec, config: BacktestConfig) -> dict:
         "grid": spec.grid,
         "sizing": spec.sizing,
     }
+
+
+def _research_projection_accounting(
+    spec: BacktestSpec, config: BacktestConfig
+) -> GridProjectionAccounting | None:
+    """Enable exact paired-cycle provenance for research evidence runs."""
+    if config.market_type is not MarketType.SPOT:
+        return None
+    data = spec.data if isinstance(spec.data, dict) else {}
+    metadata = (
+        data.get("symbol_metadata")
+        if isinstance(data.get("symbol_metadata"), dict)
+        else {}
+    )
+    symbol = str(spec.symbol or data.get("symbol") or "").upper()
+    known_quotes = (
+        "USDT", "USDC", "BUSD", "FDUSD", "TUSD", "USDP", "EUR", "USD",
+        "BTC", "ETH", "BNB", "TRY", "GBP", "AUD", "BRL",
+    )
+    quote_asset = str(
+        data.get("quote_asset") or metadata.get("quote_asset") or ""
+    ).upper()
+    if not quote_asset:
+        quote_asset = next(
+            (quote for quote in known_quotes if symbol.endswith(quote)), ""
+        )
+    base_asset = str(data.get("base_asset") or metadata.get("base_asset") or "").upper()
+    if not base_asset and quote_asset and symbol.endswith(quote_asset):
+        base_asset = symbol[: -len(quote_asset)]
+    if not base_asset or not quote_asset or base_asset == quote_asset:
+        return None
+
+    identity_payload = {
+        "symbol": symbol,
+        "initial_cash": spec.initial_cash,
+        "grid": spec.grid,
+        "sizing": spec.sizing,
+        "fees": spec.fees,
+        "slippage": spec.slippage,
+        "fill": spec.fill,
+        "exchange_rules": spec.exchange_rules,
+        "data": spec.data,
+    }
+    raw = json.dumps(
+        identity_payload, sort_keys=True, separators=(",", ":"), default=str
+    ).encode()
+    run_id = f"research-run:v1:{hashlib.sha256(raw).hexdigest()}"
+    rules = config.exchange_rules
+    return GridProjectionAccounting(
+        GridProjectionAccountingContext(
+            run_id=run_id,
+            allocation_id=f"{run_id}:grid-allocation",
+            base_asset=base_asset,
+            quote_asset=quote_asset,
+            venue_quantity_step=(
+                str(rules.step_size) if rules.enabled and rules.step_size > 0 else None
+            ),
+            venue_minimum_quantity=(
+                str(rules.min_qty) if rules.enabled else None
+            ),
+        )
+    )
