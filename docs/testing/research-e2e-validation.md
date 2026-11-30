@@ -7,6 +7,9 @@ path. It always sets `qualification=VALIDATION_ONLY`,
 `real_candidate_admission_allowed=false`, and
 `production_holdout_consumed=false`.
 
+Research workspace terms follow the [Operator Studio glossary](../domain/operator-studio/CONTEXT.md),
+and canonical execution terms follow the [Trading Engine glossary](../domain/trading-engine/CONTEXT.md).
+
 ## Commands
 
 Run from the repository root with the project virtual environment:

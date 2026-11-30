@@ -997,6 +997,14 @@ def _integration_controls(report: PipelineReport, run_dir: Path, *, deadline: fl
 
 
 def _recovery(report: PipelineReport, run_dir: Path, started: float, checkpoint) -> int:
+    for stage in report.stage_results:
+        report.record_stage(
+            stage.id,
+            StageStatus.NOT_APPLICABLE,
+            details=[
+                f"recovery profile runs dedicated recovery controls instead of this workflow stage: {stage.name}"
+            ],
+        )
     suites = {
         "worker_failure_and_recovery": ["gridlab-studio/tests/test_ticket98_dead_worker_recovery.py",
                                         "gridlab-studio/tests/test_ticket76_parallel_search.py"],

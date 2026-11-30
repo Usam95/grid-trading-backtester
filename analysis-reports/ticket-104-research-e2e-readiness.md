@@ -7,6 +7,9 @@
 **Integration base:** `codex/regime-aware-research-studio-migration` at `c8ba39dfd985421bead655fae315dc2ff29f888a`
 **Qualification:** `VALIDATION_ONLY`
 
+Vocabulary follows the [Operator Studio glossary](../docs/domain/operator-studio/CONTEXT.md)
+and [Trading Engine glossary](../docs/domain/trading-engine/CONTEXT.md).
+
 ## Verdict
 
 Ticket 104's repeatable validation capability is implemented. The smoke and

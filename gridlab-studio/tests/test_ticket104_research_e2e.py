@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -95,6 +96,29 @@ def test_report_records_nonzero_stage_duration_and_cold_warm_timing(tmp_path) ->
     assert "Total wall time: 1.250s" in markdown_path.read_text(encoding="utf-8")
     assert "Worker wall time after process start: 1.000s" in markdown_path.read_text(
         encoding="utf-8"
+    )
+
+
+def test_recovery_profile_explains_non_applicable_workflow_stages(tmp_path, monkeypatch) -> None:
+    report = PipelineReport.for_profile(
+        "recovery",
+        source_commit="source-commit",
+        source_status="clean",
+        source_tree_identity="tree-sha256",
+        dependency_identity="lock-sha256",
+        validation_id="recovery-1",
+    )
+    monkeypatch.setattr(e2e, "_run_bounded", lambda command, *, timeout: (0, "passed", 0.01))
+    monkeypatch.setattr(e2e, "_resources", lambda _run_dir: {})
+
+    assert e2e._recovery(report, tmp_path, time.perf_counter(), lambda: None) == 0
+
+    assert len(report.stage_results) == len(PIPELINE_STAGES)
+    assert all(stage.status is StageStatus.NOT_APPLICABLE for stage in report.stage_results)
+    assert all(stage.details for stage in report.stage_results)
+    assert all(
+        "recovery profile" in " ".join(stage.details).lower()
+        for stage in report.stage_results
     )
 
 
