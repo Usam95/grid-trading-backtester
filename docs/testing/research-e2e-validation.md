@@ -139,6 +139,15 @@ source identity by themselves. Never bypass stale-capacity rejection or interpre
 a bounded capacity result as profitability, candidate eligibility, or trading
 authority.
 
+`qualify_ticket92.py` reuses Ticket 79's historical raw replay and trial-family
+measurements, and reruns the bounded 32-trial production-path probe. If the
+workstation identity changes, that refresh alone does not remeasure the
+historical workloads: the generated calibration can say `BOUNDED` while
+`load_capacity_calibration` correctly returns `ENVIRONMENT_SPECIFIC` and Search
+remains blocked. Refresh the raw Ticket 79 measurements on the new workstation
+before treating the Ticket 92 result as current. Do not edit the recorded
+workstation identity or override backend admission.
+
 ## Current readiness limits
 
 The capacity boundary can reject the search preview when its qualification

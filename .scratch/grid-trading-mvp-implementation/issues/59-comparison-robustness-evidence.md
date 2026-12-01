@@ -10,7 +10,7 @@ Consolidate completed work in Results; 82 — Bind reusable research evidence to
 source and execution identity; 83 — Preserve search failures and project
 admissibility consistently.
 
-**Status:** in-progress — binding, gate-matrix, durable-submission, and Robustness/Regimes/Evidence/Compare slice committed on `codex/ticket-59-robustness-evidence` (not merged); acceptance is only partially met. See the Answer below.
+**Status:** in-progress — implementation and Results presentation are committed on `codex/ticket-59-robustness-evidence` (not merged). Comparison, provenance/freshness, gate-matrix behavior, and incomplete-calendar regime-cell classification have focused coverage; actual Search-to-candidate evidence remains blocked by workstation-bound capacity admission and has not reached Ticket 17. See the continuation Answer below.
 
 ## Frontend target (Research Studio V2)
 
@@ -52,28 +52,36 @@ cells with trading adaptation states.
 
 ## Acceptance criteria
 
-- [ ] Compatible results can be compared and incompatible ones cannot be silently
-  aligned or ranked. *Partial: benchmark compatibility dimensions and exclusions
-  are rendered; multi-candidate Compare is not implemented.*
+- [x] Compatible results can be compared and incompatible ones cannot be silently
+  aligned or ranked. *Backend comparison groups only exact compatible identities
+  and returns explicit exclusions; route and Results UI tests pass. The live
+  browser workflow did not reach an actual Search result.*
 - [ ] Walk-forward, panel, regime, adaptation, concentration, benchmark, stress,
   and invariant sections render from their exact backend artifacts. *Partial:
-  gates, regime cells, adaptation states, concentration, stress, invariants, and
-  panel symbols render. Rolling-primary vs expanding separation and
-  buy-and-hold/realized-cycle attribution are not rendered.*
-- [ ] The UI visibly distinguishes computed-but-empty, incomplete/unverified,
-  fixture/development, stale, and failed evidence. *Partial: computed-empty,
-  unverified, and failed states are distinct; stale is not classified.*
-- [x] Required missing evidence can be submitted/reconnected as a durable job
-  without losing the selected result context.
+  backend projection and V2 presentation cover rolling-primary and expanding
+  sensitivity separately, buy-and-hold/paired-cycle attribution, panel breadth,
+  regimes, adaptation, stress, concentration, and invariants. No bound
+  candidate-produced artifact was retrieved in this continuation.*
+- [x] The UI visibly distinguishes computed-but-empty, incomplete/unverified,
+  fixture/development, stale, and failed evidence. *Backend freshness and
+  provenance states are separately projected; stale, computed-empty, and
+  incomplete-calendar Results regressions pass. Actual candidate evidence was
+  not available in the browser run.*
+- [ ] Required missing evidence can be submitted/reconnected as a durable job
+  without losing the selected result context. *The route and polling/reconnect
+  UI are implemented and covered by focused tests; the live workflow was blocked
+  before a Search job or candidate-specific robustness job could be submitted.*
 - [x] Gate failures cannot be overridden or hidden by superior return.
 - [ ] Materially different configurations still produce materially different
-  evidence through the real producer path. *Partial: distinct candidates yield
-  distinct binding, request, and cache identities; the full Ticket 17 producer
-  was not run for a bound candidate in this ticket.*
+  evidence through the real producer path. *Partial: Ticket 17 configuration
+  sensitivity tests execute the real producer on synthetic fixture inputs, but
+  no exact Search candidate was bound to that producer.*
 - [ ] Focused artifact/route tests, evidence composition tests, comparison UI
-  tests, and real-backend browser coverage verify the slice. *Partial: backend,
-  route, and V2 Results UI tests pass; no real-backend browser test covers the
-  new evidence flow.*
+  tests, and real-backend browser coverage verify the slice. *Backend/producer
+  tests and V2 Results/client tests pass. The real-backend browser scenario ran
+  against the isolated project but stopped at Search preview because current
+  workstation capacity evidence is not admissible; candidate evidence,
+  comparison, and reconnect presentation were not reached.*
 
 ## Non-goals
 
@@ -121,9 +129,9 @@ git status --short
 Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
 warnings, and risks. If complete and merged, Ticket 60 is the next ticket.
 
-## Answer — 2026-12-01 (partial; ticket remains open)
+## Historical Answer — 2026-12-01 (state at commit 0746319; superseded)
 
-Status: **partially implemented, not merged.** Branch
+At the time of this earlier report, the work was **partially implemented, not merged.** Branch
 `codex/ticket-59-robustness-evidence`, commit `0746319`
 (`feat(studio): integrate robustness and audit evidence`), fast-forwarded to
 integration base `3e33913` (the prior branch had no unique commits). The
@@ -193,3 +201,75 @@ reset proof and fold geometry; buy-and-hold and realized-cycle attribution
 display; explicit stale and fixture/development classification; a full bound
 producer run showing materially different evidence; and real-backend browser
 coverage. The Ticket 60 handoff must not begin until this ticket is resolved.
+
+## Continuation Answer — 2026-12-01 (partial; ticket remains open)
+
+**Status: BLOCKED, not merged.** Worktree
+`C:\Users\W4TV5V8\PROJECTS\Codex\backtester-ticket59`, branch
+`codex/ticket-59-robustness-evidence`, is based on
+`codex/regime-aware-research-studio-migration` at `3e33913`. The previous
+implementation was `657a67c`; this continuation added the Results comparison,
+walk-forward/attribution, stale-evidence presentation, and isolated browser
+scenario in `22f4e3e`. Capacity source identity was refreshed in `e89be60`;
+`7f8bc92` adds the incomplete-calendar regime-cell classification regression
+and fix. Nothing was merged.
+
+**Implemented:** multi-candidate comparison uses backend compatibility groups
+and exact exclusion reasons; the V2 Results workspace presents rolling-primary
+and expanding-sensitivity evidence separately, benchmark and realized
+paired-cycle attribution, provenance/freshness, and the existing backend-owned
+non-compensating gate matrix. Candidate binding, engine parity, exact cache
+identity, caller-binding rejection on the generic panel route, and durable job
+submission/reconnect remain fail-closed. No browser-side financial or gate
+calculation was added.
+
+**Focused verification:**
+
+- `.\.venv\Scripts\python.exe -m pytest gridlab-studio\tests\test_ticket59_candidate_evidence.py gridlab\tests\test_ticket17_panel_robustness.py -q` — passed; includes comparison/exclusion, stale classification, separate walk-forward paths, producer sensitivity, and gate regressions. Producer sensitivity uses synthetic fixture input, not a bound Search candidate.
+- From `gridlab-studio\frontend-research-v2`, `pnpm exec vitest run src/components/ResultsWorkspace.test.tsx src/research/client.test.ts` — 26 passed.
+- From `gridlab-studio\frontend-research-v2`, `pnpm run typecheck` — passed.
+- `tools/qualify_ticket92.py` ran against the committed Search source identity (`sha256:da2dede46b8d091355350477e82085911e273e34981d48c6f0de73c4d3a671b7`) and remeasured the bounded 32-trial production Search path. Its output was `BOUNDED`, but the report retains Ticket 79's workstation identity for Windows 11 build `10.0.26200`; the current host reports `10.0.26300`. `load_capacity_calibration()` therefore returns `ENVIRONMENT_SPECIFIC`, and the backend correctly refuses Search. The report was not represented as current-host admission evidence.
+
+**Actual integration reached:** `tools/verify_research_e2e.py --profile smoke --source-archive C:\Users\W4TV5V8\PROJECTS\Codex\backtester\gridlab-studio\.studio\production-archive --report-dir <isolated-temp-dir>` created and reopened a validation-only project, copied and bound one checksum-verified pre-holdout `SOLEUR` monthly partition (`2021-05`, `source_kind=monthly_archive`), saved configuration, ran a benchmark, and completed a separate durable canonical GridLab run. Search planning was blocked before Search submission: `capacity evidence is not valid for the current workstation/source identity`. Search trial accounting was 0 executed; immutable Search artifacts, candidate binding, Ticket 17 submission/persistence/retrieval, and actual gate evaluation were not reached. The smoke archive contains one month, so it is also not a valid 48-month panel-development input.
+
+The isolated Playwright test `tests/browser/ticket-59-candidate-evidence.spec.ts`
+started the real API and Vite servers against that run-local database/archive,
+opened the project, and reached the Search preview API. It failed at the
+precondition `searchPlan.valid` with the same capacity refusal; no Search job
+was created and it did not reach candidate evidence, durable robustness polling,
+comparison presentation, or refresh/reconnect. This is a real-backend
+blocked-run result, not a passing end-to-end producer test. The actual Ticket 17
+producer has only been exercised separately with synthetic test fixtures.
+
+**Follow-up regime-cell classification:** The Results view previously inferred
+"Computed, no observations" from section-level `robustness.computed` alone.
+`ResultsWorkspace.tsx` now requires complete calendar coverage and an
+`INSUFFICIENT_COVERAGE` cell status before using that label; incomplete calendars
+are shown as unverified, and other cell statuses are not presented as empty.
+The regression was added first and failed against the old renderer.
+
+From `gridlab-studio/frontend-research-v2`:
+
+- `pnpm exec vitest run src/components/ResultsWorkspace.test.tsx src/research/client.test.ts` — 27 passed.
+- `pnpm run typecheck` — passed.
+
+This UI-only fix does not change the declared backend Search capacity identity.
+Capacity refresh guidance is recorded in
+`docs/testing/research-e2e-validation.md`: a Ticket 92 refresh alone reuses
+historical Ticket 79 raw measurements and cannot make a changed workstation
+identity admissible. Refresh the raw Ticket 79 measurements on the new host
+before rerunning Ticket 92. No capacity gate was bypassed.
+
+Known unrelated baseline failures remain as recorded in the earlier Answer:
+Ticket 46 (two tests), Ticket 57 (one test), four V2 browser failures, one
+Classic GridLabPanel test, and Ticket 83's dirty-tree sensitivity. They were not
+remediated here. No locked holdout data was consumed, no operational or trading
+authority was granted, and Ticket 107 and online-runtime worktrees/files were
+not modified. Ticket 60 remains blocked by open Ticket 59 (and Ticket 58); do
+not begin it from this partial state.
+
+Per-summary-cell navigable links to upstream artifact records have not been
+verified; displayed identity/provenance facts do not prove that each summary
+cell has the required audit navigation. The actual bound producer and browser
+workflow remain the blocking acceptance seams. Ticket 59 therefore remains
+in-progress, and this Answer does not resolve it.
