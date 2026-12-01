@@ -79,18 +79,19 @@
 
 - Ticket 105 — resolved on `codex/ticket-105-requalify-bounded-search-capacity`,
   based on `codex/regime-aware-research-studio-migration`; feature branch not
-  merged. Capacity identity schema v4 covers 88 explicit Search executor and
-  transitive-import files, including parent package initializers; the closure
-  regression enqueues each initializer. Docs, frontend source/locks, tests, and
-  reports do not invalidate Search source identity; whole-file changes within
-  mixed scoped modules and development dependency changes in `uv.lock` do.
-  Source revision `fc6f6db`, capacity identity
-  `sha256:7f409c1c7bbdae16ae34a2dd7142ec7e18b5bdbbe9376c5aec6a53145060477f`,
-  and unchanged workstation qualified `BOUNDED`; refresh took 12.735s with
-  historical evidence reused. Actual durable Search smoke completed 1/1 in
-  13.474s; integration completed 2/2 distinct configurations in 125.133s using
-  two process workers. Both sealed artifacts were retrieved (ordinals 0 and 1).
-  Results remain `VALIDATION_ONLY`; no promotion authority or holdout access.
+  merged. Capacity identity schema v5 covers 94 explicit Search executor and
+  transitive-import files, including parent package initializers and resolvable
+  package aliases; the closure regression checks each. Docs, frontend
+  source/locks, tests, and reports do not invalidate Search source identity;
+  whole-file changes within mixed scoped modules and development dependency
+  changes in `uv.lock` do. Source revision `fb1f969`, capacity identity
+  `sha256:1364bbb999f6a77001481dfb9823a8b85193c9c1592206e3531fd5a56e69cd28`,
+  and unchanged workstation qualified `BOUNDED`; refresh took 13.402s with
+  historical evidence reused. Clean-source durable Search smoke completed 1/1
+  in 13.272s; integration completed 2/2 distinct configurations in 162.737s
+  with two process workers. Both sealed artifacts were retrieved (ordinals 0
+  and 1). Results remain `VALIDATION_ONLY`; no promotion authority or holdout
+  access.
   The next blocker is the one-month walk-forward calendar, followed by the
   five-symbol panel and candidate/holdout/package route gaps. The 10,000-trial
   full canonical replay remains unqualified. See [Ticket 105](issues/105-requalify-bounded-search-capacity-for-current-identity.md)
