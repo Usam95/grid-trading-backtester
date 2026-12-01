@@ -1202,6 +1202,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/projects/{project_id}/results/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Compare Research Candidate Results */
+        post: operations["compare_research_candidate_results_api_studio_research_projects__project_id__results_compare_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}": {
         parameters: {
             query?: never;
@@ -5042,6 +5059,117 @@ export interface components {
             source_tree_identity?: string | null;
         };
         /**
+         * ResearchCandidateComparison
+         * @description Project-scoped compatibility result; this contract never ranks candidates.
+         */
+        ResearchCandidateComparison: {
+            /** Exclusions */
+            exclusions?: components["schemas"]["ResearchCandidateComparisonExclusion"][];
+            /** Groups */
+            groups?: components["schemas"]["ResearchCandidateComparisonGroup"][];
+            /**
+             * Policy
+             * @default diagnostic_only_no_ranking
+             * @constant
+             */
+            policy: "diagnostic_only_no_ranking";
+            /** Project Id */
+            project_id: string;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * ResearchCandidateComparisonDimensions
+         * @description Exact backend compatibility identities; no browser policy is implied.
+         */
+        ResearchCandidateComparisonDimensions: {
+            /** Allocation Identity */
+            allocation_identity?: string | null;
+            /** Benchmark Identity */
+            benchmark_identity?: string | null;
+            /** Dataset Identity */
+            dataset_identity?: string | null;
+            /** Evidence Identity */
+            evidence_identity?: string | null;
+            /** Execution Identity */
+            execution_identity?: string | null;
+            /** Fee Identity */
+            fee_identity?: string | null;
+            /** Range Identity */
+            range_identity?: string | null;
+        };
+        /**
+         * ResearchCandidateComparisonExclusion
+         * @description A requested result excluded from every compatible comparison cohort.
+         */
+        ResearchCandidateComparisonExclusion: {
+            candidate: components["schemas"]["ResearchCandidateComparisonReference"];
+            dimensions?: components["schemas"]["ResearchCandidateComparisonDimensions"];
+            /** Reasons */
+            reasons: string[];
+        };
+        /**
+         * ResearchCandidateComparisonGroup
+         * @description One exact identity cohort that may be rendered in aligned columns.
+         */
+        ResearchCandidateComparisonGroup: {
+            /** Candidates */
+            candidates: components["schemas"]["ResearchCandidateComparisonRow"][];
+            dimensions: components["schemas"]["ResearchCandidateComparisonDimensions"];
+        };
+        /**
+         * ResearchCandidateComparisonReference
+         * @description Exact immutable reference to one project-owned Search trial result.
+         */
+        ResearchCandidateComparisonReference: {
+            /** Candidate Ordinal */
+            candidate_ordinal: number;
+            /** Job Id */
+            job_id: string;
+            /** Result Id */
+            result_id: string;
+        };
+        /**
+         * ResearchCandidateComparisonRequest
+         * @description Bounded set of exact Search results for backend compatibility analysis.
+         */
+        ResearchCandidateComparisonRequest: {
+            /** Candidates */
+            candidates: components["schemas"]["ResearchCandidateComparisonReference"][];
+        };
+        /**
+         * ResearchCandidateComparisonRow
+         * @description Backend-projected metrics for one compatible candidate, without ranking.
+         */
+        ResearchCandidateComparisonRow: {
+            candidate: components["schemas"]["ResearchCandidateComparisonReference"];
+            /** Completed Paired Cycles */
+            completed_paired_cycles?: number | null;
+            /** Eligibility Reason */
+            eligibility_reason: string;
+            /**
+             * Eligibility State
+             * @enum {string}
+             */
+            eligibility_state: "ELIGIBLE" | "INELIGIBLE" | "NOT_EVALUATED";
+            /** Evidence Kind */
+            evidence_kind: string;
+            /** Fees Paid */
+            fees_paid?: number | null;
+            /**
+             * Hard Gate State
+             * @enum {string}
+             */
+            hard_gate_state: "PASSED" | "FAILED" | "NOT_EVALUATED";
+            identities: components["schemas"]["ResearchResultIdentities"];
+            /** Max Drawdown */
+            max_drawdown?: number | null;
+            /** Net Return */
+            net_return?: number | null;
+            /** Ranking Eligible */
+            ranking_eligible: boolean;
+        };
+        /**
          * ResearchCandidateEvidence
          * @description Composed Results evidence for one selected Search candidate.
          */
@@ -5094,6 +5222,10 @@ export interface components {
             adaptation_states?: {
                 [key: string]: unknown;
             }[];
+            /** Attribution */
+            attribution?: {
+                [key: string]: unknown;
+            };
             /**
              * Cache Hit
              * @default false
@@ -5111,6 +5243,14 @@ export interface components {
             coverage_complete?: boolean | null;
             /** Error */
             error?: string | null;
+            /** Failure Reasons */
+            failure_reasons?: string[];
+            /**
+             * Freshness
+             * @default unknown
+             * @enum {string}
+             */
+            freshness: "current" | "stale" | "unknown";
             /** Gate Outcome */
             gate_outcome?: ("PASSED" | "FAILED" | "NOT_EVALUATED") | null;
             /** Gates */
@@ -5151,7 +5291,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "unavailable" | "not_submitted" | "queued" | "running" | "resumable" | "completed" | "failed" | "cancelled";
+            status: "unavailable" | "not_submitted" | "queued" | "running" | "resumable" | "completed" | "stale" | "failed" | "cancelled";
             /** Stress */
             stress?: {
                 [key: string]: unknown;
@@ -5164,6 +5304,10 @@ export interface components {
             unverified_sections?: string[];
             /** Updated At */
             updated_at?: string | null;
+            /** Walk Forward */
+            walk_forward?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * ResearchCapacityCalibration
@@ -10177,6 +10321,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchResultsCatalogue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    compare_research_candidate_results_api_studio_research_projects__project_id__results_compare_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchCandidateComparisonRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchCandidateComparison"];
                 };
             };
             /** @description Validation Error */

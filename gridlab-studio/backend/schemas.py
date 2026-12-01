@@ -1925,6 +1925,89 @@ class ResearchSelectedResult(_Block):
     links: ResearchResultLinks
 
 
+class ResearchCandidateComparisonReference(_Block):
+    """Exact immutable reference to one project-owned Search trial result."""
+
+    job_id: str = Field(min_length=1)
+    candidate_ordinal: int = Field(ge=0)
+    result_id: str = Field(min_length=1)
+
+
+class ResearchCandidateComparisonRequest(_Block):
+    """Bounded set of exact Search results for backend compatibility analysis."""
+
+    candidates: list[ResearchCandidateComparisonReference] = Field(
+        min_length=2, max_length=8
+    )
+
+    @model_validator(mode="after")
+    def candidate_references_are_unique(self) -> "ResearchCandidateComparisonRequest":
+        references = [
+            (item.job_id, item.candidate_ordinal, item.result_id)
+            for item in self.candidates
+        ]
+        if len(references) != len(set(references)):
+            raise ValueError("candidate references must be unique")
+        return self
+
+
+class ResearchCandidateComparisonDimensions(_Block):
+    """Exact backend compatibility identities; no browser policy is implied."""
+
+    dataset_identity: Optional[str] = None
+    range_identity: Optional[str] = None
+    execution_identity: Optional[str] = None
+    allocation_identity: Optional[str] = None
+    fee_identity: Optional[str] = None
+    benchmark_identity: Optional[str] = None
+    evidence_identity: Optional[str] = None
+
+
+class ResearchCandidateComparisonRow(_Block):
+    """Backend-projected metrics for one compatible candidate, without ranking."""
+
+    candidate: ResearchCandidateComparisonReference
+    identities: ResearchResultIdentities
+    evidence_kind: str
+    hard_gate_state: Literal["PASSED", "FAILED", "NOT_EVALUATED"]
+    eligibility_state: Literal["ELIGIBLE", "INELIGIBLE", "NOT_EVALUATED"]
+    eligibility_reason: str
+    ranking_eligible: bool
+    net_return: Optional[ApiDecimal] = None
+    max_drawdown: Optional[ApiDecimal] = None
+    fees_paid: Optional[ApiDecimal] = None
+    completed_paired_cycles: Optional[int] = Field(default=None, ge=0)
+
+
+class ResearchCandidateComparisonGroup(_Block):
+    """One exact identity cohort that may be rendered in aligned columns."""
+
+    dimensions: ResearchCandidateComparisonDimensions
+    candidates: list[ResearchCandidateComparisonRow] = Field(min_length=2)
+
+
+class ResearchCandidateComparisonExclusion(_Block):
+    """A requested result excluded from every compatible comparison cohort."""
+
+    candidate: ResearchCandidateComparisonReference
+    dimensions: ResearchCandidateComparisonDimensions = Field(
+        default_factory=ResearchCandidateComparisonDimensions
+    )
+    reasons: list[str] = Field(min_length=1)
+
+
+class ResearchCandidateComparison(_Block):
+    """Project-scoped compatibility result; this contract never ranks candidates."""
+
+    project_id: str
+    policy: Literal["diagnostic_only_no_ranking"] = "diagnostic_only_no_ranking"
+    groups: list[ResearchCandidateComparisonGroup] = Field(default_factory=list)
+    exclusions: list[ResearchCandidateComparisonExclusion] = Field(
+        default_factory=list
+    )
+    reason: str
+
+
 class ResearchResultSectionResponse(_Block):
     """One integrity-checked lazy partition of an immutable result."""
 
@@ -1946,6 +2029,7 @@ ResearchCandidateRobustnessStatus = Literal[
     "running",
     "resumable",
     "completed",
+    "stale",
     "failed",
     "cancelled",
 ]
@@ -1966,6 +2050,8 @@ class ResearchCandidateRobustnessEvidence(_Block):
 
     status: ResearchCandidateRobustnessStatus
     reason: str
+    freshness: Literal["current", "stale", "unknown"] = "unknown"
+    failure_reasons: list[str] = Field(default_factory=list)
     job_id: Optional[str] = None
     job_status: Optional[str] = None
     progress: Optional[int] = Field(default=None, ge=0, le=100)
@@ -1984,6 +2070,8 @@ class ResearchCandidateRobustnessEvidence(_Block):
     calendar_coverage_complete: Optional[bool] = None
     regime_cells: list[dict[str, Any]] = Field(default_factory=list)
     adaptation_states: list[dict[str, Any]] = Field(default_factory=list)
+    walk_forward: Optional[dict[str, Any]] = None
+    attribution: dict[str, Any] = Field(default_factory=dict)
     gates: list[ResearchCandidateGate] = Field(default_factory=list)
     gate_outcome: Optional[Literal["PASSED", "FAILED", "NOT_EVALUATED"]] = None
     concentration: dict[str, Any] = Field(default_factory=dict)

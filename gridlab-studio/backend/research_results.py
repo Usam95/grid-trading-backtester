@@ -8,6 +8,7 @@ as a compatible benchmark difference over already-produced backend metrics.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -15,6 +16,13 @@ from urllib.parse import quote
 
 from backend.benchmark_registry import compare_artifacts
 from backend.schemas import (
+    ResearchCandidateComparison,
+    ResearchCandidateComparisonDimensions,
+    ResearchCandidateComparisonExclusion,
+    ResearchCandidateComparisonGroup,
+    ResearchCandidateComparisonRequest,
+    ResearchCandidateComparisonRow,
+    ResearchCandidateComparisonReference,
     ResearchBenchmarkJob,
     ResearchResultBenchmarkComparison,
     ResearchResultBenchmarkDifference,
@@ -1547,4 +1555,304 @@ def build_search_trial_section(
         candidate_ordinal=ordinal,
         section=section,
         payload=payload,
+    )
+
+
+def _comparison_identity(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _comparison_parameters(result: ResearchSelectedResult) -> dict[str, Any]:
+    parameters = dict(result.fixed_assumptions)
+    parameters.update(result.search_parameters)
+    return parameters
+
+
+def _comparison_dimensions(
+    result: ResearchSelectedResult, job: ResearchSearchJob
+) -> tuple[ResearchCandidateComparisonDimensions, list[str]]:
+    parameters = _comparison_parameters(result)
+    reasons: list[str] = []
+    fee_parameters = {
+        key: parameters[key]
+        for key in sorted(parameters)
+        if key == "fees" or key.startswith("fees.")
+    }
+    execution_parameters = {
+        key: parameters[key]
+        for key in sorted(parameters)
+        if key.startswith(("fill.", "slippage.", "exchange_rules."))
+    }
+    allocation_parameters = {
+        key: parameters[key]
+        for key in sorted(parameters)
+        if key == "initial_cash" or key.startswith(("bootstrap.", "sizing."))
+    }
+    identities = result.identities
+    provenance = result.provenance
+    inventory = result.overview.inventory
+
+    if not result.provenance.computed:
+        reasons.append("provenance.computed is false")
+    if provenance.unverified_sections:
+        reasons.append(
+            "provenance.unverified_sections: "
+            + ", ".join(sorted(provenance.unverified_sections))
+        )
+    if not identities.dataset:
+        reasons.append("dataset identity is missing")
+    if not identities.range:
+        reasons.append("range identity is missing")
+    if not identities.engine or not identities.build or not provenance.execution_identity:
+        reasons.append("execution identity is incomplete")
+    if (
+        inventory.initial_quote_allocation is None
+        or not inventory.quote_asset
+        or not inventory.base_asset
+    ):
+        reasons.append("allocation identity is incomplete")
+    if not fee_parameters:
+        reasons.append("fee identity is missing from the sealed candidate parameters")
+
+    schema_identity = (
+        provenance.evidence_schema_identity
+        or provenance.schema_identity
+        or identities.schema_identity
+    )
+    if not schema_identity:
+        reasons.append("evidence schema identity is missing")
+    if provenance.source_status != "clean":
+        reasons.append(
+            f"evidence source status is {provenance.source_status or 'unavailable'}, not clean"
+        )
+    if not provenance.source_tree_identity:
+        reasons.append("evidence source-tree identity is missing")
+    if not provenance.dependency_lock_identity:
+        reasons.append("evidence dependency-lock identity is missing")
+
+    benchmark_artifacts = sorted(
+        {
+            item.benchmark_artifact_id
+            for item in result.benchmark_comparison.differences
+        }
+    )
+    if identities.benchmark and not result.benchmark_comparison.compatible:
+        reasons.append(
+            "benchmark evidence is incomplete: "
+            + result.benchmark_comparison.reason
+        )
+
+    execution_identity = None
+    if identities.engine and identities.build and provenance.execution_identity:
+        execution_identity = _comparison_identity(
+            {
+                "mode": job.preview.execution_mode,
+                "engine": identities.engine,
+                "build": identities.build,
+                "execution": identities.execution,
+                "execution_identity": provenance.execution_identity,
+                "parameters": execution_parameters,
+            }
+        )
+    allocation_identity = None
+    if (
+        inventory.initial_quote_allocation is not None
+        and inventory.quote_asset
+        and inventory.base_asset
+    ):
+        allocation_identity = _comparison_identity(
+            {
+                "quote_asset": inventory.quote_asset,
+                "base_asset": inventory.base_asset,
+                "initial_quote_allocation": inventory.initial_quote_allocation,
+                "parameters": allocation_parameters,
+            }
+        )
+    fee_identity = _comparison_identity(fee_parameters) if fee_parameters else None
+    benchmark_identity = _comparison_identity(
+        {
+            "selection": identities.benchmark,
+            "artifacts": benchmark_artifacts,
+        }
+    )
+    evidence_identity = None
+    if schema_identity and provenance.build_identity and provenance.source_tree_identity:
+        evidence_identity = _comparison_identity(
+            {
+                "kind": provenance.source,
+                "schema": schema_identity,
+                "build": provenance.build_identity,
+                "source_revision": provenance.source_revision,
+                "source_status": provenance.source_status,
+                "source_tree": provenance.source_tree_identity,
+                "dependency_lock": provenance.dependency_lock_identity,
+                "execution": provenance.execution_identity,
+                "portable_reuse": provenance.portable_reuse,
+            }
+        )
+
+    return (
+        ResearchCandidateComparisonDimensions(
+            dataset_identity=identities.dataset,
+            range_identity=identities.range,
+            execution_identity=execution_identity,
+            allocation_identity=allocation_identity,
+            fee_identity=fee_identity,
+            benchmark_identity=benchmark_identity,
+            evidence_identity=evidence_identity,
+        ),
+        reasons,
+    )
+
+
+def _comparison_row(
+    reference: ResearchCandidateComparisonReference,
+    result: ResearchSelectedResult,
+) -> ResearchCandidateComparisonRow:
+    return ResearchCandidateComparisonRow(
+        candidate=reference,
+        identities=result.identities,
+        evidence_kind=result.provenance.source,
+        hard_gate_state=result.hard_gate_state,
+        eligibility_state=result.eligibility_state,
+        eligibility_reason=result.eligibility_reason,
+        ranking_eligible=result.ranking_eligible,
+        net_return=result.overview.net_return,
+        max_drawdown=result.overview.max_drawdown,
+        fees_paid=result.overview.fees_paid,
+        completed_paired_cycles=result.overview.completed_paired_cycles,
+    )
+
+
+def compare_search_candidates(
+    project_id: str,
+    request: ResearchCandidateComparisonRequest,
+    store: SqliteStudioRunStore,
+) -> ResearchCandidateComparison:
+    """Compare only exact, complete Search results sharing every identity."""
+    project = _project_or_error(project_id, store)
+    compatible: list[
+        tuple[
+            ResearchCandidateComparisonReference,
+            ResearchSelectedResult,
+            ResearchCandidateComparisonDimensions,
+        ]
+    ] = []
+    exclusions: list[ResearchCandidateComparisonExclusion] = []
+
+    for reference in request.candidates:
+        try:
+            job = store.get_research_search_job_operator_status(reference.job_id)
+            if job is None or job.project_id != project.id:
+                raise KeyError("search job is not available in this project")
+            result = build_search_trial_result(
+                project.id,
+                reference.job_id,
+                reference.candidate_ordinal,
+                store,
+                expected_result_id=reference.result_id,
+            )
+        except (
+            KeyError,
+            ResultArtifactIntegrityError,
+            ResultIdentityMismatchError,
+            StaleResultError,
+        ) as exc:
+            exclusions.append(
+                ResearchCandidateComparisonExclusion(
+                    candidate=reference,
+                    reasons=[str(exc).strip("'") or type(exc).__name__],
+                )
+            )
+            continue
+
+        dimensions, reasons = _comparison_dimensions(result, job)
+        if reasons:
+            exclusions.append(
+                ResearchCandidateComparisonExclusion(
+                    candidate=reference,
+                    dimensions=dimensions,
+                    reasons=reasons,
+                )
+            )
+            continue
+        compatible.append((reference, result, dimensions))
+
+    cohorts: dict[str, list[tuple[
+        ResearchCandidateComparisonReference,
+        ResearchSelectedResult,
+        ResearchCandidateComparisonDimensions,
+    ]]] = {}
+    for candidate in compatible:
+        key = _comparison_identity(candidate[2].model_dump(mode="json"))
+        cohorts.setdefault(key, []).append(candidate)
+
+    groups: list[ResearchCandidateComparisonGroup] = []
+    grouped_references: set[tuple[str, int, str]] = set()
+    for cohort in cohorts.values():
+        if len(cohort) >= 2:
+            groups.append(
+                ResearchCandidateComparisonGroup(
+                    dimensions=cohort[0][2],
+                    candidates=[
+                        _comparison_row(reference, result)
+                        for reference, result, _dimensions in cohort
+                    ],
+                )
+            )
+            grouped_references.update(
+                (reference.job_id, reference.candidate_ordinal, reference.result_id)
+                for reference, _result, _dimensions in cohort
+            )
+
+    dimension_fields = (
+        "dataset_identity",
+        "range_identity",
+        "execution_identity",
+        "allocation_identity",
+        "fee_identity",
+        "benchmark_identity",
+        "evidence_identity",
+    )
+    for reference, _result, dimensions in compatible:
+        key = (reference.job_id, reference.candidate_ordinal, reference.result_id)
+        if key in grouped_references:
+            continue
+        mismatches = [
+            field
+            for field in dimension_fields
+            if any(
+                other_dimensions.model_dump(mode="json").get(field)
+                != dimensions.model_dump(mode="json").get(field)
+                for other_reference, _other_result, other_dimensions in compatible
+                if other_reference != reference
+            )
+        ]
+        reasons = (
+            [
+                f"no compatible peer shares this candidate's {field}"
+                for field in mismatches
+            ]
+            if mismatches
+            else ["no fully computed compatible peer was provided"]
+        )
+        exclusions.append(
+            ResearchCandidateComparisonExclusion(
+                candidate=reference,
+                dimensions=dimensions,
+                reasons=reasons,
+            )
+        )
+
+    return ResearchCandidateComparison(
+        project_id=project.id,
+        groups=groups,
+        exclusions=exclusions,
+        reason=(
+            "Exact-identity cohorts are aligned for diagnostic comparison only; "
+            "candidate ranking and gate decisions remain backend-owned."
+            if groups
+            else "No pair of fully computed results shares every required identity; "
+            "see the explicit exclusions. No candidates were ranked."
+        ),
     )

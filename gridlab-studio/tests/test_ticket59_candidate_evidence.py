@@ -26,6 +26,7 @@ from backend.research_candidate_binding import (
     effective_spec_to_backtest_request,
 )
 from backend.research_candidate_evidence import compose_candidate_evidence, evaluate_gate_matrix
+from backend.research_results import build_search_trial_result
 from backend.schemas import (
     BacktestRequest,
     GridLabRunRequest,
@@ -34,6 +35,7 @@ from backend.schemas import (
     PanelRobustnessJob,
     PanelRobustnessJobIdentity,
     PanelRobustnessJobRequest,
+    ResearchBuildProvenance,
     ResearchConfigurationPreviewRequest,
     ResearchDataSelection,
 )
@@ -107,6 +109,26 @@ def _archive(*, end: datetime = datetime(2030, 1, 1, tzinfo=UTC)) -> dict[str, A
             }
         )
     return {"datasets": datasets}
+
+
+def _computed_comparison_trial(ordinal: int, net_return: float):
+    trial = _completed_trial(ordinal)
+    result = copy.deepcopy(trial.result)
+    result["schema_version"] = "gridlab-run-evidence/v59"
+    result["engine"]["metrics"]["total_return"] = net_return
+    result["provenance"] = {
+        "computed": True,
+        "required_sections": ["engine", "paired_cycles"],
+        "unverified_sections": [],
+        "source_revision": "revision-59",
+        "source_status": "clean",
+        "source_tree_identity": "tree-59",
+        "dependency_lock_identity": "lock-59",
+        "evidence_schema_identity": "gridlab-run-evidence/v59",
+        "execution_identity": "execution-59",
+        "portable_reuse": True,
+    }
+    return trial.model_copy(update={"result": result})
 
 
 def _bind(
@@ -325,7 +347,11 @@ def _job(artifact: dict[str, Any] | None, *, status: str = "COMPLETED") -> Panel
         progress=100 if status == "COMPLETED" else 40,
         phase="SEALED" if status == "COMPLETED" else "RUNNING",
         request=PanelRobustnessJobRequest(
-            base=BacktestRequest(), dataset_id="dataset-btceur", start=SELECTION_START, end=SELECTION_END
+            base=BacktestRequest(),
+            dataset_id="dataset-btceur",
+            start=SELECTION_START,
+            end=SELECTION_END,
+            candidate_binding=_binding(),
         ),
         identity=PanelRobustnessJobIdentity(
             code="code", configuration="c", contract="k", request="r",
@@ -401,6 +427,144 @@ def test_computed_but_empty_regime_cells_are_distinct_from_uncomputed_evidence()
     assert empty and all(cell["reason"] for cell in empty)
 
 
+def test_candidate_evidence_projects_separate_walk_forward_paths_and_attribution() -> None:
+    artifact = _passing_artifact()
+    artifact["panel"] = {
+        "proposed_symbol": "BTCEUR",
+        "symbol_results": [
+            {
+                "symbol": "BTCEUR",
+                "status": "VERIFIED",
+                "calendar_months": 48,
+                "required_months": 48,
+                "rolling_passed": True,
+                "expanding_passed": False,
+                "reason": None,
+                "walk_forward": {
+                    "selection": {
+                        "primary_path": "rolling_primary",
+                        "expanding_influences_primary": False,
+                    },
+                    "development": {
+                        "dataset_identity": "development-dataset-59",
+                        "start": "2021-07-01T00:00:00+00:00",
+                        "end_exclusive": "2025-07-01T00:00:00+00:00",
+                    },
+                    "rolling_primary": {"folds": [{"fold": 1, "path": "rolling_primary"}]},
+                    "expanding_sensitivity": {
+                        "folds": [{"fold": 1, "path": "expanding_sensitivity"}]
+                    },
+                },
+            }
+        ],
+    }
+    artifact["economics"] = {
+        "buy_and_hold_base_appreciation": {
+            "value": 21.5,
+            "attribution": "benchmark_only",
+        },
+        "positive_realized_paired_cycle_evidence": {
+            "value": 12.5,
+            "cycles": 4,
+            "cycle_provenance": {
+                "computed": True,
+                "matches_trade_ledger": True,
+            },
+        },
+    }
+
+    evidence = _compose(_job(artifact)).robustness
+
+    assert evidence.walk_forward is not None
+    assert evidence.walk_forward["selection"]["expanding_influences_primary"] is False
+    assert evidence.walk_forward["development"]["dataset_identity"] == "development-dataset-59"
+    assert evidence.walk_forward["rolling_primary"]["folds"][0]["path"] == "rolling_primary"
+    assert evidence.walk_forward["expanding_sensitivity"]["folds"][0]["path"] == "expanding_sensitivity"
+    assert evidence.walk_forward["candidate_identity"]["search_configuration"] == "candidate-0"
+    assert evidence.walk_forward["candidate_identity"]["source_dataset"] == "d" * 64
+    assert evidence.attribution["buy_and_hold_base_appreciation"]["attribution"] == "benchmark_only"
+    assert evidence.attribution["positive_realized_paired_cycle_evidence"]["cycles"] == 4
+    assert evidence.panel_symbols[0]["expanding_passed"] is False
+
+
+def test_candidate_evidence_classifies_an_old_binding_as_stale() -> None:
+    current_binding = _binding()
+    old_binding = current_binding.model_copy(
+        update={"range_identity": "old-range-identity"}
+    )
+    job = _job(_passing_artifact())
+    job.request = job.request.model_copy(update={"candidate_binding": old_binding})
+    job.identity = job.identity.model_copy(update={"cache_key": "old-cache-key"})
+
+    evidence = compose_candidate_evidence(
+        result_id="result-0",
+        project_id="project-59",
+        job_id="search-59",
+        candidate_ordinal=0,
+        binding=current_binding,
+        binding_error=None,
+        panel_cache_key="current-cache-key",
+        job=job,
+    ).robustness
+
+    assert evidence.status == "stale"
+    assert evidence.freshness == "stale"
+    assert evidence.gate_outcome == "NOT_EVALUATED"
+    assert any("range_identity" in reason for reason in evidence.failure_reasons)
+
+
+def test_store_finds_prior_robustness_evidence_by_exact_candidate_reference(
+    tmp_path: Path,
+) -> None:
+    binding = _binding()
+    old_binding = binding.model_copy(
+        update={"range_identity": "old-range-identity"}
+    )
+    job = _job(_passing_artifact())
+    job.request = job.request.model_copy(update={"candidate_binding": old_binding})
+    database = tmp_path / "studio.sqlite3"
+
+    with SqliteStudioRunStore(database) as store:
+        store.save_panel_robustness_job(job)
+        previous = store.latest_panel_robustness_job_for_candidate(
+            project_id=binding.project_id,
+            job_id=binding.job_id,
+            candidate_ordinal=binding.candidate_ordinal,
+            result_id=binding.result_id,
+        )
+        different_candidate = store.latest_panel_robustness_job_for_candidate(
+            project_id=binding.project_id,
+            job_id=binding.job_id,
+            candidate_ordinal=binding.candidate_ordinal + 1,
+            result_id=binding.result_id,
+        )
+
+    assert previous is not None
+    assert previous.id == job.id
+    assert different_candidate is None
+
+
+def test_prior_evidence_is_stale_when_current_candidate_binding_is_unavailable() -> None:
+    artifact = _passing_artifact()
+    artifact["identity"] = {"artifact_id": "artifact-59-old"}
+    evidence = compose_candidate_evidence(
+        result_id="result-0",
+        project_id="project-59",
+        job_id="search-59",
+        candidate_ordinal=0,
+        binding=None,
+        binding_error="the current dataset no longer satisfies panel coverage",
+        panel_cache_key=None,
+        job=_job(artifact),
+    )
+
+    assert evidence.binding_status == "unavailable"
+    assert evidence.robustness.status == "stale"
+    assert evidence.robustness.freshness == "stale"
+    assert evidence.robustness.gate_outcome == "NOT_EVALUATED"
+    assert evidence.robustness.identities["artifact"] == "artifact-59-old"
+
+
 def test_missing_job_is_not_submitted_and_unbound_candidate_is_unavailable() -> None:
     not_submitted = _compose(None).robustness
     assert not_submitted.status == "not_submitted"
@@ -453,6 +617,263 @@ def test_http_candidate_evidence_fails_closed_for_unbindable_fixture_trial(tmp_p
         assert "data selection or configuration is unavailable" in submitted.json()["detail"]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_http_candidate_evidence_retrieves_prior_artifact_as_stale(tmp_path: Path) -> None:
+    database = tmp_path / "studio.sqlite3"
+    project = _project("project-59-stale")
+    search = _search_job(
+        project.id,
+        job_id="search-59-stale",
+        trials=[_completed_trial()],
+    )
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_research_search_job(search)
+        selected = build_search_trial_result(
+            project.id, search.id, 0, store
+        )
+        current_candidate_ref = PanelRobustnessCandidateBinding(
+            project_id=project.id,
+            job_id=search.id,
+            candidate_ordinal=0,
+            result_id=selected.result_id,
+            candidate_configuration_identity="old-candidate-config",
+            engine_configuration_identity="old-engine-config",
+            panel_execution_identity="old-panel-execution",
+            dataset_identity="old-dataset",
+            range_identity="old-range",
+            producer_identity="old-producer",
+        )
+        old_job = _job(_passing_artifact())
+        old_job.request = old_job.request.model_copy(
+            update={"candidate_binding": current_candidate_ref}
+        )
+        store.save_panel_robustness_job(old_job)
+
+    def override_store():
+        with SqliteStudioRunStore(database) as store:
+            yield store
+
+    app.dependency_overrides[studio_run_store] = override_store
+    app.dependency_overrides[studio_production_panel_repository] = lambda: _StubArchives()
+    try:
+        client = TestClient(app)
+        path = (
+            f"/api/studio/research/projects/{project.id}/results/"
+            f"search-jobs/{search.id}/trials/0/evidence"
+        )
+        response = client.get(path, params={"result_id": selected.result_id})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["binding_status"] == "unavailable"
+    assert body["robustness"]["status"] == "stale"
+    assert body["robustness"]["freshness"] == "stale"
+    assert body["robustness"]["gate_outcome"] == "NOT_EVALUATED"
+    assert body["robustness"]["identities"]["artifact"] == "artifact-59"
+
+
+def test_http_candidate_comparison_excludes_uncomputed_results_with_reasons(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "studio.sqlite3"
+    project = _project("project-59-compare")
+    search = _search_job(
+        project.id,
+        job_id="search-59-compare",
+        trials=[_completed_trial(0), _completed_trial(1)],
+    )
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_research_search_job(search)
+        candidates = [
+            {
+                "job_id": search.id,
+                "candidate_ordinal": ordinal,
+                "result_id": build_search_trial_result(
+                    project.id, search.id, ordinal, store
+                ).result_id,
+            }
+            for ordinal in (0, 1)
+        ]
+
+    def override_store():
+        with SqliteStudioRunStore(database) as store:
+            yield store
+
+    app.dependency_overrides[studio_run_store] = override_store
+    try:
+        response = TestClient(app).post(
+            f"/api/studio/research/projects/{project.id}/results/compare",
+            json={"candidates": candidates},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200, response.text
+    comparison = response.json()
+    assert comparison["groups"] == []
+    assert len(comparison["exclusions"]) == 2
+    assert all(
+        any("provenance" in reason for reason in item["reasons"])
+        for item in comparison["exclusions"]
+    )
+
+
+def test_http_candidate_comparison_aligns_only_exact_identity_peers(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "studio.sqlite3"
+    project = _project("project-59-compatible-compare")
+    search = _search_job(
+        project.id,
+        job_id="search-59-compatible-compare",
+        trials=[
+            _computed_comparison_trial(0, 0.1),
+            _computed_comparison_trial(1, 0.2),
+        ],
+    )
+    build = ResearchBuildProvenance(
+        build_identity="build-59",
+        source_revision="revision-59",
+        source_status="clean",
+        source_tree_identity="tree-59",
+        dependency_lock_identity="lock-59",
+        evidence_schema_identity="gridlab-run-evidence/v59",
+        execution_identity="execution-59",
+        execution={"selected_path": "canonical"},
+        portable_reuse=True,
+    )
+    search.preview = search.preview.model_copy(
+        update={
+            "benchmark_identity": None,
+            "build_provenance": build,
+            "fixed_parameters": {
+                "fees.maker": 0.001,
+                "fees.taker": 0.001,
+                "initial_cash": 250.0,
+            },
+        }
+    )
+    search.identity = search.identity.model_copy(update={"benchmark": None})
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_research_search_job(search)
+        candidates = [
+            {
+                "job_id": search.id,
+                "candidate_ordinal": ordinal,
+                "result_id": build_search_trial_result(
+                    project.id, search.id, ordinal, store
+                ).result_id,
+            }
+            for ordinal in (0, 1)
+        ]
+
+    def override_store():
+        with SqliteStudioRunStore(database) as store:
+            yield store
+
+    app.dependency_overrides[studio_run_store] = override_store
+    try:
+        response = TestClient(app).post(
+            f"/api/studio/research/projects/{project.id}/results/compare",
+            json={"candidates": candidates},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200, response.text
+    comparison = response.json()
+    assert comparison["exclusions"] == []
+    assert len(comparison["groups"]) == 1
+    group = comparison["groups"][0]
+    assert [row["identities"]["candidate"] for row in group["candidates"]] == [
+        "candidate-configuration-0",
+        "candidate-configuration-1",
+    ]
+    assert [row["net_return"] for row in group["candidates"]] == [0.1, 0.2]
+    assert '"fees.maker":0.001' in group["dimensions"]["fee_identity"]
+
+
+def test_http_candidate_comparison_excludes_fee_identity_mismatches(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "studio.sqlite3"
+    project = _project("project-59-fee-mismatch")
+    build = ResearchBuildProvenance(
+        build_identity="build-59",
+        source_revision="revision-59",
+        source_status="clean",
+        source_tree_identity="tree-59",
+        dependency_lock_identity="lock-59",
+        evidence_schema_identity="gridlab-run-evidence/v59",
+        execution_identity="execution-59",
+        execution={"selected_path": "canonical"},
+        portable_reuse=True,
+    )
+    searches = [
+        _search_job(
+            project.id,
+            job_id=f"search-59-fees-{index}",
+            trials=[_computed_comparison_trial(0, 0.1 + index / 100)],
+        )
+        for index in range(2)
+    ]
+    for search, maker_fee in zip(searches, (0.001, 0.002), strict=True):
+        search.preview = search.preview.model_copy(
+            update={
+                "benchmark_identity": None,
+                "build_provenance": build,
+                "fixed_parameters": {
+                    "fees.maker": maker_fee,
+                    "fees.taker": 0.001,
+                    "initial_cash": 250.0,
+                },
+            }
+        )
+        search.identity = search.identity.model_copy(update={"benchmark": None})
+
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        candidates = []
+        for search in searches:
+            store.save_research_search_job(search)
+            result = build_search_trial_result(project.id, search.id, 0, store)
+            candidates.append({
+                "job_id": search.id,
+                "candidate_ordinal": 0,
+                "result_id": result.result_id,
+            })
+
+    def override_store():
+        with SqliteStudioRunStore(database) as store:
+            yield store
+
+    app.dependency_overrides[studio_run_store] = override_store
+    try:
+        response = TestClient(app).post(
+            f"/api/studio/research/projects/{project.id}/results/compare",
+            json={"candidates": candidates},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200, response.text
+    comparison = response.json()
+    assert comparison["groups"] == []
+    assert len(comparison["exclusions"]) == 2
+    assert len({
+        item["dimensions"]["fee_identity"]
+        for item in comparison["exclusions"]
+    }) == 2
+    assert all(
+        "no compatible peer shares this candidate's fee_identity" in item["reasons"]
+        for item in comparison["exclusions"]
+    )
 
 
 def test_generic_panel_endpoint_refuses_a_caller_supplied_candidate_binding(tmp_path: Path) -> None:

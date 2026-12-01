@@ -175,7 +175,26 @@ def _panel_symbols(artifact: dict[str, Any]) -> list[dict[str, Any]]:
     results = _at(artifact, "panel.symbol_results")
     if not isinstance(results, list):
         return []
-    keys = ("symbol", "status", "rolling_passed", "expanding_passed", "reason")
+    keys = (
+        "symbol",
+        "status",
+        "calendar_months",
+        "required_months",
+        "calendar_coverage",
+        "dataset_identity",
+        "configuration_identity",
+        "execution_configuration_identity",
+        "rolling_positive_folds",
+        "expanding_positive_folds",
+        "total_folds",
+        "rolling_passed",
+        "expanding_passed",
+        "flow_adjusted_return",
+        "expanding_return",
+        "max_drawdown",
+        "completed_cycles",
+        "reason",
+    )
     return [{key: item.get(key) for key in keys} for item in results if isinstance(item, dict)]
 
 
@@ -188,10 +207,33 @@ _NOT_SEALED_REASONS = {
 }
 
 
-def _robustness_from_job(job: PanelRobustnessJob) -> ResearchCandidateRobustnessEvidence:
-    status = _JOB_STATUS_TO_ROBUSTNESS.get(job.status, "unavailable")
+def _robustness_from_job(
+    job: PanelRobustnessJob,
+    binding: PanelRobustnessCandidateBinding,
+    panel_cache_key: str | None,
+) -> ResearchCandidateRobustnessEvidence:
+    stale_reasons: list[str] = []
+    stored_binding = job.request.candidate_binding
+    if stored_binding is None:
+        stale_reasons.append("stored job has no candidate_binding")
+    else:
+        expected = binding.model_dump(mode="json")
+        actual = stored_binding.model_dump(mode="json")
+        stale_reasons.extend(
+            f"candidate_binding.{field} differs from the current candidate"
+            for field, value in expected.items()
+            if actual.get(field) != value
+        )
+    if panel_cache_key is not None and job.identity.cache_key != panel_cache_key:
+        stale_reasons.append("panel_cache_key differs from the current candidate")
+
+    job_status = _JOB_STATUS_TO_ROBUSTNESS.get(job.status, "unavailable")
+    status = "stale" if stale_reasons else job_status
+    freshness = "stale" if stale_reasons else "current"
     base: dict[str, Any] = {
         "status": status,
+        "freshness": freshness,
+        "failure_reasons": stale_reasons,
         "job_id": job.id,
         "job_status": job.status,
         "progress": job.progress,
@@ -208,24 +250,78 @@ def _robustness_from_job(job: PanelRobustnessJob) -> ResearchCandidateRobustness
             "producer": job.identity.code,
         },
     }
-    if status != "completed":
+    if job_status != "completed":
         return ResearchCandidateRobustnessEvidence(
             **base,
-            reason=_NOT_SEALED_REASONS.get(status, "The Ticket 17 job has no sealed artifact."),
+            reason=(
+                "; ".join(stale_reasons)
+                if stale_reasons
+                else _NOT_SEALED_REASONS.get(
+                    job_status, "The Ticket 17 job has no sealed artifact."
+                )
+            ),
         )
 
     artifact = job.result
     if not isinstance(artifact, dict) or artifact.get("schema") != "panel-regime-adverse-evidence/v1":
         return ResearchCandidateRobustnessEvidence(
-            **{**base, "status": "failed"},
-            reason="The completed job has no sealed panel-regime-adverse artifact; it fails closed.",
+            **{
+                **base,
+                "status": "stale" if stale_reasons else "failed",
+                "failure_reasons": [
+                    *stale_reasons,
+                    "completed job has no sealed panel-regime-adverse artifact",
+                ],
+            },
+            reason=(
+                "; ".join(stale_reasons)
+                if stale_reasons
+                else "The completed job has no sealed panel-regime-adverse artifact; it fails closed."
+            ),
         )
 
     provenance = artifact.get("provenance") or {}
     regimes = artifact.get("regimes") or {}
     identity = artifact.get("identity") or {}
     cells = _regime_cells(artifact)
-    gates = evaluate_gate_matrix(artifact)
+    panel = artifact.get("panel") or {}
+    symbol_results = panel.get("symbol_results") or []
+    proposed_symbol = panel.get("proposed_symbol")
+    proposed = next(
+        (
+            item
+            for item in symbol_results
+            if isinstance(item, dict) and item.get("symbol") == proposed_symbol
+        ),
+        None,
+    )
+    walk_forward = proposed.get("walk_forward") if isinstance(proposed, dict) else None
+    if isinstance(walk_forward, dict):
+        walk_forward = {
+            **walk_forward,
+            "candidate_identity": {
+                "search_configuration": binding.candidate_configuration_identity,
+                "engine_configuration": binding.engine_configuration_identity,
+                "source_dataset": binding.dataset_identity,
+                "source_range": binding.range_identity,
+                "development_dataset": (
+                    (walk_forward.get("development") or {}).get("dataset_identity")
+                    if isinstance(walk_forward.get("development"), dict)
+                    else None
+                ),
+            },
+        }
+    economics = artifact.get("economics") or {}
+    attribution = {
+        key: economics[key]
+        for key in (
+            "buy_and_hold_base_appreciation",
+            "positive_realized_paired_cycle_evidence",
+            "regime_attribution",
+        )
+        if key in economics
+    }
+    gates = [] if stale_reasons else evaluate_gate_matrix(artifact)
     computed = provenance.get("computed") is True
     return ResearchCandidateRobustnessEvidence(
         **{
@@ -236,12 +332,21 @@ def _robustness_from_job(job: PanelRobustnessJob) -> ResearchCandidateRobustness
                 "configuration": identity.get("configuration_identity"),
                 "execution_configuration": identity.get("execution_configuration_identity"),
                 "development_dataset": identity.get("development_dataset_identity"),
+                "candidate_configuration": binding.candidate_configuration_identity,
+                "engine_configuration": binding.engine_configuration_identity,
+                "source_dataset": binding.dataset_identity,
+                "source_range": binding.range_identity,
+                "producer": binding.producer_identity,
             },
         },
         reason=(
-            "Every required section is computed from canonical executions."
-            if computed
-            else "Required sections are unverified; the artifact is not robustness evidence."
+            "; ".join(stale_reasons)
+            if stale_reasons
+            else (
+                "Every required section is computed from canonical executions."
+                if computed
+                else "Required sections are unverified; the artifact is not robustness evidence."
+            )
         ),
         computed=computed,
         provenance_kind=str(provenance["kind"]) if provenance.get("kind") else None,
@@ -253,8 +358,14 @@ def _robustness_from_job(job: PanelRobustnessJob) -> ResearchCandidateRobustness
         calendar_coverage_complete=regimes.get("calendar_coverage_complete") is True,
         regime_cells=cells,
         adaptation_states=list((artifact.get("adaptation") or {}).get("states") or []),
+        walk_forward=walk_forward,
+        attribution=attribution,
         gates=gates,
-        gate_outcome=_gate_outcome(gates) if computed else "NOT_EVALUATED",
+        gate_outcome=(
+            "NOT_EVALUATED"
+            if stale_reasons or not computed
+            else _gate_outcome(gates)
+        ),
         concentration=dict(artifact.get("concentration") or {}),
         stress=dict(artifact.get("stress") or {}),
         invariants=dict(artifact.get("invariants") or {}),
@@ -275,6 +386,67 @@ def compose_candidate_evidence(
 ) -> ResearchCandidateEvidence:
     if binding is None:
         reason = binding_error or "The candidate cannot be bound to Ticket 17 evidence."
+        stored_artifact = job.result if job is not None and isinstance(job.result, dict) else {}
+        stored_provenance = stored_artifact.get("provenance")
+        stored_provenance = stored_provenance if isinstance(stored_provenance, dict) else {}
+        stored_identity = stored_artifact.get("identity")
+        stored_identity = stored_identity if isinstance(stored_identity, dict) else {}
+        stored_binding = job.request.candidate_binding if job is not None else None
+        robustness = ResearchCandidateRobustnessEvidence(
+            status="stale" if job is not None else "unavailable",
+            reason=(
+                f"The stored artifact cannot be verified against a current candidate binding: {reason}"
+                if job is not None
+                else reason
+            ),
+            freshness="stale" if job is not None else "unknown",
+            failure_reasons=[reason] if job is not None else [],
+            job_id=job.id if job is not None else None,
+            job_status=job.status if job is not None else None,
+            progress=job.progress if job is not None else None,
+            phase=job.phase if job is not None else None,
+            error=job.error if job is not None else None,
+            submitted_at=job.created_at if job is not None else None,
+            updated_at=job.updated_at if job is not None else None,
+            cache_hit=job.cache_hit if job is not None else False,
+            computed=stored_provenance.get("computed"),
+            provenance_kind=stored_provenance.get("kind"),
+            required_sections=list(stored_provenance.get("required_sections") or []),
+            unverified_sections=list(
+                stored_provenance.get("unverified_sections") or []
+            ),
+            gate_outcome="NOT_EVALUATED" if job is not None else None,
+            identities={
+                "panel_request": job.identity.request if job is not None else None,
+                "panel_configuration": (
+                    job.identity.configuration if job is not None else None
+                ),
+                "panel_contract": job.identity.contract if job is not None else None,
+                "panel_cache_key": job.identity.cache_key if job is not None else None,
+                "producer": job.identity.code if job is not None else None,
+                "artifact": stored_identity.get("artifact_id"),
+                "candidate_configuration": (
+                    stored_binding.candidate_configuration_identity
+                    if stored_binding is not None
+                    else None
+                ),
+                "engine_configuration": (
+                    stored_binding.engine_configuration_identity
+                    if stored_binding is not None
+                    else None
+                ),
+                "source_dataset": (
+                    stored_binding.dataset_identity
+                    if stored_binding is not None
+                    else None
+                ),
+                "source_range": (
+                    stored_binding.range_identity
+                    if stored_binding is not None
+                    else None
+                ),
+            },
+        )
         return ResearchCandidateEvidence(
             result_id=result_id,
             project_id=project_id,
@@ -282,7 +454,7 @@ def compose_candidate_evidence(
             candidate_ordinal=candidate_ordinal,
             binding_status="unavailable",
             binding_reason=reason,
-            robustness=ResearchCandidateRobustnessEvidence(status="unavailable", reason=reason),
+            robustness=robustness,
         )
     robustness = (
         ResearchCandidateRobustnessEvidence(
@@ -290,7 +462,7 @@ def compose_candidate_evidence(
             reason="No Ticket 17 evidence exists for this exact candidate yet. Submit it as a durable job.",
         )
         if job is None
-        else _robustness_from_job(job)
+        else _robustness_from_job(job, binding, panel_cache_key)
     )
     return ResearchCandidateEvidence(
         result_id=result_id,

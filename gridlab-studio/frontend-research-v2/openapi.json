@@ -10570,6 +10570,319 @@
         "title": "ResearchBuildProvenance",
         "type": "object"
       },
+      "ResearchCandidateComparison": {
+        "description": "Project-scoped compatibility result; this contract never ranks candidates.",
+        "properties": {
+          "exclusions": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCandidateComparisonExclusion"
+            },
+            "title": "Exclusions",
+            "type": "array"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCandidateComparisonGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "policy": {
+            "const": "diagnostic_only_no_ranking",
+            "default": "diagnostic_only_no_ranking",
+            "title": "Policy",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "reason"
+        ],
+        "title": "ResearchCandidateComparison",
+        "type": "object"
+      },
+      "ResearchCandidateComparisonDimensions": {
+        "description": "Exact backend compatibility identities; no browser policy is implied.",
+        "properties": {
+          "allocation_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allocation Identity"
+          },
+          "benchmark_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmark Identity"
+          },
+          "dataset_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Identity"
+          },
+          "evidence_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Identity"
+          },
+          "execution_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Identity"
+          },
+          "fee_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fee Identity"
+          },
+          "range_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Identity"
+          }
+        },
+        "title": "ResearchCandidateComparisonDimensions",
+        "type": "object"
+      },
+      "ResearchCandidateComparisonExclusion": {
+        "description": "A requested result excluded from every compatible comparison cohort.",
+        "properties": {
+          "candidate": {
+            "$ref": "#/components/schemas/ResearchCandidateComparisonReference"
+          },
+          "dimensions": {
+            "$ref": "#/components/schemas/ResearchCandidateComparisonDimensions"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "candidate",
+          "reasons"
+        ],
+        "title": "ResearchCandidateComparisonExclusion",
+        "type": "object"
+      },
+      "ResearchCandidateComparisonGroup": {
+        "description": "One exact identity cohort that may be rendered in aligned columns.",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCandidateComparisonRow"
+            },
+            "minItems": 2,
+            "title": "Candidates",
+            "type": "array"
+          },
+          "dimensions": {
+            "$ref": "#/components/schemas/ResearchCandidateComparisonDimensions"
+          }
+        },
+        "required": [
+          "dimensions",
+          "candidates"
+        ],
+        "title": "ResearchCandidateComparisonGroup",
+        "type": "object"
+      },
+      "ResearchCandidateComparisonReference": {
+        "description": "Exact immutable reference to one project-owned Search trial result.",
+        "properties": {
+          "candidate_ordinal": {
+            "minimum": 0.0,
+            "title": "Candidate Ordinal",
+            "type": "integer"
+          },
+          "job_id": {
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          },
+          "result_id": {
+            "minLength": 1,
+            "title": "Result Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "candidate_ordinal",
+          "result_id"
+        ],
+        "title": "ResearchCandidateComparisonReference",
+        "type": "object"
+      },
+      "ResearchCandidateComparisonRequest": {
+        "description": "Bounded set of exact Search results for backend compatibility analysis.",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCandidateComparisonReference"
+            },
+            "maxItems": 8,
+            "minItems": 2,
+            "title": "Candidates",
+            "type": "array"
+          }
+        },
+        "required": [
+          "candidates"
+        ],
+        "title": "ResearchCandidateComparisonRequest",
+        "type": "object"
+      },
+      "ResearchCandidateComparisonRow": {
+        "description": "Backend-projected metrics for one compatible candidate, without ranking.",
+        "properties": {
+          "candidate": {
+            "$ref": "#/components/schemas/ResearchCandidateComparisonReference"
+          },
+          "completed_paired_cycles": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed Paired Cycles"
+          },
+          "eligibility_reason": {
+            "title": "Eligibility Reason",
+            "type": "string"
+          },
+          "eligibility_state": {
+            "enum": [
+              "ELIGIBLE",
+              "INELIGIBLE",
+              "NOT_EVALUATED"
+            ],
+            "title": "Eligibility State",
+            "type": "string"
+          },
+          "evidence_kind": {
+            "title": "Evidence Kind",
+            "type": "string"
+          },
+          "fees_paid": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fees Paid"
+          },
+          "hard_gate_state": {
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "NOT_EVALUATED"
+            ],
+            "title": "Hard Gate State",
+            "type": "string"
+          },
+          "identities": {
+            "$ref": "#/components/schemas/ResearchResultIdentities"
+          },
+          "max_drawdown": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Drawdown"
+          },
+          "net_return": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Return"
+          },
+          "ranking_eligible": {
+            "title": "Ranking Eligible",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "candidate",
+          "identities",
+          "evidence_kind",
+          "hard_gate_state",
+          "eligibility_state",
+          "eligibility_reason",
+          "ranking_eligible"
+        ],
+        "title": "ResearchCandidateComparisonRow",
+        "type": "object"
+      },
       "ResearchCandidateEvidence": {
         "description": "Composed Results evidence for one selected Search candidate.",
         "properties": {
@@ -10689,6 +11002,11 @@
             "title": "Adaptation States",
             "type": "array"
           },
+          "attribution": {
+            "additionalProperties": true,
+            "title": "Attribution",
+            "type": "object"
+          },
           "cache_hit": {
             "default": false,
             "title": "Cache Hit",
@@ -10742,6 +11060,23 @@
               }
             ],
             "title": "Error"
+          },
+          "failure_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failure Reasons",
+            "type": "array"
+          },
+          "freshness": {
+            "default": "unknown",
+            "enum": [
+              "current",
+              "stale",
+              "unknown"
+            ],
+            "title": "Freshness",
+            "type": "string"
           },
           "gate_outcome": {
             "anyOf": [
@@ -10889,6 +11224,7 @@
               "running",
               "resumable",
               "completed",
+              "stale",
               "failed",
               "cancelled"
             ],
@@ -10942,6 +11278,18 @@
               }
             ],
             "title": "Updated At"
+          },
+          "walk_forward": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Walk Forward"
           }
         },
         "required": [
@@ -21838,6 +22186,71 @@
           }
         },
         "summary": "Get Research Results Catalogue"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/results/compare": {
+      "post": {
+        "operationId": "compare_research_candidate_results_api_studio_research_projects__project_id__results_compare_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchCandidateComparisonRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchCandidateComparison"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare Research Candidate Results"
       }
     },
     "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}": {

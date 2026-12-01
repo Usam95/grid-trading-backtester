@@ -34,6 +34,8 @@ import {
   type ResearchResultsPort,
   type ResearchResultSectionResponse,
   type ResearchCandidateEvidence,
+  type ResearchCandidateComparison,
+  type ResearchCandidateComparisonRequest,
   type ResearchResultsCatalogue,
   type ResearchSelectedResult,
 } from "./port";
@@ -374,6 +376,16 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
   ): Promise<ResearchCandidateEvidence> {
     return requestJson<ResearchCandidateEvidence>(
       `${candidateEvidencePath(projectId, jobId, ordinal)}?result_id=${encodeURIComponent(resultId)}`,
+    );
+  }
+
+  compareSearchCandidates(
+    projectId: string,
+    request: ResearchCandidateComparisonRequest,
+  ): Promise<ResearchCandidateComparison> {
+    return requestJson<ResearchCandidateComparison>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/compare`,
+      { method: "POST", body: JSON.stringify(request) },
     );
   }
 

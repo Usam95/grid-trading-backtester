@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ResultsWorkspace } from "./ResultsWorkspace";
 import type {
   ResearchCandidateEvidence,
+  ResearchCandidateComparison,
   ResearchProject,
   ResearchResultsCatalogue,
   ResearchResultsPort,
@@ -307,6 +308,104 @@ function completedRobustness(): Partial<ResearchCandidateEvidence["robustness"]>
       { cell: "SIDEWAYS:LOW", trend: "SIDEWAYS", volatility: "LOW", status: "VERIFIED", reason: null, calendar_months: 4, flow_adjusted_return: 0.02 },
     ],
     adaptation_states: [{ state: "UNCERTAIN", covered: false, calendar_months: 0 }],
+    walk_forward: {
+      schema: "walk-forward-return-activity-evidence/v1",
+      identity: { artifact_id: "walk-forward-artifact-57" },
+      candidate_identity: {
+        search_configuration: "candidate-configuration-57",
+        engine_configuration: "engine-configuration-57",
+        source_dataset: "source-dataset-57",
+      },
+      development: {
+        dataset_identity: "development-dataset-57",
+        start: "2021-07-01T00:00:00+00:00",
+        end_exclusive: "2025-07-01T00:00:00+00:00",
+      },
+      selection: {
+        primary_path: "rolling_primary",
+        expanding_influences_primary: false,
+      },
+      rolling_primary: {
+        summary: {
+          quarterly_positive: 6,
+          linked_return: 0.12,
+          linked_annualized_return: 0.03,
+          drawdown: -0.08,
+          completed_cycle_breadth: { total_finalized_cycles: 24 },
+        },
+        gates: {
+          positive_quarters: { required: 6, actual: 6, passed: true },
+        },
+        failure_reasons: [],
+        folds: [{
+          fold: 1,
+          training: {
+            start: "2021-07-01T00:00:00+00:00",
+            end_exclusive: "2022-07-01T00:00:00+00:00",
+          },
+          test: {
+            start: "2022-07-01T00:00:00+00:00",
+            end_exclusive: "2022-10-01T00:00:00+00:00",
+          },
+          configuration_identity: "rolling-fold-config-57",
+          allocation_denominator: { value: 250, currency: "quote" },
+          reset_proof: {
+            cross_fold_state_carried: false,
+            reset_identity: "fold-reset-57",
+          },
+          results: {
+            flow_adjusted_return: 0.02,
+            fees_paid: 1.25,
+            completed_cycles: 4,
+          },
+        }],
+      },
+      expanding_sensitivity: {
+        summary: {
+          quarterly_positive: 5,
+          linked_return: 0.04,
+          linked_annualized_return: 0.01,
+          drawdown: -0.12,
+          completed_cycle_breadth: { total_finalized_cycles: 20 },
+        },
+        gates: {
+          linked_annualized_return: { required: 0.03, actual: 0.01, passed: false },
+        },
+        failure_reasons: ["linked_annualized_return: required 0.03, actual 0.01"],
+        folds: [{
+          fold: 1,
+          training: { start: "2021-07-01T00:00:00+00:00", end_exclusive: "2022-07-01T00:00:00+00:00" },
+          test: { start: "2022-07-01T00:00:00+00:00", end_exclusive: "2022-10-01T00:00:00+00:00" },
+          configuration_identity: "expanding-fold-config-57",
+          allocation_denominator: { value: 250, currency: "quote" },
+          reset_proof: { cross_fold_state_carried: false, reset_identity: "expanding-reset-57" },
+          results: { flow_adjusted_return: -0.01, fees_paid: 2, completed_cycles: 3 },
+        }],
+      },
+    },
+    attribution: {
+      buy_and_hold_base_appreciation: {
+        value: 21.5,
+        attribution: "benchmark_only",
+        note: "Benchmark exposure is separate from realized grid economics.",
+      },
+      positive_realized_paired_cycle_evidence: {
+        value: 12.5,
+        cycles: 4,
+        cycle_provenance: { computed: true, matches_trade_ledger: true },
+      },
+      regime_attribution: { attributed_to_cells: 10, unattributed_warmup: 2.5 },
+    },
+    panel_symbols: [{
+      symbol: "BTCEUR",
+      status: "VERIFIED",
+      calendar_months: 48,
+      required_months: 48,
+      rolling_passed: true,
+      expanding_passed: false,
+      flow_adjusted_return: 0.12,
+      reason: null,
+    }],
   };
 }
 
@@ -325,6 +424,13 @@ function resultsPort(overrides: Partial<ResearchResultsPort> = {}): ResearchResu
     })),
     getCandidateEvidence: vi.fn(async () => candidateEvidence()),
     submitCandidateRobustnessJob: vi.fn(async () => candidateEvidence(completedRobustness())),
+    compareSearchCandidates: vi.fn(async () => ({
+      project_id: PROJECT.id,
+      policy: "diagnostic_only_no_ranking" as const,
+      groups: [],
+      exclusions: [],
+      reason: "No compatible comparison group.",
+    })),
     ...overrides,
   };
 }
@@ -362,6 +468,81 @@ describe("ResultsWorkspace", () => {
       await screen.findByText("Candidate hard gates and ranking have not been evaluated."),
     ).toBeTruthy();
     expect(screen.queryByText(/computed by the browser/i)).toBeNull();
+  });
+
+  it("shows stale Ticket 17 identity and failure reasons without presenting historical gates as current", async () => {
+    const staleEvidence = candidateEvidence({
+      status: "stale",
+      reason: "Saved evidence no longer matches the selected candidate.",
+      freshness: "stale",
+      failure_reasons: ["range_identity mismatch: expected range-57, stored range-56"],
+      computed: true,
+      provenance_kind: "COMPUTED",
+      gate_outcome: "NOT_EVALUATED",
+      gates: [{
+        name: "panel_breadth",
+        label: "Panel breadth",
+        status: "PASSED",
+        path: "panel.breadth_rule.passed",
+        reason: "Historical result passed this gate.",
+      }],
+      identities: { artifact: "ticket17-artifact:range-56" },
+    });
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => staleEvidence),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByRole("heading", { name: "Robustness" })).toBeTruthy();
+    expect(screen.getByText("Evidence freshness")).toBeTruthy();
+    expect(screen.getByText("range_identity mismatch: expected range-57, stored range-56")).toBeTruthy();
+    expect(screen.getByText("ticket17-artifact:range-56")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Robustness gate matrix" })).toBeNull();
+    expect(screen.queryByText("Historical result passed this gate.")).toBeNull();
+  });
+
+  it("labels rolling and expanding walk-forward evidence as development-only", async () => {
+    const baseWalkForward = completedRobustness().walk_forward as Record<string, unknown>;
+    const evidence = candidateEvidence({
+      ...completedRobustness(),
+      walk_forward: {
+        ...baseWalkForward,
+        provenance: {
+          computed: true,
+          kind: "COMPUTED",
+          development_only: true,
+          holdout_exposed: false,
+        },
+      },
+    });
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => evidence),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    const walkForward = await screen.findByRole("region", {
+      name: "Walk-forward: rolling-primary and expanding sensitivity",
+    });
+    expect(within(walkForward).getByText("Walk-forward evidence kind")).toBeTruthy();
+    expect(within(walkForward).getByText("Development-only evidence")).toBeTruthy();
+    expect(within(walkForward).getByText("Holdout values exposed")).toBeTruthy();
+    expect(within(walkForward).getByText("COMPUTED", { exact: true })).toBeTruthy();
+    expect(
+      within(walkForward).getByText("Development-only evidence").parentElement?.textContent,
+    ).toContain("Yes");
+    expect(
+      within(walkForward).getByText("Holdout values exposed").parentElement?.textContent,
+    ).toContain("No");
   });
 
   it("loads the exact deep-linked candidate and renders backend display values", async () => {
@@ -504,6 +685,111 @@ describe("ResultsWorkspace", () => {
     expect(await screen.findByRole("heading", { name: "Selected result" })).toBeTruthy();
   });
 
+  it("submits exact candidate references and renders backend comparison groups and exclusions", async () => {
+    const compareCatalogue = catalogue();
+    const searchItem = (compareCatalogue.items ?? []).find((item) => item.job_id === "search-57");
+    const candidateTemplate = searchItem?.candidates?.[0];
+    if (!searchItem || !candidateTemplate) throw new Error("comparison fixture is incomplete");
+    searchItem.candidates = [
+      ...(searchItem.candidates ?? []),
+      {
+        ...candidateTemplate,
+        ordinal: 1,
+        configuration_identity: "candidate-configuration-58",
+        result_id: "research-result:58",
+      },
+      {
+        ...candidateTemplate,
+        ordinal: 2,
+        configuration_identity: "candidate-configuration-59",
+        result_id: "research-result:59",
+      },
+    ];
+    const dimensions = {
+      dataset_identity: "dataset-57",
+      range_identity: "range-57",
+      execution_identity: "execution-57",
+      allocation_identity: "allocation-57",
+      fee_identity: "fees-57",
+      benchmark_identity: "benchmark-57",
+      evidence_identity: "evidence-57",
+    };
+    const comparison: ResearchCandidateComparison = {
+      project_id: PROJECT.id,
+      policy: "diagnostic_only_no_ranking",
+      reason: "Exact-identity cohorts are diagnostic only; candidates were not ranked.",
+      groups: [{
+        dimensions,
+        candidates: [
+          {
+            candidate: { job_id: "search-57", candidate_ordinal: 0, result_id: "research-result:57" },
+            identities: selectedResult().identities,
+            evidence_kind: "canonical_search_trial",
+            hard_gate_state: "FAILED",
+            eligibility_state: "INELIGIBLE",
+            eligibility_reason: "A backend gate failed.",
+            ranking_eligible: false,
+            net_return: 0.1,
+            max_drawdown: -0.04,
+            fees_paid: 2.5,
+            completed_paired_cycles: 3,
+          },
+          {
+            candidate: { job_id: "search-57", candidate_ordinal: 1, result_id: "research-result:58" },
+            identities: {
+              ...selectedResult().identities,
+              candidate: "candidate-configuration-58",
+              result: "research-result:58",
+            },
+            evidence_kind: "canonical_search_trial",
+            hard_gate_state: "PASSED",
+            eligibility_state: "ELIGIBLE",
+            eligibility_reason: "Backend gates passed.",
+            ranking_eligible: true,
+            net_return: 0.12,
+            max_drawdown: -0.03,
+            fees_paid: 2.1,
+            completed_paired_cycles: 4,
+          },
+        ],
+      }],
+      exclusions: [{
+        candidate: { job_id: "search-57", candidate_ordinal: 2, result_id: "research-result:59" },
+        dimensions: { ...dimensions, fee_identity: "stale-fees-59" },
+        reasons: ["Fee identity differs; this result is not aligned with the selected cohort."],
+      }],
+    };
+    const compare = vi.fn(async () => comparison);
+    const port = resultsPort({
+      loadResultsCatalogue: vi.fn(async () => compareCatalogue),
+      compareSearchCandidates: compare,
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="compare" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByRole("heading", { name: "Search candidate comparison" })).toBeTruthy();
+    fireEvent.click(await screen.findByLabelText("search-57 candidate 2 (research-result:58)"));
+    fireEvent.click(screen.getByLabelText("search-57 candidate 3 (research-result:59)"));
+    fireEvent.click(screen.getByRole("button", { name: "Compare selected candidates" }));
+
+    await waitFor(() => expect(compare).toHaveBeenCalledWith(PROJECT.id, {
+      candidates: [
+        { job_id: "search-57", candidate_ordinal: 0, result_id: "research-result:57" },
+        { job_id: "search-57", candidate_ordinal: 1, result_id: "research-result:58" },
+        { job_id: "search-57", candidate_ordinal: 2, result_id: "research-result:59" },
+      ],
+    }));
+    expect(await screen.findByRole("heading", { name: "Compatible result group 1" })).toBeTruthy();
+    expect(screen.getByText("fees-57")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Excluded results" })).toBeTruthy();
+    expect(screen.getByText(/Fee identity differs/)).toBeTruthy();
+    expect(screen.getByText(/candidates were not ranked/i)).toBeTruthy();
+  });
+
   it("does not let a slower previous deep link overwrite the current result", async () => {
     let resolveFirst!: (value: ResearchSelectedResult) => void;
     let resolveSecond!: (value: ResearchSelectedResult) => void;
@@ -573,6 +859,30 @@ describe("ResultsWorkspace", () => {
 
     expect(await screen.findByText(/Computed, no observations \(never classified\)/)).toBeTruthy();
     expect(screen.getByText("Populated")).toBeTruthy();
+  });
+
+  it("renders distinct walk-forward paths, exact identities, and economic attribution", async () => {
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => candidateEvidence(completedRobustness())),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByRole("heading", {
+      name: "Walk-forward: rolling-primary and expanding sensitivity",
+    })).toBeTruthy();
+    expect(screen.getByText("development-dataset-57")).toBeTruthy();
+    expect(screen.getByText("rolling-fold-config-57")).toBeTruthy();
+    expect(screen.getByText("expanding-fold-config-57")).toBeTruthy();
+    expect(screen.getAllByText("No state carried")).toHaveLength(2);
+    expect(screen.getByText("benchmark_only")).toBeTruthy();
+    expect(screen.getByText("21.5000")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Cross-symbol panel breadth" })).toBeTruthy();
+    expect(screen.getByText("Failure reasons: linked_annualized_return: required 0.03, actual 0.01")).toBeTruthy();
   });
 
   it("shows an unavailable binding with its exact reason and offers no submission", async () => {

@@ -113,6 +113,33 @@ describe("FastApiResearchProjectClient results workspace", () => {
       undefined,
     );
   });
+
+  it("submits exact candidate references to backend-owned comparison", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      project_id: "project-57",
+      policy: "diagnostic_only_no_ranking",
+      groups: [],
+      exclusions: [],
+      reason: "No compatible candidates.",
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const request = {
+      candidates: [
+        { job_id: "search-57", candidate_ordinal: 0, result_id: "result-57-0" },
+        { job_id: "search-57", candidate_ordinal: 1, result_id: "result-57-1" },
+      ],
+    };
+
+    await new FastApiResearchProjectClient().compareSearchCandidates(
+      "project 57",
+      request,
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/studio/research/projects/project%2057/results/compare",
+      { method: "POST", body: JSON.stringify(request) },
+    );
+  });
 });
 
 describe("FastApiResearchProjectClient durable-job visibility", () => {

@@ -523,6 +523,54 @@ def _panel_symbol_result(
     rolling_drawdown = float(rolling.get("drawdown", 0.0) or 0.0)
     gates = summary.get("gates", {}).get("rolling_primary", {})
     cycles = int(rolling.get("completed_cycle_breadth", {}).get("total_finalized_cycles", 0) or 0)
+    window_contract = evidence["data_window_contract"]
+    development = window_contract["development"]
+    walk_forward_gates = summary.get("gates", {})
+
+    def gate_failures(path: str) -> list[str]:
+        path_gates = walk_forward_gates.get(path, {})
+        return [
+            f"{name}: required {gate.get('required')}, actual {gate.get('actual')}"
+            for name, gate in path_gates.items()
+            if isinstance(gate, dict) and gate.get("passed") is False
+        ]
+
+    walk_forward = {
+        "schema": evidence["schema"],
+        "identity": evidence["identity"],
+        "provenance": {
+            "computed": evidence["provenance"]["computed"],
+            "kind": evidence["provenance"]["kind"],
+            "development_only": evidence["provenance"]["development_only"],
+            "holdout_exposed": evidence["provenance"]["holdout_exposed"],
+        },
+        "development": {
+            "dataset_identity": development.get("dataset_identity"),
+            "start": development["start"],
+            "end_exclusive": development["end_exclusive"],
+        },
+        "selection": evidence["selection"],
+        "summary": {
+            "rolling_primary": rolling,
+            "expanding_sensitivity": expanding,
+            "gates": walk_forward_gates,
+            "common_allocation_denominator": summary[
+                "common_allocation_denominator"
+            ],
+        },
+        "rolling_primary": {
+            "summary": rolling,
+            "gates": walk_forward_gates.get("rolling_primary", {}),
+            "failure_reasons": gate_failures("rolling_primary"),
+            "folds": evidence["folds"],
+        },
+        "expanding_sensitivity": {
+            "summary": expanding,
+            "gates": walk_forward_gates.get("expanding_sensitivity", {}),
+            "failure_reasons": gate_failures("expanding_sensitivity"),
+            "folds": evidence["expanding_sensitivity"],
+        },
+    }
 
     result.update(
         status="VERIFIED",
@@ -535,6 +583,7 @@ def _panel_symbol_result(
         expanding_return=expanding_return,
         max_drawdown=rolling_drawdown,
         completed_cycles=cycles,
+        walk_forward=walk_forward,
     )
     return result
 

@@ -116,6 +116,8 @@ from backend.schemas import (
     ResearchSearchPreview,
     ResearchSearchRequest,
     ResearchCandidateEvidence,
+    ResearchCandidateComparison,
+    ResearchCandidateComparisonRequest,
     ResearchResultsCatalogue,
     ResearchResultSectionResponse,
     ResearchSelectedResult,
@@ -181,6 +183,7 @@ from backend.research_results import (
     StaleResultError,
     build_benchmark_result,
     build_results_catalogue,
+    compare_search_candidates,
     build_search_trial_result,
     build_search_trial_section,
 )
@@ -3041,6 +3044,21 @@ def get_research_selected_result(
         raise HTTPException(status_code=410, detail=str(exc)) from exc
 
 
+@app.post(
+    "/api/studio/research/projects/{project_id}/results/compare",
+    response_model=ResearchCandidateComparison,
+)
+def compare_research_candidate_results(
+    project_id: str,
+    body: ResearchCandidateComparisonRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchCandidateComparison:
+    try:
+        return compare_search_candidates(project_id, body, store)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @app.get(
     "/api/studio/research/projects/{project_id}/results/"
     "search-jobs/{job_id}/trials/{ordinal}/sections/{section}",
@@ -3144,7 +3162,16 @@ def get_research_candidate_evidence(
         existing = store.latest_panel_robustness_job_by_cache_key(
             bound.identity.cache_key
         )
-        job = _materialize_panel_robustness_job(existing) if existing else None
+    else:
+        existing = None
+    if existing is None:
+        existing = store.latest_panel_robustness_job_for_candidate(
+            project_id=project_id,
+            job_id=job_id,
+            candidate_ordinal=ordinal,
+            result_id=selected.result_id,
+        )
+    job = _materialize_panel_robustness_job(existing) if existing else None
     return compose_candidate_evidence(
         result_id=selected.result_id,
         project_id=project_id,

@@ -5094,6 +5094,10 @@ export interface components {
             adaptation_states?: {
                 [key: string]: unknown;
             }[];
+            /** Attribution */
+            attribution?: {
+                [key: string]: unknown;
+            };
             /**
              * Cache Hit
              * @default false
@@ -5151,7 +5155,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "unavailable" | "not_submitted" | "queued" | "running" | "resumable" | "completed" | "failed" | "cancelled";
+            status: "unavailable" | "not_submitted" | "queued" | "running" | "resumable" | "completed" | "stale" | "failed" | "cancelled";
             /** Stress */
             stress?: {
                 [key: string]: unknown;
@@ -5164,6 +5168,10 @@ export interface components {
             unverified_sections?: string[];
             /** Updated At */
             updated_at?: string | null;
+            /** Walk Forward */
+            walk_forward?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * ResearchCapacityCalibration

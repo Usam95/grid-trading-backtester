@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   ResearchCandidateEvidence,
+  ResearchCandidateComparison,
+  ResearchCandidateComparisonRequest,
   ResearchProject,
   ResearchResultCatalogueItem,
   ResearchResultProvenance,
@@ -290,6 +292,7 @@ export function ResultsWorkspace({
   if (selected) {
     return (
       <SelectedResultView
+        port={port}
         project={project}
         result={selected}
         section={section}
@@ -528,6 +531,7 @@ function ResultCatalogueCard({ item }: { item: ResearchResultCatalogueItem }) {
 }
 
 function SelectedResultView({
+  port,
   project,
   result,
   section,
@@ -540,6 +544,7 @@ function SelectedResultView({
   onSubmitRobustness,
   onRefreshEvidence,
 }: {
+  port: ResearchResultsPort;
   project: ResearchProject;
   result: ResearchSelectedResult;
   section?: ResultSectionKey;
@@ -676,16 +681,261 @@ function SelectedResultView({
       {activeKey === "compare" && (
         <section id="result-section-compare" className="result-section card" aria-labelledby="result-compare-heading">
           <h3 id="result-compare-heading">Compare</h3>
-          <p>{result.benchmark_comparison.reason}</p>
-          <CompatibilityDimensions comparison={result.benchmark_comparison} />
-          {result.benchmark_comparison.compatible ? (
-            <BenchmarkDifferences comparison={result.benchmark_comparison} />
+          {result.job_type === "benchmark" ? (
+            <p>{result.benchmark_comparison.reason}</p>
           ) : (
-            <p className="blocker">No benchmark difference is shown. Resolve the backend-reported compatibility dimensions before comparison.</p>
+            <>
+              <h4>Buy-and-hold benchmark attribution</h4>
+              <p>{result.benchmark_comparison.reason}</p>
+              <CompatibilityDimensions comparison={result.benchmark_comparison} />
+              {result.benchmark_comparison.compatible ? (
+                <BenchmarkDifferences comparison={result.benchmark_comparison} />
+              ) : (
+                <p className="blocker">No benchmark difference is shown. Resolve the backend-reported compatibility dimensions before comparison.</p>
+              )}
+              <SearchCandidateComparisonWorkspace
+                port={port}
+                projectId={project.id}
+                selectedResult={result}
+              />
+            </>
           )}
         </section>
       )}
     </article>
+  );
+}
+
+type CandidateComparisonReference =
+  ResearchCandidateComparisonRequest["candidates"][number];
+
+function comparisonReferenceKey(reference: CandidateComparisonReference): string {
+  return `${reference.job_id}:${reference.candidate_ordinal}:${reference.result_id}`;
+}
+
+function comparisonReferenceLabel(reference: CandidateComparisonReference): string {
+  return `${reference.job_id} candidate ${reference.candidate_ordinal + 1} (${reference.result_id})`;
+}
+
+function SearchCandidateComparisonWorkspace({
+  port,
+  projectId,
+  selectedResult,
+}: {
+  port: ResearchResultsPort;
+  projectId: string;
+  selectedResult: ResearchSelectedResult;
+}) {
+  const selectedReference = useMemo(
+    () => typeof selectedResult.candidate_ordinal !== "number"
+      ? undefined
+      : {
+          job_id: selectedResult.job_id,
+          candidate_ordinal: selectedResult.candidate_ordinal,
+          result_id: selectedResult.result_id,
+        },
+    [selectedResult.candidate_ordinal, selectedResult.job_id, selectedResult.result_id],
+  );
+  const selectedReferenceKey = selectedReference
+    ? comparisonReferenceKey(selectedReference)
+    : "";
+  const [catalogue, setCatalogue] = useState<ResearchResultsCatalogue>();
+  const [catalogueLoading, setCatalogueLoading] = useState(true);
+  const [catalogueError, setCatalogueError] = useState<string>();
+  const [selectedKeys, setSelectedKeys] = useState<string[]>(
+    selectedReference ? [selectedReferenceKey] : [],
+  );
+  const [comparison, setComparison] = useState<ResearchCandidateComparison>();
+  const [comparisonBusy, setComparisonBusy] = useState(false);
+  const [comparisonError, setComparisonError] = useState<string>();
+
+  useEffect(() => {
+    setSelectedKeys(selectedReference ? [selectedReferenceKey] : []);
+    setComparison(undefined);
+    setComparisonError(undefined);
+  }, [selectedReferenceKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCatalogueLoading(true);
+    setCatalogueError(undefined);
+    void port.loadResultsCatalogue(projectId).then((value) => {
+      if (cancelled) return;
+      setCatalogue(value);
+      setCatalogueLoading(false);
+    }).catch((reason: unknown) => {
+      if (cancelled) return;
+      setCatalogueError(errorMessage(reason, "Project candidates are unavailable."));
+      setCatalogueLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [port, projectId]);
+
+  const options = useMemo(() => {
+    const references = new Map<string, CandidateComparisonReference>();
+    if (selectedReference) {
+      references.set(selectedReferenceKey, selectedReference);
+    }
+    for (const item of catalogue?.items ?? []) {
+      if (item.job_type === "benchmark") continue;
+      for (const candidate of item.candidates ?? []) {
+        if (!candidate.result_id || typeof candidate.ordinal !== "number") continue;
+        const reference = {
+          job_id: item.job_id,
+          candidate_ordinal: candidate.ordinal,
+          result_id: candidate.result_id,
+        };
+        references.set(comparisonReferenceKey(reference), reference);
+      }
+    }
+    return [...references.values()];
+  }, [catalogue, selectedReference, selectedReferenceKey]);
+
+  const compare = useCallback(async () => {
+    const selectedReferences = options.filter((item) =>
+      selectedKeys.includes(comparisonReferenceKey(item)),
+    );
+    setComparisonBusy(true);
+    setComparisonError(undefined);
+    try {
+      setComparison(await port.compareSearchCandidates(projectId, {
+        candidates: selectedReferences,
+      }));
+    } catch (reason) {
+      setComparisonError(errorMessage(reason, "Candidate comparison failed."));
+    } finally {
+      setComparisonBusy(false);
+    }
+  }, [options, port, projectId, selectedKeys]);
+
+  return (
+    <section className="result-candidate-comparison" aria-labelledby="candidate-comparison-heading">
+      <h4 id="candidate-comparison-heading">Search candidate comparison</h4>
+      <p className="muted">
+        Select 2–8 exact project results. The backend decides compatibility; this view does not rank candidates or recalculate metrics.
+      </p>
+      {catalogueLoading && <p role="status">Loading project candidates…</p>}
+      {catalogueError && <p role="alert">{catalogueError}</p>}
+      {!catalogueLoading && !catalogueError && (
+        <fieldset className="result-candidate-comparison__choices">
+          <legend>Exact Search result identities</legend>
+          {options.map((reference) => {
+            const key = comparisonReferenceKey(reference);
+            const checked = selectedKeys.includes(key);
+            return (
+              <label key={key}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={!checked && selectedKeys.length >= 8}
+                  onChange={(event) => {
+                    setComparison(undefined);
+                    setSelectedKeys((current) => event.target.checked
+                      ? [...current, key]
+                      : current.filter((value) => value !== key));
+                  }}
+                />
+                {comparisonReferenceLabel(reference)}
+              </label>
+            );
+          })}
+        </fieldset>
+      )}
+      <button
+        type="button"
+        className="button button--primary"
+        disabled={catalogueLoading || comparisonBusy || selectedKeys.length < 2}
+        onClick={() => void compare()}
+      >
+        {comparisonBusy ? "Comparing…" : "Compare selected candidates"}
+      </button>
+      {comparisonError && <p role="alert">{comparisonError}</p>}
+      {comparison && <CandidateComparisonResult comparison={comparison} />}
+    </section>
+  );
+}
+
+function CandidateComparisonResult({
+  comparison,
+}: {
+  comparison: ResearchCandidateComparison;
+}) {
+  const groups = comparison.groups ?? [];
+  const exclusions = comparison.exclusions ?? [];
+  return (
+    <div className="result-candidate-comparison__result">
+      <p role="status">{comparison.reason}</p>
+      {groups.map((group, index) => (
+        <section key={`${group.dimensions.dataset_identity ?? "unknown"}:${index}`}>
+          <h5>Compatible result group {index + 1}</h5>
+          <dl aria-label="Compatibility dimensions" className="identity-grid">
+            {Object.entries(group.dimensions).map(([name, value]) => (
+              <div key={name}>
+                <dt>{name.replaceAll("_", " ")}</dt>
+                <dd className="tnum">{textValue(value)}</dd>
+              </div>
+            ))}
+          </dl>
+          <div className="result-candidate-comparison__table">
+            <table aria-label={`Compatible candidates in group ${index + 1}`}>
+              <thead>
+                <tr>
+                  <th scope="col">Exact result</th>
+                  <th scope="col">Net return</th>
+                  <th scope="col">Maximum drawdown</th>
+                  <th scope="col">Fees paid</th>
+                  <th scope="col">Paired cycles</th>
+                  <th scope="col">Backend gates / eligibility</th>
+                </tr>
+              </thead>
+              <tbody>
+                {group.candidates.map((candidate) => (
+                  <tr key={comparisonReferenceKey(candidate.candidate)}>
+                    <th scope="row">
+                      {comparisonReferenceLabel(candidate.candidate)}
+                      <small>{candidate.evidence_kind} · {candidate.identities.candidate ?? "configuration unavailable"}</small>
+                    </th>
+                    <td>{textValue(candidate.net_return)}</td>
+                    <td>{textValue(candidate.max_drawdown)}</td>
+                    <td>{textValue(candidate.fees_paid)}</td>
+                    <td>{textValue(candidate.completed_paired_cycles)}</td>
+                    <td>
+                      {candidate.hard_gate_state} · {candidate.eligibility_state}
+                      <small>{candidate.eligibility_reason}</small>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
+      {exclusions.length > 0 && (
+        <section aria-labelledby="candidate-comparison-exclusions-heading">
+          <h5 id="candidate-comparison-exclusions-heading">Excluded results</h5>
+          <ul>
+            {exclusions.map((exclusion) => (
+              <li key={comparisonReferenceKey(exclusion.candidate)}>
+                <strong>{comparisonReferenceLabel(exclusion.candidate)}</strong>
+                <ul>
+                  {exclusion.reasons.map((reason) => <li key={reason}>{reason}</li>)}
+                </ul>
+                {Object.keys(exclusion.dimensions ?? {}).length > 0 && (
+                  <dl aria-label="Excluded result compatibility dimensions" className="identity-grid">
+                    {Object.entries(exclusion.dimensions ?? {}).map(([name, value]) => (
+                      <div key={name}>
+                        <dt>{name.replaceAll("_", " ")}</dt>
+                        <dd className="tnum">{textValue(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -702,6 +952,7 @@ const ROBUSTNESS_STATUS_LABEL: Record<string, string> = {
   running: "Running",
   resumable: "Stopped before sealing (resumable)",
   completed: "Completed",
+  stale: "Stale — no longer matches the current candidate inputs",
   failed: "Failed",
   cancelled: "Cancelled",
 };
@@ -710,6 +961,24 @@ function textValue(value: unknown): string {
   if (value === null || value === undefined || value === "") return "Unavailable";
   if (typeof value === "number") return Number.isInteger(value) ? String(value) : value.toFixed(4);
   return String(value);
+}
+
+function recordValue(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function recordList(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is Record<string, unknown> =>
+      typeof item === "object" && item !== null && !Array.isArray(item),
+    )
+    : [];
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
 function EvidenceNotice({ error }: { error?: string }) {
@@ -741,6 +1010,13 @@ function RobustnessEvidence({
   const canSubmit = evidence.binding_status === "bound"
     && (robustness.status === "not_submitted" || robustness.status === "failed" || robustness.status === "cancelled");
   const inFlight = robustness.status === "queued" || robustness.status === "running" || robustness.status === "resumable";
+  const failureReasons = stringList(robustness.failure_reasons);
+  const freshness = robustness.freshness ?? "unknown";
+  const computationStatus = robustness.computed === true
+    ? freshness === "stale" ? "Previously computed; artifact is stale" : "Computed"
+    : robustness.computed === false ? "Not computed" : "Not reported";
+  const artifactIdentities = Object.entries(robustness.identities ?? {})
+    .filter(([, value]) => value);
   return (
     <section id="result-section-robustness" className={`result-section card result-section--${robustness.status}`} aria-labelledby="result-robustness-heading">
       <h3 id="result-robustness-heading">Robustness</h3>
@@ -750,6 +1026,29 @@ function RobustnessEvidence({
       <p className="muted">
         Binding: {evidence.binding_status === "bound" ? "bound to this exact candidate" : "unavailable"} · {evidence.binding_reason}
       </p>
+      <dl className="result-card__facts" aria-label="Robustness evidence classification">
+        <div><dt>Evidence freshness</dt><dd>{freshness}</dd></div>
+        <div><dt>Evidence kind</dt><dd>{textValue(robustness.provenance_kind)}</dd></div>
+        <div><dt>Computed evidence</dt><dd>{computationStatus}</dd></div>
+        {robustness.status !== "completed" && (
+          <div><dt>Backend gate outcome</dt><dd>{robustness.gate_outcome?.replaceAll("_", " ") ?? "Not evaluated"}</dd></div>
+        )}
+      </dl>
+      {artifactIdentities.length > 0 && (
+        <dl className="identity-grid" aria-label="Ticket 17 artifact identities">
+          {artifactIdentities.map(([key, value]) => (
+            <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd className="tnum">{textValue(value)}</dd></div>
+          ))}
+        </dl>
+      )}
+      {failureReasons.length > 0 && (
+        <section className="result-section" aria-label="Robustness evidence failure reasons">
+          <h4>Evidence failure reasons</h4>
+          <ul>
+            {failureReasons.map((reason) => <li key={reason}>{reason}</li>)}
+          </ul>
+        </section>
+      )}
       {canSubmit && (
         <button type="button" className="button button--primary" disabled={busy} onClick={onSubmit}>
           {robustness.status === "not_submitted" ? "Submit durable Ticket 17 evidence" : "Resubmit durable Ticket 17 evidence"}
@@ -770,8 +1069,6 @@ function RobustnessEvidence({
             <span> gate outcome — non-compensating: every gate below must pass; no score or return offsets a failure.</span>
           </p>
           <dl className="result-card__facts">
-            <div><dt>Computed evidence</dt><dd>{robustness.computed ? "Yes — every required section derived from canonical executions" : "No — not robustness evidence"}</dd></div>
-            <div><dt>Provenance kind</dt><dd>{textValue(robustness.provenance_kind)}</dd></div>
             <div><dt>Unverified sections</dt><dd>{(robustness.unverified_sections ?? []).join(", ") || "None"}</dd></div>
             <div><dt>Populated regime cells</dt><dd>{textValue(robustness.populated_cells)} of {textValue(robustness.total_cells)}</dd></div>
             <div><dt>Regime coverage complete</dt><dd>{robustness.coverage_complete ? "Yes" : "No — unobserved cells are reported, not filled"}</dd></div>
@@ -786,18 +1083,258 @@ function RobustnessEvidence({
               </li>
             ))}
           </ul>
-          <details>
-            <summary>Concentration, stress, invariants, and panel breadth</summary>
-            <pre>{JSON.stringify({
-              concentration: robustness.concentration,
-              stress: robustness.stress,
-              invariants: robustness.invariants,
-              panel_symbols: robustness.panel_symbols,
-            }, null, 2)}</pre>
-          </details>
+          <WalkForwardEvidence value={robustness.walk_forward} />
+          <AttributionEvidence value={robustness.attribution ?? {}} />
+          <PanelBreadthEvidence symbols={robustness.panel_symbols ?? []} />
+          <RobustnessAuditEvidence
+            concentration={robustness.concentration ?? {}}
+            stress={robustness.stress ?? {}}
+            invariants={robustness.invariants ?? {}}
+          />
         </>
       )}
     </section>
+  );
+}
+
+function WalkForwardEvidence({ value }: { value?: Record<string, unknown> | null }) {
+  if (!value) {
+    return <p className="muted">Project-scoped walk-forward folds are unavailable in this artifact.</p>;
+  }
+  const development = recordValue(value.development);
+  const candidateIdentity = recordValue(value.candidate_identity);
+  const identity = recordValue(value.identity);
+  const provenance = recordValue(value.provenance);
+  const selection = recordValue(value.selection);
+  const computed = provenance.computed === true
+    ? "Yes"
+    : provenance.computed === false ? "No" : "Not reported";
+  const developmentOnly = provenance.development_only === true
+    ? "Yes"
+    : provenance.development_only === false ? "No" : "Not reported";
+  const holdoutExposed = provenance.holdout_exposed === true
+    ? "Yes"
+    : provenance.holdout_exposed === false ? "No" : "Not reported";
+  const paths = [
+    { key: "rolling_primary", label: "Rolling-primary" },
+    { key: "expanding_sensitivity", label: "Expanding sensitivity" },
+  ];
+  return (
+    <section className="result-section" aria-labelledby="result-walk-forward-heading">
+      <h4 id="result-walk-forward-heading">Walk-forward: rolling-primary and expanding sensitivity</h4>
+      <p className="muted">
+        Primary path: {textValue(selection.primary_path)} · Expanding sensitivity influences primary selection:{" "}
+        {selection.expanding_influences_primary === false ? "No" : "Not verified"}
+      </p>
+      <dl className="identity-grid" aria-label="Walk-forward identity and data scope">
+        <div><dt>Walk-forward evidence kind</dt><dd>{textValue(provenance.kind)}</dd></div>
+        <div><dt>Walk-forward evidence computed</dt><dd>{computed}</dd></div>
+        <div><dt>Development-only evidence</dt><dd>{developmentOnly}</dd></div>
+        <div><dt>Holdout values exposed</dt><dd>{holdoutExposed}</dd></div>
+        <div><dt>Search candidate configuration</dt><dd className="tnum">{textValue(candidateIdentity.search_configuration)}</dd></div>
+        <div><dt>Engine configuration</dt><dd className="tnum">{textValue(candidateIdentity.engine_configuration)}</dd></div>
+        <div><dt>Bound source dataset</dt><dd className="tnum">{textValue(candidateIdentity.source_dataset)}</dd></div>
+        <div><dt>Development dataset</dt><dd className="tnum">{textValue(development.dataset_identity)}</dd></div>
+        <div><dt>Development range</dt><dd className="tnum">{textValue(development.start)} – {textValue(development.end_exclusive)}</dd></div>
+        <div><dt>Walk-forward artifact</dt><dd className="tnum">{textValue(identity.artifact_id)}</dd></div>
+      </dl>
+      {paths.map(({ key, label }) => {
+        const path = recordValue(value[key]);
+        const summary = recordValue(path.summary);
+        const gates = recordValue(path.gates);
+        const folds = recordList(path.folds);
+        const failures = stringList(path.failure_reasons);
+        return (
+          <section className="result-section" key={key} aria-label={`${label} evidence`}>
+            <h5>{label}</h5>
+            <dl className="result-card__facts">
+              <div><dt>Positive folds</dt><dd>{textValue(summary.quarterly_positive)}</dd></div>
+              <div><dt>Allocation-linked return</dt><dd>{textValue(summary.linked_return)}</dd></div>
+              <div><dt>Annualized return</dt><dd>{textValue(summary.linked_annualized_return)}</dd></div>
+              <div><dt>Worst fold drawdown</dt><dd>{textValue(summary.drawdown)}</dd></div>
+              <div><dt>Finalized paired cycles</dt><dd>{textValue(recordValue(summary.completed_cycle_breadth).total_finalized_cycles)}</dd></div>
+            </dl>
+            <table className="regime-table">
+              <caption>{label} folds, reset evidence, and allocation-normalized outcomes</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Fold windows</th>
+                  <th scope="col">Return</th>
+                  <th scope="col">Fees</th>
+                  <th scope="col">Paired cycles</th>
+                  <th scope="col">Allocation</th>
+                  <th scope="col">Reset proof</th>
+                  <th scope="col">Configuration identity</th>
+                </tr>
+              </thead>
+              <tbody>
+                {folds.map((fold) => {
+                  const training = recordValue(fold.training);
+                  const test = recordValue(fold.test);
+                  const results = recordValue(fold.results);
+                  const allocation = recordValue(fold.allocation_denominator);
+                  const reset = recordValue(fold.reset_proof);
+                  return (
+                    <tr key={`${key}-${textValue(fold.fold)}`}>
+                      <th scope="row">
+                        Fold {textValue(fold.fold)} · train {textValue(training.start)} – {textValue(training.end_exclusive)}
+                        <br />test {textValue(test.start)} – {textValue(test.end_exclusive)}
+                      </th>
+                      <td>{textValue(results.flow_adjusted_return)}</td>
+                      <td>{textValue(results.fees_paid)}</td>
+                      <td>{textValue(results.completed_cycles)}</td>
+                      <td>{textValue(allocation.value)} {textValue(allocation.currency)}</td>
+                      <td>
+                        {reset.cross_fold_state_carried === false ? "No state carried" : "Not verified"}
+                        <br /><span className="tnum">{textValue(reset.reset_identity)}</span>
+                      </td>
+                      <td className="tnum">{textValue(fold.configuration_identity)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <dl className="result-card__facts">
+              {Object.entries(gates).map(([name, value]) => {
+                const gate = recordValue(value);
+                return (
+                  <div key={name}>
+                    <dt>{name.replaceAll("_", " ")}</dt>
+                    <dd>
+                      {gate.passed === true ? "Passed" : gate.passed === false ? "Failed" : "Not evaluated"}
+                      {" · required "}{textValue(gate.required)}{" · actual "}{textValue(gate.actual)}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+            <p className={failures.length > 0 ? "blocker" : "muted"}>
+              {failures.length > 0 ? `Failure reasons: ${failures.join("; ")}` : "No path-level failure reasons recorded."}
+            </p>
+          </section>
+        );
+      })}
+    </section>
+  );
+}
+
+function AttributionEvidence({ value }: { value: Record<string, unknown> }) {
+  const buyAndHold = recordValue(value.buy_and_hold_base_appreciation);
+  const pairedCycles = recordValue(value.positive_realized_paired_cycle_evidence);
+  const cycleProvenance = recordValue(pairedCycles.cycle_provenance);
+  const regime = recordValue(value.regime_attribution);
+  return (
+    <section className="result-section" aria-labelledby="result-attribution-heading">
+      <h4 id="result-attribution-heading">Benchmark and realized paired-cycle attribution</h4>
+      <dl className="result-card__facts">
+        <div><dt>Buy-and-hold base appreciation</dt><dd>{textValue(buyAndHold.value)}</dd></div>
+        <div><dt>Buy-and-hold attribution</dt><dd>{textValue(buyAndHold.attribution)}</dd></div>
+        <div><dt>Realized paired-cycle result</dt><dd>{textValue(pairedCycles.value)}</dd></div>
+        <div><dt>Completed paired cycles</dt><dd>{textValue(pairedCycles.cycles)}</dd></div>
+        <div><dt>Cycle evidence computed</dt><dd>{textValue(cycleProvenance.computed)}</dd></div>
+        <div><dt>Trade-ledger reconciliation</dt><dd>{textValue(cycleProvenance.matches_trade_ledger)}</dd></div>
+        <div><dt>Cell-attributed realized result</dt><dd>{textValue(regime.attributed_to_cells)}</dd></div>
+        <div><dt>Unattributed warm-up result</dt><dd>{textValue(regime.unattributed_warmup)}</dd></div>
+      </dl>
+      {typeof buyAndHold.note === "string" && <p className="muted">{buyAndHold.note}</p>}
+      {typeof pairedCycles.reason === "string" && <p className="muted">{pairedCycles.reason}</p>}
+    </section>
+  );
+}
+
+function PanelBreadthEvidence({ symbols }: { symbols: Record<string, unknown>[] }) {
+  if (symbols.length === 0) return null;
+  return (
+    <section className="result-section" aria-labelledby="result-panel-breadth-heading">
+      <h4 id="result-panel-breadth-heading">Cross-symbol panel breadth</h4>
+      <table className="regime-table">
+        <caption>Backend-computed panel symbols and walk-forward outcomes</caption>
+        <thead>
+          <tr>
+            <th scope="col">Symbol</th>
+            <th scope="col">Coverage</th>
+            <th scope="col">Rolling-primary</th>
+            <th scope="col">Expanding sensitivity</th>
+            <th scope="col">Return</th>
+            <th scope="col">Failure reason</th>
+          </tr>
+        </thead>
+        <tbody>
+          {symbols.map((item) => (
+            <tr key={textValue(item.symbol)}>
+              <th scope="row">{textValue(item.symbol)}</th>
+              <td>{textValue(item.calendar_months)} of {textValue(item.required_months)} months</td>
+              <td>{item.rolling_passed === true ? "Passed" : item.rolling_passed === false ? "Failed" : "Unavailable"}</td>
+              <td>{item.expanding_passed === true ? "Passed" : item.expanding_passed === false ? "Failed" : "Unavailable"}</td>
+              <td>{textValue(item.flow_adjusted_return)}</td>
+              <td>{textValue(item.reason)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function RobustnessAuditEvidence({
+  concentration,
+  stress,
+  invariants,
+}: {
+  concentration: Record<string, unknown>;
+  stress: Record<string, unknown>;
+  invariants: Record<string, unknown>;
+}) {
+  const settings = recordList(stress.settings);
+  const invariantEntries = Object.entries(invariants);
+  const combined = recordValue(stress.combined);
+  return (
+    <details>
+      <summary>Concentration, adverse execution, combined stress, and invariants</summary>
+      <h4>Concentration</h4>
+      <dl className="result-card__facts">
+        <div><dt>Maximum symbol share</dt><dd>{textValue(concentration.max_symbol_share)}</dd></div>
+        <div><dt>Maximum interval share</dt><dd>{textValue(concentration.max_interval_share)}</dd></div>
+        <div><dt>Accepted limit</dt><dd>{textValue(concentration.accepted_limit)}</dd></div>
+        <div><dt>Concentration gate</dt><dd>{concentration.passed === true ? "Passed" : concentration.passed === false ? "Failed" : "Not evaluated"}</dd></div>
+      </dl>
+      <h4>Adverse execution settings</h4>
+      <table className="regime-table">
+        <caption>Backend-run transformed execution settings</caption>
+        <thead><tr><th scope="col">Setting</th><th scope="col">Result</th><th scope="col">Drawdown</th><th scope="col">Execution path changed</th><th scope="col">Within risk</th></tr></thead>
+        <tbody>
+          {settings.map((setting) => (
+            <tr key={textValue(setting.name)}>
+              <th scope="row">{textValue(setting.name)}</th>
+              <td>{textValue(setting.result)}</td>
+              <td>{textValue(setting.drawdown)}</td>
+              <td>{textValue(setting.changed_execution_path)}</td>
+              <td>{textValue(setting.within_risk)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h4>Combined stress</h4>
+      <dl className="result-card__facts">
+        <div><dt>Flow-adjusted result</dt><dd>{textValue(combined.flow_adjusted_total_result)}</dd></div>
+        <div><dt>Drawdown</dt><dd>{textValue(combined.drawdown)}</dd></div>
+        <div><dt>Within risk</dt><dd>{textValue(combined.within_risk)}</dd></div>
+        <div><dt>Terminal stop</dt><dd>{textValue(combined.terminal_stop)}</dd></div>
+      </dl>
+      <h4>Invariants</h4>
+      <ul className="result-gates" aria-label="Robustness invariants">
+        {invariantEntries.map(([name, value]) => {
+          const invariant = recordValue(value);
+          return (
+            <li key={name} data-gate-status={invariant.passed === true ? "PASSED" : invariant.passed === false ? "FAILED" : "MISSING"}>
+              <strong>{name.replaceAll("_", " ")}</strong>
+              <span>{invariant.passed === true ? "Passed" : invariant.passed === false ? "Failed" : "Not evaluated"}</span>
+              <small>{textValue(invariant.checked)}</small>
+            </li>
+          );
+        })}
+      </ul>
+    </details>
   );
 }
 

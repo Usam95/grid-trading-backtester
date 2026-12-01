@@ -83,6 +83,62 @@ polling. This runner does not submit a second same-worker replay, so
 contract-suite wall time is reported separately and is not labeled as warm
 engine throughput.
 
+## Ticket 59 candidate Results browser scenario
+
+The dedicated `frontend-research-v2/playwright.ticket59.config.ts` starts a real
+Studio API and Vite server against the smoke run's isolated SQLite database and
+copied pre-holdout archive. It does not run the shared browser global setup or
+write to `gridlab-studio/.studio`. The browser test reopens the smoke project,
+submits and polls a two-trial canonical Search job, loads an exact sealed
+candidate, exercises its candidate-evidence route, and presents comparison
+compatibility or explicit exclusions. If the bound symbol lacks the declared
+Ticket 17 calendar coverage, the expected result is a visible refusal rather
+than a robustness job.
+
+Run the smoke profile first, keeping its report directory:
+
+```powershell
+$repo = (Resolve-Path .).Path
+$report = Join-Path $env:TEMP ("ticket59-smoke-" + [guid]::NewGuid().ToString("N"))
+& "$repo\.venv\Scripts\python.exe" "$repo\tools\verify_research_e2e.py" `
+  --profile smoke --report-dir $report
+```
+
+Then run the isolated browser test with that report's database and archive:
+
+```powershell
+$env:TICKET59_DATABASE = Join-Path $report "studio.sqlite3"
+$env:TICKET59_ARCHIVE = Join-Path $report "archive"
+$env:TICKET59_PYTHON = Join-Path $repo ".venv\Scripts\python.exe"
+$env:TICKET59_PNPM = Join-Path $repo ".tools\pnpm-portable.cmd"
+$env:Path = (Join-Path $repo ".tools\node-v24.14.0-win-x64") + ";" +
+  (Join-Path $repo ".venv\Scripts") + ";" + $env:Path
+Set-Location (Join-Path $repo "gridlab-studio\frontend-research-v2")
+& $env:TICKET59_PNPM exec playwright test --config playwright.ticket59.config.ts
+```
+
+## Bounded Search capacity refresh
+
+Before running a bounded Search profile, requalify if any file in the declared
+Search implementation identity closure, `uv.lock`, or the measured
+workstation/workload identity has changed since the current capacity report.
+The source boundary is defined by
+`backend.research_capacity._CAPACITY_IMPLEMENTATION_SOURCE_PATHS`; a change to
+any scoped file invalidates its whole-file identity, including an unrelated hunk
+in a mixed module such as `app.py` or `schemas.py`. Run the established
+qualification from a clean committed source tree:
+
+```powershell
+.\.venv\Scripts\python.exe tools\qualify_ticket92.py
+```
+
+The requalification refreshes
+`analysis-reports/research-capacity-qualification.{json,md}`. Documentation,
+frontend-only, test-only, or report-only edits do not change the declared Search
+source identity by themselves. Never bypass stale-capacity rejection or interpret
+a bounded capacity result as profitability, candidate eligibility, or trading
+authority.
+
 ## Current readiness limits
 
 The capacity boundary can reject the search preview when its qualification
