@@ -10,7 +10,7 @@ Consolidate completed work in Results; 82 — Bind reusable research evidence to
 source and execution identity; 83 — Preserve search failures and project
 admissibility consistently.
 
-**Status:** ready-for-agent
+**Status:** in-progress — binding, gate-matrix, durable-submission, and Robustness/Regimes/Evidence/Compare slice committed on `codex/ticket-59-robustness-evidence` (not merged); acceptance is only partially met. See the Answer below.
 
 ## Frontend target (Research Studio V2)
 
@@ -53,18 +53,27 @@ cells with trading adaptation states.
 ## Acceptance criteria
 
 - [ ] Compatible results can be compared and incompatible ones cannot be silently
-  aligned or ranked.
+  aligned or ranked. *Partial: benchmark compatibility dimensions and exclusions
+  are rendered; multi-candidate Compare is not implemented.*
 - [ ] Walk-forward, panel, regime, adaptation, concentration, benchmark, stress,
-  and invariant sections render from their exact backend artifacts.
+  and invariant sections render from their exact backend artifacts. *Partial:
+  gates, regime cells, adaptation states, concentration, stress, invariants, and
+  panel symbols render. Rolling-primary vs expanding separation and
+  buy-and-hold/realized-cycle attribution are not rendered.*
 - [ ] The UI visibly distinguishes computed-but-empty, incomplete/unverified,
-  fixture/development, stale, and failed evidence.
-- [ ] Required missing evidence can be submitted/reconnected as a durable job
+  fixture/development, stale, and failed evidence. *Partial: computed-empty,
+  unverified, and failed states are distinct; stale is not classified.*
+- [x] Required missing evidence can be submitted/reconnected as a durable job
   without losing the selected result context.
-- [ ] Gate failures cannot be overridden or hidden by superior return.
+- [x] Gate failures cannot be overridden or hidden by superior return.
 - [ ] Materially different configurations still produce materially different
-  evidence through the real producer path.
+  evidence through the real producer path. *Partial: distinct candidates yield
+  distinct binding, request, and cache identities; the full Ticket 17 producer
+  was not run for a bound candidate in this ticket.*
 - [ ] Focused artifact/route tests, evidence composition tests, comparison UI
-  tests, and real-backend browser coverage verify the slice.
+  tests, and real-backend browser coverage verify the slice. *Partial: backend,
+  route, and V2 Results UI tests pass; no real-backend browser test covers the
+  new evidence flow.*
 
 ## Non-goals
 
@@ -111,3 +120,76 @@ git status --short
 
 Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
 warnings, and risks. If complete and merged, Ticket 60 is the next ticket.
+
+## Answer — 2026-12-01 (partial; ticket remains open)
+
+Status: **partially implemented, not merged.** Branch
+`codex/ticket-59-robustness-evidence`, commit `0746319`
+(`feat(studio): integrate robustness and audit evidence`), fast-forwarded to
+integration base `3e33913` (the prior branch had no unique commits). The
+committed slice covers the candidate-to-Ticket 17 binding, backend gate matrix,
+durable submission/reconnection, and the Robustness, Regimes & adaptation,
+Evidence & audit, and Compare sections. Remaining acceptance items are listed
+below.
+
+Implemented (user-selected approach A, fail-closed):
+
+- `backend/research_candidate_binding.py`: the reviewed Search trial's effective
+  configuration is rebuilt in the backend. Unmapped keys (`UnmappedFieldError`),
+  values that change on conversion (`LosslessConversionError`), and engine
+  parity drift between `GridLabRunRequest` and `BacktestRequest` forms
+  (`BacktestSpec` equality, `EngineParityError`) all fail closed. The rebuilt
+  identity must equal the trial's recorded engine identity. Dataset/range must
+  match the bound selection. Symbol and window come from the archive, and an
+  unverified development window is refused rather than submitted.
+- `PanelRobustnessCandidateBinding` joins the panel request identity only when
+  present, so unbound cache keys are unchanged. The generic panel POST rejects a
+  caller-supplied binding with 400.
+- `backend/research_candidate_evidence.py`: each canonical manifest gate is
+  evaluated independently as PASSED/FAILED/MISSING, with no score or offset.
+  Provenance `computed`, populated regime cells, and coverage flags remain
+  separate.
+- Routes: `GET .../trials/{ordinal}/evidence` and
+  `POST .../trials/{ordinal}/robustness-job` (202, reuse by exact cache key).
+- V2 Results: Robustness gate matrix and job status with polling, regime cell
+  and adaptation tables, binding/identity panel, and compatibility dimensions.
+  The frontend stores no identities, eligibility, or metrics.
+
+Verification (worktree `backtester-ticket59`, clean at commit):
+
+- `pytest gridlab-studio/tests/test_ticket59_candidate_evidence.py`: 22 passed.
+- Affected backend suites (ticket 18/46/56/57/64/73/76/83/92/95/97/98/99/104/105):
+  only three failures, identical on base `3e33913`:
+  `test_ticket46_panel_job_cancellation_and_resume_are_durable`,
+  `test_ticket46_real_production_loader_path_yields_computed_true`,
+  `test_ticket57...::test_result_identity_binds_the_persisted_evidence_payload`.
+- V2 (`frontend-research-v2`): `typecheck` passed; `vitest` 84 passed; `build`
+  passed. `test:browser`: 6 passed, 4 failed (Data/configuration flows). Base
+  copy shows the identical 4 failures.
+- Classic (`frontend-typed`): one GridLabPanel divergence-note test fails;
+  identical on base.
+- `tools/verify.py` selected the frontend profile and stopped at that
+  pre-existing Classic failure.
+
+Capacity boundary: `app.py` and `schemas.py` are in
+`research_capacity._CAPACITY_IMPLEMENTATION_SOURCE_PATHS`, so this change
+invalidated the Ticket 92/105 qualification and Search preview was refused as
+"capacity evidence is not valid". Requalification
+(`tools/qualify_ticket92.py`, status `BOUNDED`, 13 s) was run; the regenerated
+`analysis-reports/research-capacity-qualification.{json,md}` is in the same
+commit. Ticket 83's test is also sensitive to any tracked-file change in a
+dirty tree (pre-existing; reproduced on base).
+
+Evidence classes: real — binding identity and engine parity on the real default
+regime-aware configuration. Fixture-backed — composition tests use synthetic
+artifacts built from the canonical manifest. Hand-authored Ticket 57 fixture —
+route test, which fails closed as unbindable. Not executed — a full Ticket 17
+producer run for a bound candidate, and any real-backend browser test of the new
+evidence flow.
+
+Remaining before Ticket 59 can be resolved: multi-candidate Compare with
+compatibility exclusions; rolling-primary vs expanding-window separation with
+reset proof and fold geometry; buy-and-hold and realized-cycle attribution
+display; explicit stale and fixture/development classification; a full bound
+producer run showing materially different evidence; and real-backend browser
+coverage. The Ticket 60 handoff must not begin until this ticket is resolved.

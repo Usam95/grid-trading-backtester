@@ -115,11 +115,19 @@ from backend.schemas import (
     ResearchSearchJob,
     ResearchSearchPreview,
     ResearchSearchRequest,
+    ResearchCandidateEvidence,
     ResearchResultsCatalogue,
     ResearchResultSectionResponse,
     ResearchSelectedResult,
+    PanelRobustnessJobIdentity,
 )
 from backend import benchmark_registry
+from backend.research_candidate_binding import (
+    CandidateBindingError,
+    CandidatePanelBinding,
+    bind_candidate_panel_job,
+)
+from backend.research_candidate_evidence import compose_candidate_evidence
 from backend.benchmark_registry import (
     benchmark_identity,
     compare_artifacts,
@@ -3065,6 +3073,133 @@ def get_research_selected_result_section(
         raise HTTPException(status_code=410, detail=str(exc)) from exc
 
 
+def _resolve_candidate_panel_binding(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    result_id: str | None,
+    store: SqliteStudioRunStore,
+    archives: StudioProductionPanelRepository,
+) -> tuple[ResearchSelectedResult, CandidatePanelBinding | None, str | None]:
+    """Bind one exact Search trial to its Ticket 17 request, or explain why not."""
+    selected = build_search_trial_result(
+        project_id, job_id, ordinal, store, expected_result_id=result_id
+    )
+    project = store.get_project(project_id)
+    job = store.get_research_search_job_operator_status(job_id)
+    trial = store.get_research_search_trial(job_id, ordinal)
+    if project is None or job is None or trial is None:
+        raise KeyError("research search trial not found")
+    selection = _bound_configuration_selection(project, store)
+    configuration = store.get_configuration(project.references.configuration or "")
+    if selection is None or configuration is None:
+        return selected, None, "the project's data selection or configuration is unavailable"
+    if trial.engine_configuration_identity is None:
+        return selected, None, "this trial has no recorded engine identity and cannot be bound"
+    try:
+        bound = bind_candidate_panel_job(
+            project_id=project.id,
+            job_id=job.id,
+            candidate_ordinal=ordinal,
+            result_id=selected.result_id,
+            trial_configuration_identity=trial.configuration_identity,
+            trial_engine_configuration_identity=trial.engine_configuration_identity,
+            trial_request=_search_trial_request(project, selection, configuration, trial),
+            configuration_defaults=build_gridlab_studio_configuration(),
+            selection=selection,
+            archive=cast(dict[str, Any], archives.get(refresh=False)),
+        )
+    except (CandidateBindingError, ValueError) as exc:
+        return selected, None, str(exc)
+    return selected, bound, None
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/results/"
+    "search-jobs/{job_id}/trials/{ordinal}/evidence",
+    response_model=ResearchCandidateEvidence,
+)
+def get_research_candidate_evidence(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    result_id: str | None = None,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+    archives: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> ResearchCandidateEvidence:
+    try:
+        selected, bound, error = _resolve_candidate_panel_binding(
+            project_id, job_id, ordinal, result_id, store, archives
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ResultIdentityMismatchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StaleResultError as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+    job = None
+    if bound is not None:
+        existing = store.latest_panel_robustness_job_by_cache_key(
+            bound.identity.cache_key
+        )
+        job = _materialize_panel_robustness_job(existing) if existing else None
+    return compose_candidate_evidence(
+        result_id=selected.result_id,
+        project_id=project_id,
+        job_id=job_id,
+        candidate_ordinal=ordinal,
+        binding=bound.binding if bound else None,
+        binding_error=error,
+        panel_cache_key=bound.identity.cache_key if bound else None,
+        job=job,
+    )
+
+
+@app.post(
+    "/api/studio/research/projects/{project_id}/results/"
+    "search-jobs/{job_id}/trials/{ordinal}/robustness-job",
+    response_model=ResearchCandidateEvidence,
+    status_code=202,
+)
+def submit_research_candidate_robustness_job(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    result_id: str | None = None,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+    archives: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> ResearchCandidateEvidence:
+    try:
+        selected, bound, error = _resolve_candidate_panel_binding(
+            project_id, job_id, ordinal, result_id, store, archives
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ResultIdentityMismatchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StaleResultError as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+    if bound is None:
+        raise HTTPException(status_code=409, detail=error)
+    job = _create_or_reuse_panel_robustness_job(
+        bound.request, bound.identity, store
+    )
+    return compose_candidate_evidence(
+        result_id=selected.result_id,
+        project_id=project_id,
+        job_id=job_id,
+        candidate_ordinal=ordinal,
+        binding=bound.binding,
+        binding_error=None,
+        panel_cache_key=bound.identity.cache_key,
+        job=job,
+    )
+
+
 @app.get(
     "/api/studio/research/projects/{project_id}/results/benchmark-jobs/{job_id}",
     response_model=ResearchSelectedResult,
@@ -3425,10 +3560,23 @@ def create_panel_robustness_job(
         studio_production_panel_repository
     ),
 ) -> PanelRobustnessJob:
+    if body.candidate_binding is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="candidate bindings are assigned only by the Results backend",
+        )
     resolved = resolve_panel_robustness_request(
         body, cast(dict[str, Any], archives.get(refresh=False))
     )
     identity = panel_robustness_identity_for(resolved)
+    return _create_or_reuse_panel_robustness_job(body, identity, store)
+
+
+def _create_or_reuse_panel_robustness_job(
+    body: PanelRobustnessJobRequest,
+    identity: PanelRobustnessJobIdentity,
+    store: SqliteStudioRunStore,
+) -> PanelRobustnessJob:
     now = datetime.now(timezone.utc)
     with _JOB_CREATION_LOCK:
         existing = store.latest_panel_robustness_job_by_cache_key(identity.cache_key)

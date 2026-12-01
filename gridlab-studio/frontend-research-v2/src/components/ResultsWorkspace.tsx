@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
+  ResearchCandidateEvidence,
   ResearchProject,
   ResearchResultCatalogueItem,
   ResearchResultProvenance,
@@ -71,6 +72,10 @@ export function ResultsWorkspace({
   const [loadedSection, setLoadedSection] = useState<ResearchResultSectionResponse>();
   const [sectionLoading, setSectionLoading] = useState(false);
   const [sectionError, setSectionError] = useState<string>();
+  const [evidence, setEvidence] = useState<ResearchCandidateEvidence>();
+  const [evidenceError, setEvidenceError] = useState<string>();
+  const [evidenceBusy, setEvidenceBusy] = useState(false);
+  const [evidenceReload, setEvidenceReload] = useState(0);
   const requestGeneration = useRef(0);
   const sectionCache = useRef(new Map<string, ResearchResultSectionResponse>());
   // The selected result is compact metadata. Heavy partitions are requested
@@ -197,6 +202,55 @@ export function ResultsWorkspace({
     return () => { cancelled = true; };
   }, [activeSection, port, project.id, selected, selection, selectionKey]);
 
+  const searchSelection = selection?.kind === "search_candidate" ? selection : undefined;
+  const EVIDENCE_SECTIONS = ["regimes_and_adaptation", "robustness", "evidence_and_audit", "compare"];
+  const needsEvidence = Boolean(searchSelection && selected && EVIDENCE_SECTIONS.includes(activeSection));
+  const evidenceStatus = evidence?.robustness.status;
+  useEffect(() => {
+    if (!needsEvidence || !searchSelection) {
+      setEvidence(undefined);
+      setEvidenceError(undefined);
+      return;
+    }
+    let cancelled = false;
+    setEvidenceError(undefined);
+    void port.getCandidateEvidence(
+      project.id,
+      searchSelection.jobId,
+      searchSelection.ordinal,
+      searchSelection.resultId,
+    ).then((value) => {
+      if (!cancelled) setEvidence(value);
+    }).catch((reason: unknown) => {
+      if (!cancelled) setEvidenceError(errorMessage(reason, "The Ticket 17 evidence is unavailable."));
+    });
+    return () => { cancelled = true; };
+  }, [needsEvidence, port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, evidenceReload]);
+
+  useEffect(() => {
+    if (evidenceStatus !== "queued" && evidenceStatus !== "running" && evidenceStatus !== "resumable") return;
+    const timer = window.setTimeout(() => setEvidenceReload((value) => value + 1), 4000);
+    return () => window.clearTimeout(timer);
+  }, [evidenceStatus]);
+
+  const submitRobustness = useCallback(async () => {
+    if (!searchSelection) return;
+    setEvidenceBusy(true);
+    setEvidenceError(undefined);
+    try {
+      setEvidence(await port.submitCandidateRobustnessJob(
+        project.id,
+        searchSelection.jobId,
+        searchSelection.ordinal,
+        searchSelection.resultId,
+      ));
+    } catch (reason) {
+      setEvidenceError(errorMessage(reason, "The Ticket 17 job could not be submitted."));
+    } finally {
+      setEvidenceBusy(false);
+    }
+  }, [port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId]);
+
   if (state === "loading") {
     return (
       <section className="results-screen card" aria-busy="true" aria-labelledby="results-heading">
@@ -242,6 +296,11 @@ export function ResultsWorkspace({
         loadedSection={loadedSection}
         sectionLoading={sectionLoading}
         sectionError={sectionError}
+        evidence={evidence}
+        evidenceError={evidenceError}
+        evidenceBusy={evidenceBusy}
+        onSubmitRobustness={submitRobustness}
+        onRefreshEvidence={() => setEvidenceReload((value) => value + 1)}
       />
     );
   }
@@ -475,6 +534,11 @@ function SelectedResultView({
   loadedSection,
   sectionLoading,
   sectionError,
+  evidence,
+  evidenceError,
+  evidenceBusy,
+  onSubmitRobustness,
+  onRefreshEvidence,
 }: {
   project: ResearchProject;
   result: ResearchSelectedResult;
@@ -482,6 +546,11 @@ function SelectedResultView({
   loadedSection?: ResearchResultSectionResponse;
   sectionLoading: boolean;
   sectionError?: string;
+  evidence?: ResearchCandidateEvidence;
+  evidenceError?: string;
+  evidenceBusy: boolean;
+  onSubmitRobustness: () => void;
+  onRefreshEvidence: () => void;
 }) {
   const sectionHref = (key: ResultSectionKey) => {
     const base = result.links.result ?? projectHref(project.id, "results");
@@ -568,10 +637,19 @@ function SelectedResultView({
       )}
 
       {activeKey === "regimes_and_adaptation" && (
-        <LazyResultSection state={stateByKey.get("regimes_and_adaptation")} loaded={loadedSection} loading={sectionLoading} error={sectionError} />
+        <>
+          <LazyResultSection state={stateByKey.get("regimes_and_adaptation")} loaded={loadedSection} loading={sectionLoading} error={sectionError} />
+          <RegimeAdaptationEvidence evidence={evidence} error={evidenceError} />
+        </>
       )}
       {activeKey === "robustness" && (
-        <ResultAvailabilitySection state={stateByKey.get("robustness")} />
+        <RobustnessEvidence
+          evidence={evidence}
+          error={evidenceError}
+          busy={evidenceBusy}
+          onSubmit={onSubmitRobustness}
+          onRefresh={onRefreshEvidence}
+        />
       )}
 
       {activeKey === "evidence_and_audit" && (
@@ -591,6 +669,7 @@ function SelectedResultView({
               configuration_summary: result.configuration_summary,
             }, null, 2)}</pre>
           </details>
+          <CandidateIdentityEvidence evidence={evidence} error={evidenceError} />
         </section>
       )}
 
@@ -598,6 +677,7 @@ function SelectedResultView({
         <section id="result-section-compare" className="result-section card" aria-labelledby="result-compare-heading">
           <h3 id="result-compare-heading">Compare</h3>
           <p>{result.benchmark_comparison.reason}</p>
+          <CompatibilityDimensions comparison={result.benchmark_comparison} />
           {result.benchmark_comparison.compatible ? (
             <BenchmarkDifferences comparison={result.benchmark_comparison} />
           ) : (
@@ -606,6 +686,235 @@ function SelectedResultView({
         </section>
       )}
     </article>
+  );
+}
+
+const GATE_STATUS_LABEL: Record<"PASSED" | "FAILED" | "MISSING", string> = {
+  PASSED: "Passed",
+  FAILED: "Failed",
+  MISSING: "Missing — not evaluated",
+};
+
+const ROBUSTNESS_STATUS_LABEL: Record<string, string> = {
+  unavailable: "Unavailable",
+  not_submitted: "Not submitted",
+  queued: "Queued",
+  running: "Running",
+  resumable: "Stopped before sealing (resumable)",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
+function textValue(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "Unavailable";
+  if (typeof value === "number") return Number.isInteger(value) ? String(value) : value.toFixed(4);
+  return String(value);
+}
+
+function EvidenceNotice({ error }: { error?: string }) {
+  return error ? <p role="alert" className="blocker">{error}</p> : null;
+}
+
+function RobustnessEvidence({
+  evidence,
+  error,
+  busy,
+  onSubmit,
+  onRefresh,
+}: {
+  evidence?: ResearchCandidateEvidence;
+  error?: string;
+  busy: boolean;
+  onSubmit: () => void;
+  onRefresh: () => void;
+}) {
+  if (!evidence) {
+    return (
+      <section id="result-section-robustness" className="result-section card" aria-labelledby="result-robustness-heading">
+        <h3 id="result-robustness-heading">Robustness</h3>
+        {error ? <EvidenceNotice error={error} /> : <p role="status" className="muted">Loading the Ticket 17 evidence bound to this candidate…</p>}
+      </section>
+    );
+  }
+  const robustness = evidence.robustness;
+  const canSubmit = evidence.binding_status === "bound"
+    && (robustness.status === "not_submitted" || robustness.status === "failed" || robustness.status === "cancelled");
+  const inFlight = robustness.status === "queued" || robustness.status === "running" || robustness.status === "resumable";
+  return (
+    <section id="result-section-robustness" className={`result-section card result-section--${robustness.status}`} aria-labelledby="result-robustness-heading">
+      <h3 id="result-robustness-heading">Robustness</h3>
+      <p className="result-section__status">{ROBUSTNESS_STATUS_LABEL[robustness.status] ?? robustness.status}</p>
+      <p>{robustness.reason}</p>
+      <EvidenceNotice error={error} />
+      <p className="muted">
+        Binding: {evidence.binding_status === "bound" ? "bound to this exact candidate" : "unavailable"} · {evidence.binding_reason}
+      </p>
+      {canSubmit && (
+        <button type="button" className="button button--primary" disabled={busy} onClick={onSubmit}>
+          {robustness.status === "not_submitted" ? "Submit durable Ticket 17 evidence" : "Resubmit durable Ticket 17 evidence"}
+        </button>
+      )}
+      {inFlight && (
+        <div role="status" aria-live="polite">
+          <progress value={robustness.progress ?? 0} max={100} aria-label="Ticket 17 job progress" />
+          <p>{robustness.progress ?? 0}% · {robustness.phase ?? "Waiting"} · job {robustness.job_id}</p>
+          <button type="button" className="button button--ghost" onClick={onRefresh}>Refresh job status</button>
+        </div>
+      )}
+      {robustness.error && <p className="blocker">{robustness.error}</p>}
+      {robustness.status === "completed" && (
+        <>
+          <p className="result-gate" role="note">
+            <strong>{robustness.gate_outcome?.replaceAll("_", " ") ?? "Not evaluated"}</strong>
+            <span> gate outcome — non-compensating: every gate below must pass; no score or return offsets a failure.</span>
+          </p>
+          <dl className="result-card__facts">
+            <div><dt>Computed evidence</dt><dd>{robustness.computed ? "Yes — every required section derived from canonical executions" : "No — not robustness evidence"}</dd></div>
+            <div><dt>Provenance kind</dt><dd>{textValue(robustness.provenance_kind)}</dd></div>
+            <div><dt>Unverified sections</dt><dd>{(robustness.unverified_sections ?? []).join(", ") || "None"}</dd></div>
+            <div><dt>Populated regime cells</dt><dd>{textValue(robustness.populated_cells)} of {textValue(robustness.total_cells)}</dd></div>
+            <div><dt>Regime coverage complete</dt><dd>{robustness.coverage_complete ? "Yes" : "No — unobserved cells are reported, not filled"}</dd></div>
+            <div><dt>Calendar coverage complete</dt><dd>{robustness.calendar_coverage_complete ? "Yes" : "No"}</dd></div>
+          </dl>
+          <ul className="result-gates" aria-label="Robustness gate matrix">
+            {(robustness.gates ?? []).map((gate) => (
+              <li key={gate.name} data-gate-status={gate.status}>
+                <strong>{gate.label}</strong>
+                <span>{GATE_STATUS_LABEL[gate.status]}</span>
+                <small>{gate.reason}</small>
+              </li>
+            ))}
+          </ul>
+          <details>
+            <summary>Concentration, stress, invariants, and panel breadth</summary>
+            <pre>{JSON.stringify({
+              concentration: robustness.concentration,
+              stress: robustness.stress,
+              invariants: robustness.invariants,
+              panel_symbols: robustness.panel_symbols,
+            }, null, 2)}</pre>
+          </details>
+        </>
+      )}
+    </section>
+  );
+}
+
+function RegimeAdaptationEvidence({
+  evidence,
+  error,
+}: {
+  evidence?: ResearchCandidateEvidence;
+  error?: string;
+}) {
+  const robustness = evidence?.robustness;
+  if (!robustness) {
+    return error ? <EvidenceNotice error={error} /> : null;
+  }
+  if (robustness.status !== "completed") {
+    return (
+      <section className="result-section card" aria-labelledby="result-regime-evidence-heading">
+        <h3 id="result-regime-evidence-heading">Analytical regimes and adaptation states</h3>
+        <p>{robustness.reason}</p>
+      </section>
+    );
+  }
+  return (
+    <section className="result-section card" aria-labelledby="result-regime-evidence-heading">
+      <h3 id="result-regime-evidence-heading">Analytical regimes and adaptation states</h3>
+      <p className="muted">Regime cells classify market months. Adaptation states describe observed market states and are kept separate from cells.</p>
+      <table className="regime-table">
+        <caption>Nine analytical regime cells</caption>
+        <thead><tr><th scope="col">Cell</th><th scope="col">Evidence</th><th scope="col">Months</th><th scope="col">Flow-adjusted return</th></tr></thead>
+        <tbody>
+          {(robustness.regime_cells ?? []).map((cell) => (
+            <tr key={textValue(cell.cell)}>
+              <th scope="row">{textValue(cell.cell)}</th>
+              <td>
+                {cell.status === "VERIFIED"
+                  ? "Populated"
+                  : robustness.computed
+                    ? `Computed, no observations (${textValue(cell.reason)})`
+                    : "Not computed"}
+              </td>
+              <td>{textValue(cell.calendar_months)}</td>
+              <td>{textValue(cell.flow_adjusted_return)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <table className="regime-table">
+        <caption>Adaptation states</caption>
+        <thead><tr><th scope="col">State</th><th scope="col">Observed</th><th scope="col">Months</th></tr></thead>
+        <tbody>
+          {(robustness.adaptation_states ?? []).map((state) => (
+            <tr key={textValue(state.state)}>
+              <th scope="row">{textValue(state.state)}</th>
+              <td>{state.covered ? "Yes" : "No"}</td>
+              <td>{textValue(state.calendar_months)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function CandidateIdentityEvidence({
+  evidence,
+  error,
+}: {
+  evidence?: ResearchCandidateEvidence;
+  error?: string;
+}) {
+  if (!evidence) return error ? <EvidenceNotice error={error} /> : null;
+  const binding = evidence.binding;
+  const rows: Array<[string, string | null | undefined]> = [
+    ["Binding status", evidence.binding_status],
+    ["Candidate configuration", binding?.candidate_configuration_identity],
+    ["Engine configuration", binding?.engine_configuration_identity],
+    ["Panel execution", binding?.panel_execution_identity],
+    ["Dataset", binding?.dataset_identity],
+    ["Range", binding?.range_identity],
+    ["Producer", binding?.producer_identity],
+    ["Panel cache key", evidence.panel_cache_key],
+    ["Ticket 17 job", evidence.robustness.job_id],
+    ["Submitted", evidence.robustness.submitted_at],
+    ["Last updated", evidence.robustness.updated_at],
+    ["Reused from cache", evidence.robustness.cache_hit ? "Yes" : "No"],
+    ...Object.entries(evidence.robustness.identities ?? {}).map(([key, value]) => [key.replaceAll("_", " "), value] as [string, string | null | undefined]),
+  ];
+  return (
+    <section className="result-section" aria-labelledby="result-evidence-binding-heading">
+      <h4 id="result-evidence-binding-heading">Ticket 17 binding and identities</h4>
+      <EvidenceNotice error={error} />
+      <dl className="identity-grid">
+        {rows.filter(([, value]) => value).map(([label, value]) => (
+          <div key={label}><dt>{label}</dt><dd className="tnum">{textValue(value)}</dd></div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+function CompatibilityDimensions({
+  comparison,
+}: {
+  comparison: ResearchSelectedResult["benchmark_comparison"];
+}) {
+  const entries = Object.entries(comparison.mismatches ?? {});
+  return (
+    <div className="compatibility" aria-label="Compatibility dimensions">
+      <p>{comparison.compatible ? "All declared compatibility dimensions match." : "Excluded from comparison by these dimensions:"}</p>
+      {entries.length > 0 && (
+        <ul>
+          {entries.map(([dimension, reasons]) => (
+            <li key={dimension}><strong>{dimension.replaceAll("_", " ")}</strong>: {reasons.join("; ")}</li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

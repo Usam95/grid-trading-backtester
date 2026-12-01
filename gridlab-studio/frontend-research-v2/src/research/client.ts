@@ -33,6 +33,7 @@ import {
   type ResearchJobVisibilityPort,
   type ResearchResultsPort,
   type ResearchResultSectionResponse,
+  type ResearchCandidateEvidence,
   type ResearchResultsCatalogue,
   type ResearchSelectedResult,
 } from "./port";
@@ -364,4 +365,32 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
       `${encodeURIComponent(jobId)}/trials/${ordinal}/sections/${encodeURIComponent(section)}${query}`,
     );
   }
+
+  getCandidateEvidence(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<ResearchCandidateEvidence> {
+    return requestJson<ResearchCandidateEvidence>(
+      `${candidateEvidencePath(projectId, jobId, ordinal)}?result_id=${encodeURIComponent(resultId)}`,
+    );
+  }
+
+  submitCandidateRobustnessJob(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<ResearchCandidateEvidence> {
+    return requestJson<ResearchCandidateEvidence>(
+      `${candidateEvidencePath(projectId, jobId, ordinal)}/robustness-job?result_id=${encodeURIComponent(resultId)}`,
+      { method: "POST" },
+    );
+  }
+}
+
+function candidateEvidencePath(projectId: string, jobId: string, ordinal: number): string {
+  return `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/search-jobs/` +
+    `${encodeURIComponent(jobId)}/trials/${ordinal}/evidence`;
 }

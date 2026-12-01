@@ -1219,6 +1219,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Candidate Evidence */
+        get: operations["get_research_candidate_evidence_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__evidence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/robustness-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Submit Research Candidate Robustness Job */
+        post: operations["submit_research_candidate_robustness_job_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__robustness_job_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/sections/{section}": {
         parameters: {
             query?: never;
@@ -1664,13 +1698,14 @@ export interface components {
             bounds: {
                 [key: string]: unknown;
             };
+            /** Data Window Contract */
+            data_window_contract: {
+                [key: string]: unknown;
+            };
             /** Dataset Identities */
             dataset_identities: string[];
-            /**
-             * Development Only
-             * @constant
-             */
-            development_only: true;
+            /** Development Only */
+            development_only: boolean;
             /** Dsr */
             dsr: {
                 [key: string]: unknown;
@@ -1681,11 +1716,8 @@ export interface components {
             fixed_assumptions: {
                 [key: string]: unknown;
             };
-            /**
-             * Holdout Exposed
-             * @constant
-             */
-            holdout_exposed: false;
+            /** Holdout Exposed */
+            holdout_exposed: boolean;
             /** Identity */
             identity: {
                 [key: string]: string;
@@ -3962,6 +3994,36 @@ export interface components {
             transition_state: string;
         };
         /**
+         * PanelRobustnessCandidateBinding
+         * @description Backend-assigned attribution of one Ticket 17 job to one exact Search trial.
+         *
+         *     Only the Results backend may set this block. It is part of the job request
+         *     identity, so a job can be reused only for the same candidate, execution,
+         *     dataset/range, and producer identities.
+         */
+        PanelRobustnessCandidateBinding: {
+            /** Candidate Configuration Identity */
+            candidate_configuration_identity: string;
+            /** Candidate Ordinal */
+            candidate_ordinal: number;
+            /** Dataset Identity */
+            dataset_identity: string;
+            /** Engine Configuration Identity */
+            engine_configuration_identity: string;
+            /** Job Id */
+            job_id: string;
+            /** Panel Execution Identity */
+            panel_execution_identity: string;
+            /** Producer Identity */
+            producer_identity: string;
+            /** Project Id */
+            project_id: string;
+            /** Range Identity */
+            range_identity: string;
+            /** Result Id */
+            result_id: string;
+        };
+        /**
          * PanelRobustnessEvidenceBody
          * @description Typed Ticket 17 panel/regime/adverse-execution evidence request.
          */
@@ -4050,6 +4112,7 @@ export interface components {
              */
             analysis_interval: "1d";
             base?: components["schemas"]["BacktestRequest"];
+            candidate_binding?: components["schemas"]["PanelRobustnessCandidateBinding"] | null;
             /** Dataset Id */
             dataset_id: string;
             /**
@@ -4977,6 +5040,130 @@ export interface components {
             source_status: "clean" | "dirty" | "unavailable";
             /** Source Tree Identity */
             source_tree_identity?: string | null;
+        };
+        /**
+         * ResearchCandidateEvidence
+         * @description Composed Results evidence for one selected Search candidate.
+         */
+        ResearchCandidateEvidence: {
+            binding?: components["schemas"]["PanelRobustnessCandidateBinding"] | null;
+            /** Binding Reason */
+            binding_reason: string;
+            /**
+             * Binding Status
+             * @enum {string}
+             */
+            binding_status: "bound" | "unavailable";
+            /** Candidate Ordinal */
+            candidate_ordinal: number;
+            /** Job Id */
+            job_id: string;
+            /** Panel Cache Key */
+            panel_cache_key?: string | null;
+            /** Project Id */
+            project_id: string;
+            /** Result Id */
+            result_id: string;
+            robustness: components["schemas"]["ResearchCandidateRobustnessEvidence"];
+        };
+        /**
+         * ResearchCandidateGate
+         * @description One backend-evaluated hard gate. Gates never offset each other.
+         */
+        ResearchCandidateGate: {
+            /** Label */
+            label: string;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "PASSED" | "FAILED" | "MISSING";
+        };
+        /**
+         * ResearchCandidateRobustnessEvidence
+         * @description Ticket 17 robustness evidence bound to one exact Search candidate.
+         */
+        ResearchCandidateRobustnessEvidence: {
+            /** Adaptation States */
+            adaptation_states?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Cache Hit
+             * @default false
+             */
+            cache_hit: boolean;
+            /** Calendar Coverage Complete */
+            calendar_coverage_complete?: boolean | null;
+            /** Computed */
+            computed?: boolean | null;
+            /** Concentration */
+            concentration?: {
+                [key: string]: unknown;
+            };
+            /** Coverage Complete */
+            coverage_complete?: boolean | null;
+            /** Error */
+            error?: string | null;
+            /** Gate Outcome */
+            gate_outcome?: ("PASSED" | "FAILED" | "NOT_EVALUATED") | null;
+            /** Gates */
+            gates?: components["schemas"]["ResearchCandidateGate"][];
+            /** Identities */
+            identities?: {
+                [key: string]: string | null;
+            };
+            /** Invariants */
+            invariants?: {
+                [key: string]: unknown;
+            };
+            /** Job Id */
+            job_id?: string | null;
+            /** Job Status */
+            job_status?: string | null;
+            /** Panel Symbols */
+            panel_symbols?: {
+                [key: string]: unknown;
+            }[];
+            /** Phase */
+            phase?: string | null;
+            /** Populated Cells */
+            populated_cells?: number | null;
+            /** Progress */
+            progress?: number | null;
+            /** Provenance Kind */
+            provenance_kind?: string | null;
+            /** Reason */
+            reason: string;
+            /** Regime Cells */
+            regime_cells?: {
+                [key: string]: unknown;
+            }[];
+            /** Required Sections */
+            required_sections?: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "unavailable" | "not_submitted" | "queued" | "running" | "resumable" | "completed" | "failed" | "cancelled";
+            /** Stress */
+            stress?: {
+                [key: string]: unknown;
+            };
+            /** Submitted At */
+            submitted_at?: string | null;
+            /** Total Cells */
+            total_cells?: number | null;
+            /** Unverified Sections */
+            unverified_sections?: string[];
+            /** Updated At */
+            updated_at?: string | null;
         };
         /**
          * ResearchCapacityCalibration
@@ -10027,6 +10214,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchSelectedResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_candidate_evidence_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__evidence_get: {
+        parameters: {
+            query?: {
+                result_id?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+                ordinal: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchCandidateEvidence"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_research_candidate_robustness_job_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__robustness_job_post: {
+        parameters: {
+            query?: {
+                result_id?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+                ordinal: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchCandidateEvidence"];
                 };
             };
             /** @description Validation Error */

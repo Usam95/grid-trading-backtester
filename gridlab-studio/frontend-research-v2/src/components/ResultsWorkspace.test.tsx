@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ResultsWorkspace } from "./ResultsWorkspace";
 import type {
+  ResearchCandidateEvidence,
   ResearchProject,
   ResearchResultsCatalogue,
   ResearchResultsPort,
@@ -248,6 +249,67 @@ function selectedResult(compatible = true): ResearchSelectedResult {
   };
 }
 
+function candidateEvidence(
+  robustness: Partial<ResearchCandidateEvidence["robustness"]> = {},
+  binding: "bound" | "unavailable" = "bound",
+): ResearchCandidateEvidence {
+  return {
+    result_id: "research-result:57",
+    project_id: "project-57",
+    job_id: "search-57",
+    candidate_ordinal: 0,
+    binding_status: binding,
+    binding_reason: binding === "bound" ? "Bound to this exact Search trial." : "Data selection is unavailable.",
+    binding: binding === "bound"
+      ? {
+          project_id: "project-57",
+          job_id: "search-57",
+          candidate_ordinal: 0,
+          result_id: "research-result:57",
+          candidate_configuration_identity: "candidate-configuration-57",
+          engine_configuration_identity: "engine-configuration-57",
+          panel_execution_identity: "execution-configuration-57",
+          dataset_identity: "dataset-57",
+          range_identity: "range-57",
+          producer_identity: "gridlab/ticket-46/panel-robustness-job/v1",
+        }
+      : null,
+    panel_cache_key: binding === "bound" ? "cache-57" : null,
+    robustness: {
+      status: "not_submitted",
+      reason: "No Ticket 17 evidence exists for this exact candidate yet.",
+      ...robustness,
+    },
+  } as ResearchCandidateEvidence;
+}
+
+function completedRobustness(): Partial<ResearchCandidateEvidence["robustness"]> {
+  return {
+    status: "completed",
+    reason: "Every required section is computed from canonical executions.",
+    job_id: "panel-57",
+    job_status: "COMPLETED",
+    computed: true,
+    provenance_kind: "COMPUTED",
+    unverified_sections: [],
+    populated_cells: 6,
+    total_cells: 9,
+    coverage_complete: false,
+    calendar_coverage_complete: true,
+    gate_outcome: "FAILED",
+    gates: [
+      { name: "panel_breadth", label: "Panel breadth", status: "PASSED", path: "panel.breadth_rule.passed", reason: "ok" },
+      { name: "concentration", label: "Concentration", status: "FAILED", path: "concentration.passed", reason: "share too high" },
+      { name: "positive_regime_cells", label: "Positive regime cells", status: "MISSING", path: "gates.positive_regime_cells.passed", reason: "no evidence" },
+    ],
+    regime_cells: [
+      { cell: "UPTREND:HIGH", trend: "UPTREND", volatility: "HIGH", status: "INSUFFICIENT_COVERAGE", reason: "never classified", calendar_months: 0, flow_adjusted_return: null },
+      { cell: "SIDEWAYS:LOW", trend: "SIDEWAYS", volatility: "LOW", status: "VERIFIED", reason: null, calendar_months: 4, flow_adjusted_return: 0.02 },
+    ],
+    adaptation_states: [{ state: "UNCERTAIN", covered: false, calendar_months: 0 }],
+  };
+}
+
 function resultsPort(overrides: Partial<ResearchResultsPort> = {}): ResearchResultsPort {
   return {
     loadResultsCatalogue: vi.fn(async () => catalogue()),
@@ -261,6 +323,8 @@ function resultsPort(overrides: Partial<ResearchResultsPort> = {}): ResearchResu
       section,
       payload: {},
     })),
+    getCandidateEvidence: vi.fn(async () => candidateEvidence()),
+    submitCandidateRobustnessJob: vi.fn(async () => candidateEvidence(completedRobustness())),
     ...overrides,
   };
 }
@@ -468,5 +532,61 @@ describe("ResultsWorkspace", () => {
     resolveFirst({ ...selectedResult(), result_id: "research-result:first" });
     await Promise.resolve();
     expect(container.querySelector(".result-detail__id")?.textContent).toBe("research-result:second");
+  });
+
+  it("submits the exact durable Ticket 17 job and renders its non-compensating gate matrix", async () => {
+    const port = resultsPort();
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    const submit = await screen.findByRole("button", { name: "Submit durable Ticket 17 evidence" });
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(port.submitCandidateRobustnessJob).toHaveBeenCalledWith(
+      "project-57",
+      "search-57",
+      0,
+      "research-result:57",
+    ));
+    const matrix = await screen.findByRole("list", { name: "Robustness gate matrix" });
+    expect(within(matrix).getByText("Concentration").closest("li")?.getAttribute("data-gate-status")).toBe("FAILED");
+    expect(within(matrix).getByText("Positive regime cells").closest("li")?.getAttribute("data-gate-status")).toBe("MISSING");
+    expect(screen.getByText("FAILED")).toBeTruthy();
+    expect(screen.getByText(/non-compensating/)).toBeTruthy();
+    expect(screen.getByText("6 of 9")).toBeTruthy();
+  });
+
+  it("separates computed-but-empty regime cells from uncomputed evidence", async () => {
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => candidateEvidence(completedRobustness())),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="regimes_and_adaptation" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByText(/Computed, no observations \(never classified\)/)).toBeTruthy();
+    expect(screen.getByText("Populated")).toBeTruthy();
+  });
+
+  it("shows an unavailable binding with its exact reason and offers no submission", async () => {
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => candidateEvidence({}, "unavailable")),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByText(/Data selection is unavailable\./)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Submit durable Ticket 17 evidence" })).toBeNull();
   });
 });

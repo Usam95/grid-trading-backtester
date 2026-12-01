@@ -1939,6 +1939,74 @@ class ResearchResultSectionResponse(_Block):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+ResearchCandidateRobustnessStatus = Literal[
+    "unavailable",
+    "not_submitted",
+    "queued",
+    "running",
+    "resumable",
+    "completed",
+    "failed",
+    "cancelled",
+]
+
+
+class ResearchCandidateGate(_Block):
+    """One backend-evaluated hard gate. Gates never offset each other."""
+
+    name: str
+    label: str
+    status: Literal["PASSED", "FAILED", "MISSING"]
+    path: str
+    reason: str
+
+
+class ResearchCandidateRobustnessEvidence(_Block):
+    """Ticket 17 robustness evidence bound to one exact Search candidate."""
+
+    status: ResearchCandidateRobustnessStatus
+    reason: str
+    job_id: Optional[str] = None
+    job_status: Optional[str] = None
+    progress: Optional[int] = Field(default=None, ge=0, le=100)
+    phase: Optional[str] = None
+    error: Optional[str] = None
+    submitted_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+    cache_hit: bool = False
+    computed: Optional[bool] = None
+    provenance_kind: Optional[str] = None
+    required_sections: list[str] = Field(default_factory=list)
+    unverified_sections: list[str] = Field(default_factory=list)
+    populated_cells: Optional[int] = Field(default=None, ge=0)
+    total_cells: Optional[int] = Field(default=None, ge=0)
+    coverage_complete: Optional[bool] = None
+    calendar_coverage_complete: Optional[bool] = None
+    regime_cells: list[dict[str, Any]] = Field(default_factory=list)
+    adaptation_states: list[dict[str, Any]] = Field(default_factory=list)
+    gates: list[ResearchCandidateGate] = Field(default_factory=list)
+    gate_outcome: Optional[Literal["PASSED", "FAILED", "NOT_EVALUATED"]] = None
+    concentration: dict[str, Any] = Field(default_factory=dict)
+    stress: dict[str, Any] = Field(default_factory=dict)
+    invariants: dict[str, Any] = Field(default_factory=dict)
+    panel_symbols: list[dict[str, Any]] = Field(default_factory=list)
+    identities: dict[str, Optional[str]] = Field(default_factory=dict)
+
+
+class ResearchCandidateEvidence(_Block):
+    """Composed Results evidence for one selected Search candidate."""
+
+    result_id: str
+    project_id: str
+    job_id: str
+    candidate_ordinal: int = Field(ge=0)
+    binding_status: Literal["bound", "unavailable"]
+    binding_reason: str
+    binding: Optional[PanelRobustnessCandidateBinding] = None
+    panel_cache_key: Optional[str] = None
+    robustness: ResearchCandidateRobustnessEvidence
+
+
 class ExperimentsJobRequest(_Block):
     """A durable local Experiments run command owned by the backend."""
 
@@ -2006,6 +2074,26 @@ class ExperimentsJob(_Block):
     capacity: Optional[StudioJobCapacity] = None
 
 
+class PanelRobustnessCandidateBinding(_Block):
+    """Backend-assigned attribution of one Ticket 17 job to one exact Search trial.
+
+    Only the Results backend may set this block. It is part of the job request
+    identity, so a job can be reused only for the same candidate, execution,
+    dataset/range, and producer identities.
+    """
+
+    project_id: str = Field(min_length=1)
+    job_id: str = Field(min_length=1)
+    candidate_ordinal: int = Field(ge=0)
+    result_id: str = Field(min_length=1)
+    candidate_configuration_identity: str = Field(min_length=1)
+    engine_configuration_identity: str = Field(min_length=1)
+    panel_execution_identity: str = Field(min_length=1)
+    dataset_identity: str = Field(min_length=1)
+    range_identity: str = Field(min_length=1)
+    producer_identity: str = Field(min_length=1)
+
+
 class PanelRobustnessJobRequest(_Block):
     """Backend-owned durable Ticket 17 production evidence command."""
 
@@ -2014,6 +2102,7 @@ class PanelRobustnessJobRequest(_Block):
     start: datetime
     end: datetime
     analysis_interval: Literal["1d"] = "1d"
+    candidate_binding: Optional[PanelRobustnessCandidateBinding] = None
 
     @model_validator(mode="after")
     def end_after_start(self) -> "PanelRobustnessJobRequest":

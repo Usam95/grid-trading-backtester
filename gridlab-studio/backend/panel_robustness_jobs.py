@@ -8,7 +8,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from backend.schemas import PanelRobustnessJobIdentity, PanelRobustnessJobRequest
+from backend.schemas import (
+    PanelRobustnessCandidateBinding,
+    PanelRobustnessJobIdentity,
+    PanelRobustnessJobRequest,
+)
 from gridlab.canonical._identity import content_identity
 from gridlab.core.models import Candle
 from gridlab.data.binance_panel import load_production_analysis_snapshot_candles
@@ -202,6 +206,7 @@ def resolve_panel_robustness_request(
 
 def identity_for(
     resolved: ResolvedPanelRobustnessExecution,
+    candidate_binding: PanelRobustnessCandidateBinding | None = None,
 ) -> PanelRobustnessJobIdentity:
     configuration = content_identity(
         "panel-robustness-configuration/v1",
@@ -210,28 +215,30 @@ def identity_for(
     contract = content_identity(
         "panel-robustness-contract/v1", resolved.resampling_contract
     )
-    request = content_identity(
-        "panel-robustness-request/v1",
-        {
-            "configuration": configuration,
-            "contract": contract,
-            "proposed_symbol": resolved.proposed_symbol,
-            "window_start": resolved.window_start.isoformat(),
-            "window_end": resolved.window_end.isoformat(),
-            "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
-            "evaluation_symbols": list(resolved.evaluation_symbols),
-            "datasets": [
-                {
-                    "symbol": item.symbol,
-                    "dataset_id": item.dataset_id,
-                    "status": item.status,
-                    "reason": item.reason,
-                    "partition_identities": list(item.partition_identities),
-                }
-                for item in resolved.symbols
-            ],
-        },
-    )
+    request_payload: dict[str, Any] = {
+        "configuration": configuration,
+        "contract": contract,
+        "proposed_symbol": resolved.proposed_symbol,
+        "window_start": resolved.window_start.isoformat(),
+        "window_end": resolved.window_end.isoformat(),
+        "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
+        "evaluation_symbols": list(resolved.evaluation_symbols),
+        "datasets": [
+            {
+                "symbol": item.symbol,
+                "dataset_id": item.dataset_id,
+                "status": item.status,
+                "reason": item.reason,
+                "partition_identities": list(item.partition_identities),
+            }
+            for item in resolved.symbols
+        ],
+    }
+    if candidate_binding is not None:
+        # Unbound requests keep their pre-existing identity; a bound request is
+        # reusable only for this exact candidate, engine, dataset, and producer.
+        request_payload["candidate_binding"] = candidate_binding.model_dump(mode="json")
+    request = content_identity("panel-robustness-request/v1", request_payload)
     cache_key = content_identity("panel-robustness-cache/v1", {"request": request})
     proposed_dataset = next(
         (

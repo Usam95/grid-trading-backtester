@@ -759,6 +759,11 @@
             "title": "Bounds",
             "type": "object"
           },
+          "data_window_contract": {
+            "additionalProperties": true,
+            "title": "Data Window Contract",
+            "type": "object"
+          },
           "dataset_identities": {
             "items": {
               "type": "string"
@@ -767,7 +772,6 @@
             "type": "array"
           },
           "development_only": {
-            "const": true,
             "title": "Development Only",
             "type": "boolean"
           },
@@ -793,7 +797,6 @@
             "type": "object"
           },
           "holdout_exposed": {
-            "const": false,
             "title": "Holdout Exposed",
             "type": "boolean"
           },
@@ -897,6 +900,7 @@
           "status",
           "development_only",
           "holdout_exposed",
+          "data_window_contract",
           "promotion_allowed",
           "selection_profile_identity",
           "trial_family_identity",
@@ -7654,6 +7658,75 @@
         "title": "OperatorProjectionPresentation",
         "type": "object"
       },
+      "PanelRobustnessCandidateBinding": {
+        "description": "Backend-assigned attribution of one Ticket 17 job to one exact Search trial.\n\nOnly the Results backend may set this block. It is part of the job request\nidentity, so a job can be reused only for the same candidate, execution,\ndataset/range, and producer identities.",
+        "properties": {
+          "candidate_configuration_identity": {
+            "minLength": 1,
+            "title": "Candidate Configuration Identity",
+            "type": "string"
+          },
+          "candidate_ordinal": {
+            "minimum": 0.0,
+            "title": "Candidate Ordinal",
+            "type": "integer"
+          },
+          "dataset_identity": {
+            "minLength": 1,
+            "title": "Dataset Identity",
+            "type": "string"
+          },
+          "engine_configuration_identity": {
+            "minLength": 1,
+            "title": "Engine Configuration Identity",
+            "type": "string"
+          },
+          "job_id": {
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          },
+          "panel_execution_identity": {
+            "minLength": 1,
+            "title": "Panel Execution Identity",
+            "type": "string"
+          },
+          "producer_identity": {
+            "minLength": 1,
+            "title": "Producer Identity",
+            "type": "string"
+          },
+          "project_id": {
+            "minLength": 1,
+            "title": "Project Id",
+            "type": "string"
+          },
+          "range_identity": {
+            "minLength": 1,
+            "title": "Range Identity",
+            "type": "string"
+          },
+          "result_id": {
+            "minLength": 1,
+            "title": "Result Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "job_id",
+          "candidate_ordinal",
+          "result_id",
+          "candidate_configuration_identity",
+          "engine_configuration_identity",
+          "panel_execution_identity",
+          "dataset_identity",
+          "range_identity",
+          "producer_identity"
+        ],
+        "title": "PanelRobustnessCandidateBinding",
+        "type": "object"
+      },
       "PanelRobustnessEvidenceBody": {
         "description": "Typed Ticket 17 panel/regime/adverse-execution evidence request.",
         "properties": {
@@ -7869,6 +7942,16 @@
           },
           "base": {
             "$ref": "#/components/schemas/BacktestRequest"
+          },
+          "candidate_binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PanelRobustnessCandidateBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "dataset_id": {
             "minLength": 1,
@@ -10485,6 +10568,387 @@
           "evidence_schema_identity"
         ],
         "title": "ResearchBuildProvenance",
+        "type": "object"
+      },
+      "ResearchCandidateEvidence": {
+        "description": "Composed Results evidence for one selected Search candidate.",
+        "properties": {
+          "binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PanelRobustnessCandidateBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "binding_reason": {
+            "title": "Binding Reason",
+            "type": "string"
+          },
+          "binding_status": {
+            "enum": [
+              "bound",
+              "unavailable"
+            ],
+            "title": "Binding Status",
+            "type": "string"
+          },
+          "candidate_ordinal": {
+            "minimum": 0.0,
+            "title": "Candidate Ordinal",
+            "type": "integer"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "panel_cache_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Panel Cache Key"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "result_id": {
+            "title": "Result Id",
+            "type": "string"
+          },
+          "robustness": {
+            "$ref": "#/components/schemas/ResearchCandidateRobustnessEvidence"
+          }
+        },
+        "required": [
+          "result_id",
+          "project_id",
+          "job_id",
+          "candidate_ordinal",
+          "binding_status",
+          "binding_reason",
+          "robustness"
+        ],
+        "title": "ResearchCandidateEvidence",
+        "type": "object"
+      },
+      "ResearchCandidateGate": {
+        "description": "One backend-evaluated hard gate. Gates never offset each other.",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "MISSING"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "status",
+          "path",
+          "reason"
+        ],
+        "title": "ResearchCandidateGate",
+        "type": "object"
+      },
+      "ResearchCandidateRobustnessEvidence": {
+        "description": "Ticket 17 robustness evidence bound to one exact Search candidate.",
+        "properties": {
+          "adaptation_states": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Adaptation States",
+            "type": "array"
+          },
+          "cache_hit": {
+            "default": false,
+            "title": "Cache Hit",
+            "type": "boolean"
+          },
+          "calendar_coverage_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calendar Coverage Complete"
+          },
+          "computed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed"
+          },
+          "concentration": {
+            "additionalProperties": true,
+            "title": "Concentration",
+            "type": "object"
+          },
+          "coverage_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Complete"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "gate_outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "PASSED",
+                  "FAILED",
+                  "NOT_EVALUATED"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gate Outcome"
+          },
+          "gates": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCandidateGate"
+            },
+            "title": "Gates",
+            "type": "array"
+          },
+          "identities": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Identities",
+            "type": "object"
+          },
+          "invariants": {
+            "additionalProperties": true,
+            "title": "Invariants",
+            "type": "object"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "job_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Status"
+          },
+          "panel_symbols": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Panel Symbols",
+            "type": "array"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phase"
+          },
+          "populated_cells": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Populated Cells"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress"
+          },
+          "provenance_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provenance Kind"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "regime_cells": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Regime Cells",
+            "type": "array"
+          },
+          "required_sections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Sections",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "unavailable",
+              "not_submitted",
+              "queued",
+              "running",
+              "resumable",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "stress": {
+            "additionalProperties": true,
+            "title": "Stress",
+            "type": "object"
+          },
+          "submitted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Submitted At"
+          },
+          "total_cells": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Cells"
+          },
+          "unverified_sections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unverified Sections",
+            "type": "array"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "status",
+          "reason"
+        ],
+        "title": "ResearchCandidateRobustnessEvidence",
         "type": "object"
       },
       "ResearchCapacityCalibration": {
@@ -21463,6 +21927,184 @@
           }
         },
         "summary": "Get Research Selected Result"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/evidence": {
+      "get": {
+        "operationId": "get_research_candidate_evidence_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "result_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchCandidateEvidence"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Candidate Evidence"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/robustness-job": {
+      "post": {
+        "operationId": "submit_research_candidate_robustness_job_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__robustness_job_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "result_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchCandidateEvidence"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Submit Research Candidate Robustness Job"
       }
     },
     "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/sections/{section}": {
