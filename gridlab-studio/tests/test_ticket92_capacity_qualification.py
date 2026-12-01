@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -70,6 +71,105 @@ def test_qualification_source_status_ignores_unrelated_worktree_edits(
         *(path.as_posix() for path in _CAPACITY_IMPLEMENTATION_SOURCE_PATHS),
         "uv.lock",
     }
+
+
+def test_search_executor_import_closure_is_capacity_scoped() -> None:
+    repository_root = Path(__file__).resolve().parents[2]
+    package_roots = {
+        "backend": repository_root / "gridlab-studio" / "backend",
+        "gridlab": repository_root / "gridlab" / "src" / "gridlab",
+    }
+
+    def resolve_module(module: str) -> Path | None:
+        for package, package_root in package_roots.items():
+            if module != package and not module.startswith(f"{package}."):
+                continue
+            module_path = package_root.joinpath(*module.split(".")[1:])
+            source_file = module_path.with_suffix(".py")
+            package_file = module_path / "__init__.py"
+            if source_file.is_file():
+                return source_file
+            if package_file.is_file():
+                return package_file
+        return None
+
+    pending = [
+        "backend.research_search",
+        "backend.research_search_service",
+        "backend.research_search_parallel",
+        "backend.gridlab_runs",
+        "backend.research_results",
+    ]
+    closure: set[Path] = set()
+    dynamic_imports: list[str] = []
+    while pending:
+        module = pending.pop()
+        source_file = resolve_module(module)
+        if source_file is None or source_file in closure:
+            continue
+        closure.add(source_file)
+        syntax = ast.parse(source_file.read_text(encoding="utf-8"))
+        for node in ast.walk(syntax):
+            if isinstance(node, ast.Import):
+                pending.extend(
+                    alias.name
+                    for alias in node.names
+                    if any(
+                        alias.name == package
+                        or alias.name.startswith(f"{package}.")
+                        for package in package_roots
+                    )
+                )
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    package = (
+                        module
+                        if source_file.name == "__init__.py"
+                        else module.rpartition(".")[0]
+                    )
+                    parts = package.split(".")
+                    target_parts = parts[: len(parts) - node.level + 1]
+                    if node.module:
+                        target_parts.extend(node.module.split("."))
+                    target = ".".join(target_parts)
+                else:
+                    target = node.module or ""
+                if target and any(
+                    target == package or target.startswith(f"{package}.")
+                    for package in package_roots
+                ):
+                    pending.append(target)
+                    if node.module is None:
+                        pending.extend(
+                            f"{target}.{alias.name}"
+                            for alias in node.names
+                            if resolve_module(f"{target}.{alias.name}") is not None
+                        )
+            elif isinstance(node, ast.Call) and (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "__import__"
+                or isinstance(node.func, ast.Attribute)
+                and node.func.attr == "import_module"
+            ):
+                dynamic_imports.append(
+                    f"{source_file.relative_to(repository_root).as_posix()}:{node.lineno}"
+                )
+
+    scoped_files = set()
+    for relative in _CAPACITY_IMPLEMENTATION_SOURCE_PATHS:
+        path = repository_root / relative
+        if path.is_dir():
+            scoped_files.update(path.rglob("*.py"))
+        elif path.is_file():
+            scoped_files.add(path)
+
+    missing = sorted(
+        path.relative_to(repository_root).as_posix()
+        for path in closure
+        if path not in scoped_files
+    )
+    assert not dynamic_imports, f"runtime source closure has dynamic imports: {dynamic_imports}"
+    assert not missing, f"Search executor local imports are outside capacity scope: {missing}"
 
 
 def test_bounded_canonical_search_is_admitted_inside_measured_envelope() -> None:
