@@ -16,17 +16,17 @@ The integration command exits `1` because later walk-forward, panel, candidate, 
 
 ## Capacity identity and admission findings
 
-- Capacity report identity: `sha256:69a5efa3bbebefc9dfaa791bb5d06af0cff4da603421ffb2d34a1d83bca4ffc1`; completion: `2026-12-01T01:10:52.485866+01:00`.
-- Source revision: `650ce3506b81001101369bfa2eb5cef0de72848c`; capacity source status: `clean`.
-- Search implementation identity: `sha256:11582297543dff6c55369372642d28842ccfeceea3d602f45343af93bec8fa12`.
+- Capacity report identity: `sha256:0a8fc517c946220f8524d866620f4a0218012d00a3f91e9b29b603defb681d9b`; completion: `2026-12-01T01:54:01.172244+01:00`.
+- Source revision: `fc6f6db35915538bf027c6236a712ec547cc4b7f`; capacity source status: `clean`.
+- Search implementation identity: `sha256:7f409c1c7bbdae16ae34a2dd7142ec7e18b5bdbbe9376c5aec6a53145060477f`.
 - Dependency identity: `sha256:6de9f27afd4830b1cc03ce9a3072db00b5b17df1e86fccd88c5e6f57fff534b5` (`uv.lock` only).
 - Workstation identity: `sha256:6e58472ffe0d3d365dcd3c38f6ad45e6f1005b062e8701f3b22c5e28e07290df`; matches the prior capacity evidence.
 - Workload identity: `sha256:8d5108f70a6e0a5f8156224257d2e9597c845b29465194795f8a0b2f98a605c3`; decision: **BOUNDED**.
-- Requalification duration: 16.547s; aggregate process-tree peak working set 197,378,048 B; temporary storage peak 1,737,808 B.
+- Requalification duration: 12.735s; aggregate process-tree peak working set 186,281,984 B; temporary storage peak 1,667,072 B.
 
 The predecessor evidence was stale for the current Search source revision and dependency identity. Ticket 104 changed five Search execution/admission files: `backend/app.py`, `research_search_parallel.py`, `research_search_service.py`, `schemas.py`, and `studio_runs.py`; workstation identity was unchanged. The earlier dependency identity included frontend lockfiles and used a broader dependency set; current admission uses `uv.lock`. Source text line endings are normalized. Documentation, frontend source and locks, and test files do not participate in the declared Search source identity.
 
-Ticket 105 review found that the first requalification scope still omitted the actual Search worker and its local executor imports. The final identity schema is v3 and covers the explicit 70-entry Search executor closure, including `backend/gridlab_runs.py`, the GridLab engine/domain/execution/results/strategy dependencies, and the Results artifact-navigation path. `test_search_executor_import_closure_is_capacity_scoped` guards local imports and rejects untracked/dynamic imports. Any source change within this declared closure invalidates evidence at whole-file granularity, including an unrelated hunk in mixed modules such as `app.py` or `schemas.py`. `uv.lock` includes development dependencies, so a test-only package version change can also requalify. These are confirmed false-positive mechanisms; the complete refresh took 16.547s because expensive historical measurements were reused. If refresh cost grows, split capacity-critical code into smaller modules rather than weakening identity verification.
+Ticket 105 review found two omissions in sequence. The first scope omitted the actual Search worker and local executor imports; v3 added a 70-entry closure including `backend/gridlab_runs.py`, GridLab dependencies, and Results navigation. A final standards pass then found that Python executes parent package initializers; v3 did not include these. The final identity is schema v4 with 88 explicit entries, including `gridlab/__init__.py`, engine/core/api/strategy/research package initializers, and their imported modules. `test_search_executor_import_closure_is_capacity_scoped` now enqueues every parent package and rejects untracked/dynamic imports. Any source change within this closure invalidates evidence at whole-file granularity, including an unrelated hunk in mixed modules such as `app.py` or `schemas.py`. `uv.lock` includes development dependencies, so a test-only package version change can also requalify. These are confirmed conservative invalidation cases; the final refresh took 12.735s because historical measurements were reused. If refresh cost grows, split capacity-critical code into smaller modules rather than weakening identity verification.
 Capacity admission binds implementation/dependency/workload/data/Search/build/workstation/report identities and checks demand inputs (mode, bars, requested/replayable/projected trial counts, raw combinations, finalists, and estimated storage). Search execution separately binds the engine/build provenance, project configuration, dataset/range, benchmark, normalized search family, deterministic policy, and seed. The exact per-trial execution identity is not a calibration key; it remains checked by the authoritative Search execution and artifact/provenance path.
 
 One-trial admission uses the same BOUNDED calibration/report as larger declared workloads; there is no separate lightweight validation admission class. The existing production admission decision does admit the strictly bounded one-trial plan after checking its actual demand. No bypass or relaxed limit was added. Full 10,000-trial canonical replay remains `UNQUALIFIED`.
@@ -35,22 +35,22 @@ One-trial admission uses the same BOUNDED calibration/report as larger declared 
 
 | Profile | Measured outer wall | Target | Cold Search startup | Canonical Search stage | Artifact materialization | Trial accounting | Run storage | Peak process-tree memory | Peak temp storage |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
-| smoke | 21.244s | <60s | 5.333s | 11.205s | 0.113s | 1/1/1/1 (requested/planned/executed/completed) | 1,693,805 B | 653,905,920 B | 0 B |
-| integration | 213.880s | <300s | 5.262s | 16.070s | 0.282s | 2/2/2/2 (requested/planned/executed/completed) | 2,420,207 B | 1,462,304,768 B | 4,428,538 B |
+| smoke | 13.474s | <60s | 3.358s | 6.990s | 0.134s | 1/1/1/1 (requested/planned/executed/completed) | 1,693,807 B | 653,324,288 B | 0 B |
+| integration | 125.133s | <300s | 4.190s | 10.737s | 0.131s | 2/2/2/2 (requested/planned/executed/completed) | 2,426,415 B | 1,440,432,128 B | 4,428,538 B |
 
-The smoke profile used 21.244s of its 60s budget (38.756s headroom). Integration used 213.880s of its 300s budget (86.120s headroom). The final Ticket 76 process-parallel control passed in 156.411s under its updated 190s bound, leaving 33.589s; the former 160s bound was too close to the observed 165.392s isolated run and is no longer used. The overall integration target remains workable, but the process-parallel control has the least margin and should be remeasured if its scope changes.
+The smoke profile used 13.474s of its 60s budget (46.526s headroom). Integration used 125.133s of its 300s budget (174.867s headroom). The final Ticket 76 process-parallel control passed in 88.157s under its 190s bound (101.843s headroom). The 190s bound remains because an earlier isolated run took 165.392s; the current rerun was faster at 88.157s. The integration target has ample measured headroom; the control bound reflects observed run-to-run variance and should be remeasured if its scope changes.
 
 | Integration control | Result | Time | Scope |
 | --- | --- | ---: | --- |
-| Ticket 76 process-parallel worker contract | PASSED | 156.411s / 190s | Contract suite, separate from the admitted two-configuration Search family |
-| Candidate evidence and hard-gate controls | PASSED | 24.620s | Synthetic/development controls only |
-| Atomic holdout/package lifecycle controls | PASSED | 6.899s | Synthetic contract inputs; no production holdout read |
+| Ticket 76 process-parallel worker contract | PASSED | 88.157s / 190s | Contract suite, separate from the admitted two-configuration Search family |
+| Candidate evidence and hard-gate controls | PASSED | 13.547s | Synthetic/development controls only |
+| Atomic holdout/package lifecycle controls | PASSED | 4.697s | Synthetic contract inputs; no production holdout read |
 | Studio holdout/package route inventory | BLOCKED | Not measured | Project-scoped routes remain absent |
 
 
-Cold Search startup was 5.333s (smoke) and 5.262s (integration). Actual Search stage wall was 11.205s and 16.070s. The smoke trial worker/end-to-end times were 5.538s/5.755s; canonical replay was 2.060s and artifact encoding 0.581s. Integration ran distinct `grid.levels` 8 and 10 configurations: worker times 5.646s and 10.203s, end-to-end times 5.824s and 10.378s, canonical replay 1.907s and 6.636s, artifact encoding 0.600s and 0.542s. These per-trial durations overlap in the process-parallel profile and are not serial throughput estimates.
+Cold Search startup was 3.358s (smoke) and 4.190s (integration). Actual Search stage wall was 6.990s and 10.737s. The smoke trial worker/end-to-end times were 3.333s/3.433s; canonical replay was 1.482s and artifact encoding 0.321s. Integration ran distinct `grid.levels` 8 and 10 configurations: worker times 6.632s and 3.456s, end-to-end times 6.731s and 3.543s, canonical replay 4.683s and 1.429s, artifact encoding 0.311s and 0.308s. These per-trial durations overlap in the process-parallel profile and are not serial throughput estimates.
 
-The production Search planner validated the parameter domain, produced a two-trial family, executed static feasibility and configuration-identity deduplication (two unique configurations, zero duplicates/rejections), admitted durable submission, and ran actual process workers. Each profile persisted terminal accounting; Search job state was `COMPLETED`. The integration job configured 2 process workers with an observed high-water of 2. Both trial artifacts are sealed, durably bound, and retrieved through the lazy overview API at ordinals [0, 1].
+The production Search planner validated the parameter domain, produced a two-trial family, executed static feasibility and configuration-identity deduplication (two unique configurations, zero duplicates/rejections), admitted durable submission, and ran process workers. Each profile persisted terminal accounting; Search job state was `COMPLETED`. Smoke configured 2 workers and observed active high-water 1; integration configured 2 and observed high-water 2. Both integration trial artifacts are sealed, durably bound, and retrieved through the lazy overview API at ordinals [0, 1].
 
 ### Prior-to-current stage comparison
 
@@ -58,17 +58,17 @@ Statuses and stage durations below compare Ticket 104's original runs with the T
 
 | Stage | Smoke before → after | Integration before → after |
 | --- | --- | --- |
-| project | PASSED (0.025s) → PASSED (0.053s) | PASSED (0.030s) → PASSED (0.036s) |
-| dataset | PASSED (0.168s) → PASSED (0.724s) | PASSED (0.161s) → PASSED (0.766s) |
-| separation | PASSED (0.003s) → PASSED (0.004s) | PASSED (0.002s) → PASSED (0.003s) |
-| configuration | PASSED (0.648s) → PASSED (0.087s) | PASSED (0.554s) → PASSED (0.072s) |
-| benchmark | PASSED (0.440s) → PASSED (0.794s) | PASSED (0.401s) → PASSED (0.718s) |
-| planning | BLOCKED (0.630s) → PASSED (0.869s) | BLOCKED (0.575s) → PASSED (0.650s) |
+| project | PASSED (0.025s) → PASSED (0.034s) | PASSED (0.030s) → PASSED (0.032s) |
+| dataset | PASSED (0.168s) → PASSED (0.747s) | PASSED (0.161s) → PASSED (0.752s) |
+| separation | PASSED (0.003s) → PASSED (0.002s) | PASSED (0.002s) → PASSED (0.002s) |
+| configuration | PASSED (0.648s) → PASSED (0.033s) | PASSED (0.554s) → PASSED (0.036s) |
+| benchmark | PASSED (0.440s) → PASSED (0.421s) | PASSED (0.401s) → PASSED (0.414s) |
+| planning | BLOCKED (0.630s) → PASSED (0.430s) | BLOCKED (0.575s) → PASSED (0.445s) |
 | feasibility | BLOCKED (0.000s) → PASSED (0.000s) | BLOCKED (0.000s) → PASSED (0.000s) |
-| durable_submission | BLOCKED (0.000s) → PASSED (0.730s) | BLOCKED (0.000s) → PASSED (0.760s) |
-| canonical_execution | PASSED (2.310s) → PASSED (11.205s) | PASSED (2.318s) → PASSED (16.070s) |
+| durable_submission | BLOCKED (0.000s) → PASSED (0.472s) | BLOCKED (0.000s) → PASSED (0.456s) |
+| canonical_execution | PASSED (2.310s) → PASSED (6.990s) | PASSED (2.318s) → PASSED (10.737s) |
 | progress | PASSED (0.000s) → PASSED (0.000s) | PASSED (0.000s) → PASSED (0.000s) |
-| artifacts | BLOCKED (0.000s) → PASSED (0.113s) | BLOCKED (0.000s) → PASSED (0.282s) |
+| artifacts | BLOCKED (0.000s) → PASSED (0.134s) | BLOCKED (0.000s) → PASSED (0.131s) |
 | walk_forward | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
 | panel_robustness | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
 | evidence_binding | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
@@ -77,16 +77,16 @@ Statuses and stage durations below compare Ticket 104's original runs with the T
 | holdout_consumption | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
 | holdout_replay | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | BLOCKED (0.000s) → BLOCKED (0.000s) |
 | package | NOT_APPLICABLE (0.000s) → NOT_APPLICABLE (0.000s) | NOT_IMPLEMENTED (0.000s) → NOT_IMPLEMENTED (0.000s) |
-| studio_integration | BLOCKED (4.319s) → PASSED (14.745s) | BLOCKED (4.130s) → PASSED (19.517s) |
+| studio_integration | BLOCKED (4.319s) → PASSED (9.365s) | BLOCKED (4.130s) → PASSED (13.113s) |
 
 ### Search identities and safety
 
 - Dataset identity: `17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7`; only the verified pre-holdout SOLEUR 2021-05 monthly partition was copied into isolated run-local archives.
 - Search engine: `gridlab-engine/1.0.0`; service: `backend.research_search_service canonical executor`.
-- Smoke configuration identity: `research-config/v1:sha256:1b53d74556eb9e38ff827467bd6aa7842a286e65ecce0a028ae07c57358f2d75`; family: `sha256:667666d106ec7ae40969fb55b2fb843ed871e9bdbd1a43876803804b5df031b9`.
-- Integration configuration identity: `research-config/v1:sha256:fbcf69b0f8a1e8a7d75e590a073bdea0d7bf921a274666b363be7bc9d1f4ce7f`; family: `sha256:8718ee7b7fcea3002661068327ba5d5ebbe32ec888760d8c1416d5e134d9d311`.
-- Integration persisted job: `25b4d0e0-7d39-47de-ab2a-8b10b818c337`; process pool configured/peak active: 2/2.
-- Integration artifact bindings: 2; overview route retrieval ordinals: [0, 1]. Trial configuration identities: `research-config/v1:sha256:53e1f76f5ecb7f3fa2233d327e40057f712e979d2b3c0d240b96284c520710a6`, `research-config/v1:sha256:c5e010f70e7c334d6472623765f1b3dbfa495cc9ddcbf6598d74b3345dcf6033`. Sealed manifest digests: `92a4f48281e6caa2f0a9a4223409637ece3350bdb583e5bac00ccd9c50d424a0`, `25b770e9704c07651215dfdb69f4635554b1be246cf14c66636b66c78b6a9e66`; compressed artifact bytes: 652,167, 656,503.
+- Smoke configuration identity: `research-config/v1:sha256:d88c92e4e4a3ad73e8e7c8bb59e97fcfd666eb635bdeb1bc465c57110e9fe950`; family: `sha256:c8187d70e8800dc97c7d8c4c12357f3f9e0de1cc90584b6aca0838673162d609`.
+- Integration configuration identity: `research-config/v1:sha256:9484132ad5c5b40feb83d3ae2665c448902cd15ecdd3ddb329b7fdb59b016816`; family: `sha256:7ab551b8684b9423406e2aaed0ece7a254c9bda903836da2e9d20b5d91a4c09a`.
+- Integration persisted job: `00b5e6ae-5082-4552-b710-fd839d305779`; process pool configured/peak active: 2/2.
+- Integration artifact bindings: 2; overview route retrieval ordinals: [0, 1]. Trial configuration identities: `research-config/v1:sha256:2af443e2143c6bb79c63e6f917995ca90c7ecaefdb9a9f25dc7e1861f32e0b77`, `research-config/v1:sha256:832900fae2b733eab71b74147544b67918d6e11e6f3315d636d7de1846de0ee5`. Sealed manifest digests: `b598bdef0bd5a03a095bcf12c8fd4adaa0585d50ebd2771d15d419a95e8bba58`, `2d775a8a566afa3826b956c2eeee2cb885fd85356f92c6b161be3283fbdf8fdc`; compressed artifact bytes: 652,175, 656,515.
 - Profile qualification remains `VALIDATION_ONLY`; `real_candidate_admission_allowed=false`; locked production holdout read/consumed=false; no operational authority.
 - Search provenance is auditable and identity-bound; both measured source trees were clean. Profiles remain `VALIDATION_ONLY` and cannot authorize candidate promotion.
 - Smoke's durable Search lifecycle reports `winner_eligible=1` as a technical Search-result flag. It is not production promotion authority: the Studio workflow has no direct Search-job-to-candidate route, and candidate selection still requires separately bound Ticket 16-18 evidence and hard gates. Integration reports `winner_eligible=0`. A future direct linkage must persist and enforce validation purpose before candidate selection.

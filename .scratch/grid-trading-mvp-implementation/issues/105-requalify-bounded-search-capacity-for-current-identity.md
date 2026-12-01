@@ -39,8 +39,8 @@ Resolved on `codex/ticket-105-requalify-bounded-search-capacity`, based on
 `codex/regime-aware-research-studio-migration`; the feature branch remains
 unmerged. The final capacity report is BOUNDED for the measured Search source,
 dependencies, workload, build, and workstation. It binds source revision
-`650ce3506b81001101369bfa2eb5cef0de72848c`, source identity
-`sha256:11582297543dff6c55369372642d28842ccfeceea3d602f45343af93bec8fa12`,
+`fc6f6db35915538bf027c6236a712ec547cc4b7f`, source identity
+`sha256:7f409c1c7bbdae16ae34a2dd7142ec7e18b5bdbbe9376c5aec6a53145060477f`,
 `uv.lock` identity
 `sha256:6de9f27afd4830b1cc03ce9a3072db00b5b17df1e86fccd88c5e6f57fff534b5`,
 workload identity
@@ -48,7 +48,7 @@ workload identity
 and workstation identity
 `sha256:6e58472ffe0d3d365dcd3c38f6ad45e6f1005b062e8701f3b22c5e28e07290df`
 (Windows 11, AMD64, CPython 3.12.10/64-bit, 16 logical CPUs). The report
-identity is `sha256:69a5efa3bbebefc9dfaa791bb5d06af0cff4da603421ffb2d34a1d83bca4ffc1`.
+identity is `sha256:0a8fc517c946220f8524d866620f4a0218012d00a3f91e9b29b603defb681d9b`.
 
 ### Capacity identity findings
 
@@ -61,20 +61,21 @@ the current dependency input is `uv.lock`. Source text line endings are now
 normalized. Documentation, frontend source/lockfiles, tests, and reports do not
 participate in Search source identity.
 
-Review then found that the first Ticket 105 requalification scope omitted the
-actual Search worker and transitive local executor imports. The final identity
-uses schema `research-capacity-implementation/v3` and an explicit 70-entry
-source closure covering the Search worker, `backend/gridlab_runs.py`, GridLab
-engine/domain/execution/results/strategy dependencies, and Results artifact
-navigation. `test_search_executor_import_closure_is_capacity_scoped` checks
-local imports and rejects untracked/dynamic imports. Any change within a scoped
-file invalidates the source digest, including unrelated changes in mixed files
-such as `app.py` or `schemas.py`. A test/development package update in `uv.lock`
-also changes dependency identity. These are confirmed conservative
-requalification cases; the final refresh took 16.547 seconds because historical
-large-workload evidence was reused. It reran only the bounded 32-trial
-Search/store probe, sealing 32 artifacts and reusing all 32 on restart. The
-10,000-trial full canonical replay remains `UNQUALIFIED`.
+The first Ticket 105 identity scope omitted actual Search worker and transitive
+executor imports. Its 70-file v3 expansion still omitted parent package
+initializers, which Python executes before imported leaf modules. The final
+schema v4 closure has 88 explicit files, including GridLab root, engine, core,
+API, strategy, and research package initializers and their imported modules.
+`test_search_executor_import_closure_is_capacity_scoped` follows local imports
+and enqueues every parent package initializer; it rejects untracked or dynamic
+imports. A change to any scoped file invalidates the source digest at whole-file
+granularity, even an unrelated hunk in mixed modules such as `app.py` or
+`schemas.py`. A development or test dependency version change in `uv.lock` also
+changes dependency identity. These whole-file and lockfile invalidations are
+confirmed conservative behavior. Refresh took 12.735 seconds with historical
+large-workload evidence reused; the bounded 32-trial Search/store probe was
+rerun, sealing 32 artifacts and reusing all 32 after restart. The 10,000-trial
+full canonical replay remains `UNQUALIFIED`.
 
 Admission binds the Search implementation and compatible source revision,
 backend dependency lock, workload/capacity-boundary/data/Search/build/report
@@ -86,10 +87,12 @@ provenance separately binds engine/build, project configuration, dataset/range,
 benchmark, normalized search family/domains, policy, and seed.
 
 A single-trial plan uses the same BOUNDED capacity evidence and fail-closed
-production admission decision as larger declared workloads, with its smaller
-actual demand checked at admission. There is no separate lightweight validation
-admission class. Validation profiles remain `VALIDATION_ONLY`; they cannot
-authorize candidate promotion. The smoke lifecycle's `winner_eligible=1` is a
+production admission decision as larger declared workloads, with its actual
+demand checked against the declared limits. The architecture has no separate
+lightweight validation evidence class. The existing bounded profile does admit
+strictly bounded validation Search while preserving production admission
+checks. Validation remains `VALIDATION_ONLY`; it cannot authorize candidate
+promotion. The smoke lifecycle's `winner_eligible=1` is a
 technical Search-result flag, not promotion authority. Current Studio candidate
 selection has no direct Search-job-to-candidate route and requires separately
 bound Ticket 16-18 evidence and hard gates. Any future direct linkage must
@@ -97,40 +100,44 @@ persist and enforce validation purpose.
 
 ### Actual Ticket 104 Search profiles
 
-Both profiles ran from a clean source tree using the authoritative durable
-Research Search service and process workers. Parameter validation, static
-feasibility, configuration deduplication, durable submission, accounting, and
-sealed artifact retrieval passed. Smoke admitted/completed 1/1 trials and
-retrieved ordinal 0. Integration admitted/completed 2/2 distinct configurations
-(`grid.levels` 8 and 10), configured two workers with an active-worker
-high-water of two, and retrieved artifact ordinals 0 and 1. Search result,
-configuration, dataset/range, engine/build, manifest, and artifact identities
-are preserved in the readiness report.
+Both profiles ran from clean source revision
+`67e315fee0d76cf37cf33b6b1c5ffe11276e8bb4` through the authoritative durable
+Research Search service and actual process workers. Parameter validation,
+static feasibility, configuration deduplication, durable submission, planned/
+executed/completed accounting, and sealed artifact materialization and
+retrieval passed. Smoke admitted/completed 1/1 trials and retrieved ordinal 0.
+Integration admitted/completed 2/2 distinct configurations (`grid.levels` 8
+and 10), configured two workers with an active-worker high-water of two, and
+retrieved artifacts at ordinals 0 and 1. Search result, configuration,
+dataset/range, engine/build, manifest, and artifact identities are preserved in
+the readiness report. Both profiles are `VALIDATION_ONLY`.
 
 | Measurement | Smoke | Integration |
 | --- | ---: | ---: |
-| Measured outer wall | 21.244s | 213.880s |
-| Runner-reported wall | 20.609s | 213.306s |
-| Cold Search startup | 5.333s | 5.262s |
-| Canonical Search stage | 11.205s | 16.070s |
-| Trial worker duration | 5.538s | 5.646s; 10.203s subsequent |
-| Trial end-to-end duration | 5.755s | 5.824s; 10.378s subsequent |
-| Canonical replay | 2.060s | 1.907s; 6.636s subsequent |
-| Artifact encoding | 0.581s | 0.600s; 0.542s subsequent |
-| Artifact materialization | 0.113s | 0.282s |
-| Peak process-tree memory | 653,905,920 B | 1,462,304,768 B |
-| Persisted run storage | 1,693,805 B | 2,420,207 B |
+| Measured outer wall | 13.474s | 125.133s |
+| Runner-reported wall | 13.146s | 124.187s |
+| Cold Search startup | 3.358s | 4.190s |
+| Canonical Search stage | 6.990s | 10.737s |
+| First trial worker duration | 3.333s | 6.632s |
+| Subsequent trial worker duration | n/a | 3.456s |
+| First trial end-to-end duration | 3.433s | 6.731s |
+| Subsequent trial end-to-end duration | n/a | 3.543s |
+| First / subsequent canonical replay | 1.482s / n/a | 4.683s / 1.429s |
+| Artifact encoding (first / subsequent) | 0.321s / n/a | 0.311s / 0.308s |
+| Artifact materialization | 0.134s | 0.131s |
+| Peak process-tree memory | 653,324,288 B | 1,440,432,128 B |
+| Persisted run storage | 1,693,807 B | 2,426,415 B |
 | Peak temporary storage | 0 B | 4,428,538 B |
-| Profile target/headroom | 60s / 38.756s | 300s / 86.120s |
+| Profile target / headroom | 60s / 46.526s | 300s / 174.867s |
 
-The process-parallel contract passed in 156.411s under its updated 190s bound
-(33.589s headroom). The former 160s sublimit was too close to the observed
-165.392s isolated execution and has been raised based on that measurement. The
-integration wrapper completed within its 300s target. Its CLI exits 1 because
-later walk-forward, panel, candidate, holdout, and package stages remain blocked
-or unimplemented; Search itself completed without failure. Candidate-evidence
-controls took 24.620s and synthetic atomic holdout/package controls took
-6.899s; neither accessed the production holdout.
+The process-parallel contract passed in 88.157s under its 190s bound
+(101.843s headroom). The bound remains conservative because an earlier isolated
+run took 165.392s. Candidate-evidence controls took 13.547s, and synthetic
+atomic holdout/package controls took 4.697s; neither accessed the production
+holdout. The integration wrapper exits 1 because later walk-forward, panel,
+candidate, holdout, and package stages remain blocked or unimplemented; actual
+Search passed. No independent GridLab execution is used as evidence for this
+Search result.
 
 The next actual integration blocker is development walk-forward: the only
 verified pre-holdout input is the one-month SOLEUR 2021-05 partition and cannot

@@ -93,6 +93,15 @@ def test_search_executor_import_closure_is_capacity_scoped() -> None:
                 return package_file
         return None
 
+    def resolvable_alias_imports(
+        target: str, aliases: list[ast.alias]
+    ) -> list[str]:
+        return [
+            imported
+            for imported in (f"{target}.{alias.name}" for alias in aliases)
+            if resolve_module(imported) is not None
+        ]
+
     def enqueue_import_with_package_initializers(module: str) -> None:
         parts = module.split(".")
         for length in range(1, len(parts) + 1):
@@ -146,13 +155,8 @@ def test_search_executor_import_closure_is_capacity_scoped() -> None:
                     for package in package_roots
                 ):
                     enqueue_import_with_package_initializers(target)
-                    if node.module is None:
-                        for imported in (
-                            f"{target}.{alias.name}"
-                            for alias in node.names
-                            if resolve_module(f"{target}.{alias.name}") is not None
-                        ):
-                            enqueue_import_with_package_initializers(imported)
+                    for imported in resolvable_alias_imports(target, node.names):
+                        enqueue_import_with_package_initializers(imported)
             elif isinstance(node, ast.Call) and (
                 isinstance(node.func, ast.Name)
                 and node.func.id == "__import__"
@@ -178,6 +182,11 @@ def test_search_executor_import_closure_is_capacity_scoped() -> None:
     )
     assert not dynamic_imports, f"runtime source closure has dynamic imports: {dynamic_imports}"
     assert not missing, f"Search executor local imports are outside capacity scope: {missing}"
+    package_alias = ast.parse("from backend import benchmark_registry").body[0]
+    assert isinstance(package_alias, ast.ImportFrom)
+    assert resolvable_alias_imports("backend", package_alias.names) == [
+        "backend.benchmark_registry"
+    ]
 
 
 def test_bounded_canonical_search_is_admitted_inside_measured_envelope() -> None:

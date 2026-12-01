@@ -42,7 +42,7 @@ TRIAL_FAMILY_BUDGET_SECONDS = {512: 15.0 * 60.0}
 STAGED_FAMILY_BUDGET_SECONDS = 60.0
 CAPACITY_REPORT_IDENTITY_SCHEMA = "ticket-79-capacity-report/v1"
 CAPACITY_BOUNDARY_VERSION = "research-capacity-boundaries/v1"
-CAPACITY_IMPLEMENTATION_IDENTITY_SCHEMA = "research-capacity-implementation/v4"
+CAPACITY_IMPLEMENTATION_IDENTITY_SCHEMA = "research-capacity-implementation/v5"
 _CAPACITY_IMPLEMENTATION_SOURCE_PATHS = (
     Path("gridlab-studio/backend/research_capacity.py"),
     Path("gridlab-studio/backend/research_search.py"),
@@ -69,6 +69,7 @@ _CAPACITY_IMPLEMENTATION_SOURCE_PATHS = (
     Path("gridlab-studio/backend/research_results.py"),
     Path("gridlab-studio/backend/research_static_feasibility.py"),
     Path("gridlab-studio/backend/research_timing.py"),
+    Path("gridlab-studio/backend/service.py"),
     Path("gridlab-studio/backend/studio_analysis.py"),
     Path("gridlab-studio/backend/studio_panels.py"),
     Path("gridlab/src/gridlab/__init__.py"),
@@ -78,6 +79,7 @@ _CAPACITY_IMPLEMENTATION_SOURCE_PATHS = (
     Path("gridlab/src/gridlab/accounting/ledger.py"),
     Path("gridlab/src/gridlab/api/facade.py"),
     Path("gridlab/src/gridlab/api/__init__.py"),
+    Path("gridlab/src/gridlab/api/canonical_translation.py"),
     Path("gridlab/src/gridlab/config/__init__.py"),
     Path("gridlab/src/gridlab/config/config.py"),
     Path("gridlab/src/gridlab/config/models.py"),
@@ -110,12 +112,16 @@ _CAPACITY_IMPLEMENTATION_SOURCE_PATHS = (
     Path("gridlab/src/gridlab/indicators/regime.py"),
     Path("gridlab/src/gridlab/research/regime_evidence.py"),
     Path("gridlab/src/gridlab/research/__init__.py"),
+    Path("gridlab/src/gridlab/research/adverse_execution.py"),
+    Path("gridlab/src/gridlab/research/candidate_selection.py"),
     Path("gridlab/src/gridlab/research/development_holdout.py"),
     Path("gridlab/src/gridlab/research/execution_identity.py"),
     Path("gridlab/src/gridlab/research/execution_policy.py"),
     Path("gridlab/src/gridlab/research/grid_search.py"),
     Path("gridlab/src/gridlab/research/holdout_package.py"),
     Path("gridlab/src/gridlab/research/monte_carlo.py"),
+    Path("gridlab/src/gridlab/research/panel_robustness.py"),
+    Path("gridlab/src/gridlab/research/regime_classifiers.py"),
     Path("gridlab/src/gridlab/research/robustness.py"),
     Path("gridlab/src/gridlab/research/transition_posture.py"),
     Path("gridlab/src/gridlab/research/walk_forward.py"),
