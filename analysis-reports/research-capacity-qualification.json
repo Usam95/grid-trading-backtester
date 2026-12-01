@@ -141,9 +141,9 @@
         "workload_id": "result-section-navigation"
       }
     ],
-    "report_identity": "sha256:23fcc1ac4b624e97be6a3b30715b9117a1d2da97f3d2419e0469177e996461ff",
+    "report_identity": "sha256:69a5efa3bbebefc9dfaa791bb5d06af0cff4da603421ffb2d34a1d83bca4ffc1",
     "schema_version": "research-capacity-calibration/v1",
-    "source_revision": "44285bdab58fc7632ff691db945e1acfff1da598",
+    "source_revision": "650ce3506b81001101369bfa2eb5cef0de72848c",
     "status": "BOUNDED",
     "warnings": [
       "The declared archive input is a deterministic synthetic qualification fixture, not a Binance production archive.",
@@ -224,7 +224,7 @@
     }
   },
   "completion": {
-    "completed_at": "2026-12-01T00:14:48.912530+01:00",
+    "completed_at": "2026-12-01T01:10:52.485866+01:00",
     "exit_code": 0,
     "status": "COMPLETED"
   },
@@ -273,7 +273,7 @@
     }
   },
   "environment": {
-    "capacity_implementation_identity": "sha256:cc209f58c90844374cd2262b2eb08a9e5ef514b94f65d47d230e9d6b45f3234e",
+    "capacity_implementation_identity": "sha256:11582297543dff6c55369372642d28842ccfeceea3d602f45343af93bec8fa12",
     "capacity_scope_status": "clean",
     "cpu_count": 16,
     "dependency_identity": "sha256:6de9f27afd4830b1cc03ce9a3072db00b5b17df1e86fccd88c5e6f57fff534b5",
@@ -286,9 +286,9 @@
     "processor": "AMD64 Family 25 Model 116 Stepping 1, AuthenticAMD",
     "python": "3.12.10",
     "python_implementation": "CPython",
-    "source_revision": "44285bdab58fc7632ff691db945e1acfff1da598"
+    "source_revision": "650ce3506b81001101369bfa2eb5cef0de72848c"
   },
-  "generated_at": "2026-12-01T00:14:48.912530+01:00",
+  "generated_at": "2026-12-01T01:10:52.485866+01:00",
   "limits": [
     {
       "budget": 4.8,
@@ -438,9 +438,9 @@
     "section_read_succeeded": true
   },
   "qualification": {
-    "build_identity": "sha256:bb1fab2ab3885e19cdfe2686dd7787435d44b9361a060352256480e18f7e55fa",
+    "build_identity": "sha256:dbcec1537d53eeb6f20cd958c0c9aa7280606731c1f7b89ad5dcef6e48a853b3",
     "capacity_evidence_is_not_profitability": true,
-    "capacity_implementation_identity": "sha256:cc209f58c90844374cd2262b2eb08a9e5ef514b94f65d47d230e9d6b45f3234e",
+    "capacity_implementation_identity": "sha256:11582297543dff6c55369372642d28842ccfeceea3d602f45343af93bec8fa12",
     "capacity_scope_status": "clean",
     "data_identity": "sha256:9af71ac8f337e3f5241f169f6eada0fa18fae11451b4ef0d792b10ec6a070f07",
     "decision": "BOUNDED",
@@ -484,14 +484,14 @@
       "finalist_ordinals": [
         0
       ],
-      "first_elapsed_seconds": 4.600969899998745,
+      "first_elapsed_seconds": 5.125862699991558,
       "first_executed_trials": 32,
       "first_status": "COMPLETED",
-      "full_status_bytes": 252896,
+      "full_status_bytes": 252920,
       "immutable_artifact_bindings": 32,
-      "operator_status_bytes": 91416,
+      "operator_status_bytes": 91428,
       "production_path": "research_search_service.execute_research_search_job",
-      "restart_reuse_elapsed_seconds": 5.6662127999879885,
+      "restart_reuse_elapsed_seconds": 4.746661600016523,
       "second_executed_trials": 0,
       "second_reused_trials": 32,
       "second_status": "COMPLETED",
@@ -501,7 +501,7 @@
     "reuse_policy": "exact_identity_only; changed economic, engine, build, dependency, data, or search identity invalidates reuse",
     "schema_version": "ticket92-research-capacity-qualification/v1",
     "search_identity": "sha256:3208a19e1bdda12418acca33baba430dad922ecbaf5f333f6ddcd84026d335d7",
-    "source_revision": "44285bdab58fc7632ff691db945e1acfff1da598",
+    "source_revision": "650ce3506b81001101369bfa2eb5cef0de72848c",
     "source_status": "clean",
     "trading_authority_granted": false,
     "workload_identity": "sha256:8d5108f70a6e0a5f8156224257d2e9597c845b29465194795f8a0b2f98a605c3"
@@ -1206,14 +1206,14 @@
       "finalist_ordinals": [
         0
       ],
-      "first_elapsed_seconds": 4.600969899998745,
+      "first_elapsed_seconds": 5.125862699991558,
       "first_executed_trials": 32,
       "first_status": "COMPLETED",
-      "full_status_bytes": 252896,
+      "full_status_bytes": 252920,
       "immutable_artifact_bindings": 32,
-      "operator_status_bytes": 91416,
+      "operator_status_bytes": 91428,
       "production_path": "research_search_service.execute_research_search_job",
-      "restart_reuse_elapsed_seconds": 5.6662127999879885,
+      "restart_reuse_elapsed_seconds": 4.746661600016523,
       "second_executed_trials": 0,
       "second_reused_trials": 32,
       "second_status": "COMPLETED",

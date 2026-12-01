@@ -3,9 +3,9 @@
 - Qualification schema: `research-capacity-qualification/v1`
 - Boundary schema: `research-capacity-boundaries/v1`
 - Workload declaration: `research-capacity-workloads/v1`
-- Report identity: `sha256:23fcc1ac4b624e97be6a3b30715b9117a1d2da97f3d2419e0469177e996461ff`
+- Report identity: `sha256:69a5efa3bbebefc9dfaa791bb5d06af0cff4da603421ffb2d34a1d83bca4ffc1`
 - Workstation identity: `sha256:6e58472ffe0d3d365dcd3c38f6ad45e6f1005b062e8701f3b22c5e28e07290df`
-- Capacity-scope identity: `sha256:cc209f58c90844374cd2262b2eb08a9e5ef514b94f65d47d230e9d6b45f3234e`
+- Capacity-scope identity: `sha256:11582297543dff6c55369372642d28842ccfeceea3d602f45343af93bec8fa12`
 - Decision: **BOUNDED**
 
 This is a bounded local research-capacity decision. Capacity evidence is not profitability evidence, does not validate a strategy, and grants no Paper, Testnet, live, or real-funds authority.
@@ -32,16 +32,16 @@ Ticket 79's expensive measurements are retained as raw evidence with their origi
 | Warm 93,000-bar canonical replay | 2.001619s; RSS 525963264 B | predecessor measurement, source-bound |
 | Warm 525,600-bar canonical replay | 10.521201s; RSS 1989275648 B | predecessor measurement, source-bound |
 | 512-trial / 90-day family | 842.283514s; CPU 768.224%; memory 613236736 B | predecessor measurement, source-bound |
-| Bounded production path | 4.600970s; 32 trials; 32 artifact bindings | current scoped implementation |
+| Bounded production path | 5.125863s; 32 trials; 32 artifact bindings | current scoped implementation |
 | Restart/cache reuse | executed 0; reused 32; cache reuse `True` | proven |
 | Artifact sealing / disk growth | 0.453536s; 22106112 B | raw staged evidence |
 | Heartbeat | max 823.145 ms vs 50.0 ms target | bounded lifecycle policy; target missed |
-| Lifecycle metadata | full snapshot 11,155,116 B; Ticket 81 operator projection 91,416 B | polling uses compact projection; full snapshot target not supported |
+| Lifecycle metadata | full snapshot 11,155,116 B; Ticket 81 operator projection 91,428 B | polling uses compact projection; full snapshot target not supported |
 | Cancellation / retry | 125.592 ms; worker retry `True` | proven in predecessor controls |
 
 ## Identity and reuse rules
 
-- Current report source revision at measurement: `44285bdab58fc7632ff691db945e1acfff1da598`; current capacity-scope identity: `sha256:cc209f58c90844374cd2262b2eb08a9e5ef514b94f65d47d230e9d6b45f3234e`.
+- Current report source revision at measurement: `650ce3506b81001101369bfa2eb5cef0de72848c`; current capacity-scope identity: `sha256:11582297543dff6c55369372642d28842ccfeceea3d602f45343af93bec8fa12`.
 - Dependency identity: `sha256:6de9f27afd4830b1cc03ce9a3072db00b5b17df1e86fccd88c5e6f57fff534b5`; workload identity: `sha256:8d5108f70a6e0a5f8156224257d2e9597c845b29465194795f8a0b2f98a605c3`; data/input identity: `sha256:9af71ac8f337e3f5241f169f6eada0fa18fae11451b4ef0d792b10ec6a070f07`; search identity: `sha256:3208a19e1bdda12418acca33baba430dad922ecbaf5f333f6ddcd84026d335d7`.
 - Reused predecessor report `sha256:2a6c973f0e87737d87a3b78c2fba3f58ceb5236955472901414662bdbbdf135b` only as source-bound historical measurements. A changed economic, engine, build, dependency, data, or search identity invalidates artifact reuse; the existing exact cache identity remains authoritative.
 - Capacity source status at measurement: `clean`. Only the declared Search source paths and `uv.lock` determine this status; unrelated documentation, frontend, test, and report edits do not mark capacity inputs dirty.
