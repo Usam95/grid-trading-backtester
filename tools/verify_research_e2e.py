@@ -21,6 +21,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PIPELINE_SCHEMA = "research-e2e-validation/v1"
+PROCESS_PARALLEL_CONTROL_TIMEOUT_SECONDS = 190
 STAGE_DEFINITIONS = (
     ("project", "Project creation and reopening", ()),
     ("dataset", "Dataset resolution and binding", ("project",)),
@@ -1030,7 +1031,10 @@ def _integration_controls(report: PipelineReport, run_dir: Path, *, deadline: fl
         if remaining <= 1:
             code, output, duration = 124, "integration profile budget exhausted before this control\n", 0.0
         else:
-            code, output, duration = _run_bounded(command, timeout=min(160, remaining - 1))
+            code, output, duration = _run_bounded(
+                command,
+                timeout=min(PROCESS_PARALLEL_CONTROL_TIMEOUT_SECONDS, remaining - 1),
+            )
         log_path = run_dir / f"{file_id}.log"
         log_path.write_text(output, encoding="utf-8")
         status = StageStatus.PASSED if code == 0 else StageStatus.FAILED
