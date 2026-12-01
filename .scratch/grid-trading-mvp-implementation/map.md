@@ -79,17 +79,21 @@
 
 - Ticket 105 — resolved on `codex/ticket-105-requalify-bounded-search-capacity`,
   based on `codex/regime-aware-research-studio-migration`; feature branch not
-  merged. Capacity source/dependency identity was narrowed to Search and
-  canonical execution inputs, line endings were normalized, and unrelated
-  frontend locks/docs/tests no longer invalidate capacity scope. The current
-  workstation qualified `BOUNDED`; requalification took 17.072s and reused the
-  historical large-workload measurements. Actual durable Search smoke completed
-  1/1 trials in 21.303s; integration completed 2/2 distinct configurations in
-  211.555s with two active process workers. Artifacts were sealed and persisted,
-  and the representative result was retrieved through the Studio API. Both
-  profiles remain `VALIDATION_ONLY`; the 10,000-trial full canonical replay is
-  still unqualified. Walk-forward/panel data and candidate-scoped holdout/package
-  routes remain the next integration blockers. No holdout was accessed. See
+  merged. Capacity identity schema v3 now covers the explicit 70-entry Search
+  executor import closure, including the GridLab run adapter and Results
+  navigation; an import-closure regression guards the scope. Documentation,
+  frontend source/locks, and tests do not invalidate source scope. Whole-file
+  mixed modules and development dependencies in `uv.lock` remain confirmed
+  conservative invalidation cases. Source revision `650ce350`, capacity identity
+  `sha256:11582297543dff6c55369372642d28842ccfeceea3d602f45343af93bec8fa12`,
+  and unchanged workstation qualified `BOUNDED`; refresh
+  took 16.547s with historical large-workload evidence reused. Actual durable
+  Search smoke completed 1/1 in 21.244s; integration completed 2/2 distinct
+  configurations in 213.880s with two process workers. Both sealed artifacts
+  were retrieved (ordinals 0 and 1). Results remain `VALIDATION_ONLY`; no
+  promotion authority or holdout access. The next blocker is the one-month
+  walk-forward calendar, then the five-symbol panel and candidate/holdout/package
+  route gaps. The 10,000-trial full canonical replay remains unqualified. See
   [Ticket 105](issues/105-requalify-bounded-search-capacity-for-current-identity.md)
   and the updated [Ticket 104 readiness report](../../analysis-reports/ticket-104-research-e2e-readiness.md).
 

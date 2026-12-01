@@ -7,9 +7,9 @@
   "production_holdout_consumed": false,
   "real_candidate_admission_allowed": false,
   "source": {
-    "commit": "7b37d29d629f364db685a9044b7016e66b861b78",
-    "status": "dirty",
-    "tree_identity": "d1ab993f89891da05e56975a083a3e38d410ccc3317b5904a3a6ba6d3bbc8a46",
+    "commit": "6004531841afeafbc11ac4705e8cb6628190fb89",
+    "status": "clean",
+    "tree_identity": "6058ac7c5b964ce4c48f794f2de3f25be4f0b4152268a56c82123c0ac1785809",
     "dependency_identity": "4a50bf228d49e52a71ac0873399441fd51be6b512128871c2e4080bfe43df27e"
   },
   "dataset": {
@@ -54,33 +54,33 @@
   ],
   "profiles": {
     "smoke": {
-      "validation_id": "ticket105-smoke-complete",
-      "report": ".artifacts/research-e2e/ticket105-smoke-complete/report.json",
+      "validation_id": "ticket105-smoke-final190",
+      "report": ".artifacts/research-e2e/ticket105-smoke-final190/report.json",
       "cli_exit_code": 0,
       "target_wall_seconds": 60,
       "qualification": "VALIDATION_ONLY",
-      "source_commit": "7b37d29d629f364db685a9044b7016e66b861b78",
-      "source_status": "dirty",
-      "source_tree_identity": "c9dfac729e2d0e2122f502ee62e24d1407988e46e9b92c4d69816202a4e328cb",
+      "source_commit": "6004531841afeafbc11ac4705e8cb6628190fb89",
+      "source_status": "clean",
+      "source_tree_identity": "6058ac7c5b964ce4c48f794f2de3f25be4f0b4152268a56c82123c0ac1785809",
       "dependency_identity": "4a50bf228d49e52a71ac0873399441fd51be6b512128871c2e4080bfe43df27e",
-      "configuration_identity": "research-config/v1:sha256:2e6b96399e4a181a1dd3490e48c47f0f88cd76fade6a972396d033a257e40f62",
+      "configuration_identity": "research-config/v1:sha256:1b53d74556eb9e38ff827467bd6aa7842a286e65ecce0a028ae07c57358f2d75",
       "timing_seconds": {
-        "total_cli": 21.302828,
-        "instrumented_wall": 21.916858,
-        "worker": 19.059305,
-        "cold_start": 5.731562,
-        "first_canonical_execution": 11.223155,
+        "total_cli": 20.609122,
+        "instrumented_wall": 21.243573,
+        "worker": 18.678939,
+        "cold_start": 5.332784,
+        "first_canonical_execution": 11.205221,
         "warm_canonical_execution": null,
-        "artifact_retrieval": 0.12042540000402369
+        "artifact_retrieval": 0.11324659999809228
       },
       "resources": {
-        "process_cpu_seconds": 9.921875,
-        "rss_bytes": 206524416,
-        "peak_rss_bytes": 214949888,
-        "aggregate_peak_process_tree_working_set_bytes": 636960768,
-        "storage_bytes": 1693649,
+        "process_cpu_seconds": 9.546875,
+        "rss_bytes": 208699392,
+        "peak_rss_bytes": 215760896,
+        "aggregate_peak_process_tree_working_set_bytes": 653905920,
+        "storage_bytes": 1693805,
         "peak_temporary_storage_bytes": 0,
-        "disk_free_bytes": 22614970368
+        "disk_free_bytes": 22431154176
       },
       "trial_accounting": {
         "admission": "admitted",
@@ -97,32 +97,32 @@
         [
           "project",
           "PASSED",
-          0.056
+          0.053
         ],
         [
           "dataset",
           "PASSED",
-          0.693
+          0.724
         ],
         [
           "separation",
           "PASSED",
-          0.005
+          0.004
         ],
         [
           "configuration",
           "PASSED",
-          0.044
+          0.087
         ],
         [
           "benchmark",
           "PASSED",
-          0.821
+          0.794
         ],
         [
           "planning",
           "PASSED",
-          0.855
+          0.869
         ],
         [
           "feasibility",
@@ -132,12 +132,12 @@
         [
           "durable_submission",
           "PASSED",
-          0.954
+          0.73
         ],
         [
           "canonical_execution",
           "PASSED",
-          11.223
+          11.205
         ],
         [
           "progress",
@@ -147,7 +147,7 @@
         [
           "artifacts",
           "PASSED",
-          0.12
+          0.113
         ],
         [
           "walk_forward",
@@ -192,7 +192,7 @@
         [
           "studio_integration",
           "PASSED",
-          14.939
+          14.745
         ]
       ],
       "stage_details": {
@@ -216,7 +216,7 @@
             "normalized_sha256": "3761f1394a6c196d8dc58db2fbf6aa9d0c3aa635be0025f9b4fa69dd6dbdbb5b",
             "partition": "5d95a96db34bed61512273408e64fa45837085a0e94f77e0732841a43270d2d2",
             "range": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2",
-            "selection": "8a97db4c352ba7821238a93249f3f784c1cf2e4bc4dc6bb07f17cb9b4edac7fe"
+            "selection": "6c6f72e2551a270a0bea40e1b4bb15af485d4c30606f8d64de8afa4d044b252c"
           },
           "measurements": {
             "archive_bytes": 220648,
@@ -244,7 +244,7 @@
             "range": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2"
           },
           "output_identities": {
-            "configuration": "research-config/v1:sha256:2e6b96399e4a181a1dd3490e48c47f0f88cd76fade6a972396d033a257e40f62"
+            "configuration": "research-config/v1:sha256:1b53d74556eb9e38ff827467bd6aa7842a286e65ecce0a028ae07c57358f2d75"
           },
           "measurements": {}
         },
@@ -254,7 +254,7 @@
           ],
           "input_identities": {},
           "output_identities": {
-            "selection": "sha256:b12cc37a352b4024bdc37d103f1194f35fafad0198d9d2d4295050529ebeddd5"
+            "selection": "sha256:4678162766789ff97ac1581f09315f07f1f8e9ea622dd256c8960330d94fd46f"
           },
           "measurements": {}
         },
@@ -264,7 +264,7 @@
           ],
           "input_identities": {},
           "output_identities": {
-            "family": "sha256:4c0651d9bfceb2b7eb81e8bdb234b4c49f5cc10b327152290ca1cd9915b8b4a3"
+            "family": "sha256:667666d106ec7ae40969fb55b2fb843ed871e9bdbd1a43876803804b5df031b9"
           },
           "measurements": {}
         },
@@ -282,8 +282,8 @@
           ],
           "input_identities": {},
           "output_identities": {
-            "family": "sha256:4c0651d9bfceb2b7eb81e8bdb234b4c49f5cc10b327152290ca1cd9915b8b4a3",
-            "job": "ff304461-b13f-44eb-9824-d41fbcedce68"
+            "family": "sha256:667666d106ec7ae40969fb55b2fb843ed871e9bdbd1a43876803804b5df031b9",
+            "job": "3ce5f499-8f67-4b6e-bc5b-fb160b8485bf"
           },
           "measurements": {}
         },
@@ -292,9 +292,9 @@
             "canonical engine executed through the durable research-search worker"
           ],
           "input_identities": {
-            "configuration": "research-config/v1:sha256:2e6b96399e4a181a1dd3490e48c47f0f88cd76fade6a972396d033a257e40f62",
+            "configuration": "research-config/v1:sha256:1b53d74556eb9e38ff827467bd6aa7842a286e65ecce0a028ae07c57358f2d75",
             "dataset": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
-            "family": "sha256:4c0651d9bfceb2b7eb81e8bdb234b4c49f5cc10b327152290ca1cd9915b8b4a3"
+            "family": "sha256:667666d106ec7ae40969fb55b2fb843ed871e9bdbd1a43876803804b5df031b9"
           },
           "output_identities": {
             "engine": "gridlab-engine/1.0.0",
@@ -326,14 +326,15 @@
         },
         "artifacts": {
           "details": [
-            "result catalogue and sealed trial artifact retrieved through Studio API",
-            "artifact_digest=7bd2c4113a6c14a2bfb382c74c34807fe2285b10475f7e322a54f48d5660b6e3"
+            "result catalogue and every completed trial's sealed artifact retrieved through Studio API",
+            "trial=0; artifact_id=research-artifact:7fd7baf0845abb4521a6af0df5e59b39c10450649a798b7d8f84d115009d3dc1; artifact_digest=c0e9e2a9660fa1fc046bd1b226215ce7b437cd69b7d94ce4ec27628491bc1b23"
           ],
           "input_identities": {},
           "output_identities": {
-            "artifact": "research-artifact:c4a3afc0c8f4b1948ff4cdfa8b159c01f895b8647065f63a1f33ca895ef29802",
-            "artifact_digest": "7bd2c4113a6c14a2bfb382c74c34807fe2285b10475f7e322a54f48d5660b6e3",
-            "result": "research-result:sha256:2035936b56837641662f77be0c51a0cd8ff846a80344c42b568584e34c64cfec"
+            "artifact": "research-artifact:7fd7baf0845abb4521a6af0df5e59b39c10450649a798b7d8f84d115009d3dc1",
+            "artifact_digest": "c0e9e2a9660fa1fc046bd1b226215ce7b437cd69b7d94ce4ec27628491bc1b23",
+            "result": "research-result:sha256:2f73515b2940c1a14d011c202d5567c643a78976e111331a2f613542d00bec1a",
+            "retrieval_ordinals": "0"
           },
           "measurements": {}
         },
@@ -420,16 +421,17 @@
       },
       "controls": [],
       "canonical_result": {
-        "job_id": "ff304461-b13f-44eb-9824-d41fbcedce68",
-        "family_identity": "sha256:4c0651d9bfceb2b7eb81e8bdb234b4c49f5cc10b327152290ca1cd9915b8b4a3",
+        "job_id": "3ce5f499-8f67-4b6e-bc5b-fb160b8485bf",
+        "family_identity": "sha256:667666d106ec7ae40969fb55b2fb843ed871e9bdbd1a43876803804b5df031b9",
         "artifact": {
-          "artifact": "research-artifact:c4a3afc0c8f4b1948ff4cdfa8b159c01f895b8647065f63a1f33ca895ef29802",
-          "artifact_digest": "7bd2c4113a6c14a2bfb382c74c34807fe2285b10475f7e322a54f48d5660b6e3",
-          "result": "research-result:sha256:2035936b56837641662f77be0c51a0cd8ff846a80344c42b568584e34c64cfec"
+          "artifact": "research-artifact:7fd7baf0845abb4521a6af0df5e59b39c10450649a798b7d8f84d115009d3dc1",
+          "artifact_digest": "c0e9e2a9660fa1fc046bd1b226215ce7b437cd69b7d94ce4ec27628491bc1b23",
+          "result": "research-result:sha256:2f73515b2940c1a14d011c202d5567c643a78976e111331a2f613542d00bec1a",
+          "retrieval_ordinals": "0"
         }
       },
       "durable_search": {
-        "job_id": "ff304461-b13f-44eb-9824-d41fbcedce68",
+        "job_id": "3ce5f499-8f67-4b6e-bc5b-fb160b8485bf",
         "status": "COMPLETED",
         "phase": "SEALED",
         "configured_workers": 2,
@@ -440,25 +442,33 @@
         "invalid_trials": 0,
         "duplicate_trials": 0,
         "rejected_trials": 0,
-        "memory_high_water_bytes": 239632384,
-        "parallel_efficiency": 0.27414679197612873,
+        "memory_high_water_bytes": 240627712,
+        "parallel_efficiency": 0.28411279174438303,
         "winner_eligible": 1,
+        "trial_timings": {
+          "0": {
+            "worker_seconds": 5.537745500012534,
+            "end_to_end_seconds": 5.755132800026331,
+            "canonical_replay_seconds": 2.0603767999855336,
+            "artifact_encoding_seconds": 0.5805605000059586
+          }
+        },
         "artifact_bindings": [
           {
             "trial_ordinal": 0,
-            "artifact_id": "research-artifact:c4a3afc0c8f4b1948ff4cdfa8b159c01f895b8647065f63a1f33ca895ef29802",
-            "result_id": "research-result:sha256:2035936b56837641662f77be0c51a0cd8ff846a80344c42b568584e34c64cfec",
-            "configuration_identity": "research-config/v1:sha256:2e6b96399e4a181a1dd3490e48c47f0f88cd76fade6a972396d033a257e40f62",
+            "artifact_id": "research-artifact:7fd7baf0845abb4521a6af0df5e59b39c10450649a798b7d8f84d115009d3dc1",
+            "result_id": "research-result:sha256:2f73515b2940c1a14d011c202d5567c643a78976e111331a2f613542d00bec1a",
+            "configuration_identity": "research-config/v1:sha256:1b53d74556eb9e38ff827467bd6aa7842a286e65ecce0a028ae07c57358f2d75",
             "engine_identity": "gridlab-engine/1.0.0",
             "build_identity": "gridlab-studio-backend/1.0.0",
             "dataset_identity": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
             "range_identity": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2",
-            "result_digest": "b2ccfa022757baae9d915f9597212c14c369ec8f704c0f76296cbf99ceda1fa5",
-            "result_byte_length": 4935930,
-            "artifact_byte_length": 661750,
-            "manifest_digest": "7bd2c4113a6c14a2bfb382c74c34807fe2285b10475f7e322a54f48d5660b6e3",
+            "result_digest": "90dbfbe0407bb901395c36369d1d037398657ed9c7b777657117b198c0edb2d9",
+            "result_byte_length": 4935929,
+            "artifact_byte_length": 661740,
+            "manifest_digest": "c0e9e2a9660fa1fc046bd1b226215ce7b437cd69b7d94ce4ec27628491bc1b23",
             "manifest_byte_length": 792,
-            "manifest_identity_digest": "8541c07abb8011ef7900ced74adcd6789950d42b797eb10431f9d728e585b735",
+            "manifest_identity_digest": "424718860fcc08b87f5c65a6104563ac9400492f8a45646d0fd9b509161362b0",
             "manifest_identity_byte_length": 1942,
             "sections": [
               {
@@ -468,8 +478,8 @@
               },
               {
                 "section_key": "evidence_and_audit",
-                "digest": "1ed76bb25e8807ed370d01bf9d8814ee34f2ae32b703e86d969c27ce6062cc00",
-                "byte_length": 8551
+                "digest": "8ad4469f60913ee4a2d83ec9563f23df78042e6e42b80586f267513def8d46ee",
+                "byte_length": 8542
               },
               {
                 "section_key": "grid_and_trades",
@@ -478,8 +488,8 @@
               },
               {
                 "section_key": "overview",
-                "digest": "ed3bb1b7aaca3f3c91efe148dc409bd77acc47cf4694113490dac6edb50c9f8d",
-                "byte_length": 2508
+                "digest": "edf1a3c1ade2ce08db66ba3b4f78f0349752944addae3a3a5c7460e8a5c53404",
+                "byte_length": 2507
               },
               {
                 "section_key": "performance",
@@ -507,33 +517,33 @@
       "failure": null
     },
     "integration": {
-      "validation_id": "ticket105-integration-final",
-      "report": ".artifacts/research-e2e/ticket105-integration-final/report.json",
+      "validation_id": "ticket105-integration-final190",
+      "report": ".artifacts/research-e2e/ticket105-integration-final190/report.json",
       "cli_exit_code": 1,
       "target_wall_seconds": 300,
       "qualification": "VALIDATION_ONLY",
-      "source_commit": "7b37d29d629f364db685a9044b7016e66b861b78",
-      "source_status": "dirty",
-      "source_tree_identity": "d1ab993f89891da05e56975a083a3e38d410ccc3317b5904a3a6ba6d3bbc8a46",
+      "source_commit": "6004531841afeafbc11ac4705e8cb6628190fb89",
+      "source_status": "clean",
+      "source_tree_identity": "6058ac7c5b964ce4c48f794f2de3f25be4f0b4152268a56c82123c0ac1785809",
       "dependency_identity": "4a50bf228d49e52a71ac0873399441fd51be6b512128871c2e4080bfe43df27e",
-      "configuration_identity": "research-config/v1:sha256:fd5ebf23706b1ee2c4751f4550ec4724ef23231095737119d512db5bfc18b11d",
+      "configuration_identity": "research-config/v1:sha256:fbcf69b0f8a1e8a7d75e590a073bdea0d7bf921a274666b363be7bc9d1f4ce7f",
       "timing_seconds": {
-        "total_cli": 211.554861,
-        "instrumented_wall": 212.105107,
-        "worker": 209.705207,
-        "cold_start": 5.65504,
-        "first_canonical_execution": 16.817193,
+        "total_cli": 213.306464,
+        "instrumented_wall": 213.879677,
+        "worker": 211.477166,
+        "cold_start": 5.262223,
+        "first_canonical_execution": 16.070478,
         "warm_canonical_execution": null,
-        "artifact_retrieval": 0.16268750000745058
+        "artifact_retrieval": 0.28214119997574016
       },
       "resources": {
-        "process_cpu_seconds": 13.125,
-        "rss_bytes": 207007744,
-        "peak_rss_bytes": 217866240,
-        "aggregate_peak_process_tree_working_set_bytes": 1451474944,
-        "storage_bytes": 2405567,
-        "peak_temporary_storage_bytes": 4428683,
-        "disk_free_bytes": 22597353472
+        "process_cpu_seconds": 12.78125,
+        "rss_bytes": 207306752,
+        "peak_rss_bytes": 218677248,
+        "aggregate_peak_process_tree_working_set_bytes": 1462304768,
+        "storage_bytes": 2420207,
+        "peak_temporary_storage_bytes": 4428538,
+        "disk_free_bytes": 22417883136
       },
       "trial_accounting": {
         "admission": "admitted",
@@ -550,32 +560,32 @@
         [
           "project",
           "PASSED",
-          0.051
+          0.036
         ],
         [
           "dataset",
           "PASSED",
-          0.659
+          0.766
         ],
         [
           "separation",
           "PASSED",
-          0.005
+          0.003
         ],
         [
           "configuration",
           "PASSED",
-          0.078
+          0.072
         ],
         [
           "benchmark",
           "PASSED",
-          0.814
+          0.718
         ],
         [
           "planning",
           "PASSED",
-          0.644
+          0.65
         ],
         [
           "feasibility",
@@ -585,12 +595,12 @@
         [
           "durable_submission",
           "PASSED",
-          0.716
+          0.76
         ],
         [
           "canonical_execution",
           "PASSED",
-          16.817
+          16.07
         ],
         [
           "progress",
@@ -600,7 +610,7 @@
         [
           "artifacts",
           "PASSED",
-          0.163
+          0.282
         ],
         [
           "walk_forward",
@@ -645,7 +655,7 @@
         [
           "studio_integration",
           "PASSED",
-          20.121
+          19.517
         ]
       ],
       "stage_details": {
@@ -669,7 +679,7 @@
             "normalized_sha256": "3761f1394a6c196d8dc58db2fbf6aa9d0c3aa635be0025f9b4fa69dd6dbdbb5b",
             "partition": "5d95a96db34bed61512273408e64fa45837085a0e94f77e0732841a43270d2d2",
             "range": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2",
-            "selection": "f970d55b309198e65188b333aaf1e1a08f388316fe782b42f858042c3cc8ab1a"
+            "selection": "22df6f9b38d61cc83bda0919f644d1cb096cf293addc801f0d6fb67a8b876552"
           },
           "measurements": {
             "archive_bytes": 220648,
@@ -697,7 +707,7 @@
             "range": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2"
           },
           "output_identities": {
-            "configuration": "research-config/v1:sha256:fd5ebf23706b1ee2c4751f4550ec4724ef23231095737119d512db5bfc18b11d"
+            "configuration": "research-config/v1:sha256:fbcf69b0f8a1e8a7d75e590a073bdea0d7bf921a274666b363be7bc9d1f4ce7f"
           },
           "measurements": {}
         },
@@ -707,7 +717,7 @@
           ],
           "input_identities": {},
           "output_identities": {
-            "selection": "sha256:14b98c8d827ba1b99a1b4be1d7be88ca0a84e6daba5c11dec4e792f3576b81dd"
+            "selection": "sha256:36ba5c0e8f4c5d8bd1773326f362626de8a27b6717cf41bd02c35b680be305cb"
           },
           "measurements": {}
         },
@@ -717,7 +727,7 @@
           ],
           "input_identities": {},
           "output_identities": {
-            "family": "sha256:32defc57be7f722d11508cea2d13236edd840f072f15db12f889abc6d5736d4c"
+            "family": "sha256:8718ee7b7fcea3002661068327ba5d5ebbe32ec888760d8c1416d5e134d9d311"
           },
           "measurements": {}
         },
@@ -735,8 +745,8 @@
           ],
           "input_identities": {},
           "output_identities": {
-            "family": "sha256:32defc57be7f722d11508cea2d13236edd840f072f15db12f889abc6d5736d4c",
-            "job": "a10961b8-cbcf-4b40-b147-3379f3d25c7a"
+            "family": "sha256:8718ee7b7fcea3002661068327ba5d5ebbe32ec888760d8c1416d5e134d9d311",
+            "job": "25b4d0e0-7d39-47de-ab2a-8b10b818c337"
           },
           "measurements": {}
         },
@@ -745,9 +755,9 @@
             "canonical engine executed through the durable research-search worker"
           ],
           "input_identities": {
-            "configuration": "research-config/v1:sha256:fd5ebf23706b1ee2c4751f4550ec4724ef23231095737119d512db5bfc18b11d",
+            "configuration": "research-config/v1:sha256:fbcf69b0f8a1e8a7d75e590a073bdea0d7bf921a274666b363be7bc9d1f4ce7f",
             "dataset": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
-            "family": "sha256:32defc57be7f722d11508cea2d13236edd840f072f15db12f889abc6d5736d4c"
+            "family": "sha256:8718ee7b7fcea3002661068327ba5d5ebbe32ec888760d8c1416d5e134d9d311"
           },
           "output_identities": {
             "engine": "gridlab-engine/1.0.0",
@@ -779,14 +789,16 @@
         },
         "artifacts": {
           "details": [
-            "result catalogue and sealed trial artifact retrieved through Studio API",
-            "artifact_digest=6d69db810c4f1b305fdd0c160f6b2b6d2077bfa53a87cb343050bf1d47b945c3"
+            "result catalogue and every completed trial's sealed artifact retrieved through Studio API",
+            "trial=0; artifact_id=research-artifact:0ad7ea888fba8751667456dc1be350cf59b34c67a3d17729d93912fdb755189a; artifact_digest=92a4f48281e6caa2f0a9a4223409637ece3350bdb583e5bac00ccd9c50d424a0",
+            "trial=1; artifact_id=research-artifact:1523e5476906a3a45c4bb21ff1feb49cf3d87e91700dc5580fc14a55e1326458; artifact_digest=25b770e9704c07651215dfdb69f4635554b1be246cf14c66636b66c78b6a9e66"
           ],
           "input_identities": {},
           "output_identities": {
-            "artifact": "research-artifact:0a7de4eb6e29b966e364d838caa67c255f34d4749285de1605ac087376dae6cd",
-            "artifact_digest": "6d69db810c4f1b305fdd0c160f6b2b6d2077bfa53a87cb343050bf1d47b945c3",
-            "result": "research-result:sha256:f1cba69750d60aaf987ad813ee19271107e0399f4d9ab0c1576747db05b2f6a8"
+            "artifact": "research-artifact:0ad7ea888fba8751667456dc1be350cf59b34c67a3d17729d93912fdb755189a",
+            "artifact_digest": "92a4f48281e6caa2f0a9a4223409637ece3350bdb583e5bac00ccd9c50d424a0",
+            "result": "research-result:sha256:23659f33ac006b8beeaf3f36973f8858e9cdf40a57347b15ef9ec08c83409556",
+            "retrieval_ordinals": "0,1"
           },
           "measurements": {}
         },
@@ -871,8 +883,8 @@
             "Ticket 76 spawn, process, artifact, retry, and duplicate-claim contracts; contract-level evidence, not an admitted project search family.",
             "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\backtester\\.venv\\Scripts\\python.exe -m pytest gridlab-studio/tests/test_ticket76_parallel_search.py -q",
             "exit=0",
-            "wall_seconds=155.074",
-            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\.codex-home\\worktrees\\ticket-105-requalify-search-capacity\\backtester\\.artifacts\\research-e2e\\ticket105-integration-final\\process-parallel-canonical-workers.log"
+            "wall_seconds=156.411",
+            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\.codex-home\\worktrees\\ticket-105-requalify-search-capacity\\backtester\\.artifacts\\research-e2e\\ticket105-integration-final190\\process-parallel-canonical-workers.log"
           ]
         },
         {
@@ -882,8 +894,8 @@
             "Development-only data flow, execution-identity binding, hard-gate-before-ranking, and unverified-handoff rejection.",
             "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\backtester\\.venv\\Scripts\\python.exe -m pytest gridlab/tests/test_ticket101_development_holdout.py gridlab/tests/test_ticket102_execution_identity.py gridlab/tests/test_ticket18_candidate_selection.py gridlab-studio/tests/test_ticket18_candidate_selection_api.py -q",
             "exit=0",
-            "wall_seconds=23.676",
-            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\.codex-home\\worktrees\\ticket-105-requalify-search-capacity\\backtester\\.artifacts\\research-e2e\\ticket105-integration-final\\candidate-evidence-and-gates.log"
+            "wall_seconds=24.620",
+            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\.codex-home\\worktrees\\ticket-105-requalify-search-capacity\\backtester\\.artifacts\\research-e2e\\ticket105-integration-final190\\candidate-evidence-and-gates.log"
           ]
         },
         {
@@ -893,8 +905,8 @@
             "Synthetic contract inputs verify one-winner holdout consumption, immutable package transitions, hash checks, and no Paper authority; no production holdout is read.",
             "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\backtester\\.venv\\Scripts\\python.exe -m pytest gridlab/tests/test_ticket103_atomic_holdout.py gridlab/tests/test_ticket20_holdout_package.py -q",
             "exit=0",
-            "wall_seconds=6.453",
-            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\.codex-home\\worktrees\\ticket-105-requalify-search-capacity\\backtester\\.artifacts\\research-e2e\\ticket105-integration-final\\atomic-holdout-and-package-lifecycle.log"
+            "wall_seconds=6.899",
+            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\.codex-home\\worktrees\\ticket-105-requalify-search-capacity\\backtester\\.artifacts\\research-e2e\\ticket105-integration-final190\\atomic-holdout-and-package-lifecycle.log"
           ]
         },
         {
@@ -906,16 +918,17 @@
         }
       ],
       "canonical_result": {
-        "job_id": "a10961b8-cbcf-4b40-b147-3379f3d25c7a",
-        "family_identity": "sha256:32defc57be7f722d11508cea2d13236edd840f072f15db12f889abc6d5736d4c",
+        "job_id": "25b4d0e0-7d39-47de-ab2a-8b10b818c337",
+        "family_identity": "sha256:8718ee7b7fcea3002661068327ba5d5ebbe32ec888760d8c1416d5e134d9d311",
         "artifact": {
-          "artifact": "research-artifact:0a7de4eb6e29b966e364d838caa67c255f34d4749285de1605ac087376dae6cd",
-          "artifact_digest": "6d69db810c4f1b305fdd0c160f6b2b6d2077bfa53a87cb343050bf1d47b945c3",
-          "result": "research-result:sha256:f1cba69750d60aaf987ad813ee19271107e0399f4d9ab0c1576747db05b2f6a8"
+          "artifact": "research-artifact:0ad7ea888fba8751667456dc1be350cf59b34c67a3d17729d93912fdb755189a",
+          "artifact_digest": "92a4f48281e6caa2f0a9a4223409637ece3350bdb583e5bac00ccd9c50d424a0",
+          "result": "research-result:sha256:23659f33ac006b8beeaf3f36973f8858e9cdf40a57347b15ef9ec08c83409556",
+          "retrieval_ordinals": "0,1"
         }
       },
       "durable_search": {
-        "job_id": "a10961b8-cbcf-4b40-b147-3379f3d25c7a",
+        "job_id": "25b4d0e0-7d39-47de-ab2a-8b10b818c337",
         "status": "COMPLETED",
         "phase": "SEALED",
         "configured_workers": 2,
@@ -926,25 +939,39 @@
         "invalid_trials": 0,
         "duplicate_trials": 0,
         "rejected_trials": 0,
-        "memory_high_water_bytes": 239857664,
-        "parallel_efficiency": 0.561788896549813,
+        "memory_high_water_bytes": 238886912,
+        "parallel_efficiency": 0.5498553828624986,
         "winner_eligible": 0,
+        "trial_timings": {
+          "0": {
+            "worker_seconds": 5.645520399993984,
+            "end_to_end_seconds": 5.823902500007534,
+            "canonical_replay_seconds": 1.90720639997744,
+            "artifact_encoding_seconds": 0.599794000008842
+          },
+          "1": {
+            "worker_seconds": 10.202734099992085,
+            "end_to_end_seconds": 10.377871199976653,
+            "canonical_replay_seconds": 6.636285399988992,
+            "artifact_encoding_seconds": 0.5419112000090536
+          }
+        },
         "artifact_bindings": [
           {
             "trial_ordinal": 0,
-            "artifact_id": "research-artifact:0a7de4eb6e29b966e364d838caa67c255f34d4749285de1605ac087376dae6cd",
-            "result_id": "research-result:sha256:f1cba69750d60aaf987ad813ee19271107e0399f4d9ab0c1576747db05b2f6a8",
-            "configuration_identity": "research-config/v1:sha256:483e154ab32e01f93ccb1c7d55c761e99a9eb7aab0d25b8d91b7d3cc8ea59196",
+            "artifact_id": "research-artifact:0ad7ea888fba8751667456dc1be350cf59b34c67a3d17729d93912fdb755189a",
+            "result_id": "research-result:sha256:23659f33ac006b8beeaf3f36973f8858e9cdf40a57347b15ef9ec08c83409556",
+            "configuration_identity": "research-config/v1:sha256:53e1f76f5ecb7f3fa2233d327e40057f712e979d2b3c0d240b96284c520710a6",
             "engine_identity": "gridlab-engine/1.0.0",
             "build_identity": "gridlab-studio-backend/1.0.0",
             "dataset_identity": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
             "range_identity": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2",
-            "result_digest": "cb69c00b18dcaea9ac093ae0f37ef615ca8f10f86a48f8c84b92d66fa73e51b0",
-            "result_byte_length": 4857468,
-            "artifact_byte_length": 652179,
-            "manifest_digest": "6d69db810c4f1b305fdd0c160f6b2b6d2077bfa53a87cb343050bf1d47b945c3",
+            "result_digest": "3afd522b1bb2f8db87f7c888dbd8fe2080fc39878f5a7e1e23279c03e15b2b77",
+            "result_byte_length": 4857467,
+            "artifact_byte_length": 652167,
+            "manifest_digest": "92a4f48281e6caa2f0a9a4223409637ece3350bdb583e5bac00ccd9c50d424a0",
             "manifest_byte_length": 792,
-            "manifest_identity_digest": "806562b5b47b8cf176b87facb5e5858aeb29b14eb4df1723008c39ae592a3174",
+            "manifest_identity_digest": "b41a447d1100bd45ebef0d6b368df2b659811e240e01a4eaf44b1231501ee066",
             "manifest_identity_byte_length": 1942,
             "sections": [
               {
@@ -954,8 +981,8 @@
               },
               {
                 "section_key": "evidence_and_audit",
-                "digest": "a32122e88f003236bd52be031471540357a90df5d33b16baed3f771ac6ee204d",
-                "byte_length": 8457
+                "digest": "ce1763254fe6455e0f65ae481d07d16d5d77759f1f5548688255aac4cda89dc7",
+                "byte_length": 8443
               },
               {
                 "section_key": "grid_and_trades",
@@ -964,8 +991,8 @@
               },
               {
                 "section_key": "overview",
-                "digest": "9d6fda765fe68dcd9c957c61a535083ac7c401e16d97095cf47f958ef17261bf",
-                "byte_length": 2418
+                "digest": "ac6e4436c07fed7effcc7ca318d32adaa2be6354a5e74072814e9e756d04220d",
+                "byte_length": 2420
               },
               {
                 "section_key": "performance",
@@ -986,19 +1013,19 @@
           },
           {
             "trial_ordinal": 1,
-            "artifact_id": "research-artifact:df6181c56477c9d46be9e0632a9987126b98532f93bd72df772adfb19808dc7e",
-            "result_id": "research-result:sha256:c77d4b3aa62378f74045a75d6f446d1cfb27ef771357d6480e39d41c041c8035",
-            "configuration_identity": "research-config/v1:sha256:e45c3e777523c57d3d25181bb2f8f97da158b87fe228f90b4b9787f94c5ed921",
+            "artifact_id": "research-artifact:1523e5476906a3a45c4bb21ff1feb49cf3d87e91700dc5580fc14a55e1326458",
+            "result_id": "research-result:sha256:6e122141c76f9ed0469fd4f0344ee5c88cecae591672893b95b7a1bc6c22aabd",
+            "configuration_identity": "research-config/v1:sha256:c5e010f70e7c334d6472623765f1b3dbfa495cc9ddcbf6598d74b3345dcf6033",
             "engine_identity": "gridlab-engine/1.0.0",
             "build_identity": "gridlab-studio-backend/1.0.0",
             "dataset_identity": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
             "range_identity": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2",
-            "result_digest": "7dbb65483b99cbd50096cf6199dbcfeb68d5107af7f709be11f4f88dbae4f871",
-            "result_byte_length": 4880852,
-            "artifact_byte_length": 656520,
-            "manifest_digest": "30fbe4a72c221ce5334ba9bd6da1a425374115d44823132fe841fb03d02f46be",
+            "result_digest": "ccb56ec29b1f69866724562415208270e41d635b74a8e41b3b2cfa212d28ddc9",
+            "result_byte_length": 4880851,
+            "artifact_byte_length": 656503,
+            "manifest_digest": "25b770e9704c07651215dfdb69f4635554b1be246cf14c66636b66c78b6a9e66",
             "manifest_byte_length": 792,
-            "manifest_identity_digest": "dd98c0549fc49519692e0a9c639e1428a0f561ff027790a8e2f15d81b4aeca85",
+            "manifest_identity_digest": "bbbcc057619d8011d119d671a23b1c819110d1175a2066bb1070051085506745",
             "manifest_identity_byte_length": 1942,
             "sections": [
               {
@@ -1008,8 +1035,8 @@
               },
               {
                 "section_key": "evidence_and_audit",
-                "digest": "22a497a39644f8d982c0bba60db299282dc4c4ce4383773acd1fb81ff019fc6a",
-                "byte_length": 8531
+                "digest": "a073c3ecc80a5f5fc30d7662b8766c41a8be31d71bee99cf70db770ff5cb2be8",
+                "byte_length": 8518
               },
               {
                 "section_key": "grid_and_trades",
@@ -1018,8 +1045,8 @@
               },
               {
                 "section_key": "overview",
-                "digest": "6c6f4a350af234ba751a1911d9fccb5e1863806ffef69760e62c189489be186c",
-                "byte_length": 2498
+                "digest": "669a01338ebbd4ed8f6064b38dd469ec72e56959e7c45ba52c55eed0fb730ee6",
+                "byte_length": 2494
               },
               {
                 "section_key": "performance",
@@ -1040,9 +1067,10 @@
           }
         ],
         "artifact_retrieval_ordinals": [
-          0
+          0,
+          1
         ],
-        "database_bytes": 2146304
+        "database_bytes": 2162688
       },
       "failure": null
     },
@@ -1543,16 +1571,25 @@
   "ticket105": {
     "status": "CAPACITY_REQUALIFIED_BOUNDED_SEARCH_EXECUTED",
     "capacity_report": "analysis-reports/research-capacity-qualification.json",
-    "capacity_report_identity": "sha256:23fcc1ac4b624e97be6a3b30715b9117a1d2da97f3d2419e0469177e996461ff",
+    "capacity_report_identity": "sha256:69a5efa3bbebefc9dfaa791bb5d06af0cff4da603421ffb2d34a1d83bca4ffc1",
     "capacity_decision": "BOUNDED",
     "capacity_completion": {
-      "completed_at": "2026-12-01T00:14:48.912530+01:00",
+      "completed_at": "2026-12-01T01:10:52.485866+01:00",
       "exit_code": 0,
       "status": "COMPLETED"
     },
-    "capacity_source_revision": "44285bdab58fc7632ff691db945e1acfff1da598",
+    "capacity_source_revision": "650ce3506b81001101369bfa2eb5cef0de72848c",
     "capacity_scope_status": "clean",
-    "capacity_implementation_identity": "sha256:cc209f58c90844374cd2262b2eb08a9e5ef514b94f65d47d230e9d6b45f3234e",
+    "capacity_implementation_identity": "sha256:11582297543dff6c55369372642d28842ccfeceea3d602f45343af93bec8fa12",
+    "capacity_implementation_identity_schema": "research-capacity-implementation/v3",
+    "capacity_implementation_source_path_count": 70,
+    "capacity_scope_expansion_superseded_identity": "sha256:cc209f58c90844374cd2262b2eb08a9e5ef514b94f65d47d230e9d6b45f3234e",
+    "capacity_scope_review": {
+      "initial_ticket105_scope_omitted_authoritative_search_executor_imports": true,
+      "current_scope_is_explicit_local_import_closure": true,
+      "current_scope_includes_search_worker_gridlab_run_adapter_and_results_navigation": true,
+      "regression_guard": "test_search_executor_import_closure_is_capacity_scoped"
+    },
     "capacity_dependency_identity": "sha256:6de9f27afd4830b1cc03ce9a3072db00b5b17df1e86fccd88c5e6f57fff534b5",
     "capacity_workload_identity": "sha256:8d5108f70a6e0a5f8156224257d2e9597c845b29465194795f8a0b2f98a605c3",
     "capacity_workstation_identity": "sha256:6e58472ffe0d3d365dcd3c38f6ad45e6f1005b062e8701f3b22c5e28e07290df",
@@ -1569,7 +1606,65 @@
       "gridlab-studio/backend/schemas.py",
       "gridlab-studio/backend/app.py",
       "gridlab/src/gridlab/engine/compiled.py",
-      "gridlab/src/gridlab/canonical/*.py"
+      "gridlab/src/gridlab/canonical",
+      "gridlab-studio/backend/__init__.py",
+      "gridlab-studio/backend/benchmark_registry.py",
+      "gridlab-studio/backend/gridlab_runs.py",
+      "gridlab-studio/backend/presets.py",
+      "gridlab-studio/backend/research_admissibility.py",
+      "gridlab-studio/backend/research_configurations.py",
+      "gridlab-studio/backend/research_results.py",
+      "gridlab-studio/backend/research_static_feasibility.py",
+      "gridlab-studio/backend/research_timing.py",
+      "gridlab-studio/backend/studio_analysis.py",
+      "gridlab-studio/backend/studio_panels.py",
+      "gridlab/src/gridlab/_version.py",
+      "gridlab/src/gridlab/accounting/__init__.py",
+      "gridlab/src/gridlab/accounting/allocation.py",
+      "gridlab/src/gridlab/accounting/ledger.py",
+      "gridlab/src/gridlab/api/facade.py",
+      "gridlab/src/gridlab/config/__init__.py",
+      "gridlab/src/gridlab/config/config.py",
+      "gridlab/src/gridlab/config/models.py",
+      "gridlab/src/gridlab/config/regime.py",
+      "gridlab/src/gridlab/core/actions.py",
+      "gridlab/src/gridlab/core/enums.py",
+      "gridlab/src/gridlab/core/events.py",
+      "gridlab/src/gridlab/core/models.py",
+      "gridlab/src/gridlab/data/__init__.py",
+      "gridlab/src/gridlab/data/binance_archive.py",
+      "gridlab/src/gridlab/data/binance_catalog.py",
+      "gridlab/src/gridlab/data/binance_panel.py",
+      "gridlab/src/gridlab/data/derived_interval.py",
+      "gridlab/src/gridlab/data/loaders.py",
+      "gridlab/src/gridlab/data/source.py",
+      "gridlab/src/gridlab/engine/engine.py",
+      "gridlab/src/gridlab/engine/projection_accounting.py",
+      "gridlab/src/gridlab/execution/__init__.py",
+      "gridlab/src/gridlab/execution/constraints.py",
+      "gridlab/src/gridlab/execution/exchange_rules.py",
+      "gridlab/src/gridlab/execution/fees.py",
+      "gridlab/src/gridlab/execution/fills.py",
+      "gridlab/src/gridlab/execution/margin.py",
+      "gridlab/src/gridlab/execution/slippage.py",
+      "gridlab/src/gridlab/indicators/indicators.py",
+      "gridlab/src/gridlab/indicators/regime.py",
+      "gridlab/src/gridlab/research/regime_evidence.py",
+      "gridlab/src/gridlab/research/transition_posture.py",
+      "gridlab/src/gridlab/results/benchmarks.py",
+      "gridlab/src/gridlab/results/metrics.py",
+      "gridlab/src/gridlab/results/report.py",
+      "gridlab/src/gridlab/strategy/base.py",
+      "gridlab/src/gridlab/strategy/grid.py",
+      "gridlab/src/gridlab/strategy/policies/base.py",
+      "gridlab/src/gridlab/strategy/policies/filters.py",
+      "gridlab/src/gridlab/strategy/policies/range.py",
+      "gridlab/src/gridlab/strategy/policies/recenter.py",
+      "gridlab/src/gridlab/strategy/policies/regime_aware.py",
+      "gridlab/src/gridlab/strategy/policies/sizing.py",
+      "gridlab/src/gridlab/strategy/policies/sltp.py",
+      "gridlab/src/gridlab/strategy/policies/spacing.py",
+      "gridlab/src/gridlab/strategy/regime_transition.py"
     ],
     "capacity_dependency_paths": [
       "uv.lock"
@@ -1618,18 +1713,27 @@
       "gridlab-studio/backend/schemas.py",
       "gridlab-studio/backend/studio_runs.py"
     ],
+    "capacity_change_categories_requiring_current_evidence": [
+      "any source change within the 70-entry declared Search executor import closure",
+      "uv.lock dependency identity changes",
+      "workload, capacity-boundary, or qualification-report identity changes",
+      "workstation identity changes (OS, architecture, processor, Python runtime/bitness, CPU count)",
+      "source revision or build identity incompatible with the capacity report"
+    ],
     "identity_policy": {
       "source_text_line_endings_normalized": true,
       "frontend_lockfiles_participate": false,
       "tests_and_docs_participate_as_source": false,
+      "frontend_source_and_frontend_lockfiles_participate": false,
       "uv_lock_participates": true,
-      "source_invalidation_granularity": "whole_file_within_declared_Search_scope",
+      "source_invalidation_granularity": "whole_file_within_explicit_70_path_Search_import_closure",
+      "capacity_implementation_identity_schema": "research-capacity-implementation/v3",
       "unrelated_changes_inside_mixed_scope_files_can_invalidate": true,
       "confirmed_false_positive_sources": [
         "unrelated changes elsewhere in a mixed backend module such as app.py or schemas.py",
         "development/test dependency version changes recorded in uv.lock"
       ],
-      "maintainable_identity_design": "Keep the current fail-closed source scope; if refresh cost grows, split capacity-critical contracts into a small module and derive a precise backend runtime dependency closure instead of weakening identity checks.",
+      "maintainable_identity_design": "Keep the current fail-closed explicit Search executor import closure; if refresh cost grows, split capacity-critical contracts into smaller modules rather than weakening identity checks.",
       "note": "uv.lock currently includes development dependencies, so a change only to a locked test/development package still changes the dependency identity; an exact backend runtime dependency closure would avoid that future unnecessary refresh."
     },
     "admission": {
@@ -1643,13 +1747,15 @@
       },
       "same_bounded_calibration_required_for_one_trial_and_research": true,
       "separate_lightweight_validation_admission_profile_exists": false,
+      "strictly_bounded_validation_supported_by_existing_production_gate": true,
+      "validation_workloads_are_permanently_non_qualifying": true,
       "production_boundary_bypass": false,
       "trial_and_resource_limits_changed": false
     },
     "requalification": {
-      "duration_seconds": 17.071798,
-      "aggregate_peak_process_tree_working_set_bytes": 188923904,
-      "peak_temporary_storage_bytes": 1662976,
+      "duration_seconds": 16.547255,
+      "aggregate_peak_process_tree_working_set_bytes": 197378048,
+      "peak_temporary_storage_bytes": 1737808,
       "bounded_production_probe": {
         "bounded_trial_count": 32,
         "cache_reused_after_restart": true,
@@ -1657,29 +1763,31 @@
         "finalist_ordinals": [
           0
         ],
-        "first_elapsed_seconds": 4.600969899998745,
+        "first_elapsed_seconds": 5.125862699991558,
         "first_executed_trials": 32,
         "first_status": "COMPLETED",
-        "full_status_bytes": 252896,
+        "full_status_bytes": 252920,
         "immutable_artifact_bindings": 32,
-        "operator_status_bytes": 91416,
+        "operator_status_bytes": 91428,
         "production_path": "research_search_service.execute_research_search_job",
-        "restart_reuse_elapsed_seconds": 5.6662127999879885,
+        "restart_reuse_elapsed_seconds": 4.746661600016523,
         "second_executed_trials": 0,
         "second_reused_trials": 32,
         "second_status": "COMPLETED",
         "status_trial_preview_count": 4,
         "winner_eligible": true
       },
+      "measurement_label": "capacity-runtimeclosure",
       "heavy_historical_measurements_reused": true,
       "large_scale_campaign_started": false
     },
     "profiles": {
       "smoke": {
         "configuration_domain": {},
-        "actual_search_trial_seconds": 5.507741,
-        "canonical_replay_seconds": 1.728433,
-        "artifact_encoding_seconds": 0.622313
+        "actual_search_trial_seconds": 5.537745500012534,
+        "end_to_end_trial_seconds": 5.755132800026331,
+        "canonical_replay_seconds": 2.0603767999855336,
+        "artifact_encoding_seconds": 0.5805605000059586
       },
       "integration": {
         "configuration_domain": {
@@ -1690,20 +1798,25 @@
         },
         "distinct_configurations_planned_and_completed": 2,
         "trial_worker_and_post_receipt_seal_seconds": [
-          6.257267,
-          11.373741
+          5.645520399993984,
+          10.202734099992085
+        ],
+        "trial_end_to_end_seconds": [
+          5.823902500007534,
+          10.377871199976653
         ],
         "canonical_replay_seconds": [
-          2.167014,
-          7.575407
+          1.90720639997744,
+          6.636285399988992
         ],
         "artifact_encoding_seconds": [
-          0.612,
-          0.553
+          0.599794000008842,
+          0.5419112000090536
         ],
-        "process_parallel_control_seconds": 155.074,
-        "candidate_evidence_control_seconds": 23.676,
-        "atomic_holdout_package_control_seconds": 6.453
+        "process_parallel_control_seconds": 156.411,
+        "process_parallel_control_limit_seconds": 190,
+        "candidate_evidence_control_seconds": 24.62,
+        "atomic_holdout_package_control_seconds": 6.899
       }
     },
     "stage_comparison": {
@@ -1713,42 +1826,42 @@
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.025,
-          "current_duration_seconds": 0.056
+          "current_duration_seconds": 0.053
         },
         {
           "stage": "dataset",
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.168,
-          "current_duration_seconds": 0.693
+          "current_duration_seconds": 0.724
         },
         {
           "stage": "separation",
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.003,
-          "current_duration_seconds": 0.005
+          "current_duration_seconds": 0.004
         },
         {
           "stage": "configuration",
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.648,
-          "current_duration_seconds": 0.044
+          "current_duration_seconds": 0.087
         },
         {
           "stage": "benchmark",
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.44,
-          "current_duration_seconds": 0.821
+          "current_duration_seconds": 0.794
         },
         {
           "stage": "planning",
           "previous_status": "BLOCKED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.63,
-          "current_duration_seconds": 0.855
+          "current_duration_seconds": 0.869
         },
         {
           "stage": "feasibility",
@@ -1762,14 +1875,14 @@
           "previous_status": "BLOCKED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.0,
-          "current_duration_seconds": 0.954
+          "current_duration_seconds": 0.73
         },
         {
           "stage": "canonical_execution",
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 2.31,
-          "current_duration_seconds": 11.223
+          "current_duration_seconds": 11.205
         },
         {
           "stage": "progress",
@@ -1783,7 +1896,7 @@
           "previous_status": "BLOCKED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.0,
-          "current_duration_seconds": 0.12
+          "current_duration_seconds": 0.113
         },
         {
           "stage": "walk_forward",
@@ -1846,7 +1959,7 @@
           "previous_status": "BLOCKED",
           "current_status": "PASSED",
           "previous_duration_seconds": 4.319,
-          "current_duration_seconds": 14.939
+          "current_duration_seconds": 14.745
         }
       ],
       "integration": [
@@ -1855,42 +1968,42 @@
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.03,
-          "current_duration_seconds": 0.051
+          "current_duration_seconds": 0.036
         },
         {
           "stage": "dataset",
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.161,
-          "current_duration_seconds": 0.659
+          "current_duration_seconds": 0.766
         },
         {
           "stage": "separation",
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.002,
-          "current_duration_seconds": 0.005
+          "current_duration_seconds": 0.003
         },
         {
           "stage": "configuration",
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.554,
-          "current_duration_seconds": 0.078
+          "current_duration_seconds": 0.072
         },
         {
           "stage": "benchmark",
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.401,
-          "current_duration_seconds": 0.814
+          "current_duration_seconds": 0.718
         },
         {
           "stage": "planning",
           "previous_status": "BLOCKED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.575,
-          "current_duration_seconds": 0.644
+          "current_duration_seconds": 0.65
         },
         {
           "stage": "feasibility",
@@ -1904,14 +2017,14 @@
           "previous_status": "BLOCKED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.0,
-          "current_duration_seconds": 0.716
+          "current_duration_seconds": 0.76
         },
         {
           "stage": "canonical_execution",
           "previous_status": "PASSED",
           "current_status": "PASSED",
           "previous_duration_seconds": 2.318,
-          "current_duration_seconds": 16.817
+          "current_duration_seconds": 16.07
         },
         {
           "stage": "progress",
@@ -1925,7 +2038,7 @@
           "previous_status": "BLOCKED",
           "current_status": "PASSED",
           "previous_duration_seconds": 0.0,
-          "current_duration_seconds": 0.163
+          "current_duration_seconds": 0.282
         },
         {
           "stage": "walk_forward",
@@ -1988,18 +2101,18 @@
           "previous_status": "BLOCKED",
           "current_status": "PASSED",
           "previous_duration_seconds": 4.13,
-          "current_duration_seconds": 20.121
+          "current_duration_seconds": 19.517
         }
       ]
     },
     "verification": {
       "capacity_tests": {
         "command": "python -m pytest gridlab-studio/tests/test_ticket92_capacity_qualification.py -q",
-        "result": "14 passed"
+        "result": "15 passed"
       },
       "ticket104_runner_tests": {
         "command": "python -m pytest gridlab-studio/tests/test_ticket104_research_e2e.py -q",
-        "result": "8 passed"
+        "result": "9 passed"
       },
       "ticket57_results_tests_except_baseline_failure": {
         "command": "python -m pytest gridlab-studio/tests/test_ticket57_results_workspace.py -q -k 'not test_result_identity_binds_the_persisted_evidence_payload'",
@@ -2009,12 +2122,116 @@
         "test": "test_result_identity_binds_the_persisted_evidence_payload",
         "result": "fails on this branch and the clean Ticket 104 baseline; terminal job snapshots are immutable"
       },
-      "ruff": "passed for all modified Python implementation/test files"
+      "ruff": "passed for all modified Python implementation/test files",
+      "standards_review": "completed; final review pending updated report diff",
+      "specification_review": "completed; final review pending updated report diff"
     },
     "validation_evidence_paths": {
-      "smoke": ".artifacts/research-e2e/ticket105-smoke-complete/report.json",
-      "integration": ".artifacts/research-e2e/ticket105-integration-final/report.json",
-      "capacity_measurement": ".artifacts/ticket105-measurements/capacity-final2-measurement.json"
+      "smoke": ".artifacts/research-e2e/ticket105-smoke-final190/report.json",
+      "integration": ".artifacts/research-e2e/ticket105-integration-final190/report.json",
+      "capacity_measurement": ".artifacts/ticket105-measurements/capacity-runtimeclosure-measurement.json",
+      "smoke_measurement": ".artifacts/ticket105-measurements/smoke-final190-measurement.json",
+      "integration_measurement": ".artifacts/ticket105-measurements/integration-final190-measurement.json"
+    },
+    "search_execution_verification": {
+      "smoke_single_trial_admitted_and_completed": true,
+      "integration_distinct_configurations": [
+        8,
+        10
+      ],
+      "parameter_validation_and_static_feasibility": "PASSED",
+      "configuration_deduplication": "PASSED; two unique configurations; zero duplicates/rejections",
+      "durable_search_submission": "PASSED",
+      "actual_process_worker_execution": "PASSED; configured 2 workers; active-worker high-water 2",
+      "artifact_retrieval_ordinals": [
+        0,
+        1
+      ],
+      "integration_trial_accounting": {
+        "admission": "admitted",
+        "completed_trials": 2,
+        "executed_trials": 2,
+        "failed_trials": 0,
+        "planned_trials": 2,
+        "rejected_trials": 0,
+        "requested_trial_budget": 2,
+        "reused_trials": 0,
+        "terminal_status": "COMPLETED"
+      },
+      "execution_provenance": "configuration, dataset, range, engine, build, result and sealed artifact identities persisted",
+      "validation_qualification": "VALIDATION_ONLY",
+      "smoke_technical_winner_eligible_flag": 1,
+      "technical_winner_flag_is_production_promotion_authority": false,
+      "direct_search_job_to_candidate_promotion_route_exists": false,
+      "validation_results_may_authorize_production_candidate_promotion": false,
+      "production_holdout_read_or_consumed": false
+    },
+    "next_actual_integration_blocker": {
+      "stage": "Development walk-forward evaluation",
+      "reason": "the only verified pre-holdout input is the one-month SOLEUR 2021-05 partition; it cannot satisfy production walk-forward calendar requirements",
+      "next_after_that": "five-symbol panel archive and production calendar are absent",
+      "later_route_gaps": [
+        "candidate-specific Ticket 16-18 evidence handoff",
+        "project-scoped atomic holdout-evaluation route",
+        "project-scoped package route"
+      ]
+    },
+    "performance_measurements": {
+      "capacity_requalification_seconds": 16.547255,
+      "profiles": {
+        "smoke": {
+          "total_profile_outer_wall_seconds": 21.243573,
+          "profile_report_wall_seconds": 20.609122,
+          "target_wall_seconds": 60,
+          "target_headroom_seconds": 38.756,
+          "cold_search_startup_seconds": 5.332784,
+          "search_stage_wall_seconds": 11.205221,
+          "trial_worker_seconds": [
+            5.537745500012534
+          ],
+          "trial_end_to_end_seconds": [
+            5.755132800026331
+          ],
+          "canonical_replay_seconds": [
+            2.0603767999855336
+          ],
+          "artifact_encoding_seconds": [
+            0.5805605000059586
+          ],
+          "artifact_materialization_seconds": 0.11324659999809228,
+          "peak_process_tree_memory_bytes": 653905920,
+          "storage_bytes": 1693805,
+          "peak_temporary_storage_bytes": 0
+        },
+        "integration": {
+          "total_profile_outer_wall_seconds": 213.879677,
+          "profile_report_wall_seconds": 213.306464,
+          "target_wall_seconds": 300,
+          "target_headroom_seconds": 86.12,
+          "cold_search_startup_seconds": 5.262223,
+          "search_stage_wall_seconds": 16.070478,
+          "trial_worker_seconds": [
+            5.645520399993984,
+            10.202734099992085
+          ],
+          "trial_end_to_end_seconds": [
+            5.823902500007534,
+            10.377871199976653
+          ],
+          "canonical_replay_seconds": [
+            1.90720639997744,
+            6.636285399988992
+          ],
+          "artifact_encoding_seconds": [
+            0.599794000008842,
+            0.5419112000090536
+          ],
+          "artifact_materialization_seconds": 0.28214119997574016,
+          "peak_process_tree_memory_bytes": 1462304768,
+          "storage_bytes": 2420207,
+          "peak_temporary_storage_bytes": 4428538
+        }
+      }
     }
   },
   "previous_schema": "ticket-104-readiness/v1"
