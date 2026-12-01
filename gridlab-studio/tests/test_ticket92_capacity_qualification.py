@@ -93,13 +93,22 @@ def test_search_executor_import_closure_is_capacity_scoped() -> None:
                 return package_file
         return None
 
-    pending = [
+    def enqueue_import_with_package_initializers(module: str) -> None:
+        parts = module.split(".")
+        for length in range(1, len(parts) + 1):
+            parent = ".".join(parts[:length])
+            if resolve_module(parent) is not None:
+                pending.append(parent)
+
+    pending: list[str] = []
+    for module in [
         "backend.research_search",
         "backend.research_search_service",
         "backend.research_search_parallel",
         "backend.gridlab_runs",
         "backend.research_results",
-    ]
+    ]:
+        enqueue_import_with_package_initializers(module)
     closure: set[Path] = set()
     dynamic_imports: list[str] = []
     while pending:
@@ -111,15 +120,13 @@ def test_search_executor_import_closure_is_capacity_scoped() -> None:
         syntax = ast.parse(source_file.read_text(encoding="utf-8"))
         for node in ast.walk(syntax):
             if isinstance(node, ast.Import):
-                pending.extend(
-                    alias.name
-                    for alias in node.names
+                for alias in node.names:
                     if any(
                         alias.name == package
                         or alias.name.startswith(f"{package}.")
                         for package in package_roots
-                    )
-                )
+                    ):
+                        enqueue_import_with_package_initializers(alias.name)
             elif isinstance(node, ast.ImportFrom):
                 if node.level:
                     package = (
@@ -138,13 +145,14 @@ def test_search_executor_import_closure_is_capacity_scoped() -> None:
                     target == package or target.startswith(f"{package}.")
                     for package in package_roots
                 ):
-                    pending.append(target)
+                    enqueue_import_with_package_initializers(target)
                     if node.module is None:
-                        pending.extend(
+                        for imported in (
                             f"{target}.{alias.name}"
                             for alias in node.names
                             if resolve_module(f"{target}.{alias.name}") is not None
-                        )
+                        ):
+                            enqueue_import_with_package_initializers(imported)
             elif isinstance(node, ast.Call) and (
                 isinstance(node.func, ast.Name)
                 and node.func.id == "__import__"
