@@ -861,6 +861,26 @@ describe("ResultsWorkspace", () => {
     expect(screen.getByText("Populated")).toBeTruthy();
   });
 
+  it("does not call an empty regime cell computed when calendar coverage is incomplete", async () => {
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () =>
+        candidateEvidence({
+          ...completedRobustness(),
+          calendar_coverage_complete: false,
+        }),
+      ),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="regimes_and_adaptation" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByText(/Incomplete calendar coverage; cell status is unverified \(never classified\)/)).toBeTruthy();
+    expect(screen.queryByText(/Computed, no observations/)).toBeNull();
+  });
+
   it("renders distinct walk-forward paths, exact identities, and economic attribution", async () => {
     const port = resultsPort({
       getCandidateEvidence: vi.fn(async () => candidateEvidence(completedRobustness())),

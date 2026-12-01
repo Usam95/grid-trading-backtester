@@ -1371,9 +1371,13 @@ function RegimeAdaptationEvidence({
               <td>
                 {cell.status === "VERIFIED"
                   ? "Populated"
-                  : robustness.computed
-                    ? `Computed, no observations (${textValue(cell.reason)})`
-                    : "Not computed"}
+                  : !robustness.computed
+                    ? "Not computed"
+                    : !robustness.calendar_coverage_complete
+                      ? `Incomplete calendar coverage; cell status is unverified (${textValue(cell.reason)})`
+                      : cell.status === "INSUFFICIENT_COVERAGE"
+                        ? `Computed, no observations (${textValue(cell.reason)})`
+                        : `Unverified (${textValue(cell.status)})`}
               </td>
               <td>{textValue(cell.calendar_months)}</td>
               <td>{textValue(cell.flow_adjusted_return)}</td>
