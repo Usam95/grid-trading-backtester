@@ -229,6 +229,7 @@ calculation was added.
 - From `gridlab-studio\frontend-research-v2`, `pnpm exec vitest run src/components/ResultsWorkspace.test.tsx src/research/client.test.ts` — 26 passed.
 - From `gridlab-studio\frontend-research-v2`, `pnpm run typecheck` — passed.
 - `tools/qualify_ticket92.py` ran against the committed Search source identity (`sha256:da2dede46b8d091355350477e82085911e273e34981d48c6f0de73c4d3a671b7`) and remeasured the bounded 32-trial production Search path. Its output was `BOUNDED`, but the report retains Ticket 79's workstation identity for Windows 11 build `10.0.26200`; the current host reports `10.0.26300`. `load_capacity_calibration()` therefore returns `ENVIRONMENT_SPECIFIC`, and the backend correctly refuses Search. The report was not represented as current-host admission evidence.
+- `.\.venv\Scripts\python.exe tools\verify.py --profile research-integrity --workers 2` — exit 1 at the static quality baseline after version/architecture checks; the research-integrity pytest phase was not reached. The reported formatting/lint/type findings were not independently classified as baseline or Ticket 59 regressions.
 
 **Actual integration reached:** `tools/verify_research_e2e.py --profile smoke --source-archive C:\Users\W4TV5V8\PROJECTS\Codex\backtester\gridlab-studio\.studio\production-archive --report-dir <isolated-temp-dir>` created and reopened a validation-only project, copied and bound one checksum-verified pre-holdout `SOLEUR` monthly partition (`2021-05`, `source_kind=monthly_archive`), saved configuration, ran a benchmark, and completed a separate durable canonical GridLab run. Search planning was blocked before Search submission: `capacity evidence is not valid for the current workstation/source identity`. Search trial accounting was 0 executed; immutable Search artifacts, candidate binding, Ticket 17 submission/persistence/retrieval, and actual gate evaluation were not reached. The smoke archive contains one month, so it is also not a valid 48-month panel-development input.
 
@@ -253,6 +254,15 @@ From `gridlab-studio/frontend-research-v2`:
 - `pnpm exec vitest run src/components/ResultsWorkspace.test.tsx src/research/client.test.ts` — 27 passed.
 - `pnpm run typecheck` — passed.
 
+**Standards/specification reviews** used
+`git diff codex/regime-aware-research-studio-migration...HEAD`. Standards found
+no hard documented-standard violation and one judgement-call
+`Divergent Change` smell: `ResultsWorkspace.tsx` now contains several Results
+evidence renderers. Extraction was deferred to avoid broadening this blocked
+ticket follow-up. The spec review found the bound producer/browser path blocked
+before Search and per-summary-cell upstream-artifact navigation incomplete; it
+found no unrelated scope creep or incorrect behavior in the regime-cell fix.
+
 This UI-only fix does not change the declared backend Search capacity identity.
 Capacity refresh guidance is recorded in
 `docs/testing/research-e2e-validation.md`: a Ticket 92 refresh alone reuses
@@ -268,8 +278,8 @@ authority was granted, and Ticket 107 and online-runtime worktrees/files were
 not modified. Ticket 60 remains blocked by open Ticket 59 (and Ticket 58); do
 not begin it from this partial state.
 
-Per-summary-cell navigable links to upstream artifact records have not been
-verified; displayed identity/provenance facts do not prove that each summary
-cell has the required audit navigation. The actual bound producer and browser
-workflow remain the blocking acceptance seams. Ticket 59 therefore remains
-in-progress, and this Answer does not resolve it.
+Per-summary-cell navigable links to upstream artifact records remain
+unimplemented; displayed identity/provenance facts do not satisfy the required
+audit navigation. The actual bound producer and browser workflow remain the
+blocking acceptance seams. Ticket 59 therefore remains in-progress, and this
+Answer does not resolve it.
