@@ -8,7 +8,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from backend.schemas import PanelRobustnessJobIdentity, PanelRobustnessJobRequest
+from backend.schemas import (
+    PanelRobustnessCandidateBinding,
+    PanelRobustnessCalendarReadiness,
+    PanelRobustnessCalendarSymbolReadiness,
+    PanelRobustnessJobIdentity,
+    PanelRobustnessJobRequest,
+)
 from gridlab.canonical._identity import content_identity
 from gridlab.core.models import Candle
 from gridlab.data.binance_panel import load_production_analysis_snapshot_candles
@@ -21,13 +27,19 @@ from gridlab.research.panel_robustness import (
     TEST_MONTHS,
     TRAIN_MONTHS,
 )
-from gridlab.research.development_holdout import add_months, month_start, window_month_counts
+from gridlab.research.development_holdout import (
+    add_months,
+    month_start,
+    split_records,
+    window_month_counts,
+)
 
 
-PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = "gridlab/ticket-46/panel-robustness-job/v1"
+PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = "gridlab/ticket-59/development-only-panel-robustness-job/v4"
 TARGET_INTERVAL = "1d"
 SOURCE_INTERVAL = "1m"
 FINAL_PARTIAL_BUCKET_POLICY = "drop"
+CANDIDATE_CALENDAR_POLICY = "latest-maximum-canonical-breadth-analysis-calendar/v2"
 
 
 @dataclass(frozen=True)
@@ -61,8 +73,303 @@ class ResolvedPanelRobustnessExecution:
 
 def _range_covers(item: dict[str, Any], start: datetime, end: datetime) -> bool:
     return (
-        datetime.fromisoformat(str(item["start"])) <= start
-        and datetime.fromisoformat(str(item["end"])) >= end
+        _as_utc(datetime.fromisoformat(str(item["start"]))) <= start
+        and _as_utc(datetime.fromisoformat(str(item["end"]))) >= end
+    )
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _resolve_candidate_calendar(
+    request: PanelRobustnessJobRequest,
+    archive: dict[str, Any],
+    *,
+    datasets: dict[str, dict[str, Any]],
+    symbols: dict[str, dict[str, Any]],
+    proposed_symbol: str,
+    specification: dict[str, Any],
+) -> ResolvedPanelRobustnessExecution:
+    """Derive a candidate's panel calendar from local analytical coverage metadata."""
+    development_months, source_months = window_month_counts(
+        TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS
+    )
+    holdout_months = source_months - development_months
+    evaluation_symbols = tuple(dict.fromkeys((*PANEL_SYMBOLS, proposed_symbol)))
+    analysis_ranges: dict[str, list[dict[str, str]]] = {}
+    range_bounds: list[tuple[datetime, datetime]] = []
+
+    for symbol in evaluation_symbols:
+        dataset = symbols.get(symbol)
+        raw_ranges = dataset.get("analysis_ranges") if dataset is not None else None
+        ranges: list[dict[str, str]] = []
+        if isinstance(raw_ranges, list):
+            for item in raw_ranges:
+                if not isinstance(item, dict) or not item.get("start") or not item.get("end"):
+                    continue
+                start = _as_utc(datetime.fromisoformat(str(item["start"])))
+                end = _as_utc(datetime.fromisoformat(str(item["end"])))
+                if end <= start:
+                    continue
+                ranges.append(
+                    {"start": start.isoformat(), "end": end.isoformat()}
+                )
+                range_bounds.append((start, end))
+        analysis_ranges[symbol] = ranges
+
+    if not range_bounds:
+        raise ValueError(
+            "no local analytical coverage metadata is available for the canonical panel; "
+            "strict replay ranges are not substituted for analysis coverage"
+        )
+
+    earliest_start = min(start for start, _ in range_bounds)
+    latest_end = max(end for _, end in range_bounds)
+    first_possible_end = add_months(month_start(earliest_start), source_months)
+    last_possible_end = month_start(latest_end)
+    candidate_ends: list[datetime] = []
+    cursor = last_possible_end
+    while cursor >= first_possible_end:
+        candidate_ends.append(cursor)
+        cursor = add_months(cursor, -1)
+    # Keep an archive-derived diagnostic window even when no complete 60-month
+    # range exists. It is reported as blocked and never sent to the loader.
+    if not candidate_ends:
+        candidate_ends = [last_possible_end]
+
+    request_start = _as_utc(request.start)
+    request_end = _as_utc(request.end)
+    candidates: list[dict[str, Any]] = []
+    for source_end in candidate_ends:
+        source_start = add_months(source_end, -source_months)
+        development_end = add_months(source_start, development_months)
+        symbol_facts: list[dict[str, Any]] = []
+        covered_symbols: list[str] = []
+        for symbol in evaluation_symbols:
+            dataset = symbols.get(symbol)
+            dataset_id = str(dataset["dataset_id"]) if dataset is not None else None
+            ranges = analysis_ranges[symbol]
+            covered = bool(
+                dataset is not None
+                and any(
+                    _range_covers(item, source_start, source_end) for item in ranges
+                )
+            )
+            partition_ids = (
+                _overlapping_partition_identities(dataset, source_start, development_end)
+                if dataset is not None
+                else ()
+            )
+            if covered and isinstance(dataset.get("partitions"), list) and not partition_ids:
+                covered = False
+            if covered:
+                covered_symbols.append(symbol)
+                status = "covered"
+                failures: list[str] = []
+            elif dataset is None:
+                status = "unavailable"
+                failures = ["the frozen production archive has no dataset for this symbol"]
+            elif not ranges:
+                status = "unavailable"
+                failures = [
+                    "local analysis_ranges metadata is unavailable; strict replay ranges are not substituted"
+                ]
+            elif not any(_range_covers(item, source_start, source_end) for item in ranges):
+                status = "insufficient_coverage"
+                failures = [
+                    f"available analysis ranges do not cover the required {source_months}-month calendar "
+                    f"{source_start.isoformat()}..{source_end.isoformat()}"
+                ]
+            else:
+                status = "unavailable"
+                failures = [
+                    "no active checksum-identified local production partitions overlap the development window"
+                ]
+            symbol_facts.append(
+                {
+                    "symbol": symbol,
+                    "dataset_id": dataset_id,
+                    "status": status,
+                    "analysis_ranges": ranges,
+                    "development_partition_identities": list(partition_ids),
+                    "failure_reasons": failures,
+                }
+            )
+        search_in_development = (
+            source_start <= request_start and request_end <= development_end
+        )
+        candidates.append(
+            {
+                "start": source_start,
+                "end": source_end,
+                "development_end": development_end,
+                "covered_symbols": covered_symbols,
+            "canonical_covered_symbols": [
+                symbol for symbol in PANEL_SYMBOLS if symbol in covered_symbols
+            ],
+            "proposed_symbol_covered": proposed_symbol in covered_symbols,
+                "symbol_facts": symbol_facts,
+                "search_in_development": search_in_development,
+            }
+        )
+
+    fitting = [candidate for candidate in candidates if candidate["search_in_development"]]
+    pool = fitting or candidates
+    admissible = [
+        candidate
+        for candidate in pool
+        if candidate["proposed_symbol_covered"]
+        and len(candidate["canonical_covered_symbols"]) >= 4
+    ]
+    selection_pool = admissible or pool
+    selected = max(
+        selection_pool,
+        key=lambda candidate: (
+            len(candidate["canonical_covered_symbols"]),
+            candidate["proposed_symbol_covered"],
+            candidate["end"],
+        ),
+    )
+    window_start = selected["start"]
+    window_end = selected["end"]
+    development_end = selected["development_end"]
+    eligible_symbols = list(selected["canonical_covered_symbols"])
+    proposed_symbol_covered = bool(selected["proposed_symbol_covered"])
+    search_in_development = bool(selected["search_in_development"])
+
+    reasons: list[str] = []
+    if not proposed_symbol_covered:
+        reasons.append(
+            f"proposed symbol {proposed_symbol} lacks complete analytical coverage for the selected calendar"
+        )
+    if len(eligible_symbols) < 4:
+        reasons.append(
+            f"only {len(eligible_symbols)} of {len(PANEL_SYMBOLS)} canonical panel symbols cover the selected calendar; 4 are required"
+        )
+    if not search_in_development:
+        reasons.append(
+            "the exact Search range is not wholly contained in the selected 48-month development window"
+        )
+    ready = not reasons
+
+    calendar_facts = {
+        "policy": CANDIDATE_CALENDAR_POLICY,
+        "geometry": {
+            "training_months": TRAIN_MONTHS,
+            "rolling_test_folds": ROLLING_FOLDS,
+            "test_months": TEST_MONTHS,
+            "development_months": development_months,
+            "locked_holdout_months": holdout_months,
+            "source_months": source_months,
+            "required_panel_members": 4,
+        },
+        "calendar": {
+            "start": window_start.isoformat(),
+            "end_exclusive": window_end.isoformat(),
+            "development_start": window_start.isoformat(),
+            "development_end_exclusive": development_end.isoformat(),
+            "locked_holdout_start": development_end.isoformat(),
+            "locked_holdout_end_exclusive": window_end.isoformat(),
+        },
+        "canonical_panel_symbols": list(PANEL_SYMBOLS),
+        "proposed_symbol": proposed_symbol,
+        "proposed_symbol_covered": proposed_symbol_covered,
+        "eligible_symbols": eligible_symbols,
+        "search_range": {
+            "start": request_start.isoformat(),
+            "end_exclusive": request_end.isoformat(),
+            "inside_development": search_in_development,
+        },
+        "source_datasets": selected["symbol_facts"],
+    }
+    calendar_identity = content_identity(
+        "panel-robustness-calendar/v1", calendar_facts
+    )
+    readiness = PanelRobustnessCalendarReadiness(
+        status="ready" if ready else "blocked",
+        calendar_identity=calendar_identity,
+        calendar_start=window_start,
+        calendar_end_exclusive=window_end,
+        development_start=window_start,
+        development_end_exclusive=development_end,
+        locked_holdout_start=development_end,
+        locked_holdout_end_exclusive=window_end,
+        development_months=development_months,
+        locked_holdout_months=holdout_months,
+        training_months=TRAIN_MONTHS,
+        rolling_test_folds=ROLLING_FOLDS,
+        test_months=TEST_MONTHS,
+        required_panel_members=4,
+        canonical_panel_symbols=list(PANEL_SYMBOLS),
+        proposed_symbol=proposed_symbol,
+        eligible_symbols=eligible_symbols,
+        search_range_start=request_start,
+        search_range_end_exclusive=request_end,
+        search_range_in_development=search_in_development,
+        symbols=[
+            PanelRobustnessCalendarSymbolReadiness.model_validate(item)
+            for item in selected["symbol_facts"]
+        ],
+        reason=(
+            "The archive-derived calendar satisfies the declared panel and Search-range requirements."
+            if ready
+            else "; ".join(reasons)
+        ),
+    )
+    specification["symbol"] = proposed_symbol
+    contract = {
+        "kind": "production-panel-resampling/v1",
+        "source_interval": SOURCE_INTERVAL,
+        "target_interval": request.analysis_interval,
+        "algorithm": "ohlcv_utc_bucket_aggregation",
+        "algorithm_version": "v1",
+        "aggregation_boundary": "utc_day_start",
+        "aggregation_timezone": "UTC",
+        "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
+        "calendar_gap_policy": "preserve_missing_buckets",
+        "final_partial_bucket_policy": FINAL_PARTIAL_BUCKET_POLICY,
+        "window_start": window_start.isoformat(),
+        "window_end": development_end.isoformat(),
+        "source_window_end": window_end.isoformat(),
+        "calendar_policy": CANDIDATE_CALENDAR_POLICY,
+        "calendar_identity": calendar_identity,
+        "calendar_readiness": readiness.model_dump(mode="json"),
+        "locked_holdout": {
+            "start": development_end.isoformat(),
+            "end_exclusive": window_end.isoformat(),
+            "required_months": holdout_months,
+            "status": "NOT_EVALUATED",
+            "values_exposed": False,
+        },
+    }
+    resolved_symbols: list[ResolvedPanelSymbol] = []
+    for fact in selected["symbol_facts"]:
+        symbol = str(fact["symbol"])
+        dataset = symbols.get(symbol)
+        resolved_symbols.append(
+            ResolvedPanelSymbol(
+                symbol=symbol,
+                dataset_id=str(dataset["dataset_id"]) if dataset is not None else None,
+                partition_identities=tuple(
+                    fact["development_partition_identities"]
+                ),
+                status="VERIFIED" if fact["status"] == "covered" else "INSUFFICIENT_COVERAGE",
+                reason="; ".join(fact["failure_reasons"]) or None,
+                holdout_status="NOT_EVALUATED",
+            )
+        )
+    return ResolvedPanelRobustnessExecution(
+        specification=specification,
+        proposed_symbol=proposed_symbol,
+        canonical_panel_symbols=tuple(PANEL_SYMBOLS),
+        evaluation_symbols=evaluation_symbols,
+        window_start=window_start,
+        window_end=window_end,
+        resampling_contract=contract,
+        symbols=tuple(resolved_symbols),
     )
 
 
@@ -83,6 +390,8 @@ def _overlapping_partition_identities(
 def resolve_panel_robustness_request(
     request: PanelRobustnessJobRequest,
     archive: dict[str, Any],
+    *,
+    candidate_calendar: bool = False,
 ) -> ResolvedPanelRobustnessExecution:
     datasets = {
         str(dataset["dataset_id"]): dataset for dataset in archive.get("datasets", [])
@@ -97,6 +406,18 @@ def resolve_panel_robustness_request(
         )
 
     proposed_symbol = str(proposed_dataset["symbol"]).upper()
+    specification = request.base.to_spec()
+    specification["symbol"] = proposed_symbol
+    if candidate_calendar:
+        return _resolve_candidate_calendar(
+            request,
+            archive,
+            datasets=datasets,
+            symbols=symbols,
+            proposed_symbol=proposed_symbol,
+            specification=specification,
+        )
+
     window_end = month_start(request.end)
     if window_end <= request.start.astimezone(timezone.utc):
         raise ValueError(
@@ -107,8 +428,6 @@ def resolve_panel_robustness_request(
         TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS
     )[0]
     development_end = add_months(window_start, development_months)
-    specification = request.base.to_spec()
-    specification["symbol"] = proposed_symbol
 
     contract = {
         "kind": "production-panel-resampling/v1",
@@ -122,7 +441,8 @@ def resolve_panel_robustness_request(
         "calendar_gap_policy": "preserve_missing_buckets",
         "final_partial_bucket_policy": FINAL_PARTIAL_BUCKET_POLICY,
         "window_start": window_start.isoformat(),
-        "window_end": window_end.isoformat(),
+        "window_end": development_end.isoformat(),
+        "source_window_end": window_end.isoformat(),
     }
 
     evaluation_symbols = tuple(dict.fromkeys((*PANEL_SYMBOLS, proposed_symbol)))
@@ -157,7 +477,7 @@ def resolve_panel_robustness_request(
                     symbol=symbol,
                     dataset_id=str(dataset["dataset_id"]),
                     partition_identities=_overlapping_partition_identities(
-                        dataset, window_start, window_end
+                        dataset, window_start, development_end
                     ),
                     status="INSUFFICIENT_COVERAGE",
                     reason=(
@@ -174,7 +494,7 @@ def resolve_panel_robustness_request(
                 symbol=symbol,
                 dataset_id=str(dataset["dataset_id"]),
                 partition_identities=_overlapping_partition_identities(
-                    dataset, window_start, window_end
+                    dataset, window_start, development_end
                 ),
                 status="VERIFIED",
                 holdout_status=(
@@ -202,6 +522,7 @@ def resolve_panel_robustness_request(
 
 def identity_for(
     resolved: ResolvedPanelRobustnessExecution,
+    candidate_binding: PanelRobustnessCandidateBinding | None = None,
 ) -> PanelRobustnessJobIdentity:
     configuration = content_identity(
         "panel-robustness-configuration/v1",
@@ -210,28 +531,39 @@ def identity_for(
     contract = content_identity(
         "panel-robustness-contract/v1", resolved.resampling_contract
     )
-    request = content_identity(
-        "panel-robustness-request/v1",
-        {
-            "configuration": configuration,
-            "contract": contract,
-            "proposed_symbol": resolved.proposed_symbol,
-            "window_start": resolved.window_start.isoformat(),
-            "window_end": resolved.window_end.isoformat(),
-            "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
-            "evaluation_symbols": list(resolved.evaluation_symbols),
-            "datasets": [
-                {
-                    "symbol": item.symbol,
-                    "dataset_id": item.dataset_id,
-                    "status": item.status,
-                    "reason": item.reason,
-                    "partition_identities": list(item.partition_identities),
-                }
-                for item in resolved.symbols
-            ],
+    request_payload: dict[str, Any] = {
+        "configuration": configuration,
+        "contract": contract,
+        "proposed_symbol": resolved.proposed_symbol,
+        "window_start": resolved.window_start.isoformat(),
+        "window_end": resolved.window_end.isoformat(),
+        "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
+        "evaluation_symbols": list(resolved.evaluation_symbols),
+        "producer": PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+        "input_scope": "development-only/v1",
+        "development_window": {
+            "start": resolved.window_start.isoformat(),
+            "end_exclusive": resolved.development_end.isoformat(),
         },
-    )
+        "datasets": [
+            {
+                "symbol": item.symbol,
+                "dataset_id": item.dataset_id,
+                "status": item.status,
+                "reason": item.reason,
+                "partition_identities": list(item.partition_identities),
+            }
+            for item in resolved.symbols
+        ],
+    }
+    calendar_identity = resolved.resampling_contract.get("calendar_identity")
+    if isinstance(calendar_identity, str):
+        request_payload["calendar_identity"] = calendar_identity
+    if candidate_binding is not None:
+        # Unbound requests keep their pre-existing identity; a bound request is
+        # reusable only for this exact candidate, engine, dataset, and producer.
+        request_payload["candidate_binding"] = candidate_binding.model_dump(mode="json")
+    request = content_identity("panel-robustness-request/v1", request_payload)
     cache_key = content_identity("panel-robustness-cache/v1", {"request": request})
     proposed_dataset = next(
         (
@@ -413,6 +745,12 @@ def build_panel_robustness_base(
     progress: Callable[[str, float], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
+    readiness = resolved.resampling_contract.get("calendar_readiness")
+    if isinstance(readiness, dict) and readiness.get("status") != "ready":
+        raise ValueError(
+            str(readiness.get("reason") or "candidate panel calendar is blocked")
+        )
+
     def tick(stage: str, fraction: float) -> None:
         if should_cancel is not None and should_cancel():
             raise EvidenceCancelled(f"cancelled during {stage}")
@@ -441,22 +779,17 @@ def build_panel_robustness_base(
                 },
             }
             continue
-        include_holdout = item.holdout_status == "READY"
-        snapshot_end = resolved.window_end if include_holdout else resolved.development_end
+        snapshot_end = resolved.development_end
         snapshot = panel_repository.create_analysis_snapshot(
             item.dataset_id, resolved.window_start, snapshot_end
         )
         minute_candles = load_production_analysis_snapshot_candles(
             Path(snapshot["manifest_path"])
         )
-        resampling_contract = (
-            resolved.resampling_contract
-            if include_holdout
-            else {
-                **resolved.resampling_contract,
-                "window_end": snapshot_end.isoformat(),
-            }
-        )
+        resampling_contract = {
+            **resolved.resampling_contract,
+            "window_end": snapshot_end.isoformat(),
+        }
         panel_data[item.symbol] = resample_panel_minutes(
             symbol=item.symbol,
             source_dataset_id=item.dataset_id,
@@ -467,7 +800,66 @@ def build_panel_robustness_base(
             candles=minute_candles,
             contract=resampling_contract,
         )
-        panel_data[item.symbol]["holdout_archive_status"] = item.holdout_status
+        series = panel_data[item.symbol]
+        series["holdout_archive_status"] = item.holdout_status
+        split = split_records(
+            list(series.get("records") or []),
+            training_months=TRAIN_MONTHS,
+            rolling_folds=ROLLING_FOLDS,
+            test_months=TEST_MONTHS,
+            source_start=resolved.window_start,
+            source_end=resolved.window_end,
+            source_origin_identity=item.dataset_id,
+            source_dataset_identity=series.get("dataset_identity"),
+            symbol=item.symbol,
+            interval=str(resampling_contract.get("target_interval") or TARGET_INTERVAL),
+            derivation_policy=str(
+                resampling_contract.get("kind") or "production-panel-resampling/v1"
+            ),
+            calendar=(
+                series.get("calendar")
+                if isinstance(series.get("calendar"), dict)
+                else None
+            ),
+        )
+        development_contract = split.contract
+        resampling_identity = series.get("resampling")
+        resampling_identity = (
+            resampling_identity if isinstance(resampling_identity, dict) else {}
+        )
+        development_snapshot = {
+            "start": resolved.window_start.isoformat(),
+            "end_exclusive": resolved.development_end.isoformat(),
+            "dataset_identity": series.get("dataset_identity"),
+            "range_identity": series.get("range_identity"),
+            "sequence_identity": resampling_identity.get("sequence_identity"),
+        }
+        # The source geometry includes the locked interval, while this producer
+        # receives a development-only snapshot. Keep the two identities
+        # separate so no partial development sequence is mislabeled as a
+        # full-window source identity.
+        development_contract["source_dataset_identity"] = series.get(
+            "dataset_identity"
+        )
+        development_contract["source_range_identity"] = series.get("range_identity")
+        development_contract["source_sequence_identity"] = resampling_identity.get(
+            "sequence_identity"
+        )
+        development_contract["source"] = {
+            "start": development_contract["source"]["start"],
+            "end_exclusive": development_contract["source"]["end_exclusive"],
+            "records_scope": "development_only",
+        }
+        development_contract["development_snapshot"] = development_snapshot
+        development_contract["locked_holdout"] = {
+            "start": development_contract["locked_holdout"]["start"],
+            "end_exclusive": development_contract["locked_holdout"]["end_exclusive"],
+            "required_months": development_contract["locked_holdout"]["required_months"],
+            "status": "NOT_EVALUATED",
+            "archive_status": item.holdout_status,
+            "values_exposed": False,
+        }
+        series["development_holdout_contract"] = development_contract
 
     base["symbol"] = resolved.proposed_symbol
     base["panel_data"] = panel_data
@@ -479,6 +871,10 @@ def build_panel_robustness_base(
         "coverage_window": {
             "start": resolved.window_start.isoformat(),
             "end": resolved.window_end.isoformat(),
+        },
+        "development_snapshot_window": {
+            "start": resolved.window_start.isoformat(),
+            "end_exclusive": resolved.development_end.isoformat(),
         },
     }
     return base

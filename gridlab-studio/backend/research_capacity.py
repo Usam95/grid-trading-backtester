@@ -264,7 +264,7 @@ def capacity_implementation_identity(root: Path | None = None) -> str | None:
     return content_identity(CAPACITY_IMPLEMENTATION_IDENTITY_SCHEMA, entries)
 
 
-def declared_capacity_workloads() -> dict[str, dict[str, Any]]:
+def declared_capacity_workloads() -> dict[str, Any]:
     """Return the immutable workload declaration used by the runner and UI."""
     bars = {
         str(count): {
@@ -385,7 +385,7 @@ def capacity_report_identity(payload: dict[str, Any]) -> str:
 
 
 def declared_capacity_limit_ids() -> tuple[str, ...]:
-    """Return every measured record required by the workload declaration."""
+    """Return every measured record required by a capacity report."""
     return (
         "linear-bar-scaling",
         "replay-93000-bars",
@@ -394,6 +394,7 @@ def declared_capacity_limit_ids() -> tuple[str, ...]:
         "trial-32-family",
         "trial-512-90-day",
         "staged-10000-family",
+        "staged-production-bounded-family",
         "staged-10000-full-canonical-replay",
         "heartbeat-latency",
         "heartbeat-scaling",
@@ -496,7 +497,11 @@ def _report_integrity_errors(
     if not isinstance(raw_limits, list):
         errors.append("capacity report limits are missing")
         raw_limits = []
-    reported_ids = [item.get("workload_id") for item in raw_limits if isinstance(item, dict)]
+    reported_ids = [
+        item["workload_id"]
+        for item in raw_limits
+        if isinstance(item, dict) and isinstance(item.get("workload_id"), str)
+    ]
     required_ids = list(declared_capacity_limit_ids())
     if sorted(reported_ids) != sorted(required_ids):
         errors.append("capacity report does not contain every declared workload record exactly once")

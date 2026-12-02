@@ -6082,6 +6082,38 @@ class SqliteStudioRunStore:
             else PanelRobustnessJob.model_validate(json.loads(row[0]))
         )
 
+    def latest_panel_robustness_job_for_candidate(
+        self,
+        *,
+        project_id: str,
+        job_id: str,
+        candidate_ordinal: int,
+        result_id: str,
+    ) -> PanelRobustnessJob | None:
+        row = self._connection.execute(
+            """
+            SELECT payload_json
+            FROM studio_panel_robustness_jobs
+            WHERE json_extract(payload_json, '$.request.candidate_binding.project_id') = ?
+              AND json_extract(payload_json, '$.request.candidate_binding.job_id') = ?
+              AND CAST(
+                    json_extract(
+                        payload_json,
+                        '$.request.candidate_binding.candidate_ordinal'
+                    ) AS INTEGER
+                  ) = ?
+              AND json_extract(payload_json, '$.request.candidate_binding.result_id') = ?
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (project_id, job_id, candidate_ordinal, result_id),
+        ).fetchone()
+        return (
+            None
+            if row is None
+            else PanelRobustnessJob.model_validate(json.loads(row[0]))
+        )
+
     def save_gridlab_run_job(self, job: GridLabRunJob) -> None:
         self._connection.execute(
             "INSERT OR REPLACE INTO studio_gridlab_run_jobs "

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, cast
 
 from pydantic import (
     AwareDatetime,
@@ -766,10 +766,12 @@ class ResearchConfigurationField(_Block):
     value_type: Literal["integer", "number", "boolean", "enum", "action_set"] = "number"
     supported_units: list[str] = Field(default_factory=list)
     supported_scales: list[Literal["linear", "log"]] = Field(
-        default_factory=lambda: ["linear"]
+        default_factory=lambda: cast(list[Literal["linear", "log"]], ["linear"])
     )
     supported_resolutions: list[Literal["values", "step", "count"]] = Field(
-        default_factory=lambda: ["values"]
+        default_factory=lambda: cast(
+            list[Literal["values", "step", "count"]], ["values"]
+        )
     )
     supported_mappings: list[str] = Field(default_factory=lambda: ["identity"])
     nullable: bool = False
@@ -1925,6 +1927,89 @@ class ResearchSelectedResult(_Block):
     links: ResearchResultLinks
 
 
+class ResearchCandidateComparisonReference(_Block):
+    """Exact immutable reference to one project-owned Search trial result."""
+
+    job_id: str = Field(min_length=1)
+    candidate_ordinal: int = Field(ge=0)
+    result_id: str = Field(min_length=1)
+
+
+class ResearchCandidateComparisonRequest(_Block):
+    """Bounded set of exact Search results for backend compatibility analysis."""
+
+    candidates: list[ResearchCandidateComparisonReference] = Field(
+        min_length=2, max_length=8
+    )
+
+    @model_validator(mode="after")
+    def candidate_references_are_unique(self) -> "ResearchCandidateComparisonRequest":
+        references = [
+            (item.job_id, item.candidate_ordinal, item.result_id)
+            for item in self.candidates
+        ]
+        if len(references) != len(set(references)):
+            raise ValueError("candidate references must be unique")
+        return self
+
+
+class ResearchCandidateComparisonDimensions(_Block):
+    """Exact backend compatibility identities; no browser policy is implied."""
+
+    dataset_identity: Optional[str] = None
+    range_identity: Optional[str] = None
+    execution_identity: Optional[str] = None
+    allocation_identity: Optional[str] = None
+    fee_identity: Optional[str] = None
+    benchmark_identity: Optional[str] = None
+    evidence_identity: Optional[str] = None
+
+
+class ResearchCandidateComparisonRow(_Block):
+    """Backend-projected metrics for one compatible candidate, without ranking."""
+
+    candidate: ResearchCandidateComparisonReference
+    identities: ResearchResultIdentities
+    evidence_kind: str
+    hard_gate_state: Literal["PASSED", "FAILED", "NOT_EVALUATED"]
+    eligibility_state: Literal["ELIGIBLE", "INELIGIBLE", "NOT_EVALUATED"]
+    eligibility_reason: str
+    ranking_eligible: bool
+    net_return: Optional[ApiDecimal] = None
+    max_drawdown: Optional[ApiDecimal] = None
+    fees_paid: Optional[ApiDecimal] = None
+    completed_paired_cycles: Optional[int] = Field(default=None, ge=0)
+
+
+class ResearchCandidateComparisonGroup(_Block):
+    """One exact identity cohort that may be rendered in aligned columns."""
+
+    dimensions: ResearchCandidateComparisonDimensions
+    candidates: list[ResearchCandidateComparisonRow] = Field(min_length=2)
+
+
+class ResearchCandidateComparisonExclusion(_Block):
+    """A requested result excluded from every compatible comparison cohort."""
+
+    candidate: ResearchCandidateComparisonReference
+    dimensions: ResearchCandidateComparisonDimensions = Field(
+        default_factory=ResearchCandidateComparisonDimensions
+    )
+    reasons: list[str] = Field(min_length=1)
+
+
+class ResearchCandidateComparison(_Block):
+    """Project-scoped compatibility result; this contract never ranks candidates."""
+
+    project_id: str
+    policy: Literal["diagnostic_only_no_ranking"] = "diagnostic_only_no_ranking"
+    groups: list[ResearchCandidateComparisonGroup] = Field(default_factory=list)
+    exclusions: list[ResearchCandidateComparisonExclusion] = Field(
+        default_factory=list
+    )
+    reason: str
+
+
 class ResearchResultSectionResponse(_Block):
     """One integrity-checked lazy partition of an immutable result."""
 
@@ -1937,6 +2022,140 @@ class ResearchResultSectionResponse(_Block):
     artifact_digest: Optional[str] = None
     artifact_byte_length: Optional[int] = Field(default=None, ge=0)
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+ResearchCandidateRobustnessStatus = Literal[
+    "unavailable",
+    "not_submitted",
+    "queued",
+    "running",
+    "resumable",
+    "completed",
+    "stale",
+    "failed",
+    "cancelled",
+]
+
+
+class ResearchCandidateGate(_Block):
+    """One backend-evaluated hard gate. Gates never offset each other."""
+
+    name: str
+    label: str
+    status: Literal["PASSED", "FAILED", "MISSING"]
+    path: str
+    reason: str
+
+
+class ResearchEvidenceAuditRecord(_Block):
+    """Navigable projection of one exact summary's sealed upstream record."""
+
+    key: str
+    label: str
+    artifact_identity: Optional[str] = None
+    artifact_path: str
+    upstream_identities: dict[str, Optional[str]] = Field(default_factory=dict)
+    evidence_kind: Optional[str] = None
+    provenance: dict[str, Any] = Field(default_factory=dict)
+    dimensions: dict[str, Any] = Field(default_factory=dict)
+    summary: dict[str, Any] = Field(default_factory=dict)
+    freshness: Literal["current", "stale", "unknown"] = "unknown"
+    computation_status: Literal["computed", "unverified", "failed"]
+    gates: list[ResearchCandidateGate] = Field(default_factory=list)
+    failure_reasons: list[str] = Field(default_factory=list)
+
+
+class PanelRobustnessCalendarSymbolReadiness(_Block):
+    """One symbol's metadata-only coverage decision for a candidate calendar."""
+
+    symbol: str
+    dataset_id: Optional[str] = None
+    status: Literal["covered", "insufficient_coverage", "unavailable"]
+    analysis_ranges: list[dict[str, str]] = Field(default_factory=list)
+    failure_reasons: list[str] = Field(default_factory=list)
+
+
+class PanelRobustnessCalendarReadiness(_Block):
+    """Archive-derived Ticket 17 calendar readiness without holdout values."""
+
+    status: Literal["ready", "blocked"]
+    calendar_identity: str
+    calendar_start: Optional[datetime] = None
+    calendar_end_exclusive: Optional[datetime] = None
+    development_start: Optional[datetime] = None
+    development_end_exclusive: Optional[datetime] = None
+    locked_holdout_start: Optional[datetime] = None
+    locked_holdout_end_exclusive: Optional[datetime] = None
+    development_months: int = Field(ge=1)
+    locked_holdout_months: int = Field(ge=1)
+    training_months: int = Field(ge=1)
+    rolling_test_folds: int = Field(ge=1)
+    test_months: int = Field(ge=1)
+    required_panel_members: int = Field(ge=1)
+    canonical_panel_symbols: list[str] = Field(default_factory=list)
+    proposed_symbol: str
+    eligible_symbols: list[str] = Field(default_factory=list)
+    search_range_start: datetime
+    search_range_end_exclusive: datetime
+    search_range_in_development: bool
+    symbols: list[PanelRobustnessCalendarSymbolReadiness] = Field(
+        default_factory=list
+    )
+    locked_holdout_status: Literal["NOT_EVALUATED"] = "NOT_EVALUATED"
+    holdout_values_exposed: Literal[False] = False
+    reason: str
+
+
+class ResearchCandidateRobustnessEvidence(_Block):
+    """Ticket 17 robustness evidence bound to one exact Search candidate."""
+
+    status: ResearchCandidateRobustnessStatus
+    reason: str
+    freshness: Literal["current", "stale", "unknown"] = "unknown"
+    failure_reasons: list[str] = Field(default_factory=list)
+    job_id: Optional[str] = None
+    job_status: Optional[str] = None
+    progress: Optional[int] = Field(default=None, ge=0, le=100)
+    phase: Optional[str] = None
+    error: Optional[str] = None
+    submitted_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+    cache_hit: bool = False
+    computed: Optional[bool] = None
+    provenance_kind: Optional[str] = None
+    required_sections: list[str] = Field(default_factory=list)
+    unverified_sections: list[str] = Field(default_factory=list)
+    populated_cells: Optional[int] = Field(default=None, ge=0)
+    total_cells: Optional[int] = Field(default=None, ge=0)
+    coverage_complete: Optional[bool] = None
+    calendar_coverage_complete: Optional[bool] = None
+    regime_cells: list[dict[str, Any]] = Field(default_factory=list)
+    adaptation_states: list[dict[str, Any]] = Field(default_factory=list)
+    walk_forward: Optional[dict[str, Any]] = None
+    attribution: dict[str, Any] = Field(default_factory=dict)
+    gates: list[ResearchCandidateGate] = Field(default_factory=list)
+    gate_outcome: Optional[Literal["PASSED", "FAILED", "NOT_EVALUATED"]] = None
+    concentration: dict[str, Any] = Field(default_factory=dict)
+    stress: dict[str, Any] = Field(default_factory=dict)
+    invariants: dict[str, Any] = Field(default_factory=dict)
+    panel_symbols: list[dict[str, Any]] = Field(default_factory=list)
+    identities: dict[str, Optional[str]] = Field(default_factory=dict)
+    audit_records: list[ResearchEvidenceAuditRecord] = Field(default_factory=list)
+
+
+class ResearchCandidateEvidence(_Block):
+    """Composed Results evidence for one selected Search candidate."""
+
+    result_id: str
+    project_id: str
+    job_id: str
+    candidate_ordinal: int = Field(ge=0)
+    binding_status: Literal["bound", "unavailable"]
+    binding_reason: str
+    binding: Optional[PanelRobustnessCandidateBinding] = None
+    panel_cache_key: Optional[str] = None
+    calendar_readiness: Optional[PanelRobustnessCalendarReadiness] = None
+    robustness: ResearchCandidateRobustnessEvidence
 
 
 class ExperimentsJobRequest(_Block):
@@ -2006,6 +2225,27 @@ class ExperimentsJob(_Block):
     capacity: Optional[StudioJobCapacity] = None
 
 
+class PanelRobustnessCandidateBinding(_Block):
+    """Backend-assigned attribution of one Ticket 17 job to one exact Search trial.
+
+    Only the Results backend may set this block. It is part of the job request
+    identity, so a job can be reused only for the same candidate, execution,
+    dataset/range, and producer identities.
+    """
+
+    project_id: str = Field(min_length=1)
+    job_id: str = Field(min_length=1)
+    candidate_ordinal: int = Field(ge=0)
+    result_id: str = Field(min_length=1)
+    candidate_configuration_identity: str = Field(min_length=1)
+    engine_configuration_identity: str = Field(min_length=1)
+    panel_execution_identity: str = Field(min_length=1)
+    calendar_identity: str = Field(min_length=1)
+    dataset_identity: str = Field(min_length=1)
+    range_identity: str = Field(min_length=1)
+    producer_identity: str = Field(min_length=1)
+
+
 class PanelRobustnessJobRequest(_Block):
     """Backend-owned durable Ticket 17 production evidence command."""
 
@@ -2014,6 +2254,7 @@ class PanelRobustnessJobRequest(_Block):
     start: datetime
     end: datetime
     analysis_interval: Literal["1d"] = "1d"
+    candidate_binding: Optional[PanelRobustnessCandidateBinding] = None
 
     @model_validator(mode="after")
     def end_after_start(self) -> "PanelRobustnessJobRequest":

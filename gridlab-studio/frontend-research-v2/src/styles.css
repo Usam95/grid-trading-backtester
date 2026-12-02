@@ -2183,6 +2183,66 @@ select:focus {
   scroll-margin-top: 20px;
 }
 
+.result-candidate-comparison {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.result-candidate-comparison h4,
+.result-candidate-comparison h5 {
+  margin: 0;
+}
+
+.result-candidate-comparison__choices {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.result-candidate-comparison__choices label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.result-candidate-comparison__result,
+.result-candidate-comparison__result > section {
+  display: grid;
+  gap: 12px;
+}
+
+.result-candidate-comparison__table {
+  overflow-x: auto;
+}
+
+.result-candidate-comparison table {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+}
+
+.result-candidate-comparison th,
+.result-candidate-comparison td {
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.result-candidate-comparison small {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

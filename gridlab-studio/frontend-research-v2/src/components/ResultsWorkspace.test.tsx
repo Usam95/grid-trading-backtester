@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ResultsWorkspace } from "./ResultsWorkspace";
 import type {
+  ResearchCandidateEvidence,
+  ResearchCandidateComparison,
   ResearchProject,
   ResearchResultsCatalogue,
   ResearchResultsPort,
@@ -248,6 +250,165 @@ function selectedResult(compatible = true): ResearchSelectedResult {
   };
 }
 
+function candidateEvidence(
+  robustness: Partial<ResearchCandidateEvidence["robustness"]> = {},
+  binding: "bound" | "unavailable" = "bound",
+): ResearchCandidateEvidence {
+  return {
+    result_id: "research-result:57",
+    project_id: "project-57",
+    job_id: "search-57",
+    candidate_ordinal: 0,
+    binding_status: binding,
+    binding_reason: binding === "bound" ? "Bound to this exact Search trial." : "Data selection is unavailable.",
+    binding: binding === "bound"
+      ? {
+          project_id: "project-57",
+          job_id: "search-57",
+          candidate_ordinal: 0,
+          result_id: "research-result:57",
+          candidate_configuration_identity: "candidate-configuration-57",
+          engine_configuration_identity: "engine-configuration-57",
+          panel_execution_identity: "execution-configuration-57",
+          dataset_identity: "dataset-57",
+          range_identity: "range-57",
+          producer_identity: "gridlab/ticket-46/panel-robustness-job/v1",
+        }
+      : null,
+    panel_cache_key: binding === "bound" ? "cache-57" : null,
+    robustness: {
+      status: "not_submitted",
+      reason: "No Ticket 17 evidence exists for this exact candidate yet.",
+      ...robustness,
+    },
+  } as ResearchCandidateEvidence;
+}
+
+function completedRobustness(): Partial<ResearchCandidateEvidence["robustness"]> {
+  return {
+    status: "completed",
+    reason: "Every required section is computed from canonical executions.",
+    job_id: "panel-57",
+    job_status: "COMPLETED",
+    computed: true,
+    provenance_kind: "COMPUTED",
+    unverified_sections: [],
+    populated_cells: 6,
+    total_cells: 9,
+    coverage_complete: false,
+    calendar_coverage_complete: true,
+    gate_outcome: "FAILED",
+    gates: [
+      { name: "panel_breadth", label: "Panel breadth", status: "PASSED", path: "panel.breadth_rule.passed", reason: "ok" },
+      { name: "concentration", label: "Concentration", status: "FAILED", path: "concentration.passed", reason: "share too high" },
+      { name: "positive_regime_cells", label: "Positive regime cells", status: "MISSING", path: "gates.positive_regime_cells.passed", reason: "no evidence" },
+    ],
+    regime_cells: [
+      { cell: "UPTREND:HIGH", trend: "UPTREND", volatility: "HIGH", status: "INSUFFICIENT_COVERAGE", reason: "never classified", calendar_months: 0, flow_adjusted_return: null },
+      { cell: "SIDEWAYS:LOW", trend: "SIDEWAYS", volatility: "LOW", status: "VERIFIED", reason: null, calendar_months: 4, flow_adjusted_return: 0.02 },
+    ],
+    adaptation_states: [{ state: "UNCERTAIN", covered: false, calendar_months: 0 }],
+    walk_forward: {
+      schema: "walk-forward-return-activity-evidence/v1",
+      identity: { artifact_id: "walk-forward-artifact-57" },
+      candidate_identity: {
+        search_configuration: "candidate-configuration-57",
+        engine_configuration: "engine-configuration-57",
+        source_dataset: "source-dataset-57",
+      },
+      development: {
+        dataset_identity: "development-dataset-57",
+        start: "2021-07-01T00:00:00+00:00",
+        end_exclusive: "2025-07-01T00:00:00+00:00",
+      },
+      selection: {
+        primary_path: "rolling_primary",
+        expanding_influences_primary: false,
+      },
+      rolling_primary: {
+        summary: {
+          quarterly_positive: 6,
+          linked_return: 0.12,
+          linked_annualized_return: 0.03,
+          drawdown: -0.08,
+          completed_cycle_breadth: { total_finalized_cycles: 24 },
+        },
+        gates: {
+          positive_quarters: { required: 6, actual: 6, passed: true },
+        },
+        failure_reasons: [],
+        folds: [{
+          fold: 1,
+          training: {
+            start: "2021-07-01T00:00:00+00:00",
+            end_exclusive: "2022-07-01T00:00:00+00:00",
+          },
+          test: {
+            start: "2022-07-01T00:00:00+00:00",
+            end_exclusive: "2022-10-01T00:00:00+00:00",
+          },
+          configuration_identity: "rolling-fold-config-57",
+          allocation_denominator: { value: 250, currency: "quote" },
+          reset_proof: {
+            cross_fold_state_carried: false,
+            reset_identity: "fold-reset-57",
+          },
+          results: {
+            flow_adjusted_return: 0.02,
+            fees_paid: 1.25,
+            completed_cycles: 4,
+          },
+        }],
+      },
+      expanding_sensitivity: {
+        summary: {
+          quarterly_positive: 5,
+          linked_return: 0.04,
+          linked_annualized_return: 0.01,
+          drawdown: -0.12,
+          completed_cycle_breadth: { total_finalized_cycles: 20 },
+        },
+        gates: {
+          linked_annualized_return: { required: 0.03, actual: 0.01, passed: false },
+        },
+        failure_reasons: ["linked_annualized_return: required 0.03, actual 0.01"],
+        folds: [{
+          fold: 1,
+          training: { start: "2021-07-01T00:00:00+00:00", end_exclusive: "2022-07-01T00:00:00+00:00" },
+          test: { start: "2022-07-01T00:00:00+00:00", end_exclusive: "2022-10-01T00:00:00+00:00" },
+          configuration_identity: "expanding-fold-config-57",
+          allocation_denominator: { value: 250, currency: "quote" },
+          reset_proof: { cross_fold_state_carried: false, reset_identity: "expanding-reset-57" },
+          results: { flow_adjusted_return: -0.01, fees_paid: 2, completed_cycles: 3 },
+        }],
+      },
+    },
+    attribution: {
+      buy_and_hold_base_appreciation: {
+        value: 21.5,
+        attribution: "benchmark_only",
+        note: "Benchmark exposure is separate from realized grid economics.",
+      },
+      positive_realized_paired_cycle_evidence: {
+        value: 12.5,
+        cycles: 4,
+        cycle_provenance: { computed: true, matches_trade_ledger: true },
+      },
+      regime_attribution: { attributed_to_cells: 10, unattributed_warmup: 2.5 },
+    },
+    panel_symbols: [{
+      symbol: "BTCEUR",
+      status: "VERIFIED",
+      calendar_months: 48,
+      required_months: 48,
+      rolling_passed: true,
+      expanding_passed: false,
+      flow_adjusted_return: 0.12,
+      reason: null,
+    }],
+  };
+}
+
 function resultsPort(overrides: Partial<ResearchResultsPort> = {}): ResearchResultsPort {
   return {
     loadResultsCatalogue: vi.fn(async () => catalogue()),
@@ -260,6 +421,15 @@ function resultsPort(overrides: Partial<ResearchResultsPort> = {}): ResearchResu
       candidate_ordinal: ordinal,
       section,
       payload: {},
+    })),
+    getCandidateEvidence: vi.fn(async () => candidateEvidence()),
+    submitCandidateRobustnessJob: vi.fn(async () => candidateEvidence(completedRobustness())),
+    compareSearchCandidates: vi.fn(async () => ({
+      project_id: PROJECT.id,
+      policy: "diagnostic_only_no_ranking" as const,
+      groups: [],
+      exclusions: [],
+      reason: "No compatible comparison group.",
     })),
     ...overrides,
   };
@@ -298,6 +468,372 @@ describe("ResultsWorkspace", () => {
       await screen.findByText("Candidate hard gates and ranking have not been evaluated."),
     ).toBeTruthy();
     expect(screen.queryByText(/computed by the browser/i)).toBeNull();
+  });
+
+  it("presents archive-derived calendar coverage and keeps the locked holdout sealed", async () => {
+    const readiness = {
+      status: "ready",
+      calendar_identity: "ticket17-calendar:archive-window-2021-07-2026-07",
+      calendar_start: "2021-07-01T00:00:00Z",
+      calendar_end_exclusive: "2026-07-01T00:00:00Z",
+      development_start: "2021-07-01T00:00:00Z",
+      development_end_exclusive: "2025-07-01T00:00:00Z",
+      locked_holdout_start: "2025-07-01T00:00:00Z",
+      locked_holdout_end_exclusive: "2026-07-01T00:00:00Z",
+      development_months: 48,
+      locked_holdout_months: 12,
+      training_months: 24,
+      rolling_test_folds: 8,
+      test_months: 3,
+      required_panel_members: 4,
+      canonical_panel_symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR", "ADAEUR"],
+      proposed_symbol: "BTCEUR",
+      eligible_symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR", "ADAEUR"],
+      search_range_start: "2025-06-01T00:00:00Z",
+      search_range_end_exclusive: "2025-07-01T00:00:00Z",
+      search_range_in_development: true,
+      symbols: [{
+        symbol: "BTCEUR",
+        dataset_id: "archive:BTCEUR",
+        status: "covered",
+        analysis_ranges: [{ start: "2021-07-01T00:00:00Z", end: "2026-07-01T00:00:00Z" }],
+        failure_reasons: [],
+      }],
+      locked_holdout_status: "NOT_EVALUATED",
+      holdout_values_exposed: false,
+      reason: "The development calendar is derived from local archive coverage.",
+    } as NonNullable<ResearchCandidateEvidence["calendar_readiness"]>;
+    render(<ResultsWorkspace port={resultsPort({
+      getCandidateEvidence: vi.fn(async () => ({
+        ...candidateEvidence(),
+        calendar_readiness: readiness,
+      })),
+    })} project={PROJECT} selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} section="robustness" />);
+
+    expect(await screen.findByRole("heading", { name: "Ticket 17 calendar readiness" })).toBeTruthy();
+    expect(screen.getByText(readiness.calendar_identity)).toBeTruthy();
+    expect(screen.getByText("2021-07-01T00:00:00Z – 2025-07-01T00:00:00Z")).toBeTruthy();
+    expect(screen.getByText(/48 months · 24-month training · 8 × 3-month rolling tests/)).toBeTruthy();
+    expect(screen.getByText("NOT_EVALUATED · 12 months · values exposed: No")).toBeTruthy();
+    expect(screen.getByText(/BTCEUR, ETHEUR, SOLEUR, XRPEUR, ADAEUR/)).toBeTruthy();
+  });
+
+  it("shows stale Ticket 17 identity and failure reasons without presenting historical gates as current", async () => {
+    const staleEvidence = candidateEvidence({
+      status: "stale",
+      reason: "Saved evidence no longer matches the selected candidate.",
+      freshness: "stale",
+      failure_reasons: ["range_identity mismatch: expected range-57, stored range-56"],
+      computed: true,
+      provenance_kind: "COMPUTED",
+      gate_outcome: "NOT_EVALUATED",
+      gates: [{
+        name: "panel_breadth",
+        label: "Panel breadth",
+        status: "PASSED",
+        path: "panel.breadth_rule.passed",
+        reason: "Historical result passed this gate.",
+      }],
+      identities: { artifact: "ticket17-artifact:range-56" },
+    });
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => staleEvidence),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByRole("heading", { name: "Robustness" })).toBeTruthy();
+    expect(await screen.findByText("Evidence freshness")).toBeTruthy();
+    expect(screen.getByText("range_identity mismatch: expected range-57, stored range-56")).toBeTruthy();
+    expect(screen.getByText("ticket17-artifact:range-56")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Robustness gate matrix" })).toBeNull();
+    expect(screen.queryByText("Historical result passed this gate.")).toBeNull();
+  });
+
+  it("hides prior candidate evidence during a result switch and rejects a mismatched response identity", async () => {
+    const firstEvidence = candidateEvidence({
+      ...completedRobustness(),
+      identities: { artifact: "ticket17-artifact-57" },
+    });
+    let resolveSecond!: (value: ResearchCandidateEvidence) => void;
+    const secondResponse = new Promise<ResearchCandidateEvidence>((resolve) => {
+      resolveSecond = resolve;
+    });
+    const getEvidence = vi.fn(async (
+      _projectId: string,
+      _jobId: string,
+      _ordinal: number,
+      resultId: string,
+    ): Promise<ResearchCandidateEvidence> =>
+      resultId === "research-result:57" ? firstEvidence : secondResponse,
+    );
+    const port = resultsPort({
+      getSelectedSearchResult: vi.fn(async (
+        _projectId: string,
+        jobId: string,
+        ordinal: number,
+        resultId: string,
+      ): Promise<ResearchSelectedResult> => ({
+          ...selectedResult(),
+          job_id: jobId,
+          candidate_ordinal: ordinal,
+          result_id: resultId,
+        })),
+      getCandidateEvidence: getEvidence,
+    });
+    const { rerender } = render(
+      <ResultsWorkspace
+        port={port}
+        project={PROJECT}
+        section="robustness"
+        selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57" }}
+      />,
+    );
+
+    expect(await screen.findByText("ticket17-artifact-57")).toBeTruthy();
+    rerender(
+      <ResultsWorkspace
+        port={port}
+        project={PROJECT}
+        section="robustness"
+        selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 1, resultId: "research-result:58" }}
+      />,
+    );
+    await waitFor(() => expect(getEvidence).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText("ticket17-artifact-57")).toBeNull();
+
+    resolveSecond(firstEvidence);
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Evidence response identity does not match the selected Search result.",
+    );
+    expect(screen.queryByText("ticket17-artifact-57")).toBeNull();
+  });
+
+  it("links each robustness summary to its exact upstream audit record without losing result context", async () => {
+    const evidence = candidateEvidence(completedRobustness());
+    const panelRecord = {
+      key: "panel_breadth",
+      label: "Cross-symbol panel breadth",
+      artifact_identity: "ticket17-artifact-57",
+      artifact_path: "panel",
+      upstream_identities: {
+        walk_forward: "walk-forward-artifact-57",
+        development_dataset: "development-dataset-57",
+      },
+      evidence_kind: "COMPUTED",
+      provenance: { computed: true, source: "canonical executions" },
+      dimensions: { symbols: ["BTCEUR"], required_months: 48 },
+      summary: { symbols: 5 },
+      freshness: "current" as const,
+      computation_status: "computed" as const,
+      gates: [{ name: "panel_breadth", label: "Panel breadth", status: "PASSED" as const, path: "panel.breadth_rule.passed", reason: "ok" }],
+      failure_reasons: [],
+    };
+    evidence.robustness.audit_records = [
+      panelRecord,
+      {
+        ...panelRecord,
+        key: "panel_symbol_BTCEUR",
+        label: "Panel result · BTCEUR",
+        artifact_path: "panel.symbol_results[BTCEUR]",
+        dimensions: { symbol: "BTCEUR", calendar_months: 48, required_months: 48 },
+      },
+      {
+        ...panelRecord,
+        key: "regime_cell_UPTREND_HIGH",
+        label: "Regime cell · UPTREND:HIGH",
+        artifact_path: "regimes.cells[UPTREND:HIGH]",
+        dimensions: { cell: "UPTREND:HIGH", calendar_months: 5 },
+      },
+      {
+        ...panelRecord,
+        key: "walk_forward_BTCEUR_rolling_primary",
+        label: "Rolling-primary walk-forward · BTCEUR",
+        artifact_path: "panel.symbol_results[BTCEUR].walk_forward.rolling_primary",
+        upstream_identities: { walk_forward_artifact: "walk-forward-artifact-57" },
+        dimensions: { symbol: "BTCEUR", path: "rolling_primary" },
+      },
+      {
+        ...panelRecord,
+        key: "walk_forward_BTCEUR_rolling_primary_fold_1",
+        label: "Rolling-primary fold 1 · BTCEUR",
+        artifact_path: "panel.symbol_results[BTCEUR].walk_forward.rolling_primary.folds[1]",
+        upstream_identities: { walk_forward_artifact: "walk-forward-artifact-57" },
+        dimensions: { symbol: "BTCEUR", path: "rolling_primary", fold: 1 },
+      },
+      { ...panelRecord, key: "concentration", label: "Result concentration", artifact_path: "concentration" },
+      { ...panelRecord, key: "stress_combined", label: "Combined adverse execution stress", artifact_path: "stress.combined" },
+    ];
+
+    render(
+      <ResultsWorkspace
+        port={resultsPort({
+          getSelectedSearchResult: vi.fn(async () => ({
+            ...selectedResult(),
+            links: { ...selectedResult().links, result: undefined },
+          })),
+          getCandidateEvidence: vi.fn(async () => evidence),
+        })}
+        project={PROJECT}
+        selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57" }}
+        section="robustness"
+      />,
+    );
+
+    const link = await screen.findByRole("link", { name: "Audit cross-symbol panel breadth" });
+    expect(link.getAttribute("href")).toBe(
+      "#/projects/project-57/results/search/search-57/trials/0?result=research-result%3A57&section=evidence_and_audit&audit=panel_breadth",
+    );
+    expect(screen.getByRole("link", { name: "Review BTCEUR panel evidence" }).getAttribute("href"))
+      .toContain("audit=panel_symbol_BTCEUR");
+    expect(screen.getByRole("link", { name: "Review rolling-primary summary evidence" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit walk-forward evidence kind" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit walk-forward computation status" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit Search candidate configuration identity" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit development coverage range" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit walk-forward artifact identity" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Review fold 1 evidence" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");
+    expect(screen.getByRole("link", { name: "Audit fold 1 windows" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");
+    expect(screen.getByRole("link", { name: "Audit fold 1 reset proof" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");
+    expect(screen.getByRole("link", { name: "Audit fold 1 reset identity" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");
+    expect(screen.getByRole("link", { name: "Audit fold 1 configuration identity" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");
+    expect(screen.getByRole("link", { name: "Audit rolling-primary positive-fold" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit BTCEUR coverage" }).getAttribute("href"))
+      .toContain("audit=panel_symbol_BTCEUR");
+    fireEvent.click(screen.getByText("Concentration, adverse execution, combined stress, and invariants"));
+    expect(screen.getByRole("link", { name: "Audit maximum symbol share" }).getAttribute("href"))
+      .toContain("audit=concentration");
+    expect(screen.getByRole("link", { name: "Audit combined stress result" }).getAttribute("href"))
+      .toContain("audit=stress_combined");
+  });
+
+  it("links each regime cell and adaptation state to its own audit record", async () => {
+    const evidence = candidateEvidence(completedRobustness());
+    const shared = {
+      label: "Evidence record",
+      artifact_identity: "ticket17-artifact-57",
+      artifact_path: "evidence",
+      upstream_identities: { development_dataset: "development-dataset-57" },
+      evidence_kind: "COMPUTED",
+      provenance: { computed: true, source: "canonical executions" },
+      summary: {},
+      freshness: "current" as const,
+      computation_status: "computed" as const,
+      gates: [],
+      failure_reasons: [],
+    };
+    evidence.robustness.audit_records = [
+      { ...shared, key: "regime_cell_UPTREND_HIGH", label: "Regime cell · UPTREND:HIGH", dimensions: { cell: "UPTREND:HIGH", calendar_months: 0 } },
+      { ...shared, key: "adaptation_state_UNCERTAIN", label: "Adaptation state · UNCERTAIN", dimensions: { state: "UNCERTAIN", calendar_months: 0 } },
+    ];
+    render(
+      <ResultsWorkspace
+        port={resultsPort({ getCandidateEvidence: vi.fn(async () => evidence) })}
+        project={PROJECT}
+        selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57" }}
+        section="regimes_and_adaptation"
+      />,
+    );
+
+    expect((await screen.findByRole("link", { name: "Audit UPTREND:HIGH covered months" })).getAttribute("href"))
+      .toContain("audit=regime_cell_UPTREND_HIGH");
+    expect((await screen.findByRole("link", { name: "Review UPTREND:HIGH evidence" })).getAttribute("href"))
+      .toContain("audit=regime_cell_UPTREND_HIGH");
+    expect(screen.getByRole("link", { name: "Review UNCERTAIN adaptation evidence" }).getAttribute("href"))
+      .toContain("audit=adaptation_state_UNCERTAIN");
+  });
+
+  it("opens the exact upstream audit record selected by its deep link", async () => {
+    const evidence = candidateEvidence(completedRobustness());
+    evidence.robustness.audit_records = [{
+      key: "regime_cell_UPTREND_HIGH",
+      label: "Regime cell · UPTREND:HIGH",
+      artifact_identity: "artifact-regime-57",
+      artifact_path: "regimes.cells[UPTREND:HIGH]",
+      upstream_identities: { source_dataset: "development-dataset-57" },
+      evidence_kind: "COMPUTED",
+      provenance: { computed: true, source: "canonical panel execution" },
+      dimensions: { cell: "UPTREND:HIGH", calendar_months: 5 },
+      summary: { flow_adjusted_return: 0.02 },
+      freshness: "current",
+      computation_status: "computed",
+      gates: [{ name: "positive_regime_cells", label: "Positive regime cells", status: "PASSED", path: "regimes.cells", reason: "ok" }],
+      failure_reasons: [],
+    }];
+    render(
+      <ResultsWorkspace
+        port={resultsPort({ getCandidateEvidence: vi.fn(async () => evidence) })}
+        project={PROJECT}
+        selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57" }}
+        section="evidence_and_audit"
+        auditRecordKey="regime_cell_UPTREND_HIGH"
+      />,
+    );
+
+    const record = await screen.findByRole("heading", { name: "Regime cell · UPTREND:HIGH" });
+    expect(record.closest("article")?.querySelector("details")?.open).toBe(true);
+    expect(screen.getByText(/artifact-regime-57/)).toBeTruthy();
+    expect(screen.getByText(/development-dataset-57/)).toBeTruthy();
+  });
+
+  it("labels rolling and expanding walk-forward evidence as development-only", async () => {
+    const baseWalkForward = completedRobustness().walk_forward as Record<string, unknown>;
+    const evidence = candidateEvidence({
+      ...completedRobustness(),
+      walk_forward: {
+        ...baseWalkForward,
+        provenance: {
+          computed: true,
+          kind: "COMPUTED",
+          development_only: true,
+          holdout_exposed: false,
+        },
+      },
+    });
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => evidence),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    const walkForward = await screen.findByRole("region", {
+      name: "Walk-forward: rolling-primary and expanding sensitivity",
+    });
+    expect(within(walkForward).getByText("Walk-forward evidence kind")).toBeTruthy();
+    expect(within(walkForward).getByText("Development-only evidence")).toBeTruthy();
+    expect(within(walkForward).getByText("Holdout values exposed")).toBeTruthy();
+    expect(within(walkForward).getByText("COMPUTED", { exact: true })).toBeTruthy();
+    expect(
+      within(walkForward).getByText("Development-only evidence").parentElement?.textContent,
+    ).toContain("Yes");
+    expect(
+      within(walkForward).getByText("Holdout values exposed").parentElement?.textContent,
+    ).toContain("No");
   });
 
   it("loads the exact deep-linked candidate and renders backend display values", async () => {
@@ -440,6 +976,119 @@ describe("ResultsWorkspace", () => {
     expect(await screen.findByRole("heading", { name: "Selected result" })).toBeTruthy();
   });
 
+  it("submits exact candidate references and renders backend comparison groups and exclusions", async () => {
+    const compareCatalogue = catalogue();
+    const searchItem = (compareCatalogue.items ?? []).find((item) => item.job_id === "search-57");
+    const candidateTemplate = searchItem?.candidates?.[0];
+    if (!searchItem || !candidateTemplate) throw new Error("comparison fixture is incomplete");
+    searchItem.candidates = [
+      ...(searchItem.candidates ?? []),
+      {
+        ...candidateTemplate,
+        ordinal: 1,
+        configuration_identity: "candidate-configuration-58",
+        result_id: "research-result:58",
+      },
+      {
+        ...candidateTemplate,
+        ordinal: 2,
+        configuration_identity: "candidate-configuration-59",
+        result_id: "research-result:59",
+      },
+    ];
+    const dimensions = {
+      dataset_identity: "dataset-57",
+      range_identity: "range-57",
+      execution_identity: "execution-57",
+      allocation_identity: "allocation-57",
+      fee_identity: "fees-57",
+      benchmark_identity: "benchmark-57",
+      evidence_identity: "evidence-57",
+    };
+    const comparison: ResearchCandidateComparison = {
+      project_id: PROJECT.id,
+      policy: "diagnostic_only_no_ranking",
+      reason: "Exact-identity cohorts are diagnostic only; candidates were not ranked.",
+      groups: [{
+        dimensions,
+        candidates: [
+          {
+            candidate: { job_id: "search-57", candidate_ordinal: 0, result_id: "research-result:57" },
+            identities: selectedResult().identities,
+            evidence_kind: "canonical_search_trial",
+            hard_gate_state: "FAILED",
+            eligibility_state: "INELIGIBLE",
+            eligibility_reason: "A backend gate failed.",
+            ranking_eligible: false,
+            net_return: 0.1,
+            max_drawdown: -0.04,
+            fees_paid: 2.5,
+            completed_paired_cycles: 3,
+          },
+          {
+            candidate: { job_id: "search-57", candidate_ordinal: 1, result_id: "research-result:58" },
+            identities: {
+              ...selectedResult().identities,
+              candidate: "candidate-configuration-58",
+              result: "research-result:58",
+            },
+            evidence_kind: "canonical_search_trial",
+            hard_gate_state: "PASSED",
+            eligibility_state: "ELIGIBLE",
+            eligibility_reason: "Backend gates passed.",
+            ranking_eligible: true,
+            net_return: 0.12,
+            max_drawdown: -0.03,
+            fees_paid: 2.1,
+            completed_paired_cycles: 4,
+          },
+        ],
+      }],
+      exclusions: [{
+        candidate: { job_id: "search-57", candidate_ordinal: 2, result_id: "research-result:59" },
+        dimensions: { ...dimensions, fee_identity: "stale-fees-59" },
+        reasons: ["Fee identity differs; this result is not aligned with the selected cohort."],
+      }],
+    };
+    const compare = vi.fn(async () => comparison);
+    const port = resultsPort({
+      loadResultsCatalogue: vi.fn(async () => compareCatalogue),
+      compareSearchCandidates: compare,
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="compare" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByRole("heading", { name: "Search candidate comparison" })).toBeTruthy();
+    fireEvent.click(await screen.findByLabelText("search-57 candidate 2 (research-result:58)"));
+    fireEvent.click(screen.getByLabelText("search-57 candidate 3 (research-result:59)"));
+    fireEvent.click(screen.getByRole("button", { name: "Compare selected candidates" }));
+
+    await waitFor(() => expect(compare).toHaveBeenCalledWith(PROJECT.id, {
+      candidates: [
+        { job_id: "search-57", candidate_ordinal: 0, result_id: "research-result:57" },
+        { job_id: "search-57", candidate_ordinal: 1, result_id: "research-result:58" },
+        { job_id: "search-57", candidate_ordinal: 2, result_id: "research-result:59" },
+      ],
+    }));
+    expect(await screen.findByRole("heading", { name: "Compatible result group 1" })).toBeTruthy();
+    expect(screen.getByText("fees-57")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Excluded results" })).toBeTruthy();
+    expect(screen.getByText(/Fee identity differs/)).toBeTruthy();
+    expect(screen.getByText(/candidates were not ranked/i)).toBeTruthy();
+    const netReturnLinks = screen.getAllByRole("link", { name: "Audit net return" });
+    expect(netReturnLinks).toHaveLength(2);
+    expect(netReturnLinks[0].getAttribute("href")).toBe(
+      "#/projects/project-57/results/search/search-57/trials/0?result=research-result%3A57&section=evidence_and_audit",
+    );
+    expect(netReturnLinks[1].getAttribute("href")).toBe(
+      "#/projects/project-57/results/search/search-57/trials/1?result=research-result%3A58&section=evidence_and_audit",
+    );
+  });
+
   it("does not let a slower previous deep link overwrite the current result", async () => {
     let resolveFirst!: (value: ResearchSelectedResult) => void;
     let resolveSecond!: (value: ResearchSelectedResult) => void;
@@ -468,5 +1117,106 @@ describe("ResultsWorkspace", () => {
     resolveFirst({ ...selectedResult(), result_id: "research-result:first" });
     await Promise.resolve();
     expect(container.querySelector(".result-detail__id")?.textContent).toBe("research-result:second");
+  });
+
+  it("submits the exact durable Ticket 17 job and renders its non-compensating gate matrix", async () => {
+    const port = resultsPort();
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    const submit = await screen.findByRole("button", { name: "Submit durable Ticket 17 evidence" });
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(port.submitCandidateRobustnessJob).toHaveBeenCalledWith(
+      "project-57",
+      "search-57",
+      0,
+      "research-result:57",
+    ));
+    const matrix = await screen.findByRole("list", { name: "Robustness gate matrix" });
+    expect(within(matrix).getByText("Concentration").closest("li")?.getAttribute("data-gate-status")).toBe("FAILED");
+    expect(within(matrix).getByText("Positive regime cells").closest("li")?.getAttribute("data-gate-status")).toBe("MISSING");
+    expect(screen.getByText("FAILED")).toBeTruthy();
+    expect(screen.getByText(/non-compensating/)).toBeTruthy();
+    expect(screen.getByText("6 of 9")).toBeTruthy();
+  });
+
+  it("separates computed-but-empty regime cells from uncomputed evidence", async () => {
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => candidateEvidence(completedRobustness())),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="regimes_and_adaptation" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByText(/Computed, no observations \(never classified\)/)).toBeTruthy();
+    expect(screen.getByText("Populated")).toBeTruthy();
+  });
+
+  it("does not call an empty regime cell computed when calendar coverage is incomplete", async () => {
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () =>
+        candidateEvidence({
+          ...completedRobustness(),
+          calendar_coverage_complete: false,
+        }),
+      ),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="regimes_and_adaptation" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByText(/Incomplete calendar coverage; cell status is unverified \(never classified\)/)).toBeTruthy();
+    expect(screen.queryByText(/Computed, no observations/)).toBeNull();
+  });
+
+  it("renders distinct walk-forward paths, exact identities, and economic attribution", async () => {
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => candidateEvidence(completedRobustness())),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByRole("heading", {
+      name: "Walk-forward: rolling-primary and expanding sensitivity",
+    })).toBeTruthy();
+    expect(screen.getByText("development-dataset-57")).toBeTruthy();
+    expect(screen.getByText("rolling-fold-config-57")).toBeTruthy();
+    expect(screen.getByText("expanding-fold-config-57")).toBeTruthy();
+    expect(screen.getAllByRole("cell").filter((cell) => cell.textContent?.includes("No state carried")))
+      .toHaveLength(2);
+    expect(screen.getByText("benchmark_only")).toBeTruthy();
+    expect(screen.getByText("21.5000")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Cross-symbol panel breadth" })).toBeTruthy();
+    expect(screen.getByText("Failure reasons: linked_annualized_return: required 0.03, actual 0.01")).toBeTruthy();
+  });
+
+  it("shows an unavailable binding with its exact reason and offers no submission", async () => {
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => candidateEvidence({}, "unavailable")),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByText(/Data selection is unavailable\./)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Submit durable Ticket 17 evidence" })).toBeNull();
   });
 });

@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -49,6 +50,9 @@ from backend.research_capacity import (  # noqa: E402
     REPRESENTATIVE_TRIAL_COUNTS,
     STAGED_TRIAL_COUNT,
     STAGED_FAMILY_BUDGET_SECONDS,
+    _CAPACITY_DEPENDENCY_LOCKFILES,
+    _CAPACITY_IMPLEMENTATION_SOURCE_PATHS,
+    capacity_implementation_identity,
     dependency_identity,
     declared_capacity_workloads,
     workstation_identity,
@@ -1215,6 +1219,10 @@ def _status(observed: float, budget: float | None) -> str:
 def _qualification(args: argparse.Namespace) -> dict[str, Any]:
     source_revision = _git_revision()
     source_dirty = _git_dirty()
+    capacity_scope_identity = capacity_implementation_identity(REPOSITORY_ROOT)
+    if not capacity_scope_identity:
+        raise RuntimeError("capacity implementation identity could not be computed")
+    capacity_scope_status = "measured-working-tree" if _capacity_scope_dirty() else "clean"
     tmp = _work_directory("ticket79-capacity-pool")
     replay: dict[str, Any] = {}
     all_measurements: dict[int, list[ReplayMeasurement]] = {}
@@ -1374,6 +1382,8 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
             "source_revision": source_revision,
             "git_status": "dirty" if source_dirty else "clean",
             "git_dirty_at_start": source_dirty,
+            "capacity_implementation_identity": capacity_scope_identity,
+            "capacity_scope_status": capacity_scope_status,
         },
         "calibration": calibration,
     }
@@ -1401,6 +1411,22 @@ def _git_dirty() -> bool:
         return True
 
 
+def _capacity_scope_dirty() -> bool:
+    paths = [
+        *(path.as_posix() for path in _CAPACITY_IMPLEMENTATION_SOURCE_PATHS),
+        *(path.as_posix() for path in _CAPACITY_DEPENDENCY_LOCKFILES),
+    ]
+    try:
+        return bool(subprocess.check_output(
+            ["git", "status", "--short", "--", *paths],
+            cwd=REPOSITORY_ROOT,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip())
+    except (OSError, subprocess.CalledProcessError):
+        return True
+
+
 def _render_report(payload: dict[str, Any]) -> str:
     calibration = payload["calibration"]
     lines = [
@@ -1414,6 +1440,7 @@ def _render_report(payload: dict[str, Any]) -> str:
         f"- Qualification run: **{payload['completion']['status']}** (exit code `{payload['completion']['exit_code']}`)",
         f"- Source revision at run start: `{payload['environment']['source_revision']}`",
         f"- Source status at run start: **{payload['environment']['git_status']}** (sanitized; arbitrary paths are not embedded)",
+        f"- Capacity source scope at run start: **{payload['environment']['capacity_scope_status']}** (`{payload['environment']['capacity_implementation_identity']}`)",
         "",
         "The measurements below qualify bounded local research capacity only. They do not claim future profitability, cloud-scale capacity, venue readiness, or real-funds authority.",
         "",

@@ -21,6 +21,10 @@ import backend.app as app_module
 from backend import service
 from backend.app import app, resume_local_research_jobs
 from backend.panel_robustness_jobs import (
+    ResolvedPanelRobustnessExecution,
+    ResolvedPanelSymbol,
+    build_panel_robustness_base,
+    identity_for,
     resample_panel_minutes,
     resolve_panel_robustness_request,
 )
@@ -845,8 +849,132 @@ def test_ticket101_panel_route_runs_development_when_holdout_is_not_archived(
     assert contract["development"]["end_exclusive"] == development_end.isoformat()
     assert contract["locked_holdout"]["start"] == development_end.isoformat()
     assert contract["locked_holdout"]["end_exclusive"] == source_end.isoformat()
-    assert contract["locked_holdout"]["status"] == "NOT_READY"
+    assert contract["locked_holdout"]["status"] == "NOT_EVALUATED"
+    assert contract["locked_holdout"]["archive_status"] == "NOT_READY"
     assert contract["development"]["engine_input_max_timestamp"] < development_end.isoformat()
+
+
+def test_ticket59_panel_input_never_snapshots_ready_locked_holdout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import backend.panel_robustness_jobs as pr_jobs
+
+    source_start = datetime(2021, 7, 1, tzinfo=timezone.utc)
+    development_end = datetime(2025, 7, 1, tzinfo=timezone.utc)
+    source_end = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    development_candles = [
+        Candle(
+            timestamp=datetime(year, month, 1, tzinfo=timezone.utc),
+            open=100.0 + index,
+            high=102.0 + index,
+            low=99.0 + index,
+            close=101.0 + index,
+            volume=10.0,
+            index=index,
+        )
+        for index, (year, month) in enumerate(
+            (2021 + (6 + offset) // 12, (6 + offset) % 12 + 1)
+            for offset in range(48)
+        )
+    ]
+    snapshots: list[tuple[str, datetime, datetime]] = []
+
+    class DevelopmentOnlyRepository:
+        def create_analysis_snapshot(
+            self, dataset_id: str, start: datetime, end: datetime
+        ) -> dict[str, Any]:
+            snapshots.append((dataset_id, start, end))
+            return {
+                "manifest_path": "development-only.manifest.json",
+                "manifest_sha256": "development-manifest-identity",
+                "partition_identities": ["development-partition"],
+            }
+
+    monkeypatch.setattr(
+        pr_jobs,
+        "load_production_analysis_snapshot_candles",
+        lambda _path: development_candles,
+    )
+    resolved = ResolvedPanelRobustnessExecution(
+        specification={"symbol": "BTCEUR", "initial_cash": 250.0},
+        proposed_symbol="BTCEUR",
+        canonical_panel_symbols=("BTCEUR",),
+        evaluation_symbols=("BTCEUR",),
+        window_start=source_start,
+        window_end=source_end,
+        resampling_contract={
+            "kind": "production-panel-resampling/v1",
+            "source_interval": "1m",
+            "target_interval": "1d",
+            "algorithm": "ohlcv_utc_bucket_aggregation",
+            "algorithm_version": "v1",
+            "aggregation_boundary": "utc_day_start",
+            "aggregation_timezone": "UTC",
+            "window_start": source_start.isoformat(),
+            "window_end": development_end.isoformat(),
+        },
+        symbols=(
+            ResolvedPanelSymbol(
+                symbol="BTCEUR",
+                dataset_id="source-dataset-59",
+                partition_identities=("development-partition",),
+                status="VERIFIED",
+                holdout_status="READY",
+            ),
+        ),
+    )
+
+    base = build_panel_robustness_base(resolved, DevelopmentOnlyRepository())
+    series = base["panel_data"]["BTCEUR"]
+
+    assert snapshots == [("source-dataset-59", source_start, development_end)]
+    assert series["holdout_archive_status"] == "READY"
+    assert series["records"]
+    assert all(
+        datetime.fromisoformat(record["timestamp"]) < development_end
+        for record in series["records"]
+    )
+    locked_holdout = series["development_holdout_contract"]["locked_holdout"]
+    contract = series["development_holdout_contract"]
+    assert contract["source"]["records_scope"] == "development_only"
+    assert "dataset_identity" not in contract["source"]
+    assert contract["source_dataset_identity"] == series["dataset_identity"]
+    assert contract["source_range_identity"] == series["range_identity"]
+    assert contract["source_sequence_identity"] == series["resampling"]["sequence_identity"]
+    assert contract["development_snapshot"] == {
+        "start": source_start.isoformat(),
+        "end_exclusive": development_end.isoformat(),
+        "dataset_identity": series["dataset_identity"],
+        "range_identity": series["range_identity"],
+        "sequence_identity": series["resampling"]["sequence_identity"],
+    }
+    assert locked_holdout["status"] == "NOT_EVALUATED"
+    assert locked_holdout["values_exposed"] is False
+    assert "dataset_identity" not in locked_holdout
+
+
+def test_ticket59_panel_identity_cannot_reuse_ticket46_full_window_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import backend.panel_robustness_jobs as pr_jobs
+
+    archive = _write_fixture_archive_index_only(tmp_path)
+    resolved = resolve_panel_robustness_request(
+        app_module.PanelRobustnessJobRequest.model_validate(_job_request(tmp_path)),
+        archive,
+    )
+    development_only_identity = identity_for(resolved)
+    monkeypatch.setattr(
+        pr_jobs,
+        "PANEL_ROBUSTNESS_JOB_CODE_IDENTITY",
+        "gridlab/ticket-46/panel-robustness-job/v1",
+    )
+    ticket46_identity = identity_for(resolved)
+
+    assert development_only_identity.code == (
+        "gridlab/ticket-59/development-only-panel-robustness-job/v4"
+    )
+    assert development_only_identity.cache_key != ticket46_identity.cache_key
 
 
 def test_ticket102_reduced_scale_panel_route_binds_different_real_configurations(

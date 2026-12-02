@@ -33,6 +33,9 @@ import {
   type ResearchJobVisibilityPort,
   type ResearchResultsPort,
   type ResearchResultSectionResponse,
+  type ResearchCandidateEvidence,
+  type ResearchCandidateComparison,
+  type ResearchCandidateComparisonRequest,
   type ResearchResultsCatalogue,
   type ResearchSelectedResult,
 } from "./port";
@@ -364,4 +367,54 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
       `${encodeURIComponent(jobId)}/trials/${ordinal}/sections/${encodeURIComponent(section)}${query}`,
     );
   }
+
+  getCandidateEvidence(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<ResearchCandidateEvidence> {
+    return requestJson<ResearchCandidateEvidence>(
+      `${candidateEvidencePath(projectId, jobId, ordinal)}?result_id=${encodeURIComponent(resultId)}`,
+    );
+  }
+
+  compareSearchCandidates(
+    projectId: string,
+    request: ResearchCandidateComparisonRequest,
+  ): Promise<ResearchCandidateComparison> {
+    return requestJson<ResearchCandidateComparison>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/compare`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+      },
+    );
+  }
+
+  submitCandidateRobustnessJob(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<ResearchCandidateEvidence> {
+    return requestJson<ResearchCandidateEvidence>(
+      `${candidateRobustnessJobPath(projectId, jobId, ordinal)}?result_id=${encodeURIComponent(resultId)}`,
+      { method: "POST" },
+    );
+  }
+}
+
+function candidateEvidencePath(projectId: string, jobId: string, ordinal: number): string {
+  return `${candidateTrialPath(projectId, jobId, ordinal)}/evidence`;
+}
+
+function candidateRobustnessJobPath(projectId: string, jobId: string, ordinal: number): string {
+  return `${candidateTrialPath(projectId, jobId, ordinal)}/robustness-job`;
+}
+
+function candidateTrialPath(projectId: string, jobId: string, ordinal: number): string {
+  return `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/search-jobs/` +
+    `${encodeURIComponent(jobId)}/trials/${ordinal}`;
 }

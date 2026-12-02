@@ -530,6 +530,46 @@ def test_ticket17_keeps_buy_and_hold_separate_from_realized_grid_economics(
     assert economics["positive_realized_paired_cycle_evidence"]["separate_gate"] is True
 
 
+def test_ticket17_preserves_rolling_and_expanding_fold_evidence(evidence: dict) -> None:
+    symbol = next(
+        item
+        for item in evidence["panel"]["symbol_results"]
+        if item["symbol"] == evidence["panel"]["proposed_symbol"]
+    )
+    walk_forward = symbol["walk_forward"]
+
+    assert walk_forward["selection"]["primary_path"] == "rolling_primary"
+    assert walk_forward["selection"]["expanding_influences_primary"] is False
+    assert (
+        walk_forward["development"]["dataset_identity"]
+        == symbol["dataset_identity"]
+    )
+    assert walk_forward["development"]["start"]
+    assert walk_forward["development"]["end_exclusive"]
+
+    for path, key in (
+        ("rolling_primary", "rolling_primary"),
+        ("expanding_sensitivity", "expanding_sensitivity"),
+    ):
+        result_path = walk_forward[path]
+        folds = result_path["folds"]
+        assert len(folds) == symbol["total_folds"]
+        assert result_path["summary"] == walk_forward["summary"][key]
+        assert result_path["gates"] == walk_forward["summary"]["gates"][key]
+        assert isinstance(result_path["failure_reasons"], list)
+        for fold in folds:
+            assert fold["path"] == path
+            assert fold["training"]["start"] < fold["training"]["end_exclusive"]
+            assert fold["test"]["start"] < fold["test"]["end_exclusive"]
+            assert fold["reset_proof"]["cross_fold_state_carried"] is False
+            assert fold["configuration_identity"]
+            assert fold["allocation_denominator"]["value"] == 250
+            assert fold["results"]["fees_paid"] >= 0
+            assert "flow_adjusted_return" in fold["results"]
+            assert "completed_cycles" in fold["results"]
+            assert fold["gate_reasons"]
+
+
 def test_ticket17_flow_adjusted_denominator_matches_the_allocation(evidence: dict) -> None:
     flow = evidence["economics"]["flow_adjusted_total_result"]
     assert flow["per_symbol_allocation"] == 250.0

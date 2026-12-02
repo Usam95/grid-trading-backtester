@@ -73,6 +73,13 @@ export type ResearchResultProvenance = components["schemas"]["ResearchResultProv
 export type ResearchSelectedResult = components["schemas"]["ResearchSelectedResult"];
 export type ResearchResultSectionState = components["schemas"]["ResearchResultSectionState"];
 export type ResearchResultSectionResponse = components["schemas"]["ResearchResultSectionResponse"];
+export type ResearchCandidateEvidence = components["schemas"]["ResearchCandidateEvidence"];
+export type ResearchEvidenceAuditRecord = components["schemas"]["ResearchEvidenceAuditRecord"];
+export type ResearchCandidateRobustnessEvidence = components["schemas"]["ResearchCandidateRobustnessEvidence"];
+export type ResearchCandidateGate = components["schemas"]["ResearchCandidateGate"];
+export type ResearchCandidateComparison = components["schemas"]["ResearchCandidateComparison"];
+export type ResearchCandidateComparisonRequest =
+  components["schemas"]["ResearchCandidateComparisonRequest"];
 
 export type LifecycleState = ResearchProject["lifecycle_state"];
 export type ResumeStep = ResearchProject["resume_step"];
@@ -187,6 +194,24 @@ export interface ResearchResultsPort {
     resultId: string,
     section: ResearchResultSectionResponse["section"],
   ): Promise<ResearchResultSectionResponse>;
+  /** Backend-composed Ticket 17 evidence bound to one exact Search candidate. */
+  getCandidateEvidence(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<ResearchCandidateEvidence>;
+  /** Submits or reuses the exact durable Ticket 17 job; the backend derives every identity. */
+  submitCandidateRobustnessJob(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<ResearchCandidateEvidence>;
+  compareSearchCandidates(
+    projectId: string,
+    request: ResearchCandidateComparisonRequest,
+  ): Promise<ResearchCandidateComparison>;
 }
 
 export function isResearchDataPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchDataPort {
@@ -237,7 +262,10 @@ export function isResearchResultsPort(port: ResearchProjectPort): port is Resear
   const candidate = port as Partial<ResearchResultsPort>;
   return typeof candidate.loadResultsCatalogue === "function" &&
     typeof candidate.getSelectedSearchResult === "function" &&
-    typeof candidate.getBenchmarkResult === "function";
+    typeof candidate.getBenchmarkResult === "function" &&
+    typeof candidate.getCandidateEvidence === "function" &&
+    typeof candidate.submitCandidateRobustnessJob === "function" &&
+    typeof candidate.compareSearchCandidates === "function";
 }
 
 /** Distinguishable failure kinds so the shell can explain, not just fail. */

@@ -337,6 +337,8 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
             else None,
         )
     window_contract = split.contract
+    if isinstance(declared_window_contract, dict):
+        window_contract["source"]["records_scope"] = "development_only"
     if window_contract["development"]["status"] != "READY":
         missing = window_contract["development"].get("missing_months") or []
         raise ValueError(
@@ -454,6 +456,8 @@ def walk_forward_evidence(base_spec: BacktestSpec | dict, space: ParamSpace | di
             "status": (
                 "SEALED"
                 if window_contract["locked_holdout"]["status"] == "READY"
+                else "NOT_EVALUATED"
+                if window_contract["locked_holdout"]["status"] == "NOT_EVALUATED"
                 else "NOT_READY"
             ),
             "start": window_contract["locked_holdout"]["start"],

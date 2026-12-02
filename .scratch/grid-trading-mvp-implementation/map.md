@@ -456,7 +456,7 @@ status snapshot above are authoritative for today’s frontier.
 - [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — resolved on `codex/ticket-57-results-workspace` and merged into the Ticket 68 integration branch.
 - [Ticket 68 — Surface live research progress and runtime estimates](issues/68-live-research-progress-feedback.md) — resolved; durable replay heartbeats, range-scaled estimates, and truthful V2 activity states verified.
 - [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — future; blocked by 57.
-- [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — future; blocked by 55 and 57.
+- [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — **resolved** on `codex/ticket-59-robustness-evidence`; archive-derived calendar readiness, current-workstation bounded Search, two actual candidate-bound computed Ticket 17 artifacts, durable reconnect/exact reuse, gate presentation, and per-summary-cell upstream audit navigation passed focused and real-backend browser verification. Both candidates correctly failed economic gates; Search comparison explicitly excluded summaries whose paired-cycle provenance was unverified. See the latest Ticket 59 Answer and the appended research workflow audit.
 - [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by 58 and 59.
 - [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — future; blocked by 53–60.
 
@@ -489,20 +489,25 @@ feature tickets:
 Tickets 90–93 have no implementation blockers and can proceed independently; Tickets 90–92 are resolved and Ticket 92 is resolved as a bounded qualification decision. Ticket 93 is the remaining documentation follow-up in this sequence.
 They must preserve backend authority, canonical accounting, immutable evidence,
 strict replay, project isolation, and the research-only boundary. The primary
-V2 feature sequence remains `58 -> 59 -> 60 -> 61`, with Ticket 59 still
-depending on the authoritative evidence prerequisites declared in its ticket.
+V2 feature sequence remains `58 -> 59 -> 60 -> 61`; Ticket 59 is resolved on
+its feature branch. Ticket 60 remains blocked by Ticket 58 and must not start
+until that dependency is resolved.
 
 ### Current status snapshot
 
 The older sections of this map retain historical planning narrative. For the
 current checkout, the ticket files and this snapshot are authoritative:
 
-- Tickets 58, 59, 60, and 61 are `ready-for-agent` and are the remaining V2
-  product frontier.
+- Ticket 58 remains `ready-for-agent`; Ticket 59 is **resolved** with an
+  archive-derived `[2021-07-01, 2026-07-01)` source calendar and a separate
+  48-month development window. Ticket 60 remains blocked by Ticket 58 and must
+  not begin until that dependency is satisfied. Ticket 61 is future and remains
+  blocked by the V2 sequence.
 - Tickets 62–66, 68–92 are resolved; Ticket 67 is `wontfix` by user decision.
-- Tickets 79 and 81 retain their deliberately partial predecessor capacity
-  evidence; Ticket 92 is resolved as **BOUNDED** and owns the current capacity
-  admission decision.
+- Ticket 79's three-sample raw capacity run was refreshed against the current
+  workstation/source/dependency identities for Ticket 59; Ticket 92 remains
+  **BOUNDED** and owns the current admission decision. Its synthetic capacity
+  workload is separate from Ticket 59's checksum-verified production archive.
 - Tickets 90–93 are audit follow-up tickets and are all resolved in the current
   snapshot; Ticket 92 remains **BOUNDED** rather than generally qualified.
 - Tickets 94–95 are the lean correctness/performance follow-up from the
