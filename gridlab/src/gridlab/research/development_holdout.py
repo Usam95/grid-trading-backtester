@@ -97,6 +97,47 @@ def _record_timestamp(record: Any) -> datetime:
     return _utc(value)
 
 
+def slice_development_records(
+    records: Iterable[Any],
+    *,
+    source_start: datetime | str,
+    training_months: int,
+    rolling_folds: int,
+    test_months: int,
+    holdout_months: int = HOLDOUT_MONTHS,
+    require_within_development: bool = False,
+) -> tuple[list[Any], dict[str, Any]]:
+    """Select development rows by timestamp before any holdout OHLC is read.
+
+    The locked interval is represented by its calendar boundary only. This
+    helper deliberately touches record timestamps and never reads record
+    prices or volumes.
+    """
+    expected = derive_window_contract(
+        source_start,
+        training_months=training_months,
+        rolling_folds=rolling_folds,
+        test_months=test_months,
+        holdout_months=holdout_months,
+    )
+    start = _utc(expected["development"]["start"])
+    end = _utc(expected["development"]["end_exclusive"])
+    source_end = _utc(expected["source"]["end_exclusive"])
+    included: list[Any] = []
+    outside = False
+    for record in records:
+        timestamp = _record_timestamp(record)
+        if start <= timestamp < end:
+            included.append(record)
+        else:
+            if require_within_development and end <= timestamp < source_end:
+                raise ValueError("pre-sliced development data contains a locked holdout candle")
+            outside = True
+    if require_within_development and outside:
+        raise ValueError("pre-sliced development data contains a non-development candle")
+    return included, expected
+
+
 def _record_value(record: Any, name: str) -> Any:
     return getattr(record, name) if isinstance(record, Candle) else record[name]
 
@@ -442,8 +483,17 @@ def verify_pre_sliced_development(
                 raise ValueError("development/holdout contract boundaries do not match fold geometry")
     if contract.get("geometry") != expected.get("geometry"):
         raise ValueError("development/holdout contract geometry does not match fold inputs")
-    split = split_records(
+    development_records, _ = slice_development_records(
         records,
+        source_start=source_start,
+        training_months=training_months,
+        rolling_folds=rolling_folds,
+        test_months=test_months,
+        holdout_months=holdout_months,
+        require_within_development=True,
+    )
+    split = split_records(
+        development_records,
         training_months=training_months,
         rolling_folds=rolling_folds,
         test_months=test_months,
@@ -459,7 +509,7 @@ def verify_pre_sliced_development(
     development_end = _utc(expected["development"]["end_exclusive"])
     if any(
         not (development_start <= _record_timestamp(record) < development_end)
-        for record in records
+        for record in development_records
     ):
         raise ValueError("pre-sliced development data contains a locked holdout candle")
     if contract.get("development", {}).get("dataset_identity") != split.contract[

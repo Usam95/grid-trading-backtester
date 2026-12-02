@@ -5,9 +5,12 @@ from datetime import datetime, timezone
 
 from gridlab.research.candidate_selection import (
     APPROVED_SEARCH_PARAMETERS,
+    _required_manifest_gates,
     enumerate_trials,
     select_candidates,
 )
+from gridlab.research.walk_forward import REQUIRED_HARD_GATE_MANIFEST
+from gridlab.research.development_holdout import add_months
 
 
 def _evidence(passed: bool = True) -> dict:
@@ -156,7 +159,83 @@ def test_hard_gates_and_dsr_precede_ranking_and_explain_no_candidate() -> None:
     assert "ticket17_execution_identity" in artifact["rejected_candidates"][0]["failure_reasons"]
     assert "ticket17_gate_manifest" in artifact["rejected_candidates"][0]["failure_reasons"]
     assert "ticket17_computed_provenance" in artifact["rejected_candidates"][0]["failure_reasons"]
+    assert "ticket16_independent_fold_local_selection" in artifact["rejected_candidates"][0]["failure_reasons"]
     assert artifact["ticket20_handoff_eligible"] is False
+
+
+def test_ticket18_gate_rejects_misclassified_or_exposed_ticket16_folds() -> None:
+    def evidence() -> dict:
+        folds = []
+        start = datetime(2021, 1, 1, tzinfo=timezone.utc)
+        for index in range(8):
+            train_start = add_months(start, index * 3)
+            train_end = add_months(train_start, 24)
+            test_end = add_months(train_end, 3)
+            train_id = f"train-{index + 1}"
+            test_id = f"test-{index + 1}"
+            folds.append(
+                {
+                    "fold": index + 1,
+                    "path": "rolling_primary",
+                    "selected_params": {"grid.levels": 12},
+                    "training": {"start": train_start.isoformat(), "end_exclusive": train_end.isoformat()},
+                    "test": {"start": train_end.isoformat(), "end_exclusive": test_end.isoformat()},
+                    "data_identities": {
+                        "training": {"dataset_identity": train_id, "range_identity": f"{train_id}-range"},
+                        "test": {"dataset_identity": test_id, "range_identity": f"{test_id}-range"},
+                    },
+                    "selection": {
+                        "classification": "genuine_fold_local_parameter_selection",
+                        "selection_exposed": False,
+                        "qualified_for_independent_oos": True,
+                        "candidate_count": 2,
+                        "objective": "deflated_sharpe",
+                        "candidate_evaluations": [
+                            {"parameters": {"grid.levels": 12}, "score": 0.8},
+                            {"parameters": {"grid.levels": 8}, "score": 0.4},
+                        ],
+                        "decision_identity": f"decision-{index + 1}",
+                        "parameter_space_identity": "space",
+                        "selection_policy_identity": "policy",
+                        "selected_configuration_identity": f"selected-{index + 1}",
+                        "training_data_identity": train_id,
+                        "test_data_identity": test_id,
+                    },
+                }
+            )
+        return {
+            "schema": "walk-forward-return-activity-evidence/v1",
+            "provenance": {
+                "required_gate_manifest": [dict(gate) for gate in REQUIRED_HARD_GATE_MANIFEST]
+            },
+            "methodology": {
+                "independent_oos_evidence": {
+                    "classification": "independent_out_of_sample_evidence",
+                    "eligible": True,
+                    "evidence_path": "rolling_primary",
+                    "selection_exposed": False,
+                }
+            },
+            "folds": folds,
+        }
+
+    for mutation in ("frozen", "exposed"):
+        artifact = evidence()
+        if mutation == "frozen":
+            artifact["folds"][0]["selection"]["classification"] = (
+                "frozen_configuration_historical_evaluation"
+            )
+        else:
+            artifact["folds"][0]["selection"]["selection_exposed"] = True
+        gates = _required_manifest_gates(
+            artifact,
+            source="ticket16",
+            manifest=REQUIRED_HARD_GATE_MANIFEST,
+        )
+        method_gate = next(
+            gate for gate in gates if gate["name"] == "ticket16_independent_fold_local_selection"
+        )
+        assert method_gate["passed"] is False
 
 
 def test_invalid_and_failed_trials_remain_auditable() -> None:

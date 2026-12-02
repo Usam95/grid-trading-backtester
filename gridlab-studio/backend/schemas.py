@@ -2225,6 +2225,39 @@ class ExperimentsJob(_Block):
     capacity: Optional[StudioJobCapacity] = None
 
 
+class PanelRobustnessFoldSelectionContract(_Block):
+    """Immutable, pre-outcome candidate pool for Ticket 113 fold selection."""
+
+    schema: Literal["ticket113-fold-selection-contract/v1"] = (
+        "ticket113-fold-selection-contract/v1"
+    )
+    search_family_identity: str = Field(min_length=1)
+    search_request_identity: str = Field(min_length=1)
+    search_dataset_identity: str = Field(min_length=1)
+    search_range_identity: str = Field(min_length=1)
+    search_range_start: datetime
+    search_range_end_exclusive: datetime
+    parameter_space: dict[str, list[Any]]
+    parameter_space_identity: str = Field(min_length=1)
+    candidate_configurations: list[dict[str, Any]]
+    candidate_configurations_identity: str = Field(min_length=1)
+    candidate_configuration_identity: str = Field(min_length=1)
+    selection_policy: dict[str, Any]
+    selection_policy_identity: str = Field(min_length=1)
+    candidate_pool_source: Literal[
+        "search_broad_exploration_without_outcomes/v1"
+    ] = "search_broad_exploration_without_outcomes/v1"
+    candidate_pool_result_independent: Literal[True] = True
+
+    @model_validator(mode="after")
+    def range_is_valid(self) -> "PanelRobustnessFoldSelectionContract":
+        if self.search_range_end_exclusive <= self.search_range_start:
+            raise ValueError("Search range must be a non-empty half-open interval")
+        if len(self.candidate_configurations) < 2:
+            raise ValueError("fold-local selection requires at least two candidates")
+        return self
+
+
 class PanelRobustnessCandidateBinding(_Block):
     """Backend-assigned attribution of one Ticket 17 job to one exact Search trial.
 
@@ -2244,6 +2277,9 @@ class PanelRobustnessCandidateBinding(_Block):
     dataset_identity: str = Field(min_length=1)
     range_identity: str = Field(min_length=1)
     producer_identity: str = Field(min_length=1)
+    # Optional only for old durable requests. New candidate-bound jobs require
+    # this block before they can qualify as independent fold-local evidence.
+    fold_selection: Optional[PanelRobustnessFoldSelectionContract] = None
 
 
 class PanelRobustnessJobRequest(_Block):

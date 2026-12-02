@@ -24,8 +24,10 @@ from gridlab.research.execution_policy import (
     normalize_research_spec,
 )
 from gridlab.research.execution_identity import execution_configuration_identity
+from gridlab.research.methodology import independent_fold_local_evidence
 from gridlab.research.development_holdout import (
     DERIVATION_POLICY,
+    slice_development_records,
     split_records,
     verify_pre_sliced_development,
 )
@@ -328,6 +330,9 @@ def _required_manifest_gates(
         value = _path_value(artifact, str(descriptor["path"]))
         mode = descriptor["check"]
         passed = False
+        gate_detail = (
+            f"{source} required gate {name} is missing, incomplete, or failed"
+        )
         if mode == "passed":
             passed = isinstance(value, dict) and value.get("passed") is True
         elif mode == "true":
@@ -438,11 +443,14 @@ def _required_manifest_gates(
             passed = len(folds) == ROLLING_FOLDS and all(
                 _fold_cycle_provenance_is_valid(fold) for fold in folds
             )
+        elif mode == "independent_fold_local":
+            passed, detail = independent_fold_local_evidence(artifact)
+            gate_detail = f"{source} independent fold-local evidence: {detail}"
         gates.append(
             _gate(
                 f"{source}_{name}",
                 passed,
-                f"{source} required gate {name} is missing, incomplete, or failed",
+                gate_detail,
                 source=source,
             )
         )
@@ -527,9 +535,24 @@ def _development_input(base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, 
         spec.get("development_holdout_contract")
         or data.get("development_holdout_contract")
     )
+    source_start = data.get("start") or records[0].get("timestamp")
+    if source_start is None:
+        raise ValueError("candidate source start is missing")
+    development_records, raw_window_contract = slice_development_records(
+        records,
+        source_start=(
+            declared_contract.get("source", {}).get("start")
+            if isinstance(declared_contract, dict)
+            else source_start
+        ),
+        training_months=TRAIN_MONTHS,
+        rolling_folds=ROLLING_FOLDS,
+        test_months=TEST_MONTHS,
+        require_within_development=isinstance(declared_contract, dict),
+    )
     if isinstance(declared_contract, dict):
         split = verify_pre_sliced_development(
-            records,
+            development_records,
             declared_contract,
             training_months=TRAIN_MONTHS,
             rolling_folds=ROLLING_FOLDS,
@@ -537,12 +560,12 @@ def _development_input(base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, 
         )
     else:
         split = split_records(
-            records,
+            development_records,
             training_months=TRAIN_MONTHS,
             rolling_folds=ROLLING_FOLDS,
             test_months=TEST_MONTHS,
-            source_start=data.get("start"),
-            source_end=data.get("end_exclusive"),
+            source_start=source_start,
+            source_end=raw_window_contract["source"]["end_exclusive"],
             source_origin_identity=data.get("source_dataset_id"),
             source_dataset_identity=(
                 data.get("dataset_identity") or data.get("source_dataset_identity")
@@ -642,6 +665,12 @@ def select_candidates(
             )
             ticket17_evidence, ticket17_binding_error = _artifact_for_identity(
                 ticket17 or {}, expected_execution_identity
+            )
+            ticket16_independent, ticket16_method_reason = independent_fold_local_evidence(
+                ticket16_evidence
+            )
+            ticket17_independent, ticket17_method_reason = independent_fold_local_evidence(
+                ticket17_evidence
             )
             gates = _gate_values(ticket16_evidence or {}, "ticket16") + _gate_values(
                 ticket17_evidence or {}, "ticket17"
@@ -853,8 +882,45 @@ def select_candidates(
                         "execution_configuration_identity": expected_execution_identity,
                         "development_dataset_identity": development_dataset_identity,
                     },
+                    "methodology": {
+                        "independent_oos_evidence": {
+                            "classification": "independent_out_of_sample_evidence"
+                            if ticket16_independent and ticket17_independent
+                            else "not_independent_out_of_sample_evidence",
+                            "eligible": ticket16_independent and ticket17_independent,
+                            "evidence_path": "ticket16_and_ticket17_rolling_primary",
+                            "selection_exposed": False
+                            if ticket16_independent and ticket17_independent
+                            else None,
+                            "ticket16": {
+                                "eligible": ticket16_independent,
+                                "reason": ticket16_method_reason,
+                                "artifact_id": _artifact_id(ticket16_evidence),
+                            },
+                            "ticket17": {
+                                "eligible": ticket17_independent,
+                                "reason": ticket17_method_reason,
+                                "artifact_id": _artifact_id(ticket17_evidence),
+                            },
+                            "reason": (
+                                "Both upstream artifacts use independent, past-only rolling fold selection."
+                                if ticket16_independent and ticket17_independent
+                                else "; ".join(
+                                    reason
+                                    for allowed, reason in (
+                                        (ticket16_independent, ticket16_method_reason),
+                                        (ticket17_independent, ticket17_method_reason),
+                                    )
+                                    if not allowed
+                                )
+                            ),
+                        }
+                    },
                     "gates": gates,
                     "failure_reasons": failed,
+                    "ineligibility_reasons": [
+                        gate["reason"] for gate in gates if gate.get("passed") is not True
+                    ],
                 }
             )
         except Exception as exc:  # every failed attempt remains auditable
@@ -871,6 +937,27 @@ def select_candidates(
     )
     finalist = eligible[0] if eligible else None
     status = "ELIGIBLE_FOR_TICKET_20_HANDOFF" if finalist else "NO_ELIGIBLE_CANDIDATE"
+    source_methodology = (
+        finalist.get("methodology") if finalist else (outcomes[0].get("methodology") if outcomes else None)
+    )
+    independent_methodology = (
+        source_methodology.get("independent_oos_evidence")
+        if isinstance(source_methodology, dict)
+        else None
+    )
+    independent_methodology = (
+        independent_methodology if isinstance(independent_methodology, dict) else {}
+    )
+    independent_handoff_eligible = bool(finalist) and independent_methodology.get(
+        "eligible"
+    ) is True
+    methodology_reason = independent_methodology.get("reason")
+    if not independent_handoff_eligible and not methodology_reason:
+        methodology_reason = (
+            "No candidate passed all backend-owned eligibility gates."
+            if outcomes
+            else "No candidate was evaluated."
+        )
     artifact = {
         "schema": "candidate-selection-artifact/v1",
         "status": status,
@@ -878,6 +965,24 @@ def select_candidates(
         "holdout_exposed": bool(data_window_contract.get("holdout_exposed", True)),
         "data_window_contract": data_window_contract,
         "promotion_allowed": False,
+        "methodology": {
+            "schema": "candidate-selection-methodology/v1",
+            "independent_oos_evidence": {
+                "classification": "independent_out_of_sample_evidence"
+                if independent_handoff_eligible
+                else "not_independent_out_of_sample_evidence",
+                "eligible": independent_handoff_eligible,
+                "evidence_path": "ticket16_and_ticket17_rolling_primary",
+                "selection_exposed": False if independent_handoff_eligible else None,
+                "ticket16_artifact_id": independent_methodology.get("ticket16", {}).get(
+                    "artifact_id"
+                ),
+                "ticket17_artifact_id": independent_methodology.get("ticket17", {}).get(
+                    "artifact_id"
+                ),
+                "reason": methodology_reason,
+            },
+        },
         "execution_policy": execution_policy,
         "selection_profile_identity": _identity(
             {"approved": APPROVED_SEARCH_PARAMETERS, "bounds": DEFAULT_BOUNDS}, "search-profile/v1"

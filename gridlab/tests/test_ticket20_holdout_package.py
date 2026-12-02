@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -17,11 +18,74 @@ from gridlab.research.holdout_package import (
     seal_package,
     transfer_package,
 )
+from gridlab.research.development_holdout import add_months
 
 
 def _content_identity(prefix: str, value: object) -> str:
     raw = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()
     return f"{prefix}:{hashlib.sha256(raw).hexdigest()}"
+
+
+def _independent_ticket16_methodology() -> tuple[list[dict], dict]:
+    folds = []
+    source_start = datetime(2021, 1, 1, tzinfo=timezone.utc)
+    for index in range(8):
+        train_start = add_months(source_start, index * 3)
+        train_end = add_months(train_start, 24)
+        test_end = add_months(train_end, 3)
+        train_id = f"development-train-{index + 1}"
+        test_id = f"development-test-{index + 1}"
+        folds.append(
+            {
+                "fold": index + 1,
+                "path": "rolling_primary",
+                "selected_params": {"grid.levels": 12},
+                "training": {
+                    "start": train_start.isoformat(),
+                    "end_exclusive": train_end.isoformat(),
+                },
+                "test": {
+                    "start": train_end.isoformat(),
+                    "end_exclusive": test_end.isoformat(),
+                },
+                "data_identities": {
+                    "training": {
+                        "dataset_identity": train_id,
+                        "range_identity": f"{train_id}-range",
+                    },
+                    "test": {
+                        "dataset_identity": test_id,
+                        "range_identity": f"{test_id}-range",
+                    },
+                },
+                "selection": {
+                    "classification": "genuine_fold_local_parameter_selection",
+                    "selection_exposed": False,
+                    "qualified_for_independent_oos": True,
+                    "candidate_count": 2,
+                    "objective": "deflated_sharpe",
+                    "candidate_evaluations": [
+                        {"parameters": {"grid.levels": 12}, "score": 0.8},
+                        {"parameters": {"grid.levels": 8}, "score": 0.4},
+                    ],
+                    "decision_identity": f"selection-decision-{index + 1}",
+                    "parameter_space_identity": "parameter-space",
+                    "selection_policy_identity": "selection-policy",
+                    "selected_configuration_identity": f"selected-configuration-{index + 1}",
+                    "training_data_identity": train_id,
+                    "test_data_identity": test_id,
+                },
+            }
+        )
+    return folds, {
+        "schema": "walk-forward-methodology/v1",
+        "independent_oos_evidence": {
+            "classification": "independent_out_of_sample_evidence",
+            "eligible": True,
+            "evidence_path": "rolling_primary",
+            "selection_exposed": False,
+        },
+    }
 
 
 def _candidate_handoff_artifacts(
@@ -50,6 +114,7 @@ def _candidate_handoff_artifacts(
         "provenance": {"computed": True, "unverified_sections": []},
         "data_window_contract": data_window,
     }
+    ticket16["folds"], ticket16["methodology"] = _independent_ticket16_methodology()
     ticket16["identity"] = {
         "execution_configuration_identity": configuration_id,
         "development_dataset_identity": "development-dataset",
@@ -79,6 +144,16 @@ def _candidate_handoff_artifacts(
         "selection_profile_identity": "synthetic-selection-profile",
         "trials": [finalist],
         "recommended_candidate": finalist,
+        "methodology": {
+            "independent_oos_evidence": {
+                "classification": "independent_out_of_sample_evidence",
+                "eligible": True,
+                "evidence_path": "ticket16_and_ticket17_rolling_primary",
+                "selection_exposed": False,
+                "ticket16_artifact_id": ticket16["identity"]["artifact_id"],
+                "ticket17_artifact_id": ticket17_id,
+            }
+        },
     }
     selection["identity"] = {
         "artifact_id": _content_identity("candidate-selection/v1:sha256", selection)
@@ -226,6 +301,25 @@ def test_ticket20_freeze_rejects_optimistic_mode() -> None:
             candidate_selection_artifact=selection,
             execution_identities=execution_identities,
             fill_mode="optimistic",
+        )
+
+
+@pytest.mark.parametrize("mutation", ["frozen", "exposed"])
+def test_ticket20_rejects_non_independent_fold_evidence(mutation: str) -> None:
+    ticket16, selection, execution_identities = _candidate_handoff_artifacts()
+    fold = ticket16["folds"][0]
+    if mutation == "frozen":
+        fold["selection"]["classification"] = "frozen_configuration_historical_evaluation"
+    else:
+        fold["selection"]["selection_exposed"] = True
+    ticket16_payload = {key: value for key, value in ticket16.items() if key != "identity"}
+    ticket16["identity"]["artifact_id"] = _content_identity("sha256", ticket16_payload)
+
+    with pytest.raises(ValueError, match="not independent fold-local evidence"):
+        HoldoutFreeze.from_candidate_handoff(
+            ticket16_artifact=ticket16,
+            candidate_selection_artifact=selection,
+            execution_identities=execution_identities,
         )
 
 

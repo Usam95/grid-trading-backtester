@@ -24,6 +24,7 @@ from gridlab.research.execution_policy import (
     declared_fill_mode,
     require_conservative_fill_mode,
 )
+from gridlab.research.methodology import independent_fold_local_evidence
 
 
 REQUIRED_FREEZE_IDENTITIES = frozenset(
@@ -220,6 +221,34 @@ class HoldoutFreeze:
         provenance = _as_mapping(ticket16.get("provenance"), "Ticket 16 provenance")
         if provenance.get("computed") is not True or provenance.get("unverified_sections") != []:
             raise ValueError("Ticket 16 handoff evidence must be computed and verified")
+        independent, methodology_reason = independent_fold_local_evidence(ticket16)
+        if not independent:
+            raise ValueError(
+                "Ticket 16 handoff evidence is not independent fold-local evidence: "
+                + methodology_reason
+            )
+
+        selection_methodology = _as_mapping(
+            selection.get("methodology"), "Ticket 18 methodology"
+        )
+        independent_handoff = _as_mapping(
+            selection_methodology.get("independent_oos_evidence"),
+            "Ticket 18 independent out-of-sample evidence",
+        )
+        if (
+            independent_handoff.get("classification")
+            != "independent_out_of_sample_evidence"
+            or independent_handoff.get("eligible") is not True
+            or independent_handoff.get("evidence_path")
+            != "ticket16_and_ticket17_rolling_primary"
+            or independent_handoff.get("selection_exposed") is not False
+            or independent_handoff.get("ticket16_artifact_id") != ticket16_id
+            or not isinstance(independent_handoff.get("ticket17_artifact_id"), str)
+            or not independent_handoff.get("ticket17_artifact_id")
+        ):
+            raise ValueError(
+                "Ticket 18 handoff does not bind independent fold-local Ticket 16 and Ticket 17 evidence"
+            )
 
         ticket16_contract = _as_mapping(
             ticket16.get("data_window_contract"), "Ticket 16 data-window contract"

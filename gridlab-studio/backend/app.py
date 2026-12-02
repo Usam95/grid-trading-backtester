@@ -1441,6 +1441,17 @@ def _execute_panel_robustness_job(
             ),
             should_cancel=lambda: _active_panel_job_is_cancelled(database, job_id),
         )
+        if request.candidate_binding is not None:
+            fold_selection = request.candidate_binding.fold_selection
+            if fold_selection is None:
+                raise ValueError(
+                    "candidate-bound Ticket 17 request has no Ticket 113 fold-selection contract"
+                )
+            base["panel_space"] = fold_selection.parameter_space
+            base["panel_candidate_configurations"] = fold_selection.candidate_configurations
+            base["panel_fold_selection_contract"] = fold_selection.model_dump(
+                mode="json"
+            )
         artifact = service.run_panel_robustness_evidence(
             base,
             progress=lambda stage, fraction: _update_panel_robustness_progress(
@@ -3146,6 +3157,7 @@ def _resolve_candidate_panel_binding(
             configuration_defaults=build_gridlab_studio_configuration(),
             selection=selection,
             archive=cast(dict[str, Any], archives.get(refresh=False)),
+            search_job=job,
         )
     except (CandidateBindingError, ValueError) as exc:
         return selected, None, str(exc)

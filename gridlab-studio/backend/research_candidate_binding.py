@@ -13,6 +13,7 @@ rejected, and every submitted value must survive the round trip unchanged.
 from __future__ import annotations
 
 import copy
+import json
 import types
 import typing
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ from backend.schemas import (
     PanelRobustnessJobIdentity,
     PanelRobustnessJobRequest,
     ResearchDataSelection,
+    ResearchSearchJob,
 )
 from gridlab.api.facade import BacktestSpec
 from gridlab.canonical._identity import content_identity
@@ -58,6 +60,9 @@ class EngineIdentityMismatchError(CandidateBindingError):
 
 class EngineParityError(CandidateBindingError):
     """The two request forms would execute different engine specifications."""
+
+
+MAX_FOLD_LOCAL_CANDIDATES = 32
 
 
 @dataclass(frozen=True)
@@ -149,6 +154,146 @@ def assert_engine_parity(effective: dict[str, Any], request: BacktestRequest) ->
         )
 
 
+def _fold_selection_contract(
+    *,
+    search_job: ResearchSearchJob | None,
+    project_id: str,
+    candidate_ordinal: int,
+    candidate_configuration_identity: str,
+    selection: ResearchDataSelection,
+) -> dict[str, Any]:
+    """Bind only pre-outcome Search broad candidates for fold-local selection."""
+    if search_job is None:
+        raise CandidateBindingError(
+            "backend Search plan is unavailable; independent fold-local candidates cannot be bound"
+        )
+    preview = search_job.preview
+    identity = search_job.identity
+    if search_job.project_id != project_id or identity.project != project_id:
+        raise CandidateBindingError("Search family belongs to a different project")
+    if preview.execution_mode != "parameter_search":
+        raise CandidateBindingError(
+            "selected-configuration Search has no parameter space for fold-local selection"
+        )
+    if (
+        preview.dataset_identity != selection.dataset_identity
+        or preview.range_identity != selection.range_identity
+        or identity.dataset != selection.dataset_identity
+        or identity.range != selection.range_identity
+    ):
+        raise CandidateBindingError(
+            "Search data identities no longer match the project's current selection"
+        )
+    if not preview.family_identity or not identity.request:
+        raise CandidateBindingError("Search family or request identity is missing")
+    parameter_space = {
+        domain.path: copy.deepcopy(domain.values)
+        for domain in preview.normalized_domains
+    }
+    if not parameter_space or any(not values for values in parameter_space.values()):
+        raise CandidateBindingError(
+            "Search plan has no normalized discrete parameter space for fold-local selection"
+        )
+
+    selected_trial = next(
+        (trial for trial in search_job.trials if trial.ordinal == candidate_ordinal),
+        None,
+    )
+    if (
+        selected_trial is None
+        or selected_trial.configuration_identity != candidate_configuration_identity
+    ):
+        raise CandidateBindingError(
+            "selected candidate does not match the backend Search trial ledger"
+        )
+
+    broad_budget = preview.stage_budgets.get(
+        "broad_exploration", preview.generated_trial_count
+    )
+    broad = sorted(
+        (
+            trial
+            for trial in search_job.trials
+            if trial.ordinal < broad_budget
+            and trial.static_feasibility is not None
+            and trial.static_feasibility.feasible is True
+            and set(trial.parameters) == set(parameter_space)
+            and all(
+                value in parameter_space[path]
+                for path, value in trial.parameters.items()
+            )
+        ),
+        key=lambda trial: trial.ordinal,
+    )
+    unique: dict[str, dict[str, Any]] = {}
+    for trial in broad:
+        key = json.dumps(
+            trial.parameters, sort_keys=True, default=str, separators=(",", ":")
+        )
+        unique.setdefault(key, copy.deepcopy(trial.parameters))
+    candidates = list(unique.values())
+    if len(candidates) > MAX_FOLD_LOCAL_CANDIDATES:
+        indexes = [
+            round(index * (len(candidates) - 1) / (MAX_FOLD_LOCAL_CANDIDATES - 1))
+            for index in range(MAX_FOLD_LOCAL_CANDIDATES)
+        ]
+        candidates = [candidates[index] for index in indexes]
+    if len(candidates) < 2:
+        raise CandidateBindingError(
+            "Search family has fewer than two statically feasible broad candidates for fold-local selection"
+        )
+
+    parameter_space_identity = content_identity(
+        "ticket113-parameter-space/v1", parameter_space
+    )
+    selection_policy = {
+        "name": "fold-local-grid-search/v1",
+        "objective": "deflated_sharpe",
+        "maximize": True,
+        "candidate_source": "search_broad_exploration_without_outcomes/v1",
+        "candidate_limit": MAX_FOLD_LOCAL_CANDIDATES,
+        "candidate_sampling": "evenly-spaced-canonical-ordinal/v1",
+        "training_boundary": "training_end_at_test_start_exclusive/v1",
+        "tie_break": "canonical-parameter-json-ascending/v1",
+        "search_results_used_for_candidate_pool": False,
+        "static_feasibility_used_for_candidate_pool": True,
+    }
+    candidates_identity = content_identity(
+        "ticket113-candidate-configurations/v1",
+        {
+            "search_family_identity": preview.family_identity,
+            "parameter_space_identity": parameter_space_identity,
+            "selection_policy": selection_policy,
+            "candidate_configurations": candidates,
+        },
+    )
+    selection_policy_identity = content_identity(
+        "ticket113-selection-policy/v1",
+        {
+            "selection_policy": selection_policy,
+            "parameter_space_identity": parameter_space_identity,
+            "candidate_configurations_identity": candidates_identity,
+        },
+    )
+    return {
+        "schema": "ticket113-fold-selection-contract/v1",
+        "search_family_identity": preview.family_identity,
+        "search_request_identity": identity.request,
+        "search_dataset_identity": preview.dataset_identity,
+        "search_range_identity": preview.range_identity,
+        "search_range_start": selection.requested_start,
+        "search_range_end_exclusive": selection.requested_end,
+        "parameter_space": parameter_space,
+        "parameter_space_identity": parameter_space_identity,
+        "candidate_configurations": candidates,
+        "candidate_configurations_identity": candidates_identity,
+        "candidate_configuration_identity": candidate_configuration_identity,
+        "selection_policy": selection_policy,
+        "selection_policy_identity": selection_policy_identity,
+        "candidate_pool_result_independent": True,
+    }
+
+
 def bind_candidate_panel_job(
     *,
     project_id: str,
@@ -161,6 +306,7 @@ def bind_candidate_panel_job(
     configuration_defaults: Any,
     selection: ResearchDataSelection,
     archive: dict[str, Any],
+    search_job: ResearchSearchJob | None = None,
 ) -> CandidatePanelBinding:
     """Derive the exact Ticket 17 request and identity for one Search candidate."""
     if (
@@ -179,6 +325,13 @@ def bind_candidate_panel_job(
         )
     base = effective_spec_to_backtest_request(preview.effective)
     assert_engine_parity(preview.effective, base)
+    fold_selection = _fold_selection_contract(
+        search_job=search_job,
+        project_id=project_id,
+        candidate_ordinal=candidate_ordinal,
+        candidate_configuration_identity=trial_configuration_identity,
+        selection=selection,
+    )
 
     window_request = PanelRobustnessJobRequest(
         base=base,
@@ -229,6 +382,7 @@ def bind_candidate_panel_job(
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
         producer_identity=PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+        fold_selection=fold_selection,
     )
     request = window_request.model_copy(update={"candidate_binding": binding})
     return CandidatePanelBinding(

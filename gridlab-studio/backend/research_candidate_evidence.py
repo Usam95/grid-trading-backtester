@@ -23,6 +23,7 @@ from gridlab.research.panel_robustness import (
     REQUIRED_HARD_GATE_MANIFEST,
     REQUIRED_SECTIONS,
 )
+from gridlab.research.methodology import independent_fold_local_evidence
 
 _JOB_STATUS_TO_ROBUSTNESS = {
     "QUEUED": "queued",
@@ -201,6 +202,13 @@ def _evaluate_gate(
         return result(
             "FAILED",
             "realized paired-cycle evidence is not positive or not ledger-reconciled",
+        )
+
+    if check == "independent_fold_local":
+        passed, reason = independent_fold_local_evidence(artifact)
+        return result(
+            "PASSED" if passed else "FAILED",
+            reason,
         )
 
     return result("MISSING", f"unsupported gate check '{check}' fails closed")

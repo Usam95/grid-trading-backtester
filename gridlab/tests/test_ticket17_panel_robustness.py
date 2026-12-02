@@ -107,6 +107,75 @@ def test_ticket17_reports_its_measured_execution_budget(evidence: dict) -> None:
     )
     assert budget["mode"] == expected
     assert budget["walk_forward_runs"] >= 1
+    assert budget["fold_candidate_evaluation_runs"] == budget["walk_forward_runs"] * 8 * 2
+    assert budget["fold_test_evaluation_runs"] == budget["walk_forward_runs"] * 8 * 3
+    assert budget["producer_evaluation_runs"] == 2 + len(adverse_execution.STRESS_NAMES)
+    assert budget["engine_runs"] == (
+        budget["fold_candidate_evaluation_runs"]
+        + budget["fold_test_evaluation_runs"]
+        + budget["producer_evaluation_runs"]
+    )
+
+
+def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _base()
+    symbol = str(base["symbol"])
+    space = {"grid.levels": [10, 12]}
+    base["panel_candidate_configurations"] = [
+        {"grid.levels": 10},
+        {"grid.levels": 12},
+    ]
+    base["panel_fold_selection_contract"] = {
+        "candidate_configuration_identity": "search-selected-engine-config",
+        "candidate_pool_result_independent": True,
+        "search_family_identity": "search-family-59",
+        "search_request_identity": "search-request-59",
+        "search_dataset_identity": "search-dataset-59",
+        "search_range_identity": "search-range-59",
+        "search_range_start": "2019-11-01T00:00:00+00:00",
+        "search_range_end_exclusive": "2020-01-01T00:00:00+00:00",
+        "parameter_space_identity": "search-space-59",
+        "candidate_configurations_identity": "search-candidates-59",
+    }
+
+    def deterministic_run(spec, *, include_trades=True, **_kwargs):
+        level = spec.get("grid", {}).get("levels", 10)
+        records = spec["data"]["records"]
+        mean_close = sum(float(row["close"]) for row in records) / len(records)
+        score = 1.0 if level == 12 else 0.0
+        final_equity = 250.0 + level + mean_close / 100.0
+        return {
+            "metrics": {"deflated_sharpe": score, "max_drawdown": -0.01},
+            "final_equity": final_equity,
+            "trades": [],
+        }
+
+    monkeypatch.setattr(walk_forward_module, "run_backtest", deterministic_run)
+    result = panel_robustness_module._panel_symbol_result(
+        base,
+        symbol,
+        panel_robustness_module._records(base, symbol),
+        space,
+    )
+
+    assert result["status"] == "VERIFIED"
+    walk_forward = result["walk_forward"]
+    assert walk_forward["methodology"]["independent_oos_evidence"]["eligible"] is True
+    assert walk_forward["methodology"]["development_search"]["family_identity"] == "search-family-59"
+    assert all(
+        fold["selected_params"] == {"grid.levels": 12}
+        for fold in walk_forward["rolling_primary"]["folds"]
+    )
+    assert all(
+        fold["selection"]["classification"] == "genuine_fold_local_parameter_selection"
+        and fold["selection"]["candidate_count"] == 2
+        and fold["selection"]["candidate_evaluations"][0]["parameters"] == {"grid.levels": 12}
+        for fold in walk_forward["rolling_primary"]["folds"]
+    )
+    assert walk_forward["methodology"]["frozen_candidate_exposure"]["direct_interval_overlap_count"] == 1
+    assert walk_forward["methodology"]["frozen_candidate_exposure"]["retrospective_selection_exposure_count"] == 8
 
 
 def test_ticket17_supports_progress_and_cancellation() -> None:
