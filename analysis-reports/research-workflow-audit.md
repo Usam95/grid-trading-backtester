@@ -775,7 +775,10 @@ case, and Ticket 83 dirty-tree sensitivity. Existing Starlette/httpx, FastAPI
 lifespan, Pydantic field-shadow, NumPy timezone, and browser color-environment
 warnings remain.
 
-**Ticket 59 acceptance: PASS.** This result does not establish promotion
+**Ticket 59 acceptance: PASS.** Implementation commit
+`4ec7db50cbfd10c21aede3a059433fe7c6d4c3ac` was merged into
+`codex/regime-aware-research-studio-migration` at
+`d5579ee8055b72ae05519ff1f11b59563d018315`. This result does not establish promotion
 eligibility or profitability. No holdout data was evaluated or exposed; no
 Ticket 60, Ticket 107, or online-runtime work was started; no trading authority
 was granted. Ticket 60 remains blocked by Ticket 58.
