@@ -17,6 +17,7 @@ import math
 from dataclasses import dataclass
 
 from gridlab.config.models import ExchangeRulesConfig
+from gridlab.core.enums import Side
 
 
 def _floor_to_increment(value: float, increment: float) -> float:
@@ -33,6 +34,14 @@ def _round_to_increment(value: float, increment: float) -> float:
     if increment <= 0:
         return value
     n = math.floor(value / increment + 0.5)
+    return n * increment
+
+
+def _ceil_to_increment(value: float, increment: float) -> float:
+    """Ceil ``value`` to a venue tick, tolerating binary-float edge noise."""
+    if increment <= 0:
+        return value
+    n = math.ceil(value / increment - 1e-9)
     return n * increment
 
 
@@ -58,13 +67,24 @@ class ExchangeQuantizer:
     def enabled(self) -> bool:
         return self._cfg.enabled
 
-    def quantize_price(self, price: float) -> float:
+    def quantize_price(self, price: float, *, side: Side | None = None) -> float:
+        """Quantize with side-preserving rounding when an order side is known."""
+        if side is Side.BUY:
+            return _floor_to_increment(price, self._cfg.tick_size)
+        if side is Side.SELL:
+            return _ceil_to_increment(price, self._cfg.tick_size)
         return _round_to_increment(price, self._cfg.tick_size)
 
     def quantize_qty(self, qty: float) -> float:
         return _floor_to_increment(qty, self._cfg.step_size)
 
-    def apply(self, price: float, qty: float) -> QuantizedOrder:
+    def apply(
+        self,
+        price: float,
+        qty: float,
+        *,
+        side: Side | None = None,
+    ) -> QuantizedOrder:
         """Round price/qty and validate against the symbol minimums.
 
         ``price`` is the order's reference price (limit price, or the bar
@@ -73,7 +93,7 @@ class ExchangeQuantizer:
         if not self._cfg.enabled:
             return QuantizedOrder(price=price, qty=qty, ok=True)
 
-        q_price = self.quantize_price(price) if price > 0 else price
+        q_price = self.quantize_price(price, side=side) if price > 0 else price
         q_qty = self.quantize_qty(qty)
 
         if q_qty <= 0:
