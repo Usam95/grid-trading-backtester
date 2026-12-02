@@ -7,6 +7,10 @@ changed for one selected result.
 
 **Blocked by:** 57 — Consolidate completed work in Results.
 
+**Acceptance prerequisite:** 108 — Align canonical paired-cycle obligations
+with venue-accepted rung prices. Visualization work may proceed after Ticket
+57, but paired-cycle evidence acceptance remains gated on Ticket 108.
+
 **Status:** ready-for-agent
 
 ## Frontend target (Research Studio V2)
@@ -52,6 +56,9 @@ a separate migration feature.
   with time, side, price, base quantity, quote amount, fee asset/amount, order and
   rung identities, epoch, adaptation state, paired obligation/result, and a
   plain-language explanation derived from backend reason codes.
+- Render actual partial-fill records and backend paired-cycle availability and
+  unavailable reasons. Distinguish a computed zero cycle count from unavailable
+  cycle evidence; do not reconstruct cycle completion in the browser.
 - At wider ranges, aggregate visual clutter without losing exact drill-down.
   Disclose aggregation and allow expansion. Never invent a trade marker from an
   equity curve or candle crossing.
@@ -73,6 +80,11 @@ a separate migration feature.
 - [ ] Partial fills, multiple fills in one candle, fees in non-quote assets,
   epoch changes, cancelled orders, terminal disposal, and safety events are
   represented without misleading reconstruction.
+- [ ] Partial grid fills remain visible with their actual fill details when
+  paired-cycle evidence reports partial_grid_fills_are_not_supported.
+- [ ] A computed zero cycle count and unavailable paired-cycle evidence have
+  distinct backend-derived presentation states; no cycle is inferred from trade
+  markers or candle crossings.
 - [ ] Market downsampling retains all material execution/event references and
   clearly reports source versus returned point counts.
 - [ ] A missing evidence dimension is shown as unavailable, not synthesized.

@@ -6,7 +6,12 @@ immutable qualification handoff while preserving all rejected alternatives,
 gates, evidence, and authority boundaries.
 
 **Blocked by:** 58 — Add the interactive grid and trade evidence explorer; 59 —
-Integrate comparison, robustness, and audit evidence.
+Integrate comparison, robustness, and audit evidence; 109 — Preserve
+walk-forward parameter-selection and evaluation integrity.
+
+Ticket 108 is an acceptance prerequisite carried through Ticket 58 for
+paired-cycle evidence. Ticket 109 gates the part of this workflow that relies on
+independently selected walk-forward evidence.
 
 **Status:** ready-for-agent
 
