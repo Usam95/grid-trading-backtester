@@ -13,36 +13,41 @@ opt in with one line instead of hand-entering exchange metadata.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 from gridlab.config.models import ExchangeRulesConfig
 from gridlab.core.enums import Side
+
+
+_INCREMENT_EPSILON = Decimal("1e-9")
 
 
 def _floor_to_increment(value: float, increment: float) -> float:
     """Floor ``value`` to the nearest lower multiple of ``increment``."""
     if increment <= 0:
         return value
-    # Work in integer multiples to avoid binary-float drift (e.g. 0.1 steps).
-    n = math.floor(value / increment + 1e-9)
-    return n * increment
+    decimal_increment = Decimal(str(increment))
+    units = Decimal(str(value)) / decimal_increment + _INCREMENT_EPSILON
+    return float(units.to_integral_value(rounding=ROUND_FLOOR) * decimal_increment)
 
 
 def _round_to_increment(value: float, increment: float) -> float:
     """Round ``value`` to the nearest multiple of ``increment``."""
     if increment <= 0:
         return value
-    n = math.floor(value / increment + 0.5)
-    return n * increment
+    decimal_increment = Decimal(str(increment))
+    units = Decimal(str(value)) / decimal_increment + Decimal("0.5")
+    return float(units.to_integral_value(rounding=ROUND_FLOOR) * decimal_increment)
 
 
 def _ceil_to_increment(value: float, increment: float) -> float:
     """Ceil ``value`` to a venue tick, tolerating binary-float edge noise."""
     if increment <= 0:
         return value
-    n = math.ceil(value / increment - 1e-9)
-    return n * increment
+    decimal_increment = Decimal(str(increment))
+    units = Decimal(str(value)) / decimal_increment - _INCREMENT_EPSILON
+    return float(units.to_integral_value(rounding=ROUND_CEILING) * decimal_increment)
 
 
 @dataclass(frozen=True, slots=True)

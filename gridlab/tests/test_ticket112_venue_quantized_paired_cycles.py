@@ -131,6 +131,79 @@ def test_venue_quantized_rungs_bind_paired_cycle_obligations_exactly():
     assert paired_fill.grid_provenance.paired_obligation_id == cycle.pair_obligation_id
 
 
+def test_high_price_tick_aligned_paired_rung_survives_execution_requantization():
+    start = datetime(2025, 6, 1, tzinfo=timezone.utc)
+    center = 91171.7542
+    candles = [
+        Candle(start, center, center, center, center, 1000.0, index=0),
+        Candle(start + timedelta(hours=1), center, center, 90000.0, 90000.0, 1000.0, index=1),
+        Candle(
+            start + timedelta(hours=2),
+            90000.0,
+            center,
+            90000.0,
+            center,
+            1000.0,
+            index=2,
+        ),
+    ]
+    config = BacktestConfig(
+        symbol="BTCEUR",
+        quote_currency="EUR",
+        initial_cash=1000.0,
+        fees=FeeConfig(0.001, 0.0),
+        slippage=SlippageConfig(0.0, 0.0),
+        fill=FillConfig(mode=FillMode.CONSERVATIVE),
+        exchange_rules=ExchangeRulesConfig(
+            enabled=True,
+            tick_size=0.0001,
+            step_size=0.0001,
+            min_qty=0.0001,
+            min_notional=5.0,
+        ),
+    )
+    strategy = GridStrategy(
+        range_policy=StaticRange(90000.0, 2 * center - 90000.0),
+        spacing_policy=ArithmeticSpacing(),
+        sizing_policy=FixedBaseSizing(0.001),
+        levels=3,
+        direction="long",
+    )
+    accounting = GridProjectionAccounting(
+        GridProjectionAccountingContext(
+            run_id="run:ticket112:high-price-aligned-rung",
+            allocation_id="allocation:ticket112:high-price-aligned-rung",
+            base_asset="BTC",
+            quote_asset="EUR",
+            venue_quantity_step="0.0001",
+            venue_minimum_quantity="0.0001",
+        )
+    )
+
+    result = BacktestEngine(config).run(
+        InMemoryDataSource(symbol="BTCEUR", _candles=candles),
+        strategy,
+        accounting=accounting,
+    )
+
+    assert strategy.plan is not None
+    assert strategy.plan.levels[1] == center
+    assert accounting.available is True, accounting.unavailable_reason
+    assert result.paired_cycle_evidence_available is True
+    assert result.allocation_projection is not None
+    assert len(result.allocation_projection.completed_cycles) == 1
+    cycle = result.allocation_projection.completed_cycles[0]
+    origin_fill = next(
+        fill for fill in result.fills if fill.grid_provenance.role == "origin_buy"
+    )
+    paired_fill = next(
+        fill for fill in result.fills if fill.grid_provenance.role == "paired_sell"
+    )
+    assert origin_fill.grid_provenance.paired_price == center
+    assert paired_fill.price == center
+    assert cycle.realized_quote_result > 0
+
+
 @pytest.mark.parametrize(
     ("exchange_rules_enabled", "aligned", "expected_result"),
     [
@@ -166,6 +239,16 @@ def test_side_specific_quantization_is_owned_by_exchange_quantizer() -> None:
     assert quantizer.quantize_price(90.13, side=Side.BUY) == 90.0
     assert quantizer.quantize_price(110.27, side=Side.SELL) == 111.0
     assert quantizer.quantize_price(100.2) == 100.0
+
+    # Large venue prices divided by small ticks can lose enough binary
+    # precision to move a tick-aligned value by one tick on a second pass.
+    high_price_quantizer = ExchangeQuantizer(
+        ExchangeRulesConfig(enabled=True, tick_size=0.0001, step_size=0.0001)
+    )
+    aligned_price = 91171.7542
+    assert high_price_quantizer.quantize_price(aligned_price, side=Side.BUY) == aligned_price
+    assert high_price_quantizer.quantize_price(aligned_price, side=Side.SELL) == aligned_price
+    assert high_price_quantizer.quantize_price(aligned_price) == aligned_price
 
 
 def test_deliberately_wrong_accepted_paired_price_remains_unavailable():
