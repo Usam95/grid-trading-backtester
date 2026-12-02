@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+import backend.app as app_module
 from backend.app import app, studio_production_panel_repository
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
 from test_ticket57_results_workspace import _completed_trial, _project, _search_job
@@ -105,7 +106,14 @@ def _archive(*, end: datetime = datetime(2030, 1, 1, tzinfo=UTC)) -> dict[str, A
                 "symbol": symbol,
                 "analysis_ranges": ranges,
                 "verified_ranges": ranges,
-                "partitions": [],
+                "partitions": [
+                    {
+                        "active": True,
+                        "coverage_start": ranges[0]["start"],
+                        "coverage_end": ranges[0]["end"],
+                        "partition_id": f"{symbol}-partition",
+                    }
+                ],
             }
         )
     return {"datasets": datasets}
@@ -138,6 +146,9 @@ def _bind(
     selection: ResearchDataSelection | None = None,
     archive: dict[str, Any] | None = None,
     ordinal: int = 0,
+    project_id: str = "project-59",
+    job_id: str = "search-59",
+    result_id: str | None = None,
 ):
     configuration = build_gridlab_studio_configuration()
     trial_request = _trial_request(values)
@@ -146,10 +157,10 @@ def _bind(
         trial_request, configuration, symbol=selection.symbol
     ).configuration
     return bind_candidate_panel_job(
-        project_id="project-59",
-        job_id="search-59",
+        project_id=project_id,
+        job_id=job_id,
         candidate_ordinal=ordinal,
-        result_id=f"result-{ordinal}",
+        result_id=result_id or f"result-{ordinal}",
         trial_configuration_identity=f"candidate-{ordinal}",
         trial_engine_configuration_identity=engine_identity or expected_engine,
         trial_request=trial_request,
@@ -246,11 +257,44 @@ def test_binding_changes_request_identity_only_when_present() -> None:
             end=SELECTION_END,
         ),
         archive,
+        candidate_calendar=True,
     )
     unbound = identity_for(resolved)
     with_binding = identity_for(resolved, bound.binding)
     assert unbound.cache_key != with_binding.cache_key
     assert with_binding.cache_key == bound.identity.cache_key
+
+
+def test_candidate_calendar_uses_latest_complete_archive_window_and_preserves_search_range() -> None:
+    selection = _selection().model_copy(
+        update={
+            "requested_start": datetime(2025, 6, 1, tzinfo=UTC),
+            "requested_end": datetime(2025, 7, 1, tzinfo=UTC),
+        }
+    )
+    archive = _archive(end=datetime(2026, 7, 1, tzinfo=UTC))
+
+    bound = _bind(selection=selection, archive=archive)
+    calendar = bound.calendar_readiness
+
+    assert calendar.status == "ready"
+    assert calendar.calendar_start == datetime(2021, 7, 1, tzinfo=UTC)
+    assert calendar.calendar_end_exclusive == datetime(2026, 7, 1, tzinfo=UTC)
+    assert calendar.development_end_exclusive == datetime(2025, 7, 1, tzinfo=UTC)
+    assert calendar.search_range_in_development is True
+    assert calendar.eligible_symbols == list(PANEL_SYMBOLS)
+    assert calendar.required_panel_members == 4
+    assert calendar.locked_holdout_status == "NOT_EVALUATED"
+    assert calendar.holdout_values_exposed is False
+    assert bound.binding.calendar_identity == calendar.calendar_identity
+
+    shifted = _bind(
+        selection=selection,
+        archive=_archive(end=datetime(2027, 7, 1, tzinfo=UTC)),
+    )
+    assert shifted.binding.calendar_identity != bound.binding.calendar_identity
+    assert shifted.identity.cache_key != bound.identity.cache_key
+    assert shifted.binding.range_identity == bound.binding.range_identity
 
 
 def test_binding_refuses_an_engine_identity_that_does_not_match_the_trial() -> None:
@@ -264,10 +308,112 @@ def test_binding_refuses_a_trial_not_bound_to_the_current_range() -> None:
         _bind(selection=selection)
 
 
-def test_binding_refuses_unverified_panel_coverage_instead_of_submitting() -> None:
+def test_candidate_readiness_reports_insufficient_coverage_without_binding_fake_data() -> None:
     short_archive = _archive(end=datetime(2021, 9, 1, tzinfo=UTC))
-    with pytest.raises(CandidateBindingError, match="lacks verified panel coverage"):
-        _bind(archive=short_archive)
+    bound = _bind(archive=short_archive)
+
+    assert bound.calendar_readiness.status == "blocked"
+    assert bound.calendar_readiness.eligible_symbols == []
+    assert "4 are required" in bound.calendar_readiness.reason
+
+
+def test_candidate_calendar_requires_four_canonical_symbols_for_external_proposal() -> None:
+    archive = _archive(end=datetime(2026, 7, 1, tzinfo=UTC))
+    archive["datasets"] = [
+        dataset
+        for dataset in archive["datasets"]
+        if dataset["symbol"] in PANEL_SYMBOLS[:3]
+    ]
+    external = copy.deepcopy(archive["datasets"][0])
+    external["dataset_id"] = "dataset-dogeeur"
+    external["symbol"] = "DOGEEUR"
+    external["partitions"][0]["partition_id"] = "DOGEEUR-partition"
+    archive["datasets"].append(external)
+    selection = _selection().model_copy(
+        update={
+            "dataset_id": "dataset-dogeeur",
+            "symbol": "DOGEEUR",
+            "requested_start": datetime(2025, 6, 1, tzinfo=UTC),
+            "requested_end": datetime(2025, 7, 1, tzinfo=UTC),
+        }
+    )
+
+    bound = _bind(selection=selection, archive=archive)
+
+    assert bound.calendar_readiness.status == "blocked"
+    assert bound.calendar_readiness.eligible_symbols == list(PANEL_SYMBOLS[:3])
+    assert any(
+        item.symbol == "DOGEEUR" and item.status == "covered"
+        for item in bound.calendar_readiness.symbols
+    )
+    assert "only 3 of 5 canonical panel symbols" in bound.calendar_readiness.reason
+
+
+def test_candidate_calendar_prefers_a_valid_proposal_window_over_broader_unbound_window() -> None:
+    archive = _archive(end=datetime(2026, 8, 1, tzinfo=UTC))
+    ada = next(dataset for dataset in archive["datasets"] if dataset["symbol"] == "ADAEUR")
+    ada["analysis_ranges"] = [
+        {"start": "2021-08-01T00:00:00+00:00", "end": "2026-08-01T00:00:00+00:00"}
+    ]
+    external = copy.deepcopy(archive["datasets"][0])
+    external["dataset_id"] = "dataset-dogeeur"
+    external["symbol"] = "DOGEEUR"
+    external["analysis_ranges"] = [
+        {"start": "2021-07-01T00:00:00+00:00", "end": "2026-07-01T00:00:00+00:00"}
+    ]
+    external["partitions"] = [
+        {
+            "active": True,
+            "coverage_start": "2021-07-01T00:00:00+00:00",
+            "coverage_end": "2026-07-01T00:00:00+00:00",
+            "partition_id": "DOGEEUR-partition",
+        }
+    ]
+    archive["datasets"].append(external)
+    selection = _selection().model_copy(
+        update={
+            "dataset_id": "dataset-dogeeur",
+            "symbol": "DOGEEUR",
+            "requested_start": datetime(2025, 6, 1, tzinfo=UTC),
+            "requested_end": datetime(2025, 7, 1, tzinfo=UTC),
+        }
+    )
+
+    bound = _bind(selection=selection, archive=archive)
+
+    assert bound.calendar_readiness.status == "ready"
+    assert bound.calendar_readiness.calendar_start == datetime(2021, 7, 1, tzinfo=UTC)
+    assert bound.calendar_readiness.calendar_end_exclusive == datetime(2026, 7, 1, tzinfo=UTC)
+    assert len(bound.calendar_readiness.eligible_symbols) == 4
+    assert "ADAEUR" not in bound.calendar_readiness.eligible_symbols
+    assert bound.calendar_readiness.proposed_symbol == "DOGEEUR"
+
+
+def test_candidate_calendar_never_substitutes_strict_ranges_for_analysis_ranges() -> None:
+    archive = _archive(end=datetime(2026, 7, 1, tzinfo=UTC))
+    for dataset in archive["datasets"]:
+        dataset["analysis_ranges"] = []
+
+    with pytest.raises(ValueError, match="strict replay ranges are not substituted"):
+        _bind(archive=archive)
+
+
+def test_blocked_candidate_calendar_stops_before_production_snapshot() -> None:
+    blocked = _bind(archive=_archive(end=datetime(2021, 9, 1, tzinfo=UTC)))
+    resolved = resolve_panel_robustness_request(
+        blocked.request,
+        _archive(end=datetime(2021, 9, 1, tzinfo=UTC)),
+        candidate_calendar=True,
+    )
+
+    class SnapshotMustNotRun:
+        def create_analysis_snapshot(self, *_args: Any) -> dict[str, Any]:
+            pytest.fail("metadata-blocked coverage attempted a production snapshot")
+
+    from backend.panel_robustness_jobs import build_panel_robustness_base
+
+    with pytest.raises(ValueError, match="4 are required"):
+        build_panel_robustness_base(resolved, SnapshotMustNotRun())
 
 
 def test_binding_refuses_archive_symbol_that_differs_from_the_bound_selection() -> None:
@@ -316,6 +462,7 @@ def _passing_artifact() -> dict[str, Any]:
             "kind": "COMPUTED",
             "unverified_sections": [],
             "required_sections": list(REQUIRED_SECTIONS),
+            "computed_sections": list(REQUIRED_SECTIONS),
         },
         "identity": {"artifact_id": "artifact-59"},
         "regimes": {
@@ -415,7 +562,52 @@ def test_unverified_artifact_is_not_presented_as_robustness_evidence() -> None:
     evidence = _compose(_job(artifact)).robustness
     assert evidence.computed is False
     assert evidence.gate_outcome == "NOT_EVALUATED"
+
+
+def test_audit_record_computation_status_is_section_specific_under_incomplete_provenance() -> None:
+    artifact = _passing_artifact()
+    artifact["provenance"].update(
+        {
+            "computed": False,
+            "kind": "INCOMPLETE",
+            "computed_sections": [
+                "panel",
+                "regimes",
+                "adaptation",
+                "economics",
+                "concentration",
+                "invariants",
+            ],
+            "unverified_sections": ["stress"],
+        }
+    )
+
+    evidence = _compose(_job(artifact)).robustness
+    records = {record.key: record for record in evidence.audit_records}
+
+    assert evidence.gate_outcome == "NOT_EVALUATED"
+    assert records["panel_breadth"].computation_status == "computed"
+    assert records["regime_coverage"].computation_status == "computed"
+    assert records["stress_combined"].computation_status == "unverified"
+    assert any("stress is unverified" in reason for reason in records["stress_combined"].failure_reasons)
+    assert records["gate_computed_provenance"].summary["status"] == "FAILED"
     assert evidence.unverified_sections == ["stress"]
+
+
+def test_aggregate_computed_does_not_mark_undeclared_audit_sections_as_computed() -> None:
+    artifact = _passing_artifact()
+    artifact["provenance"]["computed_sections"].remove("stress")
+
+    evidence = _compose(_job(artifact)).robustness
+    records = {record.key: record for record in evidence.audit_records}
+    stress_gate = next(gate for gate in evidence.gates if gate.name == "computed_provenance")
+
+    assert records["panel_breadth"].computation_status == "computed"
+    assert records["stress_combined"].computation_status == "unverified"
+    assert any("stress is not declared as computed" in reason for reason in records["stress_combined"].failure_reasons)
+    assert evidence.gate_outcome == "FAILED"
+    assert stress_gate.status == "FAILED"
+    assert "not declared computed: stress" in stress_gate.reason
 
 
 def test_computed_but_empty_regime_cells_are_distinct_from_uncomputed_evidence() -> None:
@@ -450,8 +642,22 @@ def test_candidate_evidence_projects_separate_walk_forward_paths_and_attribution
                         "start": "2021-07-01T00:00:00+00:00",
                         "end_exclusive": "2025-07-01T00:00:00+00:00",
                     },
-                    "rolling_primary": {"folds": [{"fold": 1, "path": "rolling_primary"}]},
+                    "rolling_primary": {
+                        "summary": {"linked_return": 0.03},
+                        "gates": {
+                            "positive_quarters": {"required": 6, "actual": 7, "passed": True},
+                        },
+                        "folds": [{
+                            "fold": 1,
+                            "path": "rolling_primary",
+                            "reset_proof": {"cross_fold_state_carried": False, "reset_identity": "reset-59"},
+                        }],
+                    },
                     "expanding_sensitivity": {
+                        "summary": {"linked_return": 0.01},
+                        "gates": {
+                            "positive_quarters": {"required": 5, "actual": 4, "passed": False},
+                        },
                         "folds": [{"fold": 1, "path": "expanding_sensitivity"}]
                     },
                 },
@@ -485,6 +691,51 @@ def test_candidate_evidence_projects_separate_walk_forward_paths_and_attribution
     assert evidence.attribution["buy_and_hold_base_appreciation"]["attribution"] == "benchmark_only"
     assert evidence.attribution["positive_realized_paired_cycle_evidence"]["cycles"] == 4
     assert evidence.panel_symbols[0]["expanding_passed"] is False
+    records = {record.key: record for record in evidence.audit_records}
+    panel_record = records["panel_breadth"]
+    assert panel_record.artifact_identity == "artifact-59"
+    assert panel_record.artifact_path == "panel"
+    assert panel_record.upstream_identities["candidate_configuration"] == "candidate-0"
+    assert panel_record.upstream_identities["development_dataset"] is None
+    assert panel_record.evidence_kind == "COMPUTED"
+    assert panel_record.provenance["computed"] is True
+    assert panel_record.dimensions == {
+        "symbols": ["BTCEUR"],
+        "calendar_months": {"BTCEUR": 48},
+        "required_months": {"BTCEUR": 48},
+        "calendar_coverage": {"BTCEUR": None},
+    }
+    assert panel_record.freshness == "current"
+    assert panel_record.computation_status == "computed"
+    assert panel_record.failure_reasons == []
+    benchmark_record = records["economics_buy_and_hold_base_appreciation"]
+    assert benchmark_record.gates == []
+    assert benchmark_record.dimensions == {
+        "measure": "buy_and_hold_base_appreciation",
+        "symbols": ["BTCEUR"],
+        "calendar_months": {"BTCEUR": 48},
+        "required_months": {"BTCEUR": 48},
+        "calendar_coverage": {"BTCEUR": None},
+    }
+    cycle_record = records["economics_positive_realized_paired_cycle_evidence"]
+    assert [gate.name for gate in cycle_record.gates] == [
+        "realized_paired_cycle_evidence"
+    ]
+    rolling_gates = records["walk_forward_BTCEUR_rolling_primary"].gates
+    expanding_gates = records["walk_forward_BTCEUR_expanding_sensitivity"].gates
+    assert [gate.name for gate in rolling_gates] == [
+        "rolling_primary_positive_quarters"
+    ]
+    assert rolling_gates[0].status == "PASSED"
+    assert [gate.name for gate in expanding_gates] == [
+        "expanding_sensitivity_positive_quarters"
+    ]
+    assert expanding_gates[0].status == "FAILED"
+    assert records["walk_forward_BTCEUR_rolling_primary_fold_1"].gates == []
+    assert records["walk_forward_BTCEUR_rolling_primary_fold_1"].dimensions["reset_proof"] == {
+        "cross_fold_state_carried": False,
+        "reset_identity": "reset-59",
+    }
 
 
 def test_candidate_evidence_classifies_an_old_binding_as_stale() -> None:
@@ -492,7 +743,19 @@ def test_candidate_evidence_classifies_an_old_binding_as_stale() -> None:
     old_binding = current_binding.model_copy(
         update={"range_identity": "old-range-identity"}
     )
-    job = _job(_passing_artifact())
+    artifact = _passing_artifact()
+    artifact["panel"] = {
+        "proposed_symbol": "BTCEUR",
+        "symbol_results": [{
+            "symbol": "BTCEUR",
+            "walk_forward": {
+                "identity": {"artifact_id": "walk-forward-artifact-old"},
+                "development": {"dataset_identity": "development-dataset-old"},
+                "rolling_primary": {"summary": {}, "gates": {}, "folds": []},
+            },
+        }],
+    }
+    job = _job(artifact)
     job.request = job.request.model_copy(update={"candidate_binding": old_binding})
     job.identity = job.identity.model_copy(update={"cache_key": "old-cache-key"})
 
@@ -511,6 +774,12 @@ def test_candidate_evidence_classifies_an_old_binding_as_stale() -> None:
     assert evidence.freshness == "stale"
     assert evidence.gate_outcome == "NOT_EVALUATED"
     assert any("range_identity" in reason for reason in evidence.failure_reasons)
+    assert evidence.identities["source_range"] == "old-range-identity"
+    assert evidence.walk_forward["candidate_identity"]["source_range"] == "old-range-identity"
+    audit_record = next(record for record in evidence.audit_records if record.key == "panel_breadth")
+    assert audit_record.freshness == "stale"
+    assert audit_record.upstream_identities["source_range"] == "old-range-identity"
+    assert any("range_identity differs" in reason for reason in audit_record.failure_reasons)
 
 
 def test_store_finds_prior_robustness_evidence_by_exact_candidate_reference(
@@ -563,6 +832,7 @@ def test_prior_evidence_is_stale_when_current_candidate_binding_is_unavailable()
     assert evidence.robustness.freshness == "stale"
     assert evidence.robustness.gate_outcome == "NOT_EVALUATED"
     assert evidence.robustness.identities["artifact"] == "artifact-59-old"
+    assert evidence.robustness.audit_records == []
 
 
 def test_missing_job_is_not_submitted_and_unbound_candidate_is_unavailable() -> None:
@@ -619,6 +889,67 @@ def test_http_candidate_evidence_fails_closed_for_unbindable_fixture_trial(tmp_p
         app.dependency_overrides.clear()
 
 
+def test_http_candidate_readiness_exposes_archive_coverage_and_blocks_job_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = tmp_path / "studio.sqlite3"
+    project = _project("project-59-calendar-readiness")
+    search = _search_job(
+        project.id,
+        job_id="search-59-calendar-readiness",
+        trials=[_completed_trial()],
+    )
+    selection = _selection().model_copy(
+        update={"project_id": project.id, "selection_id": "selection-calendar-readiness"}
+    )
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_research_search_job(search)
+        selected = build_search_trial_result(project.id, search.id, 0, store)
+    bound = _bind(
+        selection=selection,
+        archive=_archive(end=datetime(2021, 9, 1, tzinfo=UTC)),
+        project_id=project.id,
+        job_id=search.id,
+        result_id=selected.result_id,
+    )
+
+    monkeypatch.setattr(
+        app_module,
+        "_resolve_candidate_panel_binding",
+        lambda *_args, **_kwargs: (selected, bound, None),
+    )
+
+    def override_store():
+        with SqliteStudioRunStore(database) as store:
+            yield store
+
+    app.dependency_overrides[studio_run_store] = override_store
+    try:
+        client = TestClient(app)
+        path = (
+            f"/api/studio/research/projects/{project.id}/results/"
+            f"search-jobs/{search.id}/trials/0"
+        )
+        readiness = client.get(f"{path}/evidence")
+        assert readiness.status_code == 200, readiness.text
+        body = readiness.json()
+        assert body["calendar_readiness"]["status"] == "blocked"
+        assert body["calendar_readiness"]["eligible_symbols"] == []
+        assert body["calendar_readiness"]["required_panel_members"] == 4
+        assert body["calendar_readiness"]["locked_holdout_status"] == "NOT_EVALUATED"
+        assert body["calendar_readiness"]["holdout_values_exposed"] is False
+
+        submitted = client.post(f"{path}/robustness-job")
+        assert submitted.status_code == 409
+        assert submitted.json()["detail"]["calendar_identity"] == body["calendar_readiness"]["calendar_identity"]
+    finally:
+        app.dependency_overrides.clear()
+
+    with SqliteStudioRunStore(database) as store:
+        assert store.list_panel_robustness_jobs() == []
+
+
 def test_http_candidate_evidence_retrieves_prior_artifact_as_stale(tmp_path: Path) -> None:
     database = tmp_path / "studio.sqlite3"
     project = _project("project-59-stale")
@@ -641,6 +972,7 @@ def test_http_candidate_evidence_retrieves_prior_artifact_as_stale(tmp_path: Pat
             candidate_configuration_identity="old-candidate-config",
             engine_configuration_identity="old-engine-config",
             panel_execution_identity="old-panel-execution",
+            calendar_identity="old-calendar-identity",
             dataset_identity="old-dataset",
             range_identity="old-range",
             producer_identity="old-producer",

@@ -7,6 +7,8 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from tools import qualify_ticket92
 from backend.research_capacity import (
     _CAPACITY_IMPLEMENTATION_SOURCE_PATHS,
@@ -14,6 +16,8 @@ from backend.research_capacity import (
     JOB_METADATA_BUDGET_BYTES,
     capacity_admission_for_plan,
     capacity_implementation_identity,
+    declared_capacity_limit_ids,
+    declared_capacity_workloads,
     dependency_identity,
     load_capacity_calibration,
     _source_revision_is_compatible,
@@ -36,6 +40,62 @@ def _bounded_calibration() -> ResearchCapacityCalibration:
         report_identity="ticket92-report",
         eta_confidence="medium",
     )
+
+
+def _ticket79_report_fixture(*, dependency: str = "current-dependency") -> dict:
+    return {
+        "schema_version": qualify_ticket92.CAPACITY_QUALIFICATION_SCHEMA_VERSION,
+        "workload_version": CAPACITY_WORKLOAD_VERSION,
+        "workloads": declared_capacity_workloads(),
+        "workstation_identity": "current-workstation",
+        "completion": {"status": "COMPLETED", "exit_code": 0},
+        "environment": {
+            "identity": "current-workstation",
+            "source_revision": "current-revision",
+            "dependency_identity": dependency,
+            "capacity_implementation_identity": "current-capacity-scope",
+            "capacity_scope_status": "measured-working-tree",
+            "git_status": "dirty",
+            "git_dirty_at_start": True,
+        },
+        "calibration": {
+            "report_identity": "ticket79-report",
+            "workstation_identity": "current-workstation",
+            "source_revision": "current-revision",
+        },
+    }
+
+
+def test_capacity_limit_contract_includes_bounded_production_probe() -> None:
+    assert "staged-production-bounded-family" in declared_capacity_limit_ids()
+
+
+def test_ticket79_raw_report_provenance_names_exact_current_inputs() -> None:
+    payload = {
+        "workstation_identity": "host",
+        "environment": {
+            "identity": "host",
+            "source_revision": "revision",
+            "capacity_implementation_identity": "capacity-scope",
+            "dependency_identity": "dependencies",
+        },
+        "calibration": {"workstation_identity": "host"},
+        "qualification": {
+            "predecessor_report_identity": "raw-report",
+            "predecessor_source_revision": "revision",
+            "capacity_implementation_identity": "capacity-scope",
+            "dependency_identity": "dependencies",
+        },
+    }
+
+    note = qualify_ticket92._ticket79_provenance_note(payload)
+
+    assert "raw-report" in note
+    assert "pipeline order" in note
+    assert "not a measurement from a prior workstation" in note
+    payload["qualification"]["dependency_identity"] = "stale-dependencies"
+    with pytest.raises(ValueError, match="does not match Ticket 92 inputs"):
+        qualify_ticket92._ticket79_provenance_note(payload)
 
 
 def test_qualification_completion_metadata_is_refreshed() -> None:
@@ -318,7 +378,7 @@ def test_requalification_finds_historical_unqualified_capacity_measurements(
             "qualification": {"schema_version": "ticket92-research-capacity-qualification/v1"},
             "calibration": {"report_identity": "previous-report"},
         },
-        "ticket79": {"calibration": {"report_identity": "ticket79-report"}},
+        "ticket79": _ticket79_report_fixture(),
     }
 
     def fake_check_output(command, **_kwargs):
@@ -328,11 +388,105 @@ def test_requalification_finds_historical_unqualified_capacity_measurements(
         return json.dumps(reports[revision]).encode("utf-8")
 
     monkeypatch.setattr(qualify_ticket92.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(
+        qualify_ticket92, "workstation_identity", lambda: "current-workstation"
+    )
+    monkeypatch.setattr(
+        qualify_ticket92,
+        "capacity_implementation_identity",
+        lambda _root: "current-capacity-scope",
+    )
+    monkeypatch.setattr(
+        qualify_ticket92, "dependency_identity", lambda _root=None: "current-dependency"
+    )
+    monkeypatch.setattr(
+        qualify_ticket92, "capacity_report_identity", lambda _payload: "ticket79-report"
+    )
 
     report, identity = qualify_ticket92._old_report()
 
     assert report == reports["ticket79"]
     assert identity == "ticket79-report"
+
+
+def test_requalification_prefers_verified_current_ticket79_measurements(
+    monkeypatch, tmp_path: Path
+) -> None:
+    report = _ticket79_report_fixture()
+    report["calibration"]["report_identity"] = "current-raw-report"
+    raw_path = tmp_path / "ticket79-current.json"
+    raw_path.write_text(json.dumps(report), encoding="utf-8")
+    monkeypatch.setattr(qualify_ticket92, "JSON_PATH", raw_path)
+    monkeypatch.setattr(
+        qualify_ticket92,
+        "workstation_identity",
+        lambda: "current-workstation",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        qualify_ticket92,
+        "capacity_implementation_identity",
+        lambda _root: "current-capacity-scope",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        qualify_ticket92,
+        "dependency_identity",
+        lambda _root=None: "current-dependency",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        qualify_ticket92,
+        "capacity_report_identity",
+        lambda _payload: "current-raw-report",
+    )
+
+    def historical_lookup_must_not_run(*_args, **_kwargs):
+        raise AssertionError("the current Ticket 79 evidence should be reused")
+
+    monkeypatch.setattr(qualify_ticket92.subprocess, "check_output", historical_lookup_must_not_run)
+
+    selected, identity = qualify_ticket92._old_report()
+
+    assert selected == report
+    assert identity == "current-raw-report"
+
+
+def test_current_ticket79_measurements_cannot_be_reused_after_dependency_change(
+    monkeypatch, tmp_path: Path
+) -> None:
+    report = _ticket79_report_fixture(dependency="stale-dependency")
+    raw_path = tmp_path / "ticket79-stale-dependency.json"
+    raw_path.write_text(json.dumps(report), encoding="utf-8")
+    monkeypatch.setattr(qualify_ticket92, "JSON_PATH", raw_path)
+    monkeypatch.setattr(
+        qualify_ticket92, "workstation_identity", lambda: "current-workstation"
+    )
+    monkeypatch.setattr(
+        qualify_ticket92,
+        "capacity_implementation_identity",
+        lambda _root: "current-capacity-scope",
+    )
+    monkeypatch.setattr(
+        qualify_ticket92, "dependency_identity", lambda _root=None: "current-dependency"
+    )
+    monkeypatch.setattr(
+        qualify_ticket92,
+        "capacity_report_identity",
+        lambda _payload: "ticket79-report",
+    )
+
+    def historical_lookup_must_not_run(*_args, **_kwargs):
+        raise AssertionError("stale current measurements must not fall back to history")
+
+    monkeypatch.setattr(
+        qualify_ticket92.subprocess,
+        "check_output",
+        historical_lookup_must_not_run,
+    )
+
+    with pytest.raises(RuntimeError, match="different dependency identity"):
+        qualify_ticket92._old_report()
 
 
 def test_capacity_scope_identity_normalizes_checkout_line_endings(tmp_path: Path) -> None:

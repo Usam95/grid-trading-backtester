@@ -122,6 +122,13 @@ def test_ticket101_holdout_only_mutation_preserves_ticket17_development_evidence
     shocked = panel_regime_adverse_evidence(_with_holdout_shock(_panel_base()))
 
     assert _development_sections(baseline) == _development_sections(shocked)
+    baseline_walk_forward = baseline["panel"]["symbol_results"][0]["walk_forward"]
+    shocked_walk_forward = shocked["panel"]["symbol_results"][0]["walk_forward"]
+    assert baseline_walk_forward["identity"] == shocked_walk_forward["identity"]
+    assert baseline_walk_forward["summary"]["holdout"]["status"] == "NOT_EVALUATED"
+    assert shocked_walk_forward["summary"]["holdout"]["status"] == "NOT_EVALUATED"
+    assert baseline_walk_forward["summary"]["holdout"].get("dataset_identity") is None
+    assert baseline_walk_forward["data_window_contract"]["source"]["records_scope"] == "development_only"
     baseline_contract = baseline["data_window_contracts"][PANEL_SYMBOLS[0]]
     shocked_contract = shocked["data_window_contracts"][PANEL_SYMBOLS[0]]
     assert (

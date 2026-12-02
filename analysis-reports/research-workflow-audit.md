@@ -619,3 +619,163 @@ by a real archive/data-readiness finding, not by the Ticket 46 plumbing gap.**
 Ticket 46's route and Studio seam are real and verified; what they now honestly say
 is that the current local production archive does not yet contain a contiguous
 verified 60-month window for the canonical five-symbol panel.
+
+## Ticket 59 current-policy candidate evidence — 2026-12-02
+
+This append records the subsequent Ticket 59 continuation. It preserves the
+Ticket 46 result above as a historical finding for its earlier archive snapshot
+and fixed calendar. The operator authorized calendar selection from verified
+archive availability. The existing production archive was reused in place; no
+archive data was downloaded or duplicated, and the calendar was not selected
+from economic performance.
+
+### Archive-derived calendar and preflight
+
+All five canonical panel symbols have complete verified source availability
+over `[2021-07-01, 2026-07-01)`. The Ticket 59 resolver derived this 60-month
+source window from the local analysis-coverage metadata and the declared
+48-month development plus 12-month locked-holdout geometry. It places the exact
+bounded Search window `[2025-06-01, 2025-07-01)` inside development:
+
+- Development: `[2021-07-01, 2025-07-01)` — 48 months.
+- Rolling-primary: eight consecutive three-month test folds after 24-month
+  training windows; expanding-window sensitivity remains separate.
+- Locked promotion holdout metadata: `[2025-07-01, 2026-07-01)`, status
+  `NOT_EVALUATED`, values not exposed. The producer receives only the
+  development snapshot; no holdout dataset identity or values are returned.
+- Required panel breadth remains four of five and all existing economic, risk,
+  execution, accounting, and correctness gates remain unchanged.
+
+The earlier fixed `[2020-07-01, 2024-07-01)` candidate attempt had only three
+complete canonical members. Its previous producer path spent about 7.9 minutes
+and reached about 6.43 GiB before sealing incomplete evidence because the
+coverage rejection happened after expensive snapshot/replay work. The current
+backend readiness boundary resolves the candidate calendar from archive
+metadata before production snapshot loading, reports per-symbol range failures,
+and refuses admission when no Search-in-development calendar has both the
+proposed symbol and at least four canonical members. Focused tests assert that a
+blocked candidate is stopped before the production loader. The current
+eligible calendar passed preflight and proceeded through the actual producer.
+
+Ticket 79's three-sample raw workstation measurements and Ticket 92's
+production qualification report were regenerated through their existing
+scripts. Raw report identity
+`sha256:7041084d99f163bd6989c91f2562bf71daa04f69792210c43a3270c0148fb167`
+matches current workstation identity
+`sha256:9139b69176fd9203bf2e25aa3f2ca1c328694740621dbf105a988fe3c65724aa`,
+source revision `86d9191c897954c2dcb2d5574ed95df44752c973`, capacity-scope
+identity `sha256:00416b18b712448be4f3dfbac90854d0384db92b194d8eeb35ddd5d7e6ddac9b`,
+and dependency identity
+`sha256:6de9f27afd4830b1cc03ce9a3072db00b5b17df1e86fccd88c5e6f57fff534b5`.
+Ticket 92's “predecessor” label identifies that raw Ticket 79 report's role as
+the input to the later qualification; it is not a prior-workstation measurement.
+Ticket 79 uses a deterministic synthetic capacity fixture, while Ticket 59's
+candidate evidence below is from the checksum-verified production archive.
+Current Ticket 92 status is **BOUNDED**: the 512-trial/90-day raw family measured
+627.676271 seconds against a 900-second limit; the bounded 32-trial production
+probe measured 4.519902 seconds, and restart/cache reuse executed zero and
+reused all 32 immutable artifact bindings. Heartbeat latency measured
+731.331 ms against the 50 ms target and remains explicitly missed. Full
+10,000-trial canonical replay remains **UNQUALIFIED**. The admitted Search below
+used only two trials; no admission bound or Search gate was bypassed.
+
+### Real candidate-bound production workflow
+
+The fresh isolated real-backend browser run created and reopened a Research
+project, bound the verified BTCEUR strict range, saved the immutable
+configuration, completed the buy-and-hold benchmark, ran a production-admitted
+two-trial Search, bound both exact candidates, and submitted two durable Ticket
+17 jobs. Both jobs completed under
+`gridlab/ticket-59/development-only-panel-robustness-job/v4` and returned
+`computed=true`, all eight required sections, and no unverified sections.
+Each artifact contains five verified canonical symbols and actual rolling and
+expanding evidence. The 12-month promotion holdout remained
+`NOT_EVALUATED`/unexposed.
+
+| Candidate | Search result | Search configuration | Ticket 17 job | Artifact | Candidate configuration | Panel execution |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 (`grid.levels=8`) | `research-result:sha256:e34f5edc23ba32a41e84ec58675d75b735ee23a5a33a8764ee217ff28082fbd4` | `research-config/v1:sha256:e46e13a77f86b29a1ccf2a4d43865a0b0c1f8dc1bb0f72993df9f3c2c4217b13` | `cadb1db4-fc69-46c7-ae02-2cf42e01f4b9` | `sha256:sha256:05d6c8cb5d3500241dec597dccb2359dbf630e0dc3be78594149de6b7290e377` | same as Search configuration | `sha256:d27cd0c0a24c9cbffcf0388cb9f8dd5ee6af07104e92f69da727a0b13078c98c` |
+| 1 (`grid.levels=10`) | `research-result:sha256:ca96e91995bf7bed3be639da8c59e4224e26e3ed651f71d883191246f3e3172c` | `research-config/v1:sha256:197721c245b210846641315b96e6ffe74f0543ed163ce9ec2786cbd675d087c4` | `92167c39-390d-4054-aa5b-a3f6a72cf2be` | `sha256:sha256:799ff5366039d5f1d7751eee816b21c2e6b1317122316b96eb6ba2e3a2a30449` | same as Search configuration | `sha256:deb3b93e929ea6ab6b067f37130389e3702576bacad16c8564a8b25a5499a435` |
+
+Project `cca4ff78-b592-4289-b960-008c04763151`, Search job
+`58f436ea-03e0-4054-8009-a2d836141e1f`, and calendar identity
+`sha256:dbabe81a68c71bfe851a29c70fd91ba3d00a33b893519880faa3bf65729144fe`
+bind both candidates to the same data-selection identity
+`2dd4db84c82efc4c8ad51c918e9e98ad1a0e10190f5b675071ea057e93c30b2e` and
+strict range identity
+`998547e5b713743866b9d33f6e15f621fbf4c35e11669384327d32bb5c6c07f2`.
+The five development dataset identities were BTCEUR
+`sha256:19a243a864b48c53bd1abee8b18cfb14fe329ca9f71c0ddc13904ed1b8b8ebe4`,
+ETHEUR `sha256:ee628a7783e6026172553b8b5a617a35f8142a27466bbf63f65a53eb332b2cc1`,
+SOLEUR `sha256:e11a305176484baf63e5a63661523902a0df77d9b533dced6fbd6e6ea21965b0`,
+XRPEUR `sha256:2463e89ebd351cd0fa5ea60e5c3810d566fe4927ea5dde4ce6aacc9e36298e7f`,
+and ADAEUR
+`sha256:55633d25fd5fa15920f866cf3b8d5fac552775945c1265b70539d4df875e2747`.
+
+The backend gate result for both candidates was `FAILED`, an honest computed
+negative result. Both had zero passing symbols against the required four;
+positive-regime-cell and sideways-aggregate gates failed, and regime coverage
+was 8/9 observed cells. Calendar coverage was complete, adverse-cell risk and
+event-capable stress invariants were evaluated, and no browser override or gate
+compensation exists. The actual combined stress flow result was `0` for
+candidate 0 and `0.013602384090943609` for candidate 1 (candidate 1 combined
+stress drawdown `-0.005616213213290113`). This demonstrates materially different
+computed evidence through the exact candidate-bound producer path without
+claiming either candidate is economically eligible.
+
+The browser reloaded after candidate 0 submission and reattached to the same
+durable job and project/Search/result identity. It retrieved both computed
+artifacts, submitted an exact-identity reuse for candidate 0 (cache job
+`961d1771-743a-4ef8-b474-6ff5c1578e5c`, same artifact identity), showed the gate
+matrix, loaded Performance, Regimes & adaptation, Robustness, Evidence & audit,
+and Compare, and clicked summary cells through to exact upstream artifact
+records. The real Search summaries were excluded from comparison because their
+`paired_cycles` provenance was unverified; the UI showed those exclusions rather
+than silently aligning or ranking them.
+
+### Measurements, verification, and limits
+
+Measured on this workstation during the fresh real workflow:
+
+- Durable producer time: 752 seconds and 666 seconds; browser-observed submit
+  to completion: 755.803 seconds and 669.498 seconds.
+- Backend process peak working set sampled every 500 ms: `6,920,276,920` bytes
+  (6,600 MiB).
+- Candidate evidence JSON response bodies: `1,176,020` and `1,176,173` bytes;
+  artifact materialization took 92 ms and 114 ms.
+- The loaded regimes partition was `37,099,611` bytes with a 1,125 ms response.
+- Isolated SQLite footprint grew from `307,200` to `16,453,632` bytes over the
+  full workflow (`+16,146,432` bytes), including project/Search, durable jobs,
+  artifacts, and indexes.
+
+Focused candidate-evidence backend tests pass **38/38** on the final selector.
+The new noncanonical-proposal tests prove that an external proposed symbol cannot count
+toward canonical four-of-five breadth, and that an eligible four-symbol
+calendar containing the proposal is selected over a broader canonical-only
+calendar. Ticket 17 producer, Ticket 46 route/artifact, Ticket 92 qualification,
+and V2 Results/client/routing/typecheck verification completed. The focused
+Ticket 17 producer suite passed, Ticket 88 artifact plus Ticket 92 capacity
+tests passed 26/26, and the final V2 Results/client/routing tests passed 43/43
+with TypeScript typecheck. Five Ticket 46 producer/route/boundary tests passed;
+its live-month cancellation route still fails on the absent official
+`BTCEUR 1m 2026-11` checksum, reproduced on the integration base. The fresh
+real-backend Playwright scenario passed **1/1** in 25.1 minutes. A second
+final-source reconnect passed **1/1** in 41.2 seconds using the persisted exact
+artifacts, confirming current identity and freshness without recomputation.
+Independent Standards review confirmed both calendar-readiness P2 findings
+resolved; Spec review passed the end-to-end implementation and exact candidate
+evidence.
+
+The research-integrity verifier stops at the static quality-baseline stage,
+before its pytest phase; the same baseline failures were reproduced against the
+integration base. The Ticket 59 comparison-loop mypy finding was fixed. Remaining
+baseline failures are the two Ticket 46 cases, Ticket 57 persisted-payload
+identity, four V2 Data/configuration browser cases, one Classic GridLabPanel
+case, and Ticket 83 dirty-tree sensitivity. Existing Starlette/httpx, FastAPI
+lifespan, Pydantic field-shadow, NumPy timezone, and browser color-environment
+warnings remain.
+
+**Ticket 59 acceptance: PASS.** This result does not establish promotion
+eligibility or profitability. No holdout data was evaluated or exposed; no
+Ticket 60, Ticket 107, or online-runtime work was started; no trading authority
+was granted. Ticket 60 remains blocked by Ticket 58.

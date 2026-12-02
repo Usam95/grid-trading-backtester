@@ -385,7 +385,11 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
   ): Promise<ResearchCandidateComparison> {
     return requestJson<ResearchCandidateComparison>(
       `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/compare`,
-      { method: "POST", body: JSON.stringify(request) },
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+      },
     );
   }
 
@@ -396,13 +400,21 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
     resultId: string,
   ): Promise<ResearchCandidateEvidence> {
     return requestJson<ResearchCandidateEvidence>(
-      `${candidateEvidencePath(projectId, jobId, ordinal)}/robustness-job?result_id=${encodeURIComponent(resultId)}`,
+      `${candidateRobustnessJobPath(projectId, jobId, ordinal)}?result_id=${encodeURIComponent(resultId)}`,
       { method: "POST" },
     );
   }
 }
 
 function candidateEvidencePath(projectId: string, jobId: string, ordinal: number): string {
+  return `${candidateTrialPath(projectId, jobId, ordinal)}/evidence`;
+}
+
+function candidateRobustnessJobPath(projectId: string, jobId: string, ordinal: number): string {
+  return `${candidateTrialPath(projectId, jobId, ordinal)}/robustness-job`;
+}
+
+function candidateTrialPath(projectId: string, jobId: string, ordinal: number): string {
   return `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/results/search-jobs/` +
-    `${encodeURIComponent(jobId)}/trials/${ordinal}/evidence`;
+    `${encodeURIComponent(jobId)}/trials/${ordinal}`;
 }

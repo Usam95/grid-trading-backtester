@@ -4011,6 +4011,98 @@ export interface components {
             transition_state: string;
         };
         /**
+         * PanelRobustnessCalendarReadiness
+         * @description Archive-derived Ticket 17 calendar readiness without holdout values.
+         */
+        PanelRobustnessCalendarReadiness: {
+            /** Calendar End Exclusive */
+            calendar_end_exclusive?: string | null;
+            /** Calendar Identity */
+            calendar_identity: string;
+            /** Calendar Start */
+            calendar_start?: string | null;
+            /** Canonical Panel Symbols */
+            canonical_panel_symbols?: string[];
+            /** Development End Exclusive */
+            development_end_exclusive?: string | null;
+            /** Development Months */
+            development_months: number;
+            /** Development Start */
+            development_start?: string | null;
+            /** Eligible Symbols */
+            eligible_symbols?: string[];
+            /**
+             * Holdout Values Exposed
+             * @default false
+             * @constant
+             */
+            holdout_values_exposed: false;
+            /** Locked Holdout End Exclusive */
+            locked_holdout_end_exclusive?: string | null;
+            /** Locked Holdout Months */
+            locked_holdout_months: number;
+            /** Locked Holdout Start */
+            locked_holdout_start?: string | null;
+            /**
+             * Locked Holdout Status
+             * @default NOT_EVALUATED
+             * @constant
+             */
+            locked_holdout_status: "NOT_EVALUATED";
+            /** Proposed Symbol */
+            proposed_symbol: string;
+            /** Reason */
+            reason: string;
+            /** Required Panel Members */
+            required_panel_members: number;
+            /** Rolling Test Folds */
+            rolling_test_folds: number;
+            /**
+             * Search Range End Exclusive
+             * Format: date-time
+             */
+            search_range_end_exclusive: string;
+            /** Search Range In Development */
+            search_range_in_development: boolean;
+            /**
+             * Search Range Start
+             * Format: date-time
+             */
+            search_range_start: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "blocked";
+            /** Symbols */
+            symbols?: components["schemas"]["PanelRobustnessCalendarSymbolReadiness"][];
+            /** Test Months */
+            test_months: number;
+            /** Training Months */
+            training_months: number;
+        };
+        /**
+         * PanelRobustnessCalendarSymbolReadiness
+         * @description One symbol's metadata-only coverage decision for a candidate calendar.
+         */
+        PanelRobustnessCalendarSymbolReadiness: {
+            /** Analysis Ranges */
+            analysis_ranges?: {
+                [key: string]: string;
+            }[];
+            /** Dataset Id */
+            dataset_id?: string | null;
+            /** Failure Reasons */
+            failure_reasons?: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "covered" | "insufficient_coverage" | "unavailable";
+            /** Symbol */
+            symbol: string;
+        };
+        /**
          * PanelRobustnessCandidateBinding
          * @description Backend-assigned attribution of one Ticket 17 job to one exact Search trial.
          *
@@ -4019,6 +4111,8 @@ export interface components {
          *     dataset/range, and producer identities.
          */
         PanelRobustnessCandidateBinding: {
+            /** Calendar Identity */
+            calendar_identity: string;
             /** Candidate Configuration Identity */
             candidate_configuration_identity: string;
             /** Candidate Ordinal */
@@ -5182,6 +5276,7 @@ export interface components {
              * @enum {string}
              */
             binding_status: "bound" | "unavailable";
+            calendar_readiness?: components["schemas"]["PanelRobustnessCalendarReadiness"] | null;
             /** Candidate Ordinal */
             candidate_ordinal: number;
             /** Job Id */
@@ -5226,6 +5321,8 @@ export interface components {
             attribution?: {
                 [key: string]: unknown;
             };
+            /** Audit Records */
+            audit_records?: components["schemas"]["ResearchEvidenceAuditRecord"][];
             /**
              * Cache Hit
              * @default false
@@ -5982,6 +6079,53 @@ export interface components {
              * @default false
              */
             truncated: boolean;
+        };
+        /**
+         * ResearchEvidenceAuditRecord
+         * @description Navigable projection of one exact summary's sealed upstream record.
+         */
+        ResearchEvidenceAuditRecord: {
+            /** Artifact Identity */
+            artifact_identity?: string | null;
+            /** Artifact Path */
+            artifact_path: string;
+            /**
+             * Computation Status
+             * @enum {string}
+             */
+            computation_status: "computed" | "unverified" | "failed";
+            /** Dimensions */
+            dimensions?: {
+                [key: string]: unknown;
+            };
+            /** Evidence Kind */
+            evidence_kind?: string | null;
+            /** Failure Reasons */
+            failure_reasons?: string[];
+            /**
+             * Freshness
+             * @default unknown
+             * @enum {string}
+             */
+            freshness: "current" | "stale" | "unknown";
+            /** Gates */
+            gates?: components["schemas"]["ResearchCandidateGate"][];
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Provenance */
+            provenance?: {
+                [key: string]: unknown;
+            };
+            /** Summary */
+            summary?: {
+                [key: string]: unknown;
+            };
+            /** Upstream Identities */
+            upstream_identities?: {
+                [key: string]: string | null;
+            };
         };
         /** ResearchJob */
         ResearchJob: {

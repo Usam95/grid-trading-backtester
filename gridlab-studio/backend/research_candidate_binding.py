@@ -30,11 +30,13 @@ from backend.schemas import (
     BacktestRequest,
     GridLabRunRequest,
     PanelRobustnessCandidateBinding,
+    PanelRobustnessCalendarReadiness,
     PanelRobustnessJobIdentity,
     PanelRobustnessJobRequest,
     ResearchDataSelection,
 )
 from gridlab.api.facade import BacktestSpec
+from gridlab.canonical._identity import content_identity
 from gridlab.research.execution_identity import execution_configuration_identity
 
 
@@ -63,6 +65,7 @@ class CandidatePanelBinding:
     request: PanelRobustnessJobRequest
     binding: PanelRobustnessCandidateBinding
     identity: PanelRobustnessJobIdentity
+    calendar_readiness: PanelRobustnessCalendarReadiness
 
 
 def _model_class(annotation: Any) -> type[BaseModel] | None:
@@ -183,7 +186,9 @@ def bind_candidate_panel_job(
         start=selection.requested_start,
         end=selection.requested_end,
     )
-    resolved = resolve_panel_robustness_request(window_request, archive)
+    resolved = resolve_panel_robustness_request(
+        window_request, archive, candidate_calendar=True
+    )
     if resolved.proposed_symbol != selection.symbol.upper():
         raise CandidateBindingError(
             "the archive dataset symbol does not match the bound data selection"
@@ -192,11 +197,25 @@ def bind_candidate_panel_job(
         (item for item in resolved.symbols if item.symbol == resolved.proposed_symbol),
         None,
     )
-    if proposed is None or proposed.status != "VERIFIED":
-        reason = proposed.reason if proposed is not None else "the symbol is absent"
+    if proposed is None:
         raise CandidateBindingError(
-            f"the bound symbol lacks verified panel coverage: {reason}"
+            "the bound symbol is absent from the resolved production panel"
         )
+    calendar_readiness = PanelRobustnessCalendarReadiness.model_validate(
+        resolved.resampling_contract["calendar_readiness"]
+    )
+    panel_execution_identity = content_identity(
+        "ticket59-candidate-panel-execution/v1",
+        {
+            "engine_execution_identity": execution_configuration_identity(
+                base.to_spec(),
+                development_dataset_identity=None,
+                interval=None,
+            ),
+            "calendar_identity": calendar_readiness.calendar_identity,
+            "analysis_interval": window_request.analysis_interval,
+        },
+    )
 
     binding = PanelRobustnessCandidateBinding(
         project_id=project_id,
@@ -205,11 +224,8 @@ def bind_candidate_panel_job(
         result_id=result_id,
         candidate_configuration_identity=trial_configuration_identity,
         engine_configuration_identity=trial_engine_configuration_identity,
-        panel_execution_identity=execution_configuration_identity(
-            base.to_spec(),
-            development_dataset_identity=None,
-            interval=None,
-        ),
+        panel_execution_identity=panel_execution_identity,
+        calendar_identity=calendar_readiness.calendar_identity,
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
         producer_identity=PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
@@ -219,4 +235,5 @@ def bind_candidate_panel_job(
         request=request,
         binding=binding,
         identity=identity_for(resolved, binding),
+        calendar_readiness=calendar_readiness,
     )

@@ -7658,9 +7658,257 @@
         "title": "OperatorProjectionPresentation",
         "type": "object"
       },
+      "PanelRobustnessCalendarReadiness": {
+        "description": "Archive-derived Ticket 17 calendar readiness without holdout values.",
+        "properties": {
+          "calendar_end_exclusive": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calendar End Exclusive"
+          },
+          "calendar_identity": {
+            "title": "Calendar Identity",
+            "type": "string"
+          },
+          "calendar_start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calendar Start"
+          },
+          "canonical_panel_symbols": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Canonical Panel Symbols",
+            "type": "array"
+          },
+          "development_end_exclusive": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Development End Exclusive"
+          },
+          "development_months": {
+            "minimum": 1.0,
+            "title": "Development Months",
+            "type": "integer"
+          },
+          "development_start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Development Start"
+          },
+          "eligible_symbols": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Eligible Symbols",
+            "type": "array"
+          },
+          "holdout_values_exposed": {
+            "const": false,
+            "default": false,
+            "title": "Holdout Values Exposed",
+            "type": "boolean"
+          },
+          "locked_holdout_end_exclusive": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locked Holdout End Exclusive"
+          },
+          "locked_holdout_months": {
+            "minimum": 1.0,
+            "title": "Locked Holdout Months",
+            "type": "integer"
+          },
+          "locked_holdout_start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locked Holdout Start"
+          },
+          "locked_holdout_status": {
+            "const": "NOT_EVALUATED",
+            "default": "NOT_EVALUATED",
+            "title": "Locked Holdout Status",
+            "type": "string"
+          },
+          "proposed_symbol": {
+            "title": "Proposed Symbol",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "required_panel_members": {
+            "minimum": 1.0,
+            "title": "Required Panel Members",
+            "type": "integer"
+          },
+          "rolling_test_folds": {
+            "minimum": 1.0,
+            "title": "Rolling Test Folds",
+            "type": "integer"
+          },
+          "search_range_end_exclusive": {
+            "format": "date-time",
+            "title": "Search Range End Exclusive",
+            "type": "string"
+          },
+          "search_range_in_development": {
+            "title": "Search Range In Development",
+            "type": "boolean"
+          },
+          "search_range_start": {
+            "format": "date-time",
+            "title": "Search Range Start",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "blocked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "symbols": {
+            "items": {
+              "$ref": "#/components/schemas/PanelRobustnessCalendarSymbolReadiness"
+            },
+            "title": "Symbols",
+            "type": "array"
+          },
+          "test_months": {
+            "minimum": 1.0,
+            "title": "Test Months",
+            "type": "integer"
+          },
+          "training_months": {
+            "minimum": 1.0,
+            "title": "Training Months",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "calendar_identity",
+          "development_months",
+          "locked_holdout_months",
+          "training_months",
+          "rolling_test_folds",
+          "test_months",
+          "required_panel_members",
+          "proposed_symbol",
+          "search_range_start",
+          "search_range_end_exclusive",
+          "search_range_in_development",
+          "reason"
+        ],
+        "title": "PanelRobustnessCalendarReadiness",
+        "type": "object"
+      },
+      "PanelRobustnessCalendarSymbolReadiness": {
+        "description": "One symbol's metadata-only coverage decision for a candidate calendar.",
+        "properties": {
+          "analysis_ranges": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Analysis Ranges",
+            "type": "array"
+          },
+          "dataset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Id"
+          },
+          "failure_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failure Reasons",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "covered",
+              "insufficient_coverage",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol",
+          "status"
+        ],
+        "title": "PanelRobustnessCalendarSymbolReadiness",
+        "type": "object"
+      },
       "PanelRobustnessCandidateBinding": {
         "description": "Backend-assigned attribution of one Ticket 17 job to one exact Search trial.\n\nOnly the Results backend may set this block. It is part of the job request\nidentity, so a job can be reused only for the same candidate, execution,\ndataset/range, and producer identities.",
         "properties": {
+          "calendar_identity": {
+            "minLength": 1,
+            "title": "Calendar Identity",
+            "type": "string"
+          },
           "candidate_configuration_identity": {
             "minLength": 1,
             "title": "Candidate Configuration Identity",
@@ -7720,6 +7968,7 @@
           "candidate_configuration_identity",
           "engine_configuration_identity",
           "panel_execution_identity",
+          "calendar_identity",
           "dataset_identity",
           "range_identity",
           "producer_identity"
@@ -10908,6 +11157,16 @@
             "title": "Binding Status",
             "type": "string"
           },
+          "calendar_readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PanelRobustnessCalendarReadiness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "candidate_ordinal": {
             "minimum": 0.0,
             "title": "Candidate Ordinal",
@@ -11006,6 +11265,13 @@
             "additionalProperties": true,
             "title": "Attribution",
             "type": "object"
+          },
+          "audit_records": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchEvidenceAuditRecord"
+            },
+            "title": "Audit Records",
+            "type": "array"
           },
           "cache_hit": {
             "default": false,
@@ -12981,6 +13247,115 @@
           "generated_at"
         ],
         "title": "ResearchDurableJobSummaryResponse",
+        "type": "object"
+      },
+      "ResearchEvidenceAuditRecord": {
+        "description": "Navigable projection of one exact summary's sealed upstream record.",
+        "properties": {
+          "artifact_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Identity"
+          },
+          "artifact_path": {
+            "title": "Artifact Path",
+            "type": "string"
+          },
+          "computation_status": {
+            "enum": [
+              "computed",
+              "unverified",
+              "failed"
+            ],
+            "title": "Computation Status",
+            "type": "string"
+          },
+          "dimensions": {
+            "additionalProperties": true,
+            "title": "Dimensions",
+            "type": "object"
+          },
+          "evidence_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Kind"
+          },
+          "failure_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failure Reasons",
+            "type": "array"
+          },
+          "freshness": {
+            "default": "unknown",
+            "enum": [
+              "current",
+              "stale",
+              "unknown"
+            ],
+            "title": "Freshness",
+            "type": "string"
+          },
+          "gates": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCandidateGate"
+            },
+            "title": "Gates",
+            "type": "array"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "provenance": {
+            "additionalProperties": true,
+            "title": "Provenance",
+            "type": "object"
+          },
+          "summary": {
+            "additionalProperties": true,
+            "title": "Summary",
+            "type": "object"
+          },
+          "upstream_identities": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Upstream Identities",
+            "type": "object"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "artifact_path",
+          "computation_status"
+        ],
+        "title": "ResearchEvidenceAuditRecord",
         "type": "object"
       },
       "ResearchJob": {

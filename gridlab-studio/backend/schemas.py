@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, cast
 
 from pydantic import (
     AwareDatetime,
@@ -766,10 +766,12 @@ class ResearchConfigurationField(_Block):
     value_type: Literal["integer", "number", "boolean", "enum", "action_set"] = "number"
     supported_units: list[str] = Field(default_factory=list)
     supported_scales: list[Literal["linear", "log"]] = Field(
-        default_factory=lambda: ["linear"]
+        default_factory=lambda: cast(list[Literal["linear", "log"]], ["linear"])
     )
     supported_resolutions: list[Literal["values", "step", "count"]] = Field(
-        default_factory=lambda: ["values"]
+        default_factory=lambda: cast(
+            list[Literal["values", "step", "count"]], ["values"]
+        )
     )
     supported_mappings: list[str] = Field(default_factory=lambda: ["identity"])
     nullable: bool = False
@@ -2045,6 +2047,65 @@ class ResearchCandidateGate(_Block):
     reason: str
 
 
+class ResearchEvidenceAuditRecord(_Block):
+    """Navigable projection of one exact summary's sealed upstream record."""
+
+    key: str
+    label: str
+    artifact_identity: Optional[str] = None
+    artifact_path: str
+    upstream_identities: dict[str, Optional[str]] = Field(default_factory=dict)
+    evidence_kind: Optional[str] = None
+    provenance: dict[str, Any] = Field(default_factory=dict)
+    dimensions: dict[str, Any] = Field(default_factory=dict)
+    summary: dict[str, Any] = Field(default_factory=dict)
+    freshness: Literal["current", "stale", "unknown"] = "unknown"
+    computation_status: Literal["computed", "unverified", "failed"]
+    gates: list[ResearchCandidateGate] = Field(default_factory=list)
+    failure_reasons: list[str] = Field(default_factory=list)
+
+
+class PanelRobustnessCalendarSymbolReadiness(_Block):
+    """One symbol's metadata-only coverage decision for a candidate calendar."""
+
+    symbol: str
+    dataset_id: Optional[str] = None
+    status: Literal["covered", "insufficient_coverage", "unavailable"]
+    analysis_ranges: list[dict[str, str]] = Field(default_factory=list)
+    failure_reasons: list[str] = Field(default_factory=list)
+
+
+class PanelRobustnessCalendarReadiness(_Block):
+    """Archive-derived Ticket 17 calendar readiness without holdout values."""
+
+    status: Literal["ready", "blocked"]
+    calendar_identity: str
+    calendar_start: Optional[datetime] = None
+    calendar_end_exclusive: Optional[datetime] = None
+    development_start: Optional[datetime] = None
+    development_end_exclusive: Optional[datetime] = None
+    locked_holdout_start: Optional[datetime] = None
+    locked_holdout_end_exclusive: Optional[datetime] = None
+    development_months: int = Field(ge=1)
+    locked_holdout_months: int = Field(ge=1)
+    training_months: int = Field(ge=1)
+    rolling_test_folds: int = Field(ge=1)
+    test_months: int = Field(ge=1)
+    required_panel_members: int = Field(ge=1)
+    canonical_panel_symbols: list[str] = Field(default_factory=list)
+    proposed_symbol: str
+    eligible_symbols: list[str] = Field(default_factory=list)
+    search_range_start: datetime
+    search_range_end_exclusive: datetime
+    search_range_in_development: bool
+    symbols: list[PanelRobustnessCalendarSymbolReadiness] = Field(
+        default_factory=list
+    )
+    locked_holdout_status: Literal["NOT_EVALUATED"] = "NOT_EVALUATED"
+    holdout_values_exposed: Literal[False] = False
+    reason: str
+
+
 class ResearchCandidateRobustnessEvidence(_Block):
     """Ticket 17 robustness evidence bound to one exact Search candidate."""
 
@@ -2079,6 +2140,7 @@ class ResearchCandidateRobustnessEvidence(_Block):
     invariants: dict[str, Any] = Field(default_factory=dict)
     panel_symbols: list[dict[str, Any]] = Field(default_factory=list)
     identities: dict[str, Optional[str]] = Field(default_factory=dict)
+    audit_records: list[ResearchEvidenceAuditRecord] = Field(default_factory=list)
 
 
 class ResearchCandidateEvidence(_Block):
@@ -2092,6 +2154,7 @@ class ResearchCandidateEvidence(_Block):
     binding_reason: str
     binding: Optional[PanelRobustnessCandidateBinding] = None
     panel_cache_key: Optional[str] = None
+    calendar_readiness: Optional[PanelRobustnessCalendarReadiness] = None
     robustness: ResearchCandidateRobustnessEvidence
 
 
@@ -2177,6 +2240,7 @@ class PanelRobustnessCandidateBinding(_Block):
     candidate_configuration_identity: str = Field(min_length=1)
     engine_configuration_identity: str = Field(min_length=1)
     panel_execution_identity: str = Field(min_length=1)
+    calendar_identity: str = Field(min_length=1)
     dataset_identity: str = Field(min_length=1)
     range_identity: str = Field(min_length=1)
     producer_identity: str = Field(min_length=1)

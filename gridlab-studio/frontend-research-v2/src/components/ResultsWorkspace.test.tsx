@@ -470,6 +470,59 @@ describe("ResultsWorkspace", () => {
     expect(screen.queryByText(/computed by the browser/i)).toBeNull();
   });
 
+  it("presents archive-derived calendar coverage and keeps the locked holdout sealed", async () => {
+    const readiness = {
+      status: "ready",
+      calendar_identity: "ticket17-calendar:archive-window-2021-07-2026-07",
+      calendar_start: "2021-07-01T00:00:00Z",
+      calendar_end_exclusive: "2026-07-01T00:00:00Z",
+      development_start: "2021-07-01T00:00:00Z",
+      development_end_exclusive: "2025-07-01T00:00:00Z",
+      locked_holdout_start: "2025-07-01T00:00:00Z",
+      locked_holdout_end_exclusive: "2026-07-01T00:00:00Z",
+      development_months: 48,
+      locked_holdout_months: 12,
+      training_months: 24,
+      rolling_test_folds: 8,
+      test_months: 3,
+      required_panel_members: 4,
+      canonical_panel_symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR", "ADAEUR"],
+      proposed_symbol: "BTCEUR",
+      eligible_symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR", "ADAEUR"],
+      search_range_start: "2025-06-01T00:00:00Z",
+      search_range_end_exclusive: "2025-07-01T00:00:00Z",
+      search_range_in_development: true,
+      symbols: [{
+        symbol: "BTCEUR",
+        dataset_id: "archive:BTCEUR",
+        status: "covered",
+        analysis_ranges: [{ start: "2021-07-01T00:00:00Z", end: "2026-07-01T00:00:00Z" }],
+        failure_reasons: [],
+      }],
+      locked_holdout_status: "NOT_EVALUATED",
+      holdout_values_exposed: false,
+      reason: "The development calendar is derived from local archive coverage.",
+    } as NonNullable<ResearchCandidateEvidence["calendar_readiness"]>;
+    render(<ResultsWorkspace port={resultsPort({
+      getCandidateEvidence: vi.fn(async () => ({
+        ...candidateEvidence(),
+        calendar_readiness: readiness,
+      })),
+    })} project={PROJECT} selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} section="robustness" />);
+
+    expect(await screen.findByRole("heading", { name: "Ticket 17 calendar readiness" })).toBeTruthy();
+    expect(screen.getByText(readiness.calendar_identity)).toBeTruthy();
+    expect(screen.getByText("2021-07-01T00:00:00Z – 2025-07-01T00:00:00Z")).toBeTruthy();
+    expect(screen.getByText(/48 months · 24-month training · 8 × 3-month rolling tests/)).toBeTruthy();
+    expect(screen.getByText("NOT_EVALUATED · 12 months · values exposed: No")).toBeTruthy();
+    expect(screen.getByText(/BTCEUR, ETHEUR, SOLEUR, XRPEUR, ADAEUR/)).toBeTruthy();
+  });
+
   it("shows stale Ticket 17 identity and failure reasons without presenting historical gates as current", async () => {
     const staleEvidence = candidateEvidence({
       status: "stale",
@@ -499,11 +552,249 @@ describe("ResultsWorkspace", () => {
     }} />);
 
     expect(await screen.findByRole("heading", { name: "Robustness" })).toBeTruthy();
-    expect(screen.getByText("Evidence freshness")).toBeTruthy();
+    expect(await screen.findByText("Evidence freshness")).toBeTruthy();
     expect(screen.getByText("range_identity mismatch: expected range-57, stored range-56")).toBeTruthy();
     expect(screen.getByText("ticket17-artifact:range-56")).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Robustness gate matrix" })).toBeNull();
     expect(screen.queryByText("Historical result passed this gate.")).toBeNull();
+  });
+
+  it("hides prior candidate evidence during a result switch and rejects a mismatched response identity", async () => {
+    const firstEvidence = candidateEvidence({
+      ...completedRobustness(),
+      identities: { artifact: "ticket17-artifact-57" },
+    });
+    let resolveSecond!: (value: ResearchCandidateEvidence) => void;
+    const secondResponse = new Promise<ResearchCandidateEvidence>((resolve) => {
+      resolveSecond = resolve;
+    });
+    const getEvidence = vi.fn(async (
+      _projectId: string,
+      _jobId: string,
+      _ordinal: number,
+      resultId: string,
+    ): Promise<ResearchCandidateEvidence> =>
+      resultId === "research-result:57" ? firstEvidence : secondResponse,
+    );
+    const port = resultsPort({
+      getSelectedSearchResult: vi.fn(async (
+        _projectId: string,
+        jobId: string,
+        ordinal: number,
+        resultId: string,
+      ): Promise<ResearchSelectedResult> => ({
+          ...selectedResult(),
+          job_id: jobId,
+          candidate_ordinal: ordinal,
+          result_id: resultId,
+        })),
+      getCandidateEvidence: getEvidence,
+    });
+    const { rerender } = render(
+      <ResultsWorkspace
+        port={port}
+        project={PROJECT}
+        section="robustness"
+        selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57" }}
+      />,
+    );
+
+    expect(await screen.findByText("ticket17-artifact-57")).toBeTruthy();
+    rerender(
+      <ResultsWorkspace
+        port={port}
+        project={PROJECT}
+        section="robustness"
+        selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 1, resultId: "research-result:58" }}
+      />,
+    );
+    await waitFor(() => expect(getEvidence).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText("ticket17-artifact-57")).toBeNull();
+
+    resolveSecond(firstEvidence);
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Evidence response identity does not match the selected Search result.",
+    );
+    expect(screen.queryByText("ticket17-artifact-57")).toBeNull();
+  });
+
+  it("links each robustness summary to its exact upstream audit record without losing result context", async () => {
+    const evidence = candidateEvidence(completedRobustness());
+    const panelRecord = {
+      key: "panel_breadth",
+      label: "Cross-symbol panel breadth",
+      artifact_identity: "ticket17-artifact-57",
+      artifact_path: "panel",
+      upstream_identities: {
+        walk_forward: "walk-forward-artifact-57",
+        development_dataset: "development-dataset-57",
+      },
+      evidence_kind: "COMPUTED",
+      provenance: { computed: true, source: "canonical executions" },
+      dimensions: { symbols: ["BTCEUR"], required_months: 48 },
+      summary: { symbols: 5 },
+      freshness: "current" as const,
+      computation_status: "computed" as const,
+      gates: [{ name: "panel_breadth", label: "Panel breadth", status: "PASSED" as const, path: "panel.breadth_rule.passed", reason: "ok" }],
+      failure_reasons: [],
+    };
+    evidence.robustness.audit_records = [
+      panelRecord,
+      {
+        ...panelRecord,
+        key: "panel_symbol_BTCEUR",
+        label: "Panel result · BTCEUR",
+        artifact_path: "panel.symbol_results[BTCEUR]",
+        dimensions: { symbol: "BTCEUR", calendar_months: 48, required_months: 48 },
+      },
+      {
+        ...panelRecord,
+        key: "regime_cell_UPTREND_HIGH",
+        label: "Regime cell · UPTREND:HIGH",
+        artifact_path: "regimes.cells[UPTREND:HIGH]",
+        dimensions: { cell: "UPTREND:HIGH", calendar_months: 5 },
+      },
+      {
+        ...panelRecord,
+        key: "walk_forward_BTCEUR_rolling_primary",
+        label: "Rolling-primary walk-forward · BTCEUR",
+        artifact_path: "panel.symbol_results[BTCEUR].walk_forward.rolling_primary",
+        upstream_identities: { walk_forward_artifact: "walk-forward-artifact-57" },
+        dimensions: { symbol: "BTCEUR", path: "rolling_primary" },
+      },
+      {
+        ...panelRecord,
+        key: "walk_forward_BTCEUR_rolling_primary_fold_1",
+        label: "Rolling-primary fold 1 · BTCEUR",
+        artifact_path: "panel.symbol_results[BTCEUR].walk_forward.rolling_primary.folds[1]",
+        upstream_identities: { walk_forward_artifact: "walk-forward-artifact-57" },
+        dimensions: { symbol: "BTCEUR", path: "rolling_primary", fold: 1 },
+      },
+      { ...panelRecord, key: "concentration", label: "Result concentration", artifact_path: "concentration" },
+      { ...panelRecord, key: "stress_combined", label: "Combined adverse execution stress", artifact_path: "stress.combined" },
+    ];
+
+    render(
+      <ResultsWorkspace
+        port={resultsPort({
+          getSelectedSearchResult: vi.fn(async () => ({
+            ...selectedResult(),
+            links: { ...selectedResult().links, result: undefined },
+          })),
+          getCandidateEvidence: vi.fn(async () => evidence),
+        })}
+        project={PROJECT}
+        selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57" }}
+        section="robustness"
+      />,
+    );
+
+    const link = await screen.findByRole("link", { name: "Audit cross-symbol panel breadth" });
+    expect(link.getAttribute("href")).toBe(
+      "#/projects/project-57/results/search/search-57/trials/0?result=research-result%3A57&section=evidence_and_audit&audit=panel_breadth",
+    );
+    expect(screen.getByRole("link", { name: "Review BTCEUR panel evidence" }).getAttribute("href"))
+      .toContain("audit=panel_symbol_BTCEUR");
+    expect(screen.getByRole("link", { name: "Review rolling-primary summary evidence" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit walk-forward evidence kind" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit walk-forward computation status" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit Search candidate configuration identity" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit development coverage range" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit walk-forward artifact identity" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Review fold 1 evidence" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");
+    expect(screen.getByRole("link", { name: "Audit fold 1 windows" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");
+    expect(screen.getByRole("link", { name: "Audit fold 1 reset proof" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");
+    expect(screen.getByRole("link", { name: "Audit fold 1 reset identity" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");
+    expect(screen.getByRole("link", { name: "Audit fold 1 configuration identity" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");
+    expect(screen.getByRole("link", { name: "Audit rolling-primary positive-fold" }).getAttribute("href"))
+      .toContain("audit=walk_forward_BTCEUR_rolling_primary");
+    expect(screen.getByRole("link", { name: "Audit BTCEUR coverage" }).getAttribute("href"))
+      .toContain("audit=panel_symbol_BTCEUR");
+    fireEvent.click(screen.getByText("Concentration, adverse execution, combined stress, and invariants"));
+    expect(screen.getByRole("link", { name: "Audit maximum symbol share" }).getAttribute("href"))
+      .toContain("audit=concentration");
+    expect(screen.getByRole("link", { name: "Audit combined stress result" }).getAttribute("href"))
+      .toContain("audit=stress_combined");
+  });
+
+  it("links each regime cell and adaptation state to its own audit record", async () => {
+    const evidence = candidateEvidence(completedRobustness());
+    const shared = {
+      label: "Evidence record",
+      artifact_identity: "ticket17-artifact-57",
+      artifact_path: "evidence",
+      upstream_identities: { development_dataset: "development-dataset-57" },
+      evidence_kind: "COMPUTED",
+      provenance: { computed: true, source: "canonical executions" },
+      summary: {},
+      freshness: "current" as const,
+      computation_status: "computed" as const,
+      gates: [],
+      failure_reasons: [],
+    };
+    evidence.robustness.audit_records = [
+      { ...shared, key: "regime_cell_UPTREND_HIGH", label: "Regime cell · UPTREND:HIGH", dimensions: { cell: "UPTREND:HIGH", calendar_months: 0 } },
+      { ...shared, key: "adaptation_state_UNCERTAIN", label: "Adaptation state · UNCERTAIN", dimensions: { state: "UNCERTAIN", calendar_months: 0 } },
+    ];
+    render(
+      <ResultsWorkspace
+        port={resultsPort({ getCandidateEvidence: vi.fn(async () => evidence) })}
+        project={PROJECT}
+        selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57" }}
+        section="regimes_and_adaptation"
+      />,
+    );
+
+    expect((await screen.findByRole("link", { name: "Audit UPTREND:HIGH covered months" })).getAttribute("href"))
+      .toContain("audit=regime_cell_UPTREND_HIGH");
+    expect((await screen.findByRole("link", { name: "Review UPTREND:HIGH evidence" })).getAttribute("href"))
+      .toContain("audit=regime_cell_UPTREND_HIGH");
+    expect(screen.getByRole("link", { name: "Review UNCERTAIN adaptation evidence" }).getAttribute("href"))
+      .toContain("audit=adaptation_state_UNCERTAIN");
+  });
+
+  it("opens the exact upstream audit record selected by its deep link", async () => {
+    const evidence = candidateEvidence(completedRobustness());
+    evidence.robustness.audit_records = [{
+      key: "regime_cell_UPTREND_HIGH",
+      label: "Regime cell · UPTREND:HIGH",
+      artifact_identity: "artifact-regime-57",
+      artifact_path: "regimes.cells[UPTREND:HIGH]",
+      upstream_identities: { source_dataset: "development-dataset-57" },
+      evidence_kind: "COMPUTED",
+      provenance: { computed: true, source: "canonical panel execution" },
+      dimensions: { cell: "UPTREND:HIGH", calendar_months: 5 },
+      summary: { flow_adjusted_return: 0.02 },
+      freshness: "current",
+      computation_status: "computed",
+      gates: [{ name: "positive_regime_cells", label: "Positive regime cells", status: "PASSED", path: "regimes.cells", reason: "ok" }],
+      failure_reasons: [],
+    }];
+    render(
+      <ResultsWorkspace
+        port={resultsPort({ getCandidateEvidence: vi.fn(async () => evidence) })}
+        project={PROJECT}
+        selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57" }}
+        section="evidence_and_audit"
+        auditRecordKey="regime_cell_UPTREND_HIGH"
+      />,
+    );
+
+    const record = await screen.findByRole("heading", { name: "Regime cell · UPTREND:HIGH" });
+    expect(record.closest("article")?.querySelector("details")?.open).toBe(true);
+    expect(screen.getByText(/artifact-regime-57/)).toBeTruthy();
+    expect(screen.getByText(/development-dataset-57/)).toBeTruthy();
   });
 
   it("labels rolling and expanding walk-forward evidence as development-only", async () => {
@@ -788,6 +1079,14 @@ describe("ResultsWorkspace", () => {
     expect(screen.getByRole("heading", { name: "Excluded results" })).toBeTruthy();
     expect(screen.getByText(/Fee identity differs/)).toBeTruthy();
     expect(screen.getByText(/candidates were not ranked/i)).toBeTruthy();
+    const netReturnLinks = screen.getAllByRole("link", { name: "Audit net return" });
+    expect(netReturnLinks).toHaveLength(2);
+    expect(netReturnLinks[0].getAttribute("href")).toBe(
+      "#/projects/project-57/results/search/search-57/trials/0?result=research-result%3A57&section=evidence_and_audit",
+    );
+    expect(netReturnLinks[1].getAttribute("href")).toBe(
+      "#/projects/project-57/results/search/search-57/trials/1?result=research-result%3A58&section=evidence_and_audit",
+    );
   });
 
   it("does not let a slower previous deep link overwrite the current result", async () => {
@@ -898,7 +1197,8 @@ describe("ResultsWorkspace", () => {
     expect(screen.getByText("development-dataset-57")).toBeTruthy();
     expect(screen.getByText("rolling-fold-config-57")).toBeTruthy();
     expect(screen.getByText("expanding-fold-config-57")).toBeTruthy();
-    expect(screen.getAllByText("No state carried")).toHaveLength(2);
+    expect(screen.getAllByRole("cell").filter((cell) => cell.textContent?.includes("No state carried")))
+      .toHaveLength(2);
     expect(screen.getByText("benchmark_only")).toBeTruthy();
     expect(screen.getByText("21.5000")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Cross-symbol panel breadth" })).toBeTruthy();

@@ -114,6 +114,25 @@ describe("FastApiResearchProjectClient results workspace", () => {
     );
   });
 
+  it("submits candidate robustness evidence to its sibling route", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ result_id: "research-result:57" }), { status: 202 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await new FastApiResearchProjectClient().submitCandidateRobustnessJob(
+      "project 57",
+      "search-57",
+      3,
+      "research-result:57",
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/studio/research/projects/project%2057/results/search-jobs/search-57/trials/3/robustness-job?result_id=research-result%3A57",
+      { method: "POST" },
+    );
+  });
+
   it("submits exact candidate references to backend-owned comparison", async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       project_id: "project-57",
@@ -137,7 +156,11 @@ describe("FastApiResearchProjectClient results workspace", () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/studio/research/projects/project%2057/results/compare",
-      { method: "POST", body: JSON.stringify(request) },
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+      },
     );
   });
 });

@@ -74,6 +74,7 @@ export type ResearchSelectedResult = components["schemas"]["ResearchSelectedResu
 export type ResearchResultSectionState = components["schemas"]["ResearchResultSectionState"];
 export type ResearchResultSectionResponse = components["schemas"]["ResearchResultSectionResponse"];
 export type ResearchCandidateEvidence = components["schemas"]["ResearchCandidateEvidence"];
+export type ResearchEvidenceAuditRecord = components["schemas"]["ResearchEvidenceAuditRecord"];
 export type ResearchCandidateRobustnessEvidence = components["schemas"]["ResearchCandidateRobustnessEvidence"];
 export type ResearchCandidateGate = components["schemas"]["ResearchCandidateGate"];
 export type ResearchCandidateComparison = components["schemas"]["ResearchCandidateComparison"];

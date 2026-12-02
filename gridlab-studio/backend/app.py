@@ -1379,11 +1379,13 @@ def _execute_panel_robustness_job(
     cancellation is requested always completes first.
     """
     database = database or _research_store_path()
+    expected_identity: PanelRobustnessJobIdentity | None = None
     try:
         with SqliteStudioRunStore(database) as store:
             current = store.get_panel_robustness_job(job_id)
             if current is None or current.status == "CANCELLED":
                 return
+            expected_identity = current.identity
             store.save_panel_robustness_job(
                 _apply_panel_robustness_job_updates(
                     current,
@@ -1400,8 +1402,26 @@ def _execute_panel_robustness_job(
         repository = studio_production_panel_repository()
         archive = repository.get(refresh=False)
         resolved = resolve_panel_robustness_request(
-            request, cast(dict[str, Any], archive)
+            request,
+            cast(dict[str, Any], archive),
+            candidate_calendar=request.candidate_binding is not None,
         )
+        resolved_identity = panel_robustness_identity_for(
+            resolved, request.candidate_binding
+        )
+        if expected_identity != resolved_identity:
+            raise ValueError(
+                "the archive-derived candidate calendar or source identities changed after admission"
+            )
+        readiness = resolved.resampling_contract.get("calendar_readiness")
+        if (
+            request.candidate_binding is not None
+            and isinstance(readiness, dict)
+            and readiness.get("status") != "ready"
+        ):
+            raise ValueError(
+                str(readiness.get("reason") or "candidate panel calendar is blocked")
+            )
         _update_panel_robustness_progress(
             database,
             job_id,
@@ -3178,6 +3198,7 @@ def get_research_candidate_evidence(
         job_id=job_id,
         candidate_ordinal=ordinal,
         binding=bound.binding if bound else None,
+        calendar_readiness=bound.calendar_readiness if bound else None,
         binding_error=error,
         panel_cache_key=bound.identity.cache_key if bound else None,
         job=job,
@@ -3212,6 +3233,11 @@ def submit_research_candidate_robustness_job(
         raise HTTPException(status_code=410, detail=str(exc)) from exc
     if bound is None:
         raise HTTPException(status_code=409, detail=error)
+    if bound.calendar_readiness.status != "ready":
+        raise HTTPException(
+            status_code=409,
+            detail=bound.calendar_readiness.model_dump(mode="json"),
+        )
     job = _create_or_reuse_panel_robustness_job(
         bound.request, bound.identity, store
     )
@@ -3221,6 +3247,7 @@ def submit_research_candidate_robustness_job(
         job_id=job_id,
         candidate_ordinal=ordinal,
         binding=bound.binding,
+        calendar_readiness=bound.calendar_readiness,
         binding_error=None,
         panel_cache_key=bound.identity.cache_key,
         job=job,

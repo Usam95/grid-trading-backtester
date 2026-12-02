@@ -51,6 +51,7 @@ from gridlab.research.execution_identity import execution_configuration_identity
 from gridlab.research.development_holdout import (
     DERIVATION_POLICY,
     split_records,
+    verify_pre_sliced_development,
     window_month_counts,
 )
 from gridlab.research.regime_classifiers import (
@@ -76,13 +77,12 @@ ADAPTATION_STATES = ("RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND
 
 #: Derived from the canonical Ticket 16 fold geometry rather than guessed, so a
 #: symbol is never declared panel-eligible on a calendar walk-forward rejects.
-REQUIRED_MONTHS = window_month_counts(
-    TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS
-)[1]
+REQUIRED_MONTHS = window_month_counts(TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS)[1]
 
 
 def _development_month_count() -> int:
     return window_month_counts(TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS)[0]
+
 
 COMMON_ALLOCATION_USDT = 250.0
 CONCENTRATION_LIMIT = 0.35
@@ -116,21 +116,74 @@ REQUIRED_INVARIANTS = (
 )
 REQUIRED_HARD_GATE_MANIFEST = (
     {"name": "panel_breadth", "path": "panel.breadth_rule.passed", "check": "true"},
-    {"name": "positive_regime_cells", "path": "gates.positive_regime_cells.passed", "check": "true"},
+    {
+        "name": "positive_regime_cells",
+        "path": "gates.positive_regime_cells.passed",
+        "check": "true",
+    },
     {"name": "sideways_aggregate", "path": "gates.sideways_aggregate.passed", "check": "true"},
-    {"name": "adverse_cells_within_risk", "path": "gates.adverse_cells_within_risk.passed", "check": "true"},
-    {"name": "regime_coverage_gate", "path": "gates.regime_coverage_complete.passed", "check": "true"},
+    {
+        "name": "adverse_cells_within_risk",
+        "path": "gates.adverse_cells_within_risk.passed",
+        "check": "true",
+    },
+    {
+        "name": "regime_coverage_gate",
+        "path": "gates.regime_coverage_complete.passed",
+        "check": "true",
+    },
     {"name": "regime_coverage_complete", "path": "regimes.coverage_complete", "check": "true"},
-    {"name": "calendar_coverage_complete", "path": "regimes.calendar_coverage_complete", "check": "true"},
+    {
+        "name": "calendar_coverage_complete",
+        "path": "regimes.calendar_coverage_complete",
+        "check": "true",
+    },
     {"name": "concentration", "path": "concentration.passed", "check": "true"},
-    {"name": "adaptation_state_coverage", "path": "adaptation.states", "check": "named_values", "key": "state", "names": list(ADAPTATION_STATES), "field": "covered", "expected": True},
+    {
+        "name": "adaptation_state_coverage",
+        "path": "adaptation.states",
+        "check": "named_values",
+        "key": "state",
+        "names": list(ADAPTATION_STATES),
+        "field": "covered",
+        "expected": True,
+    },
     {"name": "downtrend_no_chase", "path": "adaptation.downtrend_no_chase.passed", "check": "true"},
-    {"name": "uncertain_evidence_freeze", "path": "adaptation.uncertain_evidence_freeze.passed", "check": "true"},
-    {"name": "adverse_stress_settings", "path": "stress.settings", "check": "named_fields", "key": "name", "names": list(STRESS_NAMES), "fields": {"changed_execution_path": True, "within_risk": True}},
-    {"name": "every_stress_path_changed", "path": "stress.every_setting_changed_execution_path", "check": "true"},
-    {"name": "combined_stress", "path": "stress.combined", "check": "fields", "fields": {"positive": True, "within_risk": True, "terminal_stop": False}},
-    {"name": "invariants", "path": "invariants", "check": "children_passed", "names": list(REQUIRED_INVARIANTS)},
-    {"name": "realized_paired_cycle_evidence", "path": "economics.positive_realized_paired_cycle_evidence", "check": "positive_paired_cycles"},
+    {
+        "name": "uncertain_evidence_freeze",
+        "path": "adaptation.uncertain_evidence_freeze.passed",
+        "check": "true",
+    },
+    {
+        "name": "adverse_stress_settings",
+        "path": "stress.settings",
+        "check": "named_fields",
+        "key": "name",
+        "names": list(STRESS_NAMES),
+        "fields": {"changed_execution_path": True, "within_risk": True},
+    },
+    {
+        "name": "every_stress_path_changed",
+        "path": "stress.every_setting_changed_execution_path",
+        "check": "true",
+    },
+    {
+        "name": "combined_stress",
+        "path": "stress.combined",
+        "check": "fields",
+        "fields": {"positive": True, "within_risk": True, "terminal_stop": False},
+    },
+    {
+        "name": "invariants",
+        "path": "invariants",
+        "check": "children_passed",
+        "names": list(REQUIRED_INVARIANTS),
+    },
+    {
+        "name": "realized_paired_cycle_evidence",
+        "path": "economics.positive_realized_paired_cycle_evidence",
+        "check": "positive_paired_cycles",
+    },
     {"name": "computed_provenance", "path": "provenance", "check": "computed_provenance"},
 )
 
@@ -213,9 +266,7 @@ def _development_panel_data(
     coverage_window = panel_contract.get("coverage_window") or {}
     contracts: dict[str, dict[str, Any]] = {}
     derivation_policy = str(
-        panel_contract.get("contract_identity")
-        or panel_contract.get("kind")
-        or DERIVATION_POLICY
+        panel_contract.get("contract_identity") or panel_contract.get("kind") or DERIVATION_POLICY
     )
     for symbol in symbols:
         series = panel_data.get(symbol)
@@ -226,9 +277,7 @@ def _development_panel_data(
             records = []
         resampling = series.get("resampling") or {}
         source_start = (
-            coverage_window.get("start")
-            or resampling.get("window_start")
-            or series.get("start")
+            coverage_window.get("start") or resampling.get("window_start") or series.get("start")
         )
         source_end = (
             coverage_window.get("end_exclusive")
@@ -237,25 +286,36 @@ def _development_panel_data(
             or series.get("end_exclusive")
         )
         try:
-            split = split_records(
-                records,
-                training_months=TRAIN_MONTHS,
-                rolling_folds=ROLLING_FOLDS,
-                test_months=TEST_MONTHS,
-                source_start=source_start,
-                source_end=source_end,
-                source_origin_identity=(
-                    series.get("source_dataset_id")
-                    or series.get("source_dataset_identity")
-                ),
-                source_dataset_identity=series.get("dataset_identity"),
-                symbol=symbol,
-                interval=str(resampling.get("target_interval") or series.get("interval") or "unknown"),
-                derivation_policy=derivation_policy,
-                calendar=series.get("calendar")
-                if isinstance(series.get("calendar"), dict)
-                else None,
-            )
+            pre_sliced_contract = series.get("development_holdout_contract")
+            if isinstance(pre_sliced_contract, dict):
+                split = verify_pre_sliced_development(
+                    records,
+                    pre_sliced_contract,
+                    training_months=TRAIN_MONTHS,
+                    rolling_folds=ROLLING_FOLDS,
+                    test_months=TEST_MONTHS,
+                )
+            else:
+                split = split_records(
+                    records,
+                    training_months=TRAIN_MONTHS,
+                    rolling_folds=ROLLING_FOLDS,
+                    test_months=TEST_MONTHS,
+                    source_start=source_start,
+                    source_end=source_end,
+                    source_origin_identity=(
+                        series.get("source_dataset_id") or series.get("source_dataset_identity")
+                    ),
+                    source_dataset_identity=series.get("dataset_identity"),
+                    symbol=symbol,
+                    interval=str(
+                        resampling.get("target_interval") or series.get("interval") or "unknown"
+                    ),
+                    derivation_policy=derivation_policy,
+                    calendar=series.get("calendar")
+                    if isinstance(series.get("calendar"), dict)
+                    else None,
+                )
         except ValueError as exc:
             series["records"] = []
             series["status"] = "INSUFFICIENT_COVERAGE"
@@ -263,6 +323,8 @@ def _development_panel_data(
             continue
 
         contract = split.contract
+        if isinstance(pre_sliced_contract, dict):
+            contract["source"]["records_scope"] = "development_only"
         contracts[symbol] = contract
         development = contract["development"]
         original_calendar = series.get("calendar")
@@ -281,9 +343,8 @@ def _development_panel_data(
         series["development_holdout_contract"] = contract
         if development["status"] != "READY":
             series["status"] = "INSUFFICIENT_COVERAGE"
-            series["reason"] = (
-                "development range is incomplete; missing calendar months: "
-                + (", ".join(development["missing_months"]) or "verified coverage is incomplete")
+            series["reason"] = "development range is incomplete; missing calendar months: " + (
+                ", ".join(development["missing_months"]) or "verified coverage is incomplete"
             )
 
     base["panel_data"] = panel_data
@@ -357,9 +418,7 @@ def _configuration_identity(spec: dict[str, Any]) -> str:
     return _identity("configuration/v1", without_data)
 
 
-def _run(
-    spec: dict[str, Any], *, include_paired_cycle_evidence: bool = False
-) -> dict[str, Any]:
+def _run(spec: dict[str, Any], *, include_paired_cycle_evidence: bool = False) -> dict[str, Any]:
     return run_backtest(
         spec,
         include_trades=True,
@@ -502,7 +561,7 @@ def _panel_symbol_result(
     try:
         contract = (base.get("development_holdout_contracts") or {}).get(symbol)
         if isinstance(contract, dict):
-            spec["development_holdout_contract"] = contract
+            spec["development_holdout_contract"] = _development_only_walk_forward_contract(contract)
         evidence = walk_forward_evidence(spec, space)
     except (ValueError, KeyError) as exc:
         # Recorded, never swallowed: an unexplained gap must be visible.
@@ -538,6 +597,7 @@ def _panel_symbol_result(
     walk_forward = {
         "schema": evidence["schema"],
         "identity": evidence["identity"],
+        "data_window_contract": window_contract,
         "provenance": {
             "computed": evidence["provenance"]["computed"],
             "kind": evidence["provenance"]["kind"],
@@ -554,9 +614,8 @@ def _panel_symbol_result(
             "rolling_primary": rolling,
             "expanding_sensitivity": expanding,
             "gates": walk_forward_gates,
-            "common_allocation_denominator": summary[
-                "common_allocation_denominator"
-            ],
+            "holdout": summary.get("holdout"),
+            "common_allocation_denominator": summary["common_allocation_denominator"],
         },
         "rolling_primary": {
             "summary": rolling,
@@ -585,6 +644,56 @@ def _panel_symbol_result(
         completed_cycles=cycles,
         walk_forward=walk_forward,
     )
+    return result
+
+
+def _development_only_walk_forward_contract(
+    contract: dict[str, Any],
+) -> dict[str, Any]:
+    """Keep fold identities bound to development inputs alone.
+
+    The panel contract may retain source-window and holdout identities for
+    separate audit, but the walk-forward producer receives only development
+    candles. Do not copy holdout-derived identities or coverage facts into its
+    embedded artifact.
+    """
+    result = copy.deepcopy(contract)
+    development = result.get("development")
+    development = development if isinstance(development, dict) else {}
+    development_identity = development.get("dataset_identity")
+    development_range = development.get("range_identity")
+    development_sequence = development.get("sequence_identity")
+    locked = result.get("locked_holdout")
+    locked = locked if isinstance(locked, dict) else {}
+    result["locked_holdout"] = {
+        key: locked[key]
+        for key in ("start", "end_exclusive", "required_months", "archive_status")
+        if key in locked
+    }
+    result["locked_holdout"].update(
+        status="NOT_EVALUATED",
+        values_exposed=False,
+    )
+    result["source_dataset_identity"] = development_identity
+    result["source_sequence_identity"] = development_sequence
+    source = result.get("source")
+    source = source if isinstance(source, dict) else {}
+    result["source"] = {
+        key: source[key] for key in ("start", "end_exclusive", "range_identity") if key in source
+    }
+    result["source"].update(
+        dataset_identity=development_identity,
+        sequence_identity=development_sequence,
+        records_scope="development_only",
+    )
+    result["development_snapshot"] = {
+        "start": development.get("start"),
+        "end_exclusive": development.get("end_exclusive"),
+        "dataset_identity": development_identity,
+        "range_identity": development_range,
+        "sequence_identity": development_sequence,
+    }
+    result["holdout_exposed"] = False
     return result
 
 
@@ -952,7 +1061,10 @@ def panel_regime_adverse_evidence(
             "the proposed symbol "
             + proposed
             + " development range is incomplete; missing calendar months: "
-            + (", ".join(primary_development.get("missing_months") or []) or "verified coverage is incomplete")
+            + (
+                ", ".join(primary_development.get("missing_months") or [])
+                or "verified coverage is incomplete"
+            )
         )
         unverified.extend(
             [
@@ -1228,13 +1340,9 @@ def panel_regime_adverse_evidence(
     pair_cycle_report = primary.get("paired_cycle_provenance")
     if not isinstance(paired_cycles, list):
         paired_cycles = []
-    cycle_ids = [
-        item.get("cycle_id") for item in paired_cycles if isinstance(item, dict)
-    ]
+    cycle_ids = [item.get("cycle_id") for item in paired_cycles if isinstance(item, dict)]
     obligation_ids = [
-        item.get("paired_obligation_id")
-        for item in paired_cycles
-        if isinstance(item, dict)
+        item.get("paired_obligation_id") for item in paired_cycles if isinstance(item, dict)
     ]
     cycle_results: list[float] = []
     cycle_values_valid = True
@@ -1341,9 +1449,7 @@ def panel_regime_adverse_evidence(
                 ),
                 "supports_progress_and_cancellation": True,
             },
-            "required_gate_manifest": [
-                copy.deepcopy(gate) for gate in REQUIRED_HARD_GATE_MANIFEST
-            ],
+            "required_gate_manifest": [copy.deepcopy(gate) for gate in REQUIRED_HARD_GATE_MANIFEST],
         },
         "method": {
             "selection": "frozen-before-outcomes",

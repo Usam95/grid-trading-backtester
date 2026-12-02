@@ -1815,8 +1815,12 @@ def compare_search_candidates(
         "evidence_identity",
     )
     for reference, _result, dimensions in compatible:
-        key = (reference.job_id, reference.candidate_ordinal, reference.result_id)
-        if key in grouped_references:
+        reference_key = (
+            reference.job_id,
+            reference.candidate_ordinal,
+            reference.result_id,
+        )
+        if reference_key in grouped_references:
             continue
         mismatches = [
             field
