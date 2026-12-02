@@ -1,4 +1,4 @@
-# 109 — Preserve walk-forward parameter-selection and evaluation integrity
+# 113 — Preserve walk-forward parameter-selection and evaluation integrity
 
 **Type:** research integrity / evidence provenance / candidate eligibility
 
@@ -13,7 +13,7 @@ method. Implement genuine fold-local parameter selection wherever the accepted
 methodology requires it; do not relabel a frozen-configuration evaluation as
 walk-forward selection.
 
-**Blocked by:** None. This ticket may proceed independently of Ticket 108.
+**Blocked by:** None. This ticket may proceed independently of Ticket 112.
 
 **Blocks:** Ticket 60's workflow wherever independent fold-local
 walk-forward evidence is required for candidate eligibility or decision
@@ -120,7 +120,7 @@ insufficient where fold-local selection is required.
 ## Branch, commit, and completion
 
 - Integration base: codex/regime-aware-research-studio-migration
-- Feature branch: codex/ticket-109-candidate-walk-forward-selection-boundary
+- Feature branch: codex/ticket-113-candidate-walk-forward-selection-boundary
 - Required commit subject:
   fix(research): distinguish frozen folds from fold-local selection
 

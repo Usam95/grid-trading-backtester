@@ -7,9 +7,9 @@ changed for one selected result.
 
 **Blocked by:** 57 — Consolidate completed work in Results.
 
-**Acceptance prerequisite:** 108 — Align canonical paired-cycle obligations
+**Acceptance prerequisite:** 112 — Align canonical paired-cycle obligations
 with venue-accepted rung prices. Visualization work may proceed after Ticket
-57, but paired-cycle evidence acceptance remains gated on Ticket 108.
+57, but paired-cycle evidence acceptance remains gated on Ticket 112.
 
 **Status:** ready-for-agent
 

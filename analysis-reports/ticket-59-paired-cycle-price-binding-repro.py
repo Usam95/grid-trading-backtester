@@ -5,7 +5,7 @@ dependencies installed:
     python analysis-reports/ticket-59-paired-cycle-price-binding-repro.py
 
 This diagnostic captures the current fail-closed behavior. It is not a permanent
-regression test: Ticket 108 must convert the scenario into an engine regression
+regression test: Ticket 112 must convert the scenario into an engine regression
 that passes after venue-valid rung prices are bound consistently.
 """
 

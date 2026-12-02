@@ -1,4 +1,4 @@
-# 108 — Align canonical paired-cycle obligations with venue-accepted rung prices
+# 112 — Align canonical paired-cycle obligations with venue-accepted rung prices
 
 **Type:** correctness / venue quantization / paired-cycle provenance
 
@@ -138,7 +138,7 @@ browser-side reconstruction.
 ## Branch, commit, and completion
 
 - Integration base: codex/regime-aware-research-studio-migration
-- Feature branch: codex/ticket-108-venue-quantized-paired-cycle-binding
+- Feature branch: codex/ticket-112-venue-quantized-paired-cycle-binding
 - Required commit subject: fix(engine): align paired-cycle prices with venue orders
 
 Resolve this ticket only after the focused engine regressions and the required

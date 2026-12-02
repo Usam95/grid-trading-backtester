@@ -1,8 +1,9 @@
 # Ticket 59 Follow-up — Paired-Cycle Provenance and Research Integrity
 
 **Investigation date:** 2026-12-02
-**Status:** Findings persisted; approved follow-ups 108 and 109 created. No
-production implementation was performed in this investigation.
+**Status:** Findings persisted; approved follow-ups 112 and 113 created. Ticket
+114 is a separate proposal awaiting human approval. No production
+implementation was performed in this investigation.
 
 ## Executive findings
 
@@ -23,7 +24,7 @@ analysis-reports/ticket-59-paired-cycle-price-binding-repro.py.
 
 The Search artifacts also carry dirty-source provenance, independently
 preventing portable reuse and a compatible comparison. Both conditions must be
-resolved before a new clean-source Search can qualify for Compare. Ticket 108
+resolved before a new clean-source Search can qualify for Compare. Ticket 112
 owns venue-valid paired-price consistency; Ticket 59 remains resolved.
 
 The candidate-bound Ticket 17 producer evaluates the same frozen Search
@@ -31,15 +32,14 @@ configuration across its folds because its request has no parameter space.
 The June 2025 Search also overlaps fold 8's test window. The direct overlap is
 one month, but every historical fold is selection-exposed for an independent
 fold-selection claim when the later-selected candidate is retrospectively
-applied across the folds. Ticket 109 owns truthful methodology classification
+applied across the folds. Ticket 113 owns truthful methodology classification
 and genuine fold-local selection where the accepted methodology requires it.
 
 Tickets 49–51 consumed the full [2021-07-01, 2026-07-01) interval. Ticket 101
 already owns the rule that historical Ticket 16–18 evidence and Ticket 20
-decisions using that window require requalification. Establishing a genuinely
-unseen future promotion holdout after this historical exposure is still
-unassigned. A separate Ticket 110 proposal is recorded below but was not
-created; it needs operator approval.
+decisions using that window require requalification. Tickets 101 and 103 do
+not enforce historical holdout novelty. Ticket 114 proposes a separate
+metadata-based correction and awaits human approval.
 
 No locked-holdout values were accessed.
 
@@ -137,7 +137,7 @@ unverified sections. Their canonical primary cycle evidence is
 canonical-allocation-projection/v1, computed with count zero and realized
 cycle result zero matching the trade ledger. That is a computed zero for those
 separate executions; it does not establish that their historical zero remains
-valid after Ticket 108 corrects venue-price binding. Candidate 0's primary
+valid after Ticket 112 corrects venue-price binding. Candidate 0's primary
 BTCEUR primary artifact identity is
 sha256:3026e38b2ea673978197c168e57eb4c3ed8152d6bac47359dd1b3999c48bbc22.
 Its dataset identity is
@@ -155,7 +155,7 @@ available paired-cycle evidence, one completed cycle, and
 Decimal('5.034999999999994') realized quote result. With rules enabled and
 tick size 1.0, it reports unavailable evidence with
 accepted_paired_order_contract_mismatch and a null cycle count. This diagnostic
-is a reproduction of current behavior, not a replacement for Ticket 108's
+is a reproduction of current behavior, not a replacement for Ticket 112's
 regression tests.
 
 ## Affected-scope matrix
@@ -163,10 +163,10 @@ regression tests.
 | Surface | Finding | Required handling |
 | --- | --- | --- |
 | Search Compare | Both results have unavailable paired cycles and dirty-source provenance. | Exclude both until new committed-source executions satisfy both contracts. |
-| Ticket 17 candidate artifacts | Artifacts are computed under the prior price-binding semantics; their zero cycles are separate from Search's unavailable cycle evidence. | Assess staleness and requalification after Ticket 108; do not assume computed zero remains valid. |
+| Ticket 17 candidate artifacts | Artifacts are computed under the prior price-binding semantics; their zero cycles are separate from Search's unavailable cycle evidence. | Assess staleness and requalification after Ticket 112; do not assume computed zero remains valid. |
 | Ticket 58 explorer | Partial and complete fills are canonical events; paired-cycle evidence may be unavailable. | Show actual fill rows and backend availability/reason, distinguishing computed zero from unavailable. Do not infer a cycle in the browser. |
-| Ticket 60 candidate handoff | Independent walk-forward claims cannot rely on the current frozen, later-selected candidate across historical folds. | Keep this evidence out of independent-selection eligibility until Ticket 109 defines and verifies the method. |
-| Ticket 77 compiled parity | The existing exact-parity test does not exercise this venue-enabled mismatch. | Ticket 108 must add reference/compiled parity with exchange rules enabled. |
+| Ticket 60 candidate handoff | Independent walk-forward claims cannot rely on the current frozen, later-selected candidate across historical folds. | Keep this evidence out of independent-selection eligibility until Ticket 113 defines and verifies the method. |
+| Ticket 77 compiled parity | The existing exact-parity test does not exercise this venue-enabled mismatch. | Ticket 112 must add reference/compiled parity with exchange rules enabled. |
 | Historical Tickets 16–20 and 49–51 | The full five-year interval was already used; Ticket 101 owns historical requalification requirements. | Preserve old artifacts, record exposure, and require appropriately requalified evidence. |
 
 ## Walk-forward selection exposure
@@ -201,26 +201,53 @@ gridlab/src/gridlab/engine/projection_accounting.py:262-264; the behavior is
 locked by gridlab/tests/test_engine_projection_accounting.py:444-469. Ticket
 48 owns that downstream evidence bridge, but its resolved issue has no open
 follow-up for supporting partial-fill cycles. Ticket 58 already requires
-rendering partial fills and missing evidence honestly. Ticket 108 must not
+rendering partial fills and missing evidence honestly. Ticket 112 must not
 absorb a broad partial-fill accounting redesign. No separate partial-fill
 ticket is created by this approval.
 
 Tickets 49–51 consumed the complete [2021-07-01, 2026-07-01) interval. The
-last 12 months were therefore not unseen by the historical research activity,
-even though that interval was declared as the nominal locked holdout in the
-then-current calendar. Ticket 101 explicitly requires requalification of
-historical Ticket 16/17/18 artifacts and Ticket 20 decisions that relied on
-them; Ticket 103 owns atomic single-use holdout consumption and package
-admission. Neither assigns the work to establish a genuinely unseen future
-promotion holdout after historical full-window exposure. No holdout values
-were queried or read during this investigation.
+nominal final twelve months were therefore historically exposed and cannot be
+treated as an unseen promotion holdout. Ticket 101 isolates new development
+evidence from the locked holdout and records that historical Ticket 16/17/18
+artifacts and dependent Ticket 20 decisions require requalification. It does
+not maintain a durable cross-artifact exposure ledger or stop a later freeze
+from naming previously exposed data as unseen. Ticket 103 atomically consumes
+one holdout per candidate family, but its single-use boundary does not
+reconcile earlier artifacts or exposures across unrelated families and freezes.
+Together, Tickets 101 and 103 do not enforce historical holdout novelty; a
+metadata-based correction remains necessary. No holdout values were queried or
+read during this investigation.
 
-**Proposal only, not a created issue:** Ticket 110 — Establish a genuinely
-unseen promotion holdout after historical full-window exposure. Scope should
-declare a future untouched source interval, bind it to a new immutable
-development/holdout contract and eligibility identity, preserve the existing
-Ticket 103 single-use boundary, and define requalification for already exposed
-artifacts and decisions. Operator approval is required before creating it.
+**Ticket 114 — proposal, ready for human review:** Prevent historically exposed
+ranges from qualifying as unseen holdouts. It proposes an immutable,
+metadata-only exposure check using source lineage and exact ranges, failing
+closed for overlap or unknown history, and extending Ticket 103's existing
+durable boundary where appropriate. It does not choose a replacement interval,
+run a qualification, or authorize implementation. It is separate from the
+approved paired-cycle and walk-forward tickets.
+
+## Global ticket allocation and dependency graph
+
+The cross-repository inventory found Azure Tickets 108–111 occupied, with
+Azure Ticket 108 still claimed for the isolated ENGINEERING_PAPER runtime.
+Inspection of active branch tips, issue maps/files, and linked worktrees found
+112–114 available before this correction. Backtester paired-cycle and
+walk-forward work is now numbered 112 and 113; 114 is reserved for the
+separate historical-exposure proposal. The initial docs commit
+`6ace119738b70d6ee7fa1b439db1d89e7a9d9fb0` recorded the Backtester issues as
+108/109; that historical revision is superseded by this renumbered state. No
+Azure ticket, worktree, implementation, or ownership was changed.
+
+The exact dependency graph is:
+
+- Ticket 112 has no implementation blocker and blocks Ticket 58's paired-cycle
+  evidence acceptance.
+- Ticket 113 has no implementation blocker and blocks Ticket 60's use of
+  independently selected walk-forward evidence. Ticket 60 also remains blocked
+  by Tickets 58 and 59; Ticket 112 reaches it transitively through Ticket 58.
+- Ticket 114 is `ready-for-human`, depends on already-resolved Tickets 101 and
+  103, has no current `Blocks` edge, and remains independent of Tickets 112 and
+  113 until approved.
 
 ## Independent reviews and verification limits
 
@@ -231,35 +258,40 @@ artifacts and decisions. Operator approval is required before creating it.
 | Ticket 77 parity attempts | The focused command gridlab/tests/test_ticket77_compiled_kernel.py::test_grid_accounting_and_fee_asset_outputs_have_full_parity -q was attempted twice, once with default environment and once with NUMBA_NUM_THREADS=1 and NUMBA_THREADING_LAYER=workqueue. Both emitted the test dot and 100% marker, then stalled during process teardown and were interrupted with nonzero exit. These attempts are not counted as passing. |
 | Durable three-candle diagnostic | The script exited 0 and produced the expected enabled/disabled outcomes above. It is an independent reproduction, not yet a production regression test. |
 | Documentation profile | tools/verify.py --profile docs selected the docs profile, then exited 1 in the repository-wide static quality baseline after 30.5 seconds. It reported formatting, lint, and typing findings in unrelated backend, engine, runtime, test, and tool source files; none of the changed documentation paths were listed. The 30-second advisory budget was exceeded by 0.5 seconds. |
-| Focused document checks | Final checks covered all seven changed/new files, required titles, local map links, ticket-number availability, and trailing whitespace. They passed. |
-| Production-source verification | No corrected-source production Search was run. The existing Search source was dirty and no implementation commit exists in this investigation. Ticket 108 requires a new bounded Search after a clean implementation commit. |
+| Initial focused document checks | The original documentation commit checked seven changed/new files, required titles, local map links, ticket-number availability, and trailing whitespace. Those checks passed for the then-current 108/109 numbering. |
+| Renumbering follow-up checks | Passed: corrected issue titles/filenames, all local issue-map links, dependencies, proposal status, report and diagnostic references, and the global-numbering convention were checked. The changed set is documentation plus the preserved diagnostic's ticket-reference comment; no production source or unrelated user file changed. |
+| Production-source verification | No corrected-source production Search was run. The existing Search source was dirty and no implementation commit exists in this investigation. Ticket 112 requires a new bounded Search after a clean implementation commit. |
 | Historical holdout | Only calendar metadata and issue records were inspected. No locked-holdout data or values were accessed. |
 
 The exact two stored Search trial requests were replayed for diagnosis; the
 ad-hoc replay instrumentation was not saved as a separate script. The durable
-three-candle diagnostic is preserved, and Ticket 108 must convert the case to
+three-candle diagnostic is preserved, and Ticket 112 must convert the case to
 engine regression coverage. No interrupted Ticket 77 test is represented as a
 pass.
 
 ## Approved work and dependency state
 
-- **Ticket 108 — Align canonical paired-cycle obligations with venue-accepted
+- **Ticket 112 — Align canonical paired-cycle obligations with venue-accepted
   rung prices:** created and ready for implementation. It blocks Ticket 58
   acceptance. It preserves exact equality and canonical identity.
-- **Ticket 109 — Preserve walk-forward parameter-selection and evaluation
+- **Ticket 113 — Preserve walk-forward parameter-selection and evaluation
   integrity:** created and ready for implementation. It blocks the Ticket 60
   workflow that relies on independently selected walk-forward evidence.
+- **Ticket 114:** separate `ready-for-human` proposal to prevent historical
+  exposures from being represented as unseen. It depends on resolved Tickets
+  101 and 103, has no current blocking edge, and is not approved for
+  implementation.
 - **Ticket 59:** remains resolved and integrated at
   d5579ee8055b72ae05519ff1f11b59563d018315.
 - **Ticket 58:** existing visualization work can proceed after its existing
-  blocker; paired-cycle evidence acceptance remains gated by Ticket 108.
-- **Ticket 60:** remains blocked by Tickets 58, 59, and 109 for the
-  independent-evidence workflow. Ticket 108 is inherited through Ticket 58
+  blocker; paired-cycle evidence acceptance remains gated by Ticket 112.
+- **Ticket 60:** remains blocked by Tickets 58, 59, and 113 for the
+  independent-evidence workflow. Ticket 112 is inherited through Ticket 58
   acceptance.
 - **Ticket 107:** not started or changed.
 
-Implementation order: complete Ticket 108 before accepting Ticket 58's
-paired-cycle evidence; resolve Ticket 109 before Ticket 60 uses evidence as
-independently selected walk-forward evidence. Tickets 108 and 109 can be
-implemented independently. Ticket 110 remains a proposal pending separate
-operator approval.
+Implementation order: complete Ticket 112 before accepting Ticket 58's
+paired-cycle evidence; resolve Ticket 113 before Ticket 60 uses evidence as
+independently selected walk-forward evidence. Tickets 112 and 113 can be
+implemented independently. Ticket 114 remains a separate proposal pending
+human approval and must not be started with this corrective work.
