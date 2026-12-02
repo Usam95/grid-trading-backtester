@@ -5,6 +5,19 @@ from importlib.util import find_spec
 
 import pytest
 
+from gridlab.accounting.allocation import (
+    AllocationProjection,
+    ManagedOrderState,
+    ValuationObservation,
+    allocation_funding_batch,
+    apply_posting_batch,
+    bind_paired_order_batch,
+    cumulative_grid_fill_batch,
+    fee_quote_valuation,
+    managed_order_state_batch,
+)
+from gridlab.canonical.events import DomainTime
+from gridlab.canonical.values import ExactDecimal
 from gridlab.config.config import BacktestConfig
 from gridlab.config.models import ExchangeRulesConfig, FeeConfig, FillConfig, SlippageConfig
 from gridlab.core.enums import FillMode, Side
@@ -20,6 +33,10 @@ from gridlab.strategy.grid import GridStrategy
 from gridlab.strategy.policies.range import StaticRange
 from gridlab.strategy.policies.sizing import FixedBaseSizing
 from gridlab.strategy.policies.spacing import ArithmeticSpacing
+
+
+def _exact(value: str, kind: str = "native_asset_quantity") -> ExactDecimal:
+    return ExactDecimal.parse(value, kind=kind)
 
 
 def _three_candle_run(
@@ -267,6 +284,130 @@ def test_quote_fees_reconcile_cycle_result_to_filled_order_ledger():
     assert cycle.proceeds_quote_quantity == Decimal("50.0")
     assert dict(cycle.attributable_fees) == {"USDT": quote_fees}
     assert cycle.realized_quote_result == ledger_result == Decimal("4.90500")
+
+
+def test_venue_quantized_canonical_cycle_retains_native_asset_fee_and_quote_ledger():
+    run_id = "run:ticket112:native-fee"
+    allocation_id = "allocation:ticket112:native-fee"
+    epoch_id = "grid-plan-epoch:ticket112:native-fee"
+    event_time = DomainTime(datetime(2025, 6, 1, tzinfo=timezone.utc))
+    state = apply_posting_batch(
+        AllocationProjection.initial(run_id, allocation_id),
+        allocation_funding_batch(
+            run_id=run_id,
+            allocation_id=allocation_id,
+            grid_plan_epoch_id=epoch_id,
+            source_event_id="event:funding",
+            event_time=event_time,
+            processing_position=1,
+            assets={"EUR": _exact("1000.00"), "BNB": _exact("1.00000000")},
+        ),
+    )
+    state = apply_posting_batch(
+        state,
+        managed_order_state_batch(
+            run_id=run_id,
+            allocation_id=allocation_id,
+            grid_plan_epoch_id=epoch_id,
+            source_event_id="event:origin-order",
+            event_time=event_time,
+            processing_position=2,
+            order_id="order:origin",
+            rung_id="rung:0",
+            side="BUY",
+            state=ManagedOrderState.ACTIVE,
+            base_asset="BTC",
+            quote_asset="EUR",
+            requested_base_quantity=_exact("0.50000000"),
+            fixed_quote_principal=_exact("45.00"),
+            paired_rung_id="rung:1",
+            paired_price=_exact("100.00"),
+            venue_quantity_step=_exact("0.10000000"),
+            venue_minimum_quantity=_exact("0.10000000"),
+            lot_id="lot:origin",
+        ),
+    )
+    state = apply_posting_batch(
+        state,
+        cumulative_grid_fill_batch(
+            run_id=run_id,
+            allocation_id=allocation_id,
+            grid_plan_epoch_id=epoch_id,
+            source_event_id="event:origin-fill",
+            event_time=event_time,
+            processing_position=3,
+            side="BUY",
+            base_asset="BTC",
+            quote_asset="EUR",
+            base_quantity=_exact("0.50000000"),
+            quote_quantity=_exact("45.00"),
+            fee_asset="BNB",
+            fee_quantity=_exact("0.00100000"),
+            order_id="order:origin",
+            fill_id="fill:origin",
+            lot_id="lot:origin",
+            origin_epoch_id=epoch_id,
+            order_state=ManagedOrderState.FILLED,
+        ),
+    )
+    obligation = state.pair_obligations[0]
+    state = apply_posting_batch(
+        state,
+        bind_paired_order_batch(
+            run_id=run_id,
+            allocation_id=allocation_id,
+            grid_plan_epoch_id=epoch_id,
+            source_event_id="event:accepted-pair",
+            event_time=event_time,
+            processing_position=4,
+            obligation_id=obligation.obligation_id,
+            accepted_order_id="order:accepted-pair",
+            accepted_rung_id="rung:1",
+            accepted_base_quantity=_exact("0.50000000"),
+            accepted_price=_exact("100.00"),
+        ),
+    )
+    state = apply_posting_batch(
+        state,
+        cumulative_grid_fill_batch(
+            run_id=run_id,
+            allocation_id=allocation_id,
+            grid_plan_epoch_id=epoch_id,
+            source_event_id="event:paired-fill",
+            event_time=event_time,
+            processing_position=5,
+            side="SELL",
+            base_asset="BTC",
+            quote_asset="EUR",
+            base_quantity=_exact("0.50000000"),
+            quote_quantity=_exact("50.00"),
+            fee_asset="BNB",
+            fee_quantity=_exact("0.00100000"),
+            order_id="order:accepted-pair",
+            fill_id="fill:paired",
+            lot_id="lot:origin",
+            origin_epoch_id=epoch_id,
+            order_state=ManagedOrderState.FILLED,
+            paired_obligation_id=obligation.obligation_id,
+        ),
+    )
+
+    assert len(state.completed_cycles) == 1
+    cycle = state.completed_cycles[0]
+    assert cycle.origin_epoch_id == epoch_id
+    assert cycle.attributable_fees == (("BNB", Decimal("0.00200000")),)
+    assert cycle.acquisition_quote_quantity == Decimal("45.00")
+    assert cycle.proceeds_quote_quantity == Decimal("50.00")
+    assert cycle.realized_quote_result == Decimal("5.00")
+    assert state.balance("EUR") == Decimal("1005.00")
+    assert state.balance("BNB") == Decimal("0.99800000")
+    fees_in_quote = fee_quote_valuation(
+        state,
+        quote_asset="EUR",
+        observations=(ValuationObservation.create("BNB", "EUR", "250.00", "240.00"),),
+    )
+    assert fees_in_quote["BNB"].native_amount == Decimal("0.00200000")
+    assert fees_in_quote["BNB"].amount == Decimal("0.5000000000")
 
 
 @pytest.mark.skipif(find_spec("numba") is None, reason="compiled parity requires numba")
