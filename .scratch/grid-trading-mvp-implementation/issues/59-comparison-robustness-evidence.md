@@ -10,7 +10,7 @@ Consolidate completed work in Results; 82 — Bind reusable research evidence to
 source and execution identity; 83 — Preserve search failures and project
 admissibility consistently.
 
-**Status:** resolved (2026-12-02) on `codex/ticket-59-robustness-evidence`; implementation, current-policy production evidence, real-backend browser verification, and independent Standards/Spec reviews are complete. The branch is ready for its required integration merge. See the latest Answer.
+**Status:** resolved and merged (2026-12-02) into `codex/regime-aware-research-studio-migration` at `d5579ee8055b72ae05519ff1f11b59563d018315`. Required feature commit: `4ec7db50cbfd10c21aede3a059433fe7c6d4c3ac`. See the latest Answer.
 
 ## Frontend target (Research Studio V2)
 
@@ -479,11 +479,12 @@ prerequisite and every blocked acceptance criterion are satisfied.
 
 ## Answer — RESOLVED (2026-12-02)
 
-**Ticket 59 acceptance is satisfied** on
-`codex/ticket-59-robustness-evidence`; the change is ready for its required
-integration merge into `codex/regime-aware-research-studio-migration`. This
-Answer supersedes the earlier blocked state above while preserving it as the
-historical record of the fixed-calendar attempt.
+**Ticket 59 acceptance is satisfied** and the change is merged into
+`codex/regime-aware-research-studio-migration` at merge commit
+`d5579ee8055b72ae05519ff1f11b59563d018315`. Feature commit
+`4ec7db50cbfd10c21aede3a059433fe7c6d4c3ac` contains the implementation and
+evidence. This Answer supersedes the earlier blocked state above while
+preserving it as the historical record of the fixed-calendar attempt.
 
 ### Calendar, prerequisite integrity, and capacity
 
@@ -662,8 +663,9 @@ field-shadow, NumPy timezone, and browser color-environment warnings remain.
 Independent Spec review passed the current candidate-bound production workflow,
 holdout isolation, exact identities, browser reconnect, computed sensitivity,
 and navigation. Independent Standards review confirmed both calendar
-readiness findings resolved. Ticket 59 is resolved on its feature branch and
-the required commit and integration merge are pending. Ticket 60 remains
-blocked by Ticket 58.
+readiness findings resolved. Feature commit
+`4ec7db50cbfd10c21aede3a059433fe7c6d4c3ac` was merged into the integration
+branch at `d5579ee8055b72ae05519ff1f11b59563d018315`. Ticket 60 remains blocked
+by Ticket 58.
 Ticket 107 and online-runtime functionality were not modified; no trading
 authority was granted.

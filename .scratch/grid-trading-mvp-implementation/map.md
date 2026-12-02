@@ -489,16 +489,18 @@ feature tickets:
 Tickets 90–93 have no implementation blockers and can proceed independently; Tickets 90–92 are resolved and Ticket 92 is resolved as a bounded qualification decision. Ticket 93 is the remaining documentation follow-up in this sequence.
 They must preserve backend authority, canonical accounting, immutable evidence,
 strict replay, project isolation, and the research-only boundary. The primary
-V2 feature sequence remains `58 -> 59 -> 60 -> 61`; Ticket 59 is resolved on
-its feature branch. Ticket 60 remains blocked by Ticket 58 and must not start
-until that dependency is resolved.
+V2 feature sequence remains `58 -> 59 -> 60 -> 61`; Ticket 59 is resolved and
+merged into `codex/regime-aware-research-studio-migration` at
+`d5579ee8055b72ae05519ff1f11b59563d018315`. Ticket 60 remains blocked by
+Ticket 58 and must not start until that dependency is resolved.
 
 ### Current status snapshot
 
 The older sections of this map retain historical planning narrative. For the
 current checkout, the ticket files and this snapshot are authoritative:
 
-- Ticket 58 remains `ready-for-agent`; Ticket 59 is **resolved** with an
+- Ticket 58 remains `ready-for-agent`; Ticket 59 is **resolved and merged** at
+  `d5579ee8055b72ae05519ff1f11b59563d018315`, with an
   archive-derived `[2021-07-01, 2026-07-01)` source calendar and a separate
   48-month development window. Ticket 60 remains blocked by Ticket 58 and must
   not begin until that dependency is satisfied. Ticket 61 is future and remains
