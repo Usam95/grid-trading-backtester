@@ -244,6 +244,40 @@ def _completed_cycle_evidence(result: dict[str, Any], spec: dict[str, Any]) -> d
     }
 
 
+def _daily_flow_adjusted_returns(
+    observations: Any, *, initial_equity: Decimal, allocation: Decimal,
+) -> list[dict[str, str]] | None:
+    """Use each UTC day's final canonical equity observation exactly once.
+
+    A fold's initial allocation is an external reset. Its first daily return
+    starts from that allocation; the next fold never inherits the prior fold's
+    terminal equity. The observations are full resolution, not chart samples.
+    """
+    if observations is None:
+        return None
+    if not isinstance(observations, list) or not observations or allocation <= 0:
+        raise ValueError("primary rolling path has no full equity observations")
+    daily_close: dict[str, Decimal] = {}
+    previous_timestamp: datetime | None = None
+    for row in observations:
+        if not isinstance(row, dict):
+            raise ValueError("primary rolling equity observation is malformed")
+        stamp = _utc_datetime(row.get("timestamp"))
+        if previous_timestamp is not None and stamp <= previous_timestamp:
+            raise ValueError("primary rolling equity timestamps are not strictly ordered")
+        equity = Decimal(str(row.get("equity")))
+        if not equity.is_finite():
+            raise ValueError("primary rolling equity is not finite")
+        daily_close[stamp.date().isoformat()] = equity
+        previous_timestamp = stamp
+    previous_equity = initial_equity
+    returns: list[dict[str, str]] = []
+    for day, equity in daily_close.items():
+        returns.append({"date": day, "return": str((equity - previous_equity) / allocation)})
+        previous_equity = equity
+    return returns
+
+
 def _fold_result(
     result: dict[str, Any],
     spec: dict[str, Any],
@@ -262,6 +296,10 @@ def _fold_result(
     final_equity = Decimal(str(result.get("final_equity", metrics.get("final_equity", denominator))))
     initial_equity = Decimal(str(spec.get("initial_cash", 10_000.0)))
     flow_return = (final_equity - initial_equity) / denominator
+    daily_returns = _daily_flow_adjusted_returns(
+        result.get("full_equity_observations"), initial_equity=initial_equity,
+        allocation=denominator,
+    ) if path == "rolling_primary" else None
     cycles = _completed_cycle_evidence(result, spec)
     spec_configuration = {
         key: value
@@ -365,6 +403,7 @@ def _fold_result(
         "allocation_denominator": {"kind": "common_initial_allocation", "value": denominator, "currency": "quote"},
         "results": {
             "flow_adjusted_return": flow_return,
+            **({"daily_flow_adjusted_returns": daily_returns} if daily_returns is not None else {}),
             "drawdown": Decimal(str(metrics.get("max_drawdown", 0.0))),
             "completed_cycles": cycles["completed_cycle_count"],
             "final_equity": final_equity,
@@ -760,6 +799,7 @@ def walk_forward_evidence(
             rolling_spec,
             include_trades=True,
             include_paired_cycle_evidence=True,
+            include_full_equity_observations=True,
         )
         report_engine_run(f"fold:{window['fold']}:rolling:test")
         test_records = _candles_to_records(test)

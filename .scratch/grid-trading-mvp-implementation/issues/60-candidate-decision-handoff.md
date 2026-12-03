@@ -7,8 +7,8 @@ gates, evidence, and authority boundaries.
 
 **Blocked by:** 58 — Add the interactive grid and trade evidence explorer.
 
-Tickets 59, 112, and 113 are resolved and integrated. Ticket 58 remains a
-separate dependency for paired-cycle presentation and unavailable states.
+Tickets 58, 59, 112, and 113 are resolved and integrated. Ticket 58's
+paired-cycle presentation and unavailable states are available to this slice.
 Ticket 114 retains the separate historical holdout-exposure question.
 
 Ticket 60 must resolve the complete authoritative Search trial ledger and
@@ -141,3 +141,81 @@ identities and applies the hard gates and multiple-testing policy.
 Focused checkpoint checks: immutable store tests 3 passed; V2 Candidates and
 client tests 14 passed; V2 typecheck and Ruff passed. No route-level or browser
 selection/refresh test has passed, and no acceptance criterion is claimed.
+
+## Progress update (2026-12-03)
+
+Status: **claimed, implementation incomplete, not integrated**. The feature
+worktree now resolves the complete project-bound Search ledger, binds and
+stores a full standalone Ticket 16 development artifact, checks the sealed
+Ticket 17 binding, and exposes fail-closed review and decision routes. Ticket
+16 has durable jobs, a shared heavy-capacity worker, restart recovery,
+cancellation, an exact project/Search/selection/configuration/source identity
+binding, and a development-only archive snapshot. A full-resolution daily
+rolling return path and the versioned Newey–West DSR calculation have focused
+tests. The handoff policy and API refuse absent or consumed holdout state.
+
+Candidate selection remains unavailable because the Search job's own trial
+ledger cannot prove complete cross-research performance-selection exposure;
+its DSR probability is provisional only. Handoff remains unavailable because
+there is no authoritative, historically clean, unconsumed locked-holdout
+lifecycle projection for this project. Ticket 114 records the separate
+historical-exposure concern and is `ready-for-human`; Ticket 60 must not
+silently assume that range is unseen. No holdout values have been read.
+
+Focused checks: one combined backend/engine run had only three outdated
+blocker-text assertions failing after the DSR method changed; the affected
+candidate-policy module then passed 7/7. Separately, daily/DSR tests passed
+8/8, route/worker/DSR tests passed 12/12, and a real-engine daily observation
+test passed 3/3 with its focused module. V2 typecheck and the three affected
+V2 test files passed 30/30. Ruff and
+`git diff --check` pass for the recent edits. A successful selection/refresh
+browser flow and a prepared handoff manifest are not yet verifiable; no
+acceptance box is checked.
+
+## Progress update after Ticket 114 integration (2026-12-03)
+
+Ticket 114 is committed as `49e441e` and merged into the research integration
+branch and this worktree. Its exposure gate marks the nominal final twelve
+months exposed and the separate Ticket 112 audit range unknown. This Ticket 60
+worktree retains its separate uncommitted implementation. Candidate review now
+labels Ticket 16 and Ticket 17 blockers distinctly and renders a passed backend
+eligibility result when no blockers exist. The focused review-route regression
+passed 1/1; Ruff and `git diff --check` passed.
+
+Selection still fails closed because one Search ledger cannot prove the complete
+cross-research set of performance-inspected configurations. Handoff still lacks
+an authoritative project-bound unconsumed holdout lifecycle and a human-reviewed
+source/calendar decision for genuinely unseen data. Neither a candidate
+selection nor a handoff manifest has been produced, so this ticket remains
+claimed and incomplete. The earlier paragraph describing Ticket 114 as
+`ready-for-human` is superseded by this update.
+
+## Progress update: performance-inspection inventory (2026-12-03)
+
+Added an immutable, metadata-only cross-research inspection snapshot model.
+It deduplicates recorded inspections by configuration identity, preserves
+unknown legacy lineage, and cannot assert complete history through a caller
+flag. The DSR diagnostic now counts the union of known inspection identities
+and the complete current Search ledger, while remaining ineligible because no
+backend resolver can attest the full historic scope. This is diagnostic
+progress, not an accepted DSR probability or an eligible candidate.
+
+The focused DSR and snapshot modules passed 12/12 tests; Ruff and
+`git diff --check` passed. The earlier selection and handoff blockers remain.
+
+A read-only spec review identified that the Candidates view labelled absent
+or incomplete evidence as a failed gate. The route now renders these as
+`unavailable`; its focused API regression passed 1/1, with Ruff and
+`git diff --check` passing. Full structured Ticket 16/17 gate presentation
+remains part of the unfinished selection workflow.
+
+## Planned holdout calendar (2026-12-03)
+
+The operator delegated the twelve-month calendar choice. The metadata-only
+investigation in `analysis-reports/ticket60-alternative-holdout-source-investigation.md`
+found no demonstrably untouched valid historical alternative. The planned
+source is official Binance Spot for the eventual exact symbol, with the future
+half-open UTC holdout `[2027-01-01, 2028-01-01)` and preceding 48 development
+months `[2023-01-01, 2027-01-01)`. This is a source/calendar reservation,
+not an `UNSEEN` classification, a sealed dataset, a holdout evaluation, or
+qualification. The existing exposure and preparation gates remain closed.

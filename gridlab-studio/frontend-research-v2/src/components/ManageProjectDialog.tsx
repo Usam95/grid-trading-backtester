@@ -141,7 +141,9 @@ export function ManageProjectDialog({
             value={pendingState || project.lifecycle_state}
             onChange={(event) => onPendingStateChange(event.currentTarget.value as LifecycleState)}
           >
-            {LIFECYCLE_STATES.map((state) => (
+            {LIFECYCLE_STATES.filter((state) =>
+              state === project.lifecycle_state || (state !== "candidate_selected" && state !== "handed_off"),
+            ).map((state) => (
               <option key={state} value={state}>{lifecycleLabel(state)}</option>
             ))}
           </select>

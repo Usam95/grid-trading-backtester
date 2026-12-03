@@ -116,6 +116,14 @@ from backend.schemas import (
     ResearchSearchPreview,
     ResearchSearchRequest,
     ResearchCandidateEvidence,
+    ResearchCandidateDecisionView,
+    ResearchCandidateDecisionRequest,
+    ResearchCandidateSelectionRecord,
+    ResearchCandidateHandoffManifest,
+    ResearchCandidateHandoffRequest,
+    Ticket16CandidateEvidenceIdentity,
+    Ticket16CandidateEvidenceJob,
+    Ticket16CandidateEvidenceRequest,
     ResearchCandidateComparison,
     ResearchCandidateComparisonRequest,
     ResearchResultsCatalogue,
@@ -131,6 +139,12 @@ from backend.research_candidate_binding import (
     bind_candidate_panel_job,
 )
 from backend.research_candidate_evidence import compose_candidate_evidence
+from backend.research_candidate_decision import decide_search_candidates
+from backend.research_ticket16_binding import (
+    Ticket16ArtifactBindingError,
+    resolve_ticket16_artifact,
+)
+from backend.research_ticket16_worker import execute_ticket16_candidate_evidence_job
 from backend.benchmark_registry import (
     benchmark_identity,
     compare_artifacts,
@@ -168,6 +182,7 @@ from backend.studio_analysis import DatasetAnalysisService
 from backend.studio_runs import (
     ArchiveJobOverlapError,
     HEAVY_STUDIO_JOB_FAMILIES,
+    ImmutableResearchRecordConflictError,
     ProjectRevisionConflictError,
     SqliteStudioRunStore,
     studio_run_store,
@@ -331,6 +346,7 @@ def _heavy_job_record(
         "gridlab_runs": store.get_gridlab_run_job,
         "benchmarks": store.get_benchmark_job,
         "research_search": store.get_research_search_job_status,
+        "ticket16_candidate": store.get_ticket16_candidate_evidence_job,
     }
     reader = readers.get(family)
     if reader is None:
@@ -349,6 +365,9 @@ def _finalize_queued_heavy_cancellation(
             return
         if family == "research_search":
             store.finalize_cancelling_research_search_job(job_id, now=now)
+            return
+        if family == "ticket16_candidate":
+            store.cancel_ticket16_candidate_evidence_job(job_id, now=now)
             return
         if family == "archive_sync":
             store.update_archive_job_atomic(
@@ -407,6 +426,10 @@ def _execute_admitted_heavy_job(
         repository = studio_production_panel_repository()
         root = getattr(repository, "root", DEFAULT_ARCHIVE)
         _execute_research_search_job(job_id, database, root)
+    elif family == "ticket16_candidate":
+        execute_ticket16_candidate_evidence_job(
+            job_id, database, studio_production_panel_repository()
+        )
     else:
         raise ValueError(f"unclassified Studio job family: {family}")
 
@@ -489,6 +512,14 @@ def resume_local_research_jobs() -> None:
         store.migrate_research_result_payloads()
     with SqliteStudioRunStore(database) as store:
         search_job_statuses = store.list_research_search_job_statuses()
+        # A crash between durable Ticket 16 insertion and capacity dispatch
+        # must not strand an otherwise restartable candidate job.
+        for ticket16_job in store.list_ticket16_candidate_evidence_jobs():
+            if ticket16_job.status in {"QUEUED", "RUNNING", "RESUMABLE"}:
+                store.register_heavy_job(
+                    "ticket16_candidate", ticket16_job.id,
+                    created_at=ticket16_job.created_at,
+                )
         # Cancellation is a durable one-way transition. Startup finalises
         # persisted CANCELLING rows and repairs older CANCELLED snapshots with
         # unfinished trials before reattaching workers.
@@ -1963,6 +1994,22 @@ def update_research_project(
                     "verified data-selection binding endpoint."
                 ),
             )
+        if body.references is not None and "candidate" in body.references.model_fields_set:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Project candidate references can only be changed through the "
+                    "verified candidate-decision endpoint."
+                ),
+            )
+        if body.lifecycle_state in {"candidate_selected", "handed_off"}:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Candidate selection and handoff states require their verified "
+                    "decision endpoints."
+                ),
+            )
         try:
             updated = apply_project_update(
                 project, body, now=datetime.now(timezone.utc)
@@ -3217,6 +3264,539 @@ def get_research_candidate_evidence(
         binding_error=error,
         panel_cache_key=bound.identity.cache_key if bound else None,
         job=job,
+    )
+
+
+@app.post(
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/"
+    "trials/{ordinal}/ticket16-job",
+    response_model=Ticket16CandidateEvidenceJob,
+    status_code=202,
+)
+def create_ticket16_candidate_evidence_job(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> Ticket16CandidateEvidenceJob:
+    """Queue exact standalone development evidence for a completed Search trial."""
+    with _JOB_CREATION_LOCK:
+        project = _project_or_404(project_id, store)
+        if project.references.search != job_id or not project.references.data:
+            raise HTTPException(status_code=409, detail="Project Search or data binding changed.")
+        selection = store.get_data_selection(project.references.data)
+        search_job = store.get_research_search_job(job_id)
+        if (
+            selection is None
+            or selection.project_id != project_id
+            or selection.role != "strict_replay"
+            or selection.strict_replay_readiness != "ready"
+            or search_job is None
+            or search_job.project_id != project_id
+            or search_job.status != "COMPLETED"
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="A completed Search job and strict development selection are required.",
+            )
+        trial = next((row for row in search_job.trials if row.ordinal == ordinal), None)
+        if (
+            trial is None
+            or trial.status != "COMPLETED"
+            or not trial.result_id
+            or not trial.engine_configuration_identity
+            or not search_job.preview.family_identity
+            or search_job.identity.family != search_job.preview.family_identity
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="The exact completed Search trial and family identity are required.",
+            )
+        request = Ticket16CandidateEvidenceRequest(
+            project_id=project_id,
+            search_job_id=job_id,
+            candidate_ordinal=ordinal,
+            result_id=trial.result_id,
+            selection_id=selection.selection_id,
+            search_family_identity=search_job.identity.family,
+            candidate_configuration_identity=trial.configuration_identity,
+            engine_configuration_identity=trial.engine_configuration_identity,
+            source_dataset_identity=selection.dataset_identity,
+            source_range_identity=selection.range_identity,
+        )
+        request_digest = content_identity(
+            "ticket16-candidate-job-request/v1", request.model_dump(mode="json")
+        )
+        cache_key = content_identity(
+            "ticket16-candidate-job-cache/v1", {"request": request_digest}
+        )
+        existing = store.latest_ticket16_candidate_evidence_job(cache_key=cache_key)
+        if existing is not None and existing.status not in {"FAILED", "CANCELLED"}:
+            if existing.status in {"QUEUED", "RESUMABLE"}:
+                _dispatch_heavy_job("ticket16_candidate", existing.id, store.database)
+            return store.attach_heavy_job_capacity(existing, "ticket16_candidate")
+        now = datetime.now(timezone.utc)
+        job = Ticket16CandidateEvidenceJob(
+            id=str(uuid4()),
+            status="QUEUED",
+            created_at=now,
+            updated_at=now,
+            request=request,
+            identity=Ticket16CandidateEvidenceIdentity(
+                **request.model_dump(), request_digest=request_digest, cache_key=cache_key
+            ),
+        )
+        if not store.save_ticket16_candidate_evidence_job(job):
+            raise HTTPException(status_code=409, detail="Ticket 16 job could not be queued.")
+    _dispatch_heavy_job("ticket16_candidate", job.id, store.database)
+    return store.attach_heavy_job_capacity(job, "ticket16_candidate")
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/"
+    "trials/{ordinal}/ticket16-job",
+    response_model=Ticket16CandidateEvidenceJob,
+)
+def get_ticket16_candidate_evidence_job(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> Ticket16CandidateEvidenceJob:
+    _project_or_404(project_id, store)
+    jobs = store.list_ticket16_candidate_evidence_jobs(project_id=project_id)
+    job = next(
+        (
+            row for row in jobs
+            if row.request.search_job_id == job_id and row.request.candidate_ordinal == ordinal
+        ),
+        None,
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="Ticket 16 candidate job not found.")
+    return store.attach_heavy_job_capacity(job, "ticket16_candidate")
+
+
+@app.post(
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/"
+    "trials/{ordinal}/ticket16-job/cancel",
+    response_model=Ticket16CandidateEvidenceJob,
+)
+def cancel_ticket16_candidate_evidence_job(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> Ticket16CandidateEvidenceJob:
+    current = get_ticket16_candidate_evidence_job(project_id, job_id, ordinal, store)
+    store.cancel_ticket16_candidate_evidence_job(current.id)
+    store.cancel_heavy_job(current.id)
+    updated = store.get_ticket16_candidate_evidence_job(current.id)
+    if updated is None:
+        raise HTTPException(status_code=409, detail="Ticket 16 cancellation was not persisted.")
+    return store.attach_heavy_job_capacity(updated, "ticket16_candidate")
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/candidates",
+    response_model=ResearchCandidateDecisionView,
+)
+def get_research_candidate_decision_view(
+    project_id: str,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+    archives: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> ResearchCandidateDecisionView:
+    """Review the complete backend Search ledger with fail-closed evidence gates."""
+    project = _project_or_404(project_id, store)
+    job = (
+        store.get_research_search_job(project.references.search)
+        if project.references.search
+        else None
+    )
+    selection = _bound_configuration_selection(project, store)
+    if job is None or selection is None:
+        return ResearchCandidateDecisionView(
+            project_id=project_id,
+            project_revision=project.revision,
+            search_family_identity="",
+            ranking_policy={
+                "identity": "ticket60-hard-gates-then-search-lexicographic/v1",
+                "description": "Complete Search family; hard gates before ranking.",
+            },
+            evidence_identities={},
+            candidates=[],
+            handoff={
+                "eligible": False,
+                "blocking_reasons": [
+                    "A backend-bound Search job and strict development selection are required."
+                ],
+                "manifest": None,
+            },
+        )
+    if job.project_id != project_id or job.identity.project != project_id:
+        raise HTTPException(status_code=409, detail="Search job belongs to another project")
+    if job.status != "COMPLETED":
+        blockers = [f"Search job is {job.status}; the complete family is not final."]
+        outcomes = [
+            {"ordinal": trial.ordinal, "eligible": False, "reasons": blockers}
+            for trial in job.trials
+        ]
+        derived_dataset = None
+        derived_range = None
+    else:
+        per_trial: dict[int, dict[str, Any]] = {}
+        derived_dataset = None
+        derived_range = None
+        derived_identities: set[tuple[str, str]] = set()
+        for trial in job.trials:
+            if (
+                trial.status != "COMPLETED"
+                or not trial.result_id
+                or not trial.engine_configuration_identity
+            ):
+                continue
+            per_trial[trial.ordinal] = {"binding_errors": []}
+            try:
+                resolved = resolve_ticket16_artifact(
+                    project=project,
+                    search_job=job,
+                    trial_ordinal=trial.ordinal,
+                    development_selection=selection,
+                    effective_configuration=job.preview.effective,
+                    candidate_configuration_identity=trial.configuration_identity,
+                    engine_configuration_identity=trial.engine_configuration_identity,
+                    artifact_lookup=store.get_ticket16_development_artifact,
+                )
+            except Ticket16ArtifactBindingError as exc:
+                per_trial[trial.ordinal]["binding_errors"].append(str(exc))
+                continue
+            if not resolved.retrieved or resolved.artifact is None:
+                per_trial[trial.ordinal]["binding_errors"].append(
+                    resolved.blocker or "standalone Ticket 16 artifact is unavailable"
+                )
+                continue
+            ticket16 = dict(resolved.artifact)
+            per_trial[trial.ordinal]["ticket16"] = ticket16
+            derived_identities.add(
+                (
+                    str(ticket16.get("development_dataset_identity") or ""),
+                    str(ticket16.get("development_range_identity") or ""),
+                )
+            )
+            derived_dataset = derived_dataset or ticket16.get("development_dataset_identity")
+            derived_range = derived_range or ticket16.get("development_range_identity")
+            try:
+                _, bound, error = _resolve_candidate_panel_binding(
+                    project_id, job.id, trial.ordinal, trial.result_id, store, archives
+                )
+            except (KeyError, ValueError, ResultIdentityMismatchError, StaleResultError) as exc:
+                per_trial[trial.ordinal]["binding_errors"].append(str(exc))
+                continue
+            if error or bound is None:
+                per_trial[trial.ordinal]["binding_errors"].append(
+                    error or "sealed Ticket 17 binding is unavailable"
+                )
+                continue
+            panel_job = store.latest_panel_robustness_job_by_cache_key(
+                bound.identity.cache_key
+            )
+            if panel_job is None or panel_job.status != "COMPLETED":
+                per_trial[trial.ordinal]["binding_errors"].append(
+                    "sealed Ticket 17 job is missing or incomplete"
+                )
+                continue
+            raw = panel_job.result
+            binding = panel_job.request.candidate_binding
+            fold = binding.fold_selection if binding else None
+            if not isinstance(raw, dict) or binding is None or fold is None:
+                per_trial[trial.ordinal]["binding_errors"].append(
+                    "sealed Ticket 17 artifact or fold binding is missing"
+                )
+                continue
+            raw_identity = raw.get("identity") or {}
+            raw_development = (raw.get("data_window_contract") or {}).get(
+                "development"
+            ) or {}
+            per_trial[trial.ordinal]["ticket17"] = {
+                "artifact": raw,
+                "job_status": panel_job.status,
+                "sealed": bool(raw_identity.get("artifact_id")),
+                "binding": {
+                    "project_id": binding.project_id,
+                    "search_job_id": binding.job_id,
+                    "trial_ordinal": binding.candidate_ordinal,
+                    "search_family_identity": fold.search_family_identity,
+                    "candidate_configuration_identity": binding.candidate_configuration_identity,
+                    "engine_configuration_identity": binding.engine_configuration_identity,
+                    "source_dataset_identity": binding.dataset_identity,
+                    "source_range_identity": binding.range_identity,
+                    "development_dataset_identity": raw_development.get("dataset_identity"),
+                    "development_range_identity": raw_development.get("range_identity"),
+                },
+            }
+        if len(derived_identities) > 1:
+            for entry in per_trial.values():
+                entry["binding_errors"].append(
+                    "Search family has conflicting derived development dataset or range identities"
+                )
+        try:
+            decision = decide_search_candidates(
+                job,
+                per_trial,
+                {
+                    "project_id": project_id,
+                    "role": selection.role,
+                    "source_dataset_identity": selection.dataset_identity,
+                    "source_range_identity": selection.range_identity,
+                    "derived_dataset_identity": derived_dataset,
+                    "derived_range_identity": derived_range,
+                },
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        outcomes = [
+            *decision["eligible_candidates"], *decision["rejected_candidates"]
+        ]
+    trial_by_ordinal = {trial.ordinal: trial for trial in job.trials}
+    candidates = []
+    for outcome in outcomes:
+        trial = trial_by_ordinal[outcome["ordinal"]]
+        reasons = list(outcome["reasons"])
+        candidates.append(
+            {
+                "candidate": {
+                    "job_id": job.id,
+                    "candidate_ordinal": trial.ordinal,
+                    "result_id": trial.result_id or "",
+                },
+                "symbol": selection.symbol,
+                "configuration_identity": trial.configuration_identity,
+                "eligibility": "eligible" if outcome["eligible"] else "rejected",
+                "reasons": reasons,
+                "eligibility_reasons": reasons,
+                "gates": [
+                    {
+                        "id": f"blocker-{index}",
+                        "label": (
+                            "Ticket 16 walk-forward"
+                            if reason.startswith("Ticket 16") or "Ticket 16" in reason
+                            else "Ticket 17 panel and regime"
+                            if reason.startswith("Ticket 17")
+                            else "Candidate eligibility"
+                        ),
+                        "state": (
+                            "unavailable"
+                            if any(term in reason.lower() for term in (
+                                "unavailable", "missing", "incomplete", "unverified",
+                                "not proven", "not evaluated", "not completed",
+                                "absent", "not sealed",
+                            ))
+                            else "failed"
+                        ),
+                        "reason": reason,
+                    }
+                    for index, reason in enumerate(reasons)
+                ] or [{
+                    "id": "eligibility",
+                    "label": "Candidate eligibility",
+                    "state": "passed",
+                    "reason": "All required candidate checks passed for this Search family.",
+                }],
+                "evidence_identities": {
+                    "configuration": trial.configuration_identity,
+                    "engine_configuration": trial.engine_configuration_identity or "",
+                },
+                "fixed_assumptions": [
+                    {"label": key, "value": str(value)}
+                    for key, value in sorted(job.preview.fixed_parameters.items())
+                ],
+            }
+        )
+    stored_selection = (
+        store.get_candidate_decision(project_id, project.references.candidate)
+        if project.references.candidate
+        else None
+    )
+    if project.references.candidate and stored_selection is None:
+        raise HTTPException(
+            status_code=409,
+            detail="The project's candidate decision record is missing.",
+        )
+    selection_record = (
+        ResearchCandidateSelectionRecord.model_validate(
+            {
+                "id": stored_selection["decision_id"],
+                "recorded_at": stored_selection["created_at"],
+                **stored_selection["payload"],
+            }
+        )
+        if stored_selection is not None
+        else None
+    )
+    return ResearchCandidateDecisionView(
+        project_id=project_id,
+        project_revision=project.revision,
+        search_family_identity=job.identity.family,
+        ranking_policy={
+            "identity": "ticket60-hard-gates-then-search-lexicographic/v1",
+            "description": "Complete Search family; hard gates before deterministic lexicographic ranking and family credibility.",
+        },
+        evidence_identities={
+            "search_family": job.identity.family,
+            "source_dataset": selection.dataset_identity,
+            "source_range": selection.range_identity,
+            "development_dataset": derived_dataset or "",
+            "development_range": derived_range or "",
+        },
+        candidates=candidates,
+        selection=selection_record,
+        handoff={
+            "eligible": False,
+            "blocking_reasons": [
+                *([] if selection_record is not None else [
+                    "No verified candidate decision is bound to this project."
+                ]),
+                "Authoritative locked-holdout lifecycle metadata is unavailable; handoff preparation is blocked.",
+            ],
+            "manifest": None,
+        },
+    )
+
+
+@app.post(
+    "/api/studio/research/projects/{project_id}/candidates/decision",
+    response_model=ResearchCandidateSelectionRecord,
+)
+def record_research_candidate_decision(
+    project_id: str,
+    body: ResearchCandidateDecisionRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+    archives: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> ResearchCandidateSelectionRecord:
+    """Record one backend-eligible candidate from the complete Search family."""
+    with _PROJECT_MUTATION_LOCK:
+        project = _project_or_404(project_id, store)
+        if project.references.candidate:
+            existing = store.get_candidate_decision(
+                project_id, project.references.candidate
+            )
+            if existing is not None and body.expected_revision + 1 == project.revision:
+                payload = existing["payload"]
+                if (
+                    payload.get("candidate") == body.candidate.model_dump(mode="json")
+                    and payload.get("rationale") == body.rationale.strip()
+                ):
+                    return ResearchCandidateSelectionRecord.model_validate(
+                        {
+                            "id": existing["decision_id"],
+                            "recorded_at": existing["created_at"],
+                            **payload,
+                        }
+                    )
+            raise HTTPException(
+                status_code=409, detail="A candidate decision is already recorded."
+            )
+        if body.expected_revision != project.revision:
+            raise HTTPException(status_code=409, detail="Stale project revision.")
+        view = get_research_candidate_decision_view(
+            project_id, store=store, archives=archives
+        )
+        requested = body.candidate.model_dump(mode="json")
+        selected = next(
+            (
+                row
+                for row in view.candidates
+                if row.candidate.model_dump(mode="json") == requested
+            ),
+            None,
+        )
+        if selected is None or selected.eligibility != "eligible":
+            raise HTTPException(
+                status_code=409,
+                detail="The exact candidate does not pass all backend prerequisites.",
+            )
+        rationale = body.rationale.strip()
+        if not rationale:
+            raise HTTPException(status_code=422, detail="A decision rationale is required.")
+        payload = {
+            "candidate": requested,
+            "rationale": rationale,
+            "ranking_policy_identity": view.ranking_policy["identity"],
+            "evidence_identities": {
+                **view.evidence_identities,
+                **selected.evidence_identities,
+            },
+            "alternatives": [
+                {
+                    "candidate": row.candidate.model_dump(mode="json"),
+                    "eligibility": row.eligibility,
+                    "reasons": row.eligibility_reasons,
+                }
+                for row in view.candidates
+            ],
+        }
+        decision_id = content_identity(
+            "research-candidate-decision/v1", {"project_id": project_id, **payload}
+        )
+        try:
+            updated = apply_project_update(
+                project,
+                ResearchProjectUpdateRequest(
+                    expected_revision=body.expected_revision,
+                    lifecycle_state="candidate_selected",
+                    references={"candidate": decision_id},
+                ),
+                now=datetime.now(timezone.utc),
+            )
+            stored = store.bind_candidate_decision_atomic(
+                updated, decision_id, payload, expected_revision=body.expected_revision
+            )
+        except (
+            StaleProjectRevisionError,
+            ProjectRevisionConflictError,
+            ImmutableResearchRecordConflictError,
+            ValueError,
+        ) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ResearchCandidateSelectionRecord.model_validate(
+        {
+            "id": stored["decision_id"],
+            "recorded_at": stored["created_at"],
+            **stored["payload"],
+        }
+    )
+
+
+@app.post(
+    "/api/studio/research/projects/{project_id}/candidates/handoff",
+    response_model=ResearchCandidateHandoffManifest,
+)
+def prepare_research_candidate_handoff(
+    project_id: str,
+    body: ResearchCandidateHandoffRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchCandidateHandoffManifest:
+    """Reject preparation until authoritative holdout state can be verified.
+
+    The existing Search and development contracts do not prove that the
+    historical range was never exposed by another research workflow. No
+    caller-supplied holdout flag can grant this authority.
+    """
+    project = _project_or_404(project_id, store)
+    if body.expected_revision != project.revision:
+        raise HTTPException(status_code=409, detail="Stale project revision.")
+    if project.references.candidate != body.selection_id:
+        raise HTTPException(
+            status_code=409,
+            detail="The handoff selection does not match the project's immutable candidate decision.",
+        )
+    raise HTTPException(
+        status_code=409,
+        detail="Authoritative locked-holdout lifecycle metadata is unavailable; handoff preparation is blocked.",
     )
 
 
