@@ -72,6 +72,17 @@ const MARKER_SPACING = 12;
 
 const num = (value: string | number | null | undefined): number => (value == null ? NaN : Number(value));
 
+function cycleEvidenceLabel(section: GridTradeSection): string {
+  if (section.cycles.status === "unavailable") {
+    return `Paired-cycle evidence unavailable: ${section.cycles.detail || explainReason(section.cycles.reason_code)}`;
+  }
+  if (!section.cycles.items) {
+    return "Paired-cycle evidence computed; completed-cycle count was not reported.";
+  }
+  const count = itemsOf(section.cycles).length;
+  return `Paired-cycle evidence computed: ${count} completed ${count === 1 ? "cycle" : "cycles"}.`;
+}
+
 const EVENT_FILTER_LABELS: Record<EventFilter, string> = {
   all: "All evidence",
   fills: "Fills",
@@ -609,6 +620,7 @@ export function GridTradeEvidence({
         )}
       </div>
       <p className="visually-hidden" aria-live="polite">{announcement}</p>
+      <p className="muted">{cycleEvidenceLabel(section)}</p>
       {unavailable.length > 0 && (
         <aside className="grid-trade-explorer__unavailable card" aria-labelledby="grid-trade-unavailable-heading">
           <h4 id="grid-trade-unavailable-heading">Unavailable evidence</h4>
@@ -714,7 +726,11 @@ function Inspector({ section, entry, order }: { section: GridTradeSection; entry
     const obligation = fill.paired_obligation_id ? itemsOf(section.obligations).find((item) => item.obligation_id === fill.paired_obligation_id) : undefined;
     const cycle = obligation ? itemsOf(section.cycles).find((item) => item.pair_obligation_id === obligation.obligation_id) : undefined;
     rows.push(["Paired obligation", obligation ? `${obligation.obligation_id}; residual ${obligation.residual_base_quantity}` : fill.paired_obligation_id ?? "None recorded"]);
-    rows.push(["Paired result", cycle ? `${cycle.cycle_id}: realized ${cycle.realized_quote_result} quote` : "No completed cycle recorded for this fill"]);
+    rows.push(["Paired result", cycle
+      ? `${cycle.cycle_id}: realized ${cycle.realized_quote_result} quote`
+      : section.cycles.status === "unavailable"
+        ? cycleEvidenceLabel(section)
+        : "No completed cycle recorded for this fill"]);
   } else if (entry.order) {
     const order = entry.order;
     rows.push(["Event type", entry.kind === "order_cancelled" ? "Managed order cancelled" : "Managed order placed"]);

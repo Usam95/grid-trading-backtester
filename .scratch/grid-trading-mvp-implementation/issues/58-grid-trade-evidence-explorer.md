@@ -83,9 +83,9 @@ a separate migration feature.
 - [x] Partial fills, multiple fills in one candle, fees in non-quote assets,
   epoch changes, cancelled orders, terminal disposal, and safety events are
   represented without misleading reconstruction.
-- [ ] Partial grid fills remain visible with their actual fill details when
+- [x] Partial grid fills remain visible with their actual fill details when
   paired-cycle evidence reports partial_grid_fills_are_not_supported.
-- [ ] A computed zero cycle count and unavailable paired-cycle evidence have
+- [x] A computed zero cycle count and unavailable paired-cycle evidence have
   distinct backend-derived presentation states; no cycle is inferred from trade
   markers or candle crossings.
 - [x] Market downsampling retains all material execution/event references and
@@ -252,3 +252,23 @@ Playwright inspector workflow passed. Ticket 53 data-binding tests could not
 run in this worktree because `.studio/production-archive` is uninitialized;
 the first isolated failure was archive initialization before the changed code.
 The historical complete baseline gate was not requested or run.
+
+## Answer (integration-base acceptance review, 2026-12-03)
+
+Status: **complete on the feature branch; ready for integration**. The
+integration branch's newer checklist added two paired-cycle presentation
+cases. A canonical partial-fill run now verifies that the exact engine fill
+price, base quantity, and quote amount remain in the typed fill dimension
+while paired-cycle accounting is explicitly unavailable with
+`partial_grid_fills_are_not_supported`. A separate canonical run verifies a
+computed empty cycle list. V2 shows a distinct computed zero count or the
+backend's unavailable detail, and the partial fill remains selectable with
+its actual fields and the unavailable paired result.
+
+After merging integration history through Ticket 113 into this feature branch,
+the focused engine/Ticket 112/Ticket 58 Python set passed 54 tests; the final
+Ticket 58 module passed 20 tests. V2 explorer, Results, and client tests passed
+52 cases; TypeScript typecheck and V2 build passed; real-backend Playwright
+desktop and 390 px cases passed on the canonical 5,000-bar synthetic seed.
+The legacy production archive remains absent, so archive-dependent Ticket 53
+tests were not repeated. The complete baseline gate was not requested.

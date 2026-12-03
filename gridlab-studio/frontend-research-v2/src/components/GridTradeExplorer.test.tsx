@@ -119,6 +119,31 @@ describe("GridTradeEvidence explorer", () => {
     expect(screen.queryByText("Paired result")).toBeNull();
   });
 
+  it("keeps a partial fill inspectable when paired-cycle evidence is unavailable", () => {
+    const section = evidenceFixture();
+    section.cycles = {
+      status: "unavailable",
+      reason_code: "accounting_projection_unavailable",
+      detail: "Paired cycles are unavailable: partial_grid_fills_are_not_supported.",
+    };
+    render(<GridTradeEvidence section={section} />);
+    expect(screen.getByText(/Paired-cycle evidence unavailable: .*partial_grid_fills_are_not_supported/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Buy fill 1 of order o1" }));
+    const inspector = within(screen.getByRole("complementary", { name: "Evidence inspector" }));
+    expect(inspector.getByText("0.5", { selector: "dd" })).toBeTruthy();
+    expect(inspector.getByText("96", { selector: "dd" })).toBeTruthy();
+    expect(inspector.getByText(/Partial fill: the order still has remaining quantity/, { selector: "dd" })).toBeTruthy();
+    expect(inspector.getByText(/Paired-cycle evidence unavailable: .*partial_grid_fills_are_not_supported/, { selector: "dd" })).toBeTruthy();
+  });
+
+  it("distinguishes a computed zero cycle count from unavailable cycle evidence", () => {
+    const section = evidenceFixture();
+    section.cycles = { status: "computed", coverage: "complete", source_identity: "cycles:empty", items: [] };
+    render(<GridTradeEvidence section={section} />);
+    expect(screen.getByText("Paired-cycle evidence computed: 0 completed cycles.")).toBeTruthy();
+    expect(screen.queryByText(/Paired-cycle evidence unavailable:/)).toBeNull();
+  });
+
   it("filters the event table to safety records and inspects the exact safety identity", () => {
     render(<GridTradeEvidence section={evidenceFixture()} />);
     fireEvent.change(screen.getByLabelText("Show"), { target: { value: "safety" } });

@@ -282,6 +282,15 @@ def test_partial_fills_are_distinct_observations_and_unbound_fee_is_unavailable(
     fills = _fill_items(section)
     assert any(fill.fill_kind == "partial" for fill in fills)
     partial = next(fill for fill in fills if fill.fill_kind == "partial")
+    source_fill = next(
+        event.fill for event in result.events
+        if isinstance(event, OrderFilledEvent)
+        and event.fill.order_id == partial.order_id
+        and event.fill.bar_index == partial.bar_index
+        and event.fill.qty == float(partial.base_quantity)
+    )
+    assert Decimal(partial.price) == Decimal(str(source_fill.price))
+    assert Decimal(partial.quote_quantity) == Decimal(str(source_fill.notional))
     assert partial.fee.status == "unavailable"
     assert partial.fee.reason_code == "accounting_projection_unavailable"
     assert partial.ledger_entry_id is None and partial.grid_plan_epoch_id is None
@@ -289,6 +298,14 @@ def test_partial_fills_are_distinct_observations_and_unbound_fee_is_unavailable(
     assert section.cycles.status == "unavailable"
     assert section.cycles.reason_code == "accounting_projection_unavailable"
     assert section.rungs.status == "unavailable"
+
+
+def test_zero_completed_cycles_are_computed_from_a_canonical_run() -> None:
+    result, candles = _engine_run([100.0, 100.0, 100.0])
+    assert result.paired_cycle_evidence_available
+    section = build_grid_trade_evidence(_source(result, candles))
+    assert section.cycles.status == "computed"
+    assert section.cycles.items == []
 
 
 def test_missing_source_identity_returns_explicit_unavailable_not_partial_evidence() -> (

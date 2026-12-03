@@ -72,7 +72,7 @@ export const REASON_EXPLANATIONS: Record<string, string> = {
   fee_asset_not_recorded_by_canonical_source:
     "The canonical fill records a fee amount without an asset. The fee asset is withheld rather than assumed to be the quote asset.",
   non_quote_fee_asset_not_supported_by_canonical_engine:
-    "The canonical simulator currently charges fees in the quote asset; non-quote fee accounting is unavailable.",
+    "The canonical simulator has no declared funding or valuation for this fee asset.",
   exact_source_budget_exceeded:
     "This result has more source bars than the exact-source budget, so aggregate points cannot be expanded.",
 };
