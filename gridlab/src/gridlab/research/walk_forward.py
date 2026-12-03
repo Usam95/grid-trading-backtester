@@ -80,6 +80,14 @@ def _stable_identity(kind: str, value: Any) -> str:
     return stable_identity(kind, value)
 
 
+def _candidate_identity_base(spec: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in spec.items()
+        if key not in {"data", "development_holdout_contract", "development_holdout_contracts"}
+    }
+
+
 def _fold_windows(candles: list[Candle]) -> list[dict[str, Any]]:
     """Build only calendar windows; never drop an interval based on its result."""
     if not candles:
@@ -314,6 +322,8 @@ def _fold_result(
             selection_policy_identity=bound_selection.get("selection_policy_identity"),
             candidate_evaluations=bound_selection["candidate_evaluations"],
             selected_params=params,
+            effective_configuration_identity=bound_selection.get("selected_configuration_identity")
+            if bound_selection.get("fold_calibration") else None,
         )
     return {
         "fold": window["fold"],
@@ -662,6 +672,8 @@ def walk_forward_evidence(
         ),
         "tie_break": "canonical-parameter-json-ascending/v1",
         "candidate_count": len(candidate_pool),
+        **({"fold_local_price_calibration": methodology_context["fold_local_price_calibration"]}
+           if methodology_context.get("fold_local_price_calibration") else {}),
     }
     selection_policy_identity = _stable_identity("fold-selection-policy/v1", selection_policy)
     development_search = methodology_context.get("development_search")
@@ -712,6 +724,14 @@ def walk_forward_evidence(
             raise ValueError(f"fold {window['fold']} has no eligible training or test evidence")
 
         rolling_train = copy.deepcopy(base)
+        calibration = methodology_context.get("fold_local_price_calibration")
+        if calibration == "training_first_close_margin_10pct/v1":
+            centre = float(train[0].close)
+            rolling_train["grid"] = {
+                **rolling_train["grid"],
+                "lower": centre * 0.9,
+                "upper": centre * 1.1,
+            }
         rolling_train["data"] = {"kind": "dataframe", "records": _candles_to_records(train)}
         ranked = _rank_fold_candidates(
             rolling_train,
@@ -732,7 +752,7 @@ def walk_forward_evidence(
         rolling_qualified = len(candidate_pool) > 1 and finite_candidate_count >= 2
         rolling_fold_qualifications.append(rolling_qualified)
         selected = dict(ranked[0]["params"])
-        rolling_spec = copy.deepcopy(base)
+        rolling_spec = copy.deepcopy(rolling_train)
         rolling_spec["data"] = {"kind": "dataframe", "records": _candles_to_records(test)}
         for key, value in selected.items():
             _set_path(rolling_spec, key, value)
@@ -764,8 +784,13 @@ def walk_forward_evidence(
                         else "frozen_configuration_historical_evaluation",
                     ),
                     "selected_configuration_identity": _stable_identity(
-                        "fold-selected-configuration/v1", {"base": {key: value for key, value in base.items() if key != "data"}, "params": selected}
+                        "fold-selected-configuration/v1",
+                        {"base": _candidate_identity_base(rolling_train), "params": selected},
                     ),
+                    "fold_configuration": _candidate_identity_base(rolling_train)
+                    if calibration else None,
+                    "fold_calibration": calibration,
+                    "fold_calibration_anchor": centre if calibration else None,
                     "objective": objective,
                     "candidate_evaluations": candidate_evaluations,
                     "qualified_for_independent_oos": rolling_qualified,
@@ -819,7 +844,11 @@ def walk_forward_evidence(
                 selection={
                     **path_selection("expanding_sensitivity", "expanding_window_sensitivity"),
                     "selected_configuration_identity": _stable_identity(
-                        "fold-selected-configuration/v1", {"base": {key: value for key, value in base.items() if key != "data"}, "params": sensitivity_params}
+                        "fold-selected-configuration/v1",
+                        {
+                            "base": _candidate_identity_base(base),
+                            "params": sensitivity_params,
+                        },
                     ),
                     "objective": objective,
                     "candidate_evaluations": sensitivity_evaluations,
@@ -1004,11 +1033,7 @@ def walk_forward_evidence(
         },
         "candidate_configuration": {
             "identity": candidate_configuration_identity,
-            "configuration": {
-                key: value
-                for key, value in base.items()
-                if key not in {"data", "development_holdout_contract", "development_holdout_contracts"}
-            },
+            "configuration": _candidate_identity_base(base),
         },
         "evidence_binding": {
             "execution_configuration_identity": bound_execution_configuration_identity,

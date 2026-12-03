@@ -41,6 +41,7 @@ from backend.schemas import (
 from gridlab.api.facade import BacktestSpec
 from gridlab.canonical._identity import content_identity
 from gridlab.research.execution_identity import execution_configuration_identity
+from gridlab.research.parameter_space import APPROVED_RESEARCH_PARAMETER_PATHS
 
 
 class CandidateBindingError(ValueError):
@@ -190,6 +191,14 @@ def _fold_selection_contract(
     }
     if any(not isinstance(values, list) or not values for values in parameter_space.values()):
         raise CandidateBindingError("Search plan contains an empty normalized parameter domain")
+    fixed_assumption_paths = sorted(
+        set(parameter_space) - set(APPROVED_RESEARCH_PARAMETER_PATHS)
+    )
+    if fixed_assumption_paths:
+        raise CandidateBindingError(
+            "Search plan varies fixed evidence assumptions or operational ceilings: "
+            + ", ".join(fixed_assumption_paths)
+        )
     selected_trial = selected_trial or next(
         (trial for trial in search_job.trials if trial.ordinal == candidate_ordinal), None
     )

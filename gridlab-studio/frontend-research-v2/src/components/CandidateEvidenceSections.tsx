@@ -152,7 +152,7 @@ export function WalkForwardEvidence({
         <div><dt>Bound source dataset</dt><dd className="tnum"><AuditedValue value={candidateIdentity.source_dataset} records={auditRecords} recordKey={identityRecord?.key} hrefForKey={auditHref} label="bound source dataset identity" /></dd></div>
         <div><dt>Development dataset</dt><dd className="tnum"><AuditedValue value={development.dataset_identity} records={auditRecords} recordKey={identityRecord?.key} hrefForKey={auditHref} label="development dataset identity" /></dd></div>
         <div><dt>Development range</dt><dd className="tnum"><AuditedValue value={`${textValue(development.start)} – ${textValue(development.end_exclusive)}`} records={auditRecords} recordKey={identityRecord?.key} hrefForKey={auditHref} label="development coverage range" /></dd></div>
-        <div><dt>Walk-forward artifact</dt><dd className="tnum"><AuditedValue value={identity.artifact_id} records={auditRecords} recordKey={identityRecord?.key} hrefForKey={auditHref} label="walk-forward artifact identity" /></dd></div>
+        <div><dt>Source walk-forward artifact</dt><dd className="tnum"><AuditedValue value={identity.artifact_id} records={auditRecords} recordKey={identityRecord?.key} hrefForKey={auditHref} label="source walk-forward artifact identity" /></dd></div>
       </dl>
       {paths.map(({ key, label }) => {
         const path = recordValue(value[key]);
@@ -456,8 +456,8 @@ export function WalkForwardMethodologyEvidence({
         ))}
         <div><dt>Independent evidence eligibility</dt><dd>{textValue(independent.eligible)}</dd></div>
         <div><dt>Independent evidence reason</dt><dd>{textValue(independent.reason)}</dd></div>
-        <div><dt>Backend candidate eligibility</dt><dd>{textValue(candidateEligibility.passed)}</dd></div>
-        <div><dt>Candidate ineligibility reason</dt><dd>{textValue(candidateEligibility.reason)}</dd></div>
+        <div><dt>Independent and economic panel breadth</dt><dd>{textValue(candidateEligibility.passed)}</dd></div>
+        <div><dt>Panel breadth reason</dt><dd>{textValue(candidateEligibility.reason)}</dd></div>
         <div><dt>Frozen candidate direct interval overlaps</dt><dd>{textValue(exposure.direct_interval_overlap_count)}</dd></div>
         <div><dt>Frozen candidate retrospective selection exposures</dt><dd>{textValue(exposure.retrospective_selection_exposure_count)}</dd></div>
         <div><dt>Development Search family</dt><dd className="tnum">{textValue(developmentSearch.family_identity)}</dd></div>

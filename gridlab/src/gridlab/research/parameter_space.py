@@ -1,4 +1,4 @@
-"""Approved strategy fields for deterministic research parameter selection."""
+"""Strategy fields approved for deterministic research parameter selection."""
 
 APPROVED_RESEARCH_PARAMETER_PATHS = (
     # Legacy Ticket 18 search fields remain supported.
@@ -16,19 +16,9 @@ APPROVED_RESEARCH_PARAMETER_PATHS = (
     "grid.cooldown",
     "grid.width",
     "grid.shift_up",
-    # Search-eligible leaves in the regime-aware Research Studio catalogue.
-    "bootstrap.base_fraction",
-    "constraints.max_base_inventory",
-    "constraints.max_gross_exposure_frac",
-    "constraints.max_open_orders",
-    "constraints.min_notional",
-    "constraints.min_order_qty",
-    "fees.maker",
-    "fees.taker",
-    "fill.fill_gaps_at_open",
-    "fill.fill_on_touch",
-    "fill.mode",
-    "fill.participation",
+    # Strategy choices from the regime-aware Research Studio catalogue.
+    # Cost, fill, allocation, and operational-ceiling assumptions are fixed
+    # evidence inputs; they may be varied only by non-selecting sensitivity.
     "grid.direction",
     "grid.regime.action_policy.range_high_volatility_allowed_actions",
     "grid.regime.action_policy.range_normal_allowed_actions",
@@ -62,6 +52,4 @@ APPROVED_RESEARCH_PARAMETER_PATHS = (
     "sizing.max_martingale_steps",
     "sizing.mode",
     "sizing.value",
-    "slippage.impact_frac",
-    "slippage.spread_frac",
 )

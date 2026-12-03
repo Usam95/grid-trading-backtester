@@ -24,7 +24,15 @@ from gridlab.research.execution_policy import (
     declared_fill_mode,
     require_conservative_fill_mode,
 )
-from gridlab.research.methodology import independent_fold_local_evidence
+from gridlab.research.development_holdout import (
+    DERIVATION_POLICY,
+    content_identity,
+    derive_window_contract,
+)
+from gridlab.research.methodology import (
+    development_search_binding_identity,
+    independent_fold_local_evidence,
+)
 
 
 REQUIRED_FREEZE_IDENTITIES = frozenset(
@@ -46,6 +54,8 @@ REQUIRED_FREEZE_IDENTITIES = frozenset(
         "candidate_selection_artifact",
         "ticket16_evidence",
         "ticket17_evidence",
+        "ticket18_trial_family",
+        "development_search_binding",
         "development_dataset",
         "locked_holdout_dataset",
         "finalist",
@@ -58,6 +68,8 @@ _HANDOFF_DERIVED_IDENTITIES = frozenset(
         "candidate_selection_artifact",
         "ticket16_evidence",
         "ticket17_evidence",
+        "ticket18_trial_family",
+        "development_search_binding",
         "development_dataset",
         "locked_holdout_dataset",
         "finalist",
@@ -116,6 +128,71 @@ def _time(value: str, field: str) -> datetime:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError(f"{field} must be timezone-aware")
     return parsed.astimezone(timezone.utc)
+
+
+def _validate_handoff_window_contract(contract: Mapping[str, object], field: str) -> None:
+    source = _as_mapping(contract.get("source"), f"{field} source range")
+    source_start = source.get("start")
+    if not isinstance(source_start, str):
+        raise ValueError(f"{field} source start is missing")
+    expected = derive_window_contract(
+        source_start,
+        training_months=24,
+        rolling_folds=8,
+        test_months=3,
+        holdout_months=12,
+    )
+    for section in ("source", "development", "locked_holdout"):
+        actual = _as_mapping(contract.get(section), f"{field} {section} range")
+        for boundary in ("start", "end_exclusive"):
+            if actual.get(boundary) != expected[section][boundary]:
+                raise ValueError(
+                    f"{field} {section} boundaries do not match the fixed development/holdout geometry"
+                )
+    if contract.get("geometry") != expected["geometry"]:
+        raise ValueError(f"{field} geometry does not match the fixed development/holdout contract")
+
+    source_origin = contract.get("source_origin_identity")
+    source_dataset = contract.get("source_dataset_identity")
+    source_range = contract.get("source_range_identity")
+    interval = str(contract.get("interval") or "unknown")
+    derivation_policy = str(contract.get("derivation_policy") or DERIVATION_POLICY)
+    if not all(isinstance(value, str) and value for value in (source_origin, source_dataset)):
+        raise ValueError(f"{field} source dataset identity is missing")
+    expected_source_range = content_identity(
+        "development-holdout-source-range/v1",
+        {
+            "source_origin_identity": source_origin,
+            "start": expected["source"]["start"],
+            "end_exclusive": expected["source"]["end_exclusive"],
+            "interval": interval,
+            "derivation_policy": derivation_policy,
+        },
+    )
+    if (
+        source_range != expected_source_range
+        or source.get("range_identity") != expected_source_range
+    ):
+        raise ValueError(f"{field} source range identity does not match its boundaries")
+    holdout = _as_mapping(contract.get("locked_holdout"), f"{field} locked holdout")
+    holdout_reference = {
+        "source_dataset_identity": source_dataset,
+        "source_range_identity": expected_source_range,
+        "start": expected["locked_holdout"]["start"],
+        "end_exclusive": expected["locked_holdout"]["end_exclusive"],
+        "interval": interval,
+        "derivation_policy": derivation_policy,
+    }
+    if (
+        holdout.get("required_months") != 12
+        or holdout.get("dataset_identity")
+        != content_identity("locked-holdout-range-reference/v1", holdout_reference)
+        or holdout.get("range_identity")
+        != content_identity("locked-holdout-range/v1", holdout_reference)
+        or holdout.get("identity_kind") != "SOURCE_RANGE_REFERENCE"
+        or holdout.get("sequence_identity") is not None
+    ):
+        raise ValueError(f"{field} locked-holdout identity does not match its derived range")
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,6 +350,29 @@ class HoldoutFreeze:
             raise ValueError(
                 "Ticket 18 handoff does not bind independent fold-local Ticket 16 and Ticket 17 evidence"
             )
+        source_search = _as_mapping(
+            independent_handoff.get("source_search"),
+            "Ticket 18 source Search family",
+        )
+        source_search_identity = development_search_binding_identity(
+            dict(source_search)
+        )
+        ticket17_methodology = _as_mapping(
+            ticket17_artifact.get("methodology"), "Ticket 17 methodology"
+        )
+        ticket17_search = _as_mapping(
+            ticket17_methodology.get("development_search"),
+            "Ticket 17 development Search",
+        )
+        if (
+            source_search_identity is None
+            or source_search.get("identity") != source_search_identity
+            or development_search_binding_identity(dict(ticket17_search))
+            != source_search_identity
+        ):
+            raise ValueError(
+                "Ticket 18 handoff does not bind the exact Ticket 17 Search family and candidate set"
+            )
 
         ticket16_contract = _as_mapping(
             ticket16.get("data_window_contract"), "Ticket 16 data-window contract"
@@ -286,6 +386,8 @@ class HoldoutFreeze:
                 or contract.get("holdout_exposed") is not False
             ):
                 raise ValueError("candidate handoff must preserve the development-only boundary")
+        _validate_handoff_window_contract(ticket16_contract, "Ticket 16")
+        _validate_handoff_window_contract(selection_contract, "Ticket 18")
         ticket16_development = _as_mapping(
             ticket16_contract.get("development"), "Ticket 16 development range"
         )
@@ -353,13 +455,11 @@ class HoldoutFreeze:
             or upstream.get("execution_configuration_identity") != configuration_id
             or upstream.get("ticket16_artifact_id") != ticket16_id
             or upstream.get("development_dataset_identity") != development_dataset
+            or upstream.get("development_search_identity") != source_search_identity
         ):
             raise ValueError("Ticket 16 evidence is not bound to the exact Ticket 18 finalist")
         if upstream.get("ticket17_artifact_id") != ticket17_id:
             raise ValueError("Ticket 18 finalist does not bind the exact Ticket 17 artifact")
-        ticket17_methodology = _as_mapping(
-            ticket17_artifact.get("methodology"), "Ticket 17 methodology"
-        )
         ticket17_binding = _as_mapping(
             ticket17_methodology.get("evidence_binding"),
             "Ticket 17 evidence binding",
@@ -418,15 +518,23 @@ class HoldoutFreeze:
         if execution_identities.get("selection_procedure") != selection_profile:
             raise ValueError("freeze selection procedure differs from the Ticket 18 profile")
 
-        family_id = selection.get("trial_family_identity")
+        family_id = source_search.get("family_identity")
+        trial_family_identity = selection.get("trial_family_identity")
         locked_dataset = ticket16_holdout.get("dataset_identity")
-        if not isinstance(family_id, str) or not family_id or not isinstance(locked_dataset, str):
-            raise ValueError("Ticket 18 family and Ticket 16 holdout identities are required")
+        if (
+            not isinstance(family_id, str)
+            or not family_id
+            or not isinstance(trial_family_identity, str)
+            or not trial_family_identity
+            or not isinstance(locked_dataset, str)
+        ):
+            raise ValueError("Ticket 17 Search family, Ticket 18 trial family, and Ticket 16 holdout identities are required")
         finalist_id = _identity("ticket20-finalist/v1", finalist)
         candidate_id = _identity(
             "ticket20-candidate/v1",
             {
                 "family_id": family_id,
+                "ticket18_trial_family_identity": trial_family_identity,
                 "execution_configuration_identity": configuration_id,
                 "finalist_identity": finalist_id,
             },
@@ -438,6 +546,8 @@ class HoldoutFreeze:
                 "candidate_selection_artifact": selection_id,
                 "ticket16_evidence": ticket16_id,
                 "ticket17_evidence": ticket17_id,
+                "ticket18_trial_family": trial_family_identity,
+                "development_search_binding": source_search_identity,
                 "development_dataset": development_dataset,
                 "locked_holdout_dataset": locked_dataset,
                 "finalist": finalist_id,
@@ -984,6 +1094,9 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
         "ticket20-candidate/v1",
         {
             "family_id": freeze.family_id,
+                "ticket18_trial_family_identity": freeze.identities[
+                    "ticket18_trial_family"
+                ],
             "execution_configuration_identity": freeze.identities["candidate_configuration"],
             "finalist_identity": freeze.identities["finalist"],
         },

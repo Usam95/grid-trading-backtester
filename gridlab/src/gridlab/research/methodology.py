@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from gridlab.api.facade import BacktestSpec, _build_config, _build_strategy
-from gridlab.research.development_holdout import add_months
+from gridlab.research.development_holdout import add_months, content_identity
 from gridlab.research.execution_policy import require_conservative_fill_mode
 from gridlab.research.parameter_space import APPROVED_RESEARCH_PARAMETER_PATHS
 
@@ -22,6 +22,32 @@ def _canonical(value: Any) -> str:
 def stable_identity(kind: str, value: Any) -> str:
     digest = hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
     return f"{kind}:{digest}"
+
+
+def development_search_binding_identity(search: Any) -> str | None:
+    """Return the immutable identity for a Search-bound Ticket 17 candidate pool."""
+    if not isinstance(search, dict):
+        return None
+    fields = (
+        "family_identity",
+        "request_identity",
+        "dataset_identity",
+        "range_identity",
+        "range_start",
+        "range_end_exclusive",
+        "parameter_space_identity",
+        "candidate_configurations_identity",
+    )
+    if (
+        search.get("classification") != "development_search"
+        or search.get("candidate_pool_source")
+        != "normalized_search_parameter_space/v1"
+        or any(not isinstance(search.get(field), str) or not search[field] for field in fields)
+    ):
+        return None
+    payload = {field: search[field] for field in fields}
+    payload["candidate_pool_source"] = search["candidate_pool_source"]
+    return stable_identity("ticket17-development-search-binding/v1", payload)
 
 
 def candidate_evaluation_key(evaluation: dict[str, Any]) -> tuple[int, float, str]:
@@ -46,6 +72,7 @@ def fold_selection_decision_identity(
     selection_policy_identity: str,
     candidate_evaluations: list[dict[str, Any]],
     selected_params: dict[str, Any],
+    effective_configuration_identity: str | None = None,
 ) -> str:
     return stable_identity(
         "fold-local-selection-decision/v1",
@@ -55,6 +82,8 @@ def fold_selection_decision_identity(
             "selection_policy_identity": selection_policy_identity,
             "candidate_evaluations": candidate_evaluations,
             "selected_params": selected_params,
+            **({"effective_configuration_identity": effective_configuration_identity}
+               if effective_configuration_identity is not None else {}),
         },
     )
 
@@ -210,11 +239,97 @@ def _valid_rolling_folds(
         return False, "walk-forward development data identity or boundaries are missing"
     if development_end != add_months(development_start, 48):
         return False, "walk-forward contract does not preserve the 48-month development and sealed holdout boundary"
+    holdout_start = _time(locked_holdout.get("start"))
+    holdout_end = _time(locked_holdout.get("end_exclusive"))
+    if (
+        holdout_start != development_end
+        or holdout_end != add_months(development_end, 12)
+        or locked_holdout.get("required_months") != 12
+    ):
+        return False, "locked holdout must begin at the development boundary and preserve its 12-month range"
     if (
         locked_holdout.get("values_read") is not False
         or locked_holdout.get("values_exposed") is not False
     ):
         return False, "locked holdout values must remain unread and unexposed"
+    source = contract.get("source")
+    source = source if isinstance(source, dict) else {}
+    development_only_scope = (
+        source.get("records_scope") == "development_only"
+        and locked_holdout.get("status") == "NOT_EVALUATED"
+        and all(
+            locked_holdout.get(key) is None
+            for key in ("dataset_identity", "range_identity", "sequence_identity")
+        )
+    )
+    source_dataset_identity = contract.get("source_dataset_identity")
+    source_range_identity = contract.get("source_range_identity")
+    if development_only_scope:
+        development_snapshot = contract.get("development_snapshot")
+        development_snapshot = (
+            development_snapshot if isinstance(development_snapshot, dict) else {}
+        )
+        development_sequence_identity = development.get("sequence_identity")
+        if (
+            source.get("start") != development_start.isoformat()
+            or source.get("end_exclusive") != holdout_end.isoformat()
+            or source.get("dataset_identity")
+            not in (None, development_dataset_identity)
+            or source_dataset_identity != development_dataset_identity
+            or source.get("sequence_identity") not in (None, development_sequence_identity)
+            or contract.get("source_sequence_identity") != development_sequence_identity
+            or not isinstance(source_range_identity, str)
+            or not source_range_identity
+            or source.get("range_identity") not in (None, source_range_identity)
+            or development_snapshot.get("start") != development_start.isoformat()
+            or development_snapshot.get("end_exclusive") != development_end.isoformat()
+            or development_snapshot.get("dataset_identity") != development_dataset_identity
+            or development_snapshot.get("range_identity") != development.get("range_identity")
+            or development_snapshot.get("sequence_identity") != development_sequence_identity
+            or locked_holdout.get("status") != "NOT_EVALUATED"
+            or any(
+                locked_holdout.get(key) is not None
+                for key in ("dataset_identity", "range_identity", "sequence_identity")
+            )
+        ):
+            return False, "development-only walk-forward identities or sealed holdout boundary are invalid"
+    elif isinstance(source_dataset_identity, str) and source_dataset_identity:
+        interval = str(contract.get("interval") or "unknown")
+        derivation_policy = str(
+            contract.get("derivation_policy")
+            or "calendar-slice-from-walk-forward-fold-geometry/v1"
+        )
+        expected_source_range = content_identity(
+            "development-holdout-source-range/v1",
+            {
+                "source_origin_identity": source_origin_identity,
+                "start": development_start.isoformat(),
+                "end_exclusive": holdout_end.isoformat(),
+                "interval": interval,
+                "derivation_policy": derivation_policy,
+            },
+        )
+        if source_range_identity != expected_source_range:
+            return False, "development/holdout source-range identity does not match its calendar boundary"
+        holdout_reference = {
+            "source_dataset_identity": source_dataset_identity,
+            "source_range_identity": expected_source_range,
+            "start": holdout_start.isoformat(),
+            "end_exclusive": holdout_end.isoformat(),
+            "interval": interval,
+            "derivation_policy": derivation_policy,
+        }
+        if (
+            locked_holdout.get("dataset_identity")
+            != content_identity("locked-holdout-range-reference/v1", holdout_reference)
+            or locked_holdout.get("range_identity")
+            != content_identity("locked-holdout-range/v1", holdout_reference)
+            or locked_holdout.get("identity_kind") != "SOURCE_RANGE_REFERENCE"
+            or locked_holdout.get("sequence_identity") is not None
+        ):
+            return False, "locked-holdout identities do not match the derived source range"
+    elif locked_holdout.get("status") == "READY":
+        return False, "ready locked holdout is missing its source dataset identity"
     first_training_start = development_start
 
     for expected_fold, fold in enumerate(folds, start=1):
@@ -244,6 +359,43 @@ def _valid_rolling_folds(
             return False, f"fold {expected_fold} selection does not match the sealed methodology"
 
         evaluations = selection.get("candidate_evaluations")
+        calibration = selection.get("fold_calibration")
+        expected_calibration = policy_payload.get("fold_local_price_calibration")
+        fold_configuration = selection.get("fold_configuration")
+        evaluation_base = base_configuration
+        if calibration != expected_calibration:
+            return False, f"fold {expected_fold} calibration policy does not match the sealed selection policy"
+        if calibration == "training_first_close_margin_10pct/v1":
+            if not isinstance(fold_configuration, dict):
+                return False, f"fold {expected_fold} calibration configuration is missing"
+            original_grid = base_configuration.get("grid")
+            fold_grid = fold_configuration.get("grid")
+            if not isinstance(original_grid, dict) or not isinstance(fold_grid, dict):
+                return False, f"fold {expected_fold} calibration grid is invalid"
+            anchor = selection.get("fold_calibration_anchor")
+            if (
+                isinstance(anchor, bool)
+                or not isinstance(anchor, (int, float))
+                or not math.isfinite(anchor)
+                or anchor <= 0
+            ):
+                return False, f"fold {expected_fold} training calibration anchor is invalid"
+            if (
+                {key: value for key, value in fold_configuration.items() if key != "grid"}
+                != {key: value for key, value in base_configuration.items() if key != "grid"}
+                or {key: value for key, value in fold_grid.items() if key not in {"lower", "upper"}}
+                != {key: value for key, value in original_grid.items() if key not in {"lower", "upper"}}
+                or not isinstance(fold_grid.get("lower"), (int, float))
+                or not isinstance(fold_grid.get("upper"), (int, float))
+                or not math.isfinite(fold_grid["lower"])
+                or not math.isfinite(fold_grid["upper"])
+                or not math.isclose(fold_grid["lower"], anchor * 0.9, rel_tol=1e-12)
+                or not math.isclose(fold_grid["upper"], anchor * 1.1, rel_tol=1e-12)
+            ):
+                return False, f"fold {expected_fold} calibration changes undeclared assumptions"
+            evaluation_base = fold_configuration
+        elif calibration is not None or fold_configuration is not None or selection.get("fold_calibration_anchor") is not None:
+            return False, f"fold {expected_fold} calibration policy is invalid"
         if not isinstance(evaluations, list) or len(evaluations) != len(candidate_pool):
             return False, f"fold {expected_fold} is missing its declared candidate evaluations"
         evaluation_parameters = [
@@ -259,7 +411,7 @@ def _valid_rolling_folds(
             ):
                 return False, f"fold {expected_fold} has a malformed candidate evaluation"
             expected_failure = configuration_validation_failure(
-                _candidate_configuration(base_configuration, evaluation["parameters"])
+                _candidate_configuration(evaluation_base, evaluation["parameters"])
             )
             status = evaluation.get("status")
             failures = evaluation.get("failure_reasons")
@@ -293,7 +445,7 @@ def _valid_rolling_folds(
         expected_configuration_identity = stable_identity(
             "fold-selected-configuration/v1",
             {
-                "base": base_configuration,
+                "base": evaluation_base,
                 "params": selected_params,
             },
         )
@@ -367,6 +519,8 @@ def _valid_rolling_folds(
             selection_policy_identity=selection_policy_identity,
             candidate_evaluations=evaluations,
             selected_params=selected_params,
+            effective_configuration_identity=selection.get("selected_configuration_identity")
+            if calibration else None,
         )
         if selection.get("decision_identity") != expected_decision_identity:
             return False, f"fold {expected_fold} selection decision identity is invalid"
@@ -645,11 +799,6 @@ def independent_fold_local_evidence(
         or candidate_eligibility.get("proposed_symbol_eligible") is not joint_proposed
     ):
         return False, "Ticket 17 joint methodology/economic breadth does not match symbol evidence"
-    if not joint_passes:
-        return False, str(
-            candidate_eligibility.get("reason")
-            or "Ticket 17 joint methodology/economic candidate gate did not pass"
-        )
     if not qualifies:
         detail = "; ".join(f"{key}: {value}" for key, value in sorted(details.items()))
         return False, (
@@ -657,4 +806,9 @@ def independent_fold_local_evidence(
             f"and an independently selected proposed symbol; {len(eligible_canonical)} "
             f"canonical and proposed={proposed_eligible} qualify. {detail}"
         ).strip()
+    if not joint_passes:
+        return True, (
+            "Ticket 17 independent rolling methodology passed; its separate "
+            "joint methodology/economic candidate gate did not pass"
+        )
     return True, "Ticket 17 required panel symbols and proposed symbol have independent rolling folds"

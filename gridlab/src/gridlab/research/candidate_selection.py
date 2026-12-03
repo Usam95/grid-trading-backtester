@@ -24,7 +24,10 @@ from gridlab.research.execution_policy import (
     normalize_research_spec,
 )
 from gridlab.research.execution_identity import execution_configuration_identity
-from gridlab.research.methodology import independent_fold_local_evidence
+from gridlab.research.methodology import (
+    development_search_binding_identity,
+    independent_fold_local_evidence,
+)
 from gridlab.research.development_holdout import (
     DERIVATION_POLICY,
     slice_development_records,
@@ -84,6 +87,36 @@ def _artifact_id(artifact: Any) -> str | None:
         return None
     artifact_id = identity.get("artifact_id")
     return artifact_id if isinstance(artifact_id, str) else None
+
+
+def _ticket17_development_search_binding(artifact: Any) -> dict[str, Any] | None:
+    if not isinstance(artifact, dict):
+        return None
+    methodology = artifact.get("methodology")
+    methodology = methodology if isinstance(methodology, dict) else {}
+    search = methodology.get("development_search")
+    identity = development_search_binding_identity(search)
+    if identity is None or not isinstance(search, dict):
+        return None
+    top_level_search = artifact.get("development_search")
+    if top_level_search is not None and development_search_binding_identity(top_level_search) != identity:
+        return None
+    fields = (
+        "family_identity",
+        "request_identity",
+        "dataset_identity",
+        "range_identity",
+        "range_start",
+        "range_end_exclusive",
+        "parameter_space_identity",
+        "candidate_configurations_identity",
+    )
+    return {
+        "classification": "development_search",
+        "candidate_pool_source": "normalized_search_parameter_space/v1",
+        **{field: search[field] for field in fields},
+        "identity": identity,
+    }
 
 
 def _canonical(value: Any) -> str:
@@ -611,6 +644,32 @@ def select_candidates(
         },
         "trial-family/v1",
     )
+    candidate_search_bindings: list[dict[str, Any] | None] = []
+    for trial in trials:
+        if trial.get("duplicate") or not trial.get("valid"):
+            continue
+        candidate_spec = deepcopy(development_base)
+        for key, value in trial["parameters"].items():
+            _set_path(candidate_spec, key, value)
+        expected_identity = execution_configuration_identity(
+            candidate_spec,
+            development_dataset_identity=development_dataset_identity,
+            interval=development_interval,
+        )
+        ticket17_candidate, _ = _artifact_for_identity(ticket17, expected_identity)
+        candidate_search_bindings.append(
+            _ticket17_development_search_binding(ticket17_candidate)
+        )
+    available_search_bindings = [
+        binding for binding in candidate_search_bindings if binding is not None
+    ]
+    binding_identities = {binding["identity"] for binding in available_search_bindings}
+    source_search = (
+        available_search_bindings[0]
+        if available_search_bindings
+        and len(binding_identities) == 1
+        else None
+    )
     outcomes: list[dict[str, Any]] = []
     for trial in trials:
         candidate_spec = deepcopy(development_base)
@@ -662,6 +721,10 @@ def select_candidates(
             ticket17_independent, ticket17_method_reason = independent_fold_local_evidence(
                 ticket17_evidence
             )
+            ticket17_search = _ticket17_development_search_binding(ticket17_evidence)
+            ticket17_search_bound = (
+                source_search is not None and ticket17_search == source_search
+            )
             gates = _gate_values(ticket16_evidence or {}, "ticket16") + _gate_values(
                 ticket17_evidence or {}, "ticket17"
             )
@@ -677,6 +740,12 @@ def select_candidates(
                         "ticket17_execution_identity",
                         ticket17_evidence is not None,
                         ticket17_binding_error or "Ticket 17 execution identity matches this trial",
+                        source="ticket17",
+                    ),
+                    _gate(
+                        "ticket17_search_family_identity",
+                        ticket17_search_bound,
+                        "Ticket 17 evidence must bind the same immutable Search family, request, data, parameter space, and candidate set across the candidate family",
                         source="ticket17",
                     ),
                 ]
@@ -871,17 +940,29 @@ def select_candidates(
                         "ticket17_artifact_id": _artifact_id(ticket17_evidence),
                         "execution_configuration_identity": expected_execution_identity,
                         "development_dataset_identity": development_dataset_identity,
+                        "development_search_identity": (
+                            ticket17_search.get("identity")
+                            if ticket17_search is not None
+                            else None
+                        ),
                     },
                     "methodology": {
                         "independent_oos_evidence": {
                             "classification": "independent_out_of_sample_evidence"
-                            if ticket16_independent and ticket17_independent
+                            if ticket16_independent
+                            and ticket17_independent
+                            and ticket17_search_bound
                             else "not_independent_out_of_sample_evidence",
-                            "eligible": ticket16_independent and ticket17_independent,
+                            "eligible": ticket16_independent
+                            and ticket17_independent
+                            and ticket17_search_bound,
                             "evidence_path": "ticket16_and_ticket17_rolling_primary",
                             "selection_exposed": False
-                            if ticket16_independent and ticket17_independent
+                            if ticket16_independent
+                            and ticket17_independent
+                            and ticket17_search_bound
                             else None,
+                            "source_search": ticket17_search,
                             "ticket16": {
                                 "eligible": ticket16_independent,
                                 "reason": ticket16_method_reason,
@@ -893,13 +974,19 @@ def select_candidates(
                                 "artifact_id": _artifact_id(ticket17_evidence),
                             },
                             "reason": (
-                                "Both upstream artifacts use independent, past-only rolling fold selection."
-                                if ticket16_independent and ticket17_independent
+                                "Both upstream artifacts use independent, past-only rolling fold selection and Ticket 17 is bound to the exact Search family."
+                                if ticket16_independent
+                                and ticket17_independent
+                                and ticket17_search_bound
                                 else "; ".join(
                                     reason
                                     for allowed, reason in (
                                         (ticket16_independent, ticket16_method_reason),
                                         (ticket17_independent, ticket17_method_reason),
+                                        (
+                                            ticket17_search_bound,
+                                            "Ticket 17 Search family, request, data, parameter space, or candidate set is missing or inconsistent",
+                                        ),
                                     )
                                     if not allowed
                                 )
@@ -927,9 +1014,22 @@ def select_candidates(
     )
     finalist = eligible[0] if eligible else None
     status = "ELIGIBLE_FOR_TICKET_20_HANDOFF" if finalist else "NO_ELIGIBLE_CANDIDATE"
-    source_methodology = (
-        finalist.get("methodology") if finalist else (outcomes[0].get("methodology") if outcomes else None)
-    )
+    source_methodology = finalist.get("methodology") if finalist else None
+    if source_methodology is None:
+        source_methodology = next(
+            (
+                trial.get("methodology")
+                for trial in outcomes
+                if isinstance(trial.get("methodology"), dict)
+                and isinstance(trial["methodology"].get("independent_oos_evidence"), dict)
+                and trial["methodology"]["independent_oos_evidence"].get("eligible") is True
+                and trial["methodology"]["independent_oos_evidence"].get("source_search")
+                == source_search
+            ),
+            outcomes[0].get("methodology") if outcomes else None,
+        )
+    if source_methodology is None and outcomes:
+        source_methodology = outcomes[0].get("methodology")
     independent_methodology = (
         source_methodology.get("independent_oos_evidence")
         if isinstance(source_methodology, dict)
@@ -943,6 +1043,8 @@ def select_candidates(
         == "independent_out_of_sample_evidence"
         and independent_methodology.get("eligible") is True
         and independent_methodology.get("selection_exposed") is False
+        and isinstance(independent_methodology.get("source_search"), dict)
+        and independent_methodology.get("source_search") == source_search
     )
     independent_handoff_eligible = bool(finalist) and upstream_independent
     methodology_reason = independent_methodology.get("reason")
@@ -951,16 +1053,9 @@ def select_candidates(
             "Upstream evidence is not independently selected fold-local evidence."
         )
     elif not finalist:
-        rejected_reasons = sorted(
-            {
-                str(reason)
-                for outcome in outcomes
-                for reason in outcome.get("failure_reasons", [])
-            }
+        methodology_reason = (
+            "Independent methodology requirements passed; no Ticket 18 candidate passed all backend hard gates."
         )
-        methodology_reason = "Upstream evidence is independently selected, but no Ticket 18 candidate passed all backend hard gates."
-        if rejected_reasons:
-            methodology_reason += " Reasons: " + "; ".join(rejected_reasons)
     else:
         methodology_reason = methodology_reason or (
             "The candidate uses independent, past-only rolling fold selection."
@@ -978,9 +1073,10 @@ def select_candidates(
                 "classification": "independent_out_of_sample_evidence"
                 if upstream_independent
                 else "not_independent_out_of_sample_evidence",
-                "eligible": independent_handoff_eligible,
+                "eligible": upstream_independent,
                 "evidence_path": "ticket16_and_ticket17_rolling_primary",
-                "selection_exposed": False if independent_handoff_eligible else None,
+                "selection_exposed": False if upstream_independent else None,
+                "source_search": source_search,
                 "ticket16_artifact_id": independent_methodology.get("ticket16", {}).get(
                     "artifact_id"
                 ),
@@ -988,6 +1084,12 @@ def select_candidates(
                     "artifact_id"
                 ),
                 "reason": methodology_reason,
+            },
+            "ticket20_candidate_handoff": {
+                "eligible": independent_handoff_eligible,
+                "reason": None
+                if independent_handoff_eligible
+                else "A finalist must pass all Ticket 18 hard gates and the independent methodology prerequisite.",
             },
         },
         "execution_policy": execution_policy,

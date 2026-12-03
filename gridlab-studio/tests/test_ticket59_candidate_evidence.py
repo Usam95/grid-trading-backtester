@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import warnings
 from datetime import datetime, timedelta, timezone
+from importlib import import_module
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from backend.research_candidate_binding import (
     LosslessConversionError,
     UnmappedFieldError,
     assert_engine_parity,
+    _fold_selection_contract,
     bind_candidate_panel_job,
     effective_spec_to_backtest_request,
 )
@@ -48,14 +50,18 @@ from gridlab.research.panel_robustness import (
     REQUIRED_HARD_GATE_MANIFEST,
     REQUIRED_SECTIONS,
 )
-from gridlab.research.development_holdout import add_months
+from gridlab.research.development_holdout import add_months, split_records
 from gridlab.research.methodology import (
     fold_selection_decision_identity,
     independent_fold_local_evidence,
+    _valid_rolling_folds,
     stable_identity,
 )
 
 warnings.filterwarnings("ignore", message="Field name")
+
+panel_robustness_module = import_module("gridlab.research.panel_robustness")
+walk_forward_module = import_module("gridlab.research.walk_forward")
 
 UTC = timezone.utc
 SELECTION_START = datetime(2025, 1, 1, tzinfo=UTC)
@@ -537,6 +543,171 @@ def test_candidate_binding_uses_bound_search_domains_when_operator_status_omits_
     ]
 
 
+def test_search_bound_ticket17_request_reaches_real_fold_local_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bound = _bind()
+    fold_selection = bound.binding.fold_selection.model_dump(mode="json")
+    assert fold_selection["candidate_pool_source"] == "normalized_search_parameter_space/v1"
+    assert fold_selection["parameter_space"] == {"grid.levels": [12, 13]}
+
+    start = datetime(2021, 7, 1, tzinfo=UTC)
+    records = []
+    for index in range(48):
+        month_index = start.year * 12 + start.month - 1 + index
+        timestamp = datetime(
+            month_index // 12,
+            month_index % 12 + 1,
+            1,
+            tzinfo=UTC,
+        )
+        price = 100.0 + index % 4
+        records.append(
+            {
+                "timestamp": timestamp.isoformat(),
+                "open": price,
+                "high": price + 1.0,
+                "low": price - 1.0,
+                "close": price,
+                "volume": 10.0,
+            }
+        )
+    base = {
+        "symbol": _selection().symbol,
+        "initial_cash": 250.0,
+        "grid": {
+            "levels": 12,
+            "lower": 85.0,
+            "upper": 115.0,
+            "direction": "neutral",
+        },
+        "sizing": {"mode": "fixed_quote", "value": 50.0},
+        "data": {
+            "kind": "dataframe",
+            "start": start.isoformat(),
+            "end_exclusive": datetime(2025, 7, 1, tzinfo=UTC).isoformat(),
+            "interval": "1mo",
+            "dataset_identity": "synthetic-development-source:ticket113",
+            "records": records,
+        },
+    }
+    base["panel_candidate_configurations"] = fold_selection["candidate_configurations"]
+    base["panel_fold_selection_contract"] = fold_selection
+    development_contract = split_records(
+        records,
+        training_months=24,
+        rolling_folds=8,
+        test_months=3,
+        source_start=start,
+        source_end=datetime(2026, 7, 1, tzinfo=UTC),
+        source_origin_identity="synthetic-source-origin:ticket113",
+        source_dataset_identity="synthetic-backend-source-dataset:ticket113",
+        symbol=_selection().symbol,
+        interval="1mo",
+        derivation_policy="calendar-slice-from-walk-forward-fold-geometry/v1",
+    ).contract
+    development_contract["development_only"] = True
+    development_contract["holdout_exposed"] = False
+    development_contract["source"]["records_scope"] = "development_only"
+    base["development_holdout_contracts"] = {
+        _selection().symbol: development_contract
+    }
+
+    def deterministic_run(spec, *, include_trades=True, **_kwargs):
+        level = spec.get("grid", {}).get("levels", 12)
+        score = 1.0 if level == 13 else 0.0
+        return {
+            "metrics": {
+                "deflated_sharpe": score,
+                "max_drawdown": -0.01,
+                "total_return": 0.01,
+                "n_trades": 1,
+            },
+            "final_equity": 250.0 + level,
+            "trades": [],
+        }
+
+    monkeypatch.setattr(walk_forward_module, "run_backtest", deterministic_run)
+    result = panel_robustness_module._panel_symbol_result(
+        base,
+        _selection().symbol,
+        records,
+        fold_selection["parameter_space"],
+    )
+
+    assert "walk_forward" in result, result.get("reason") or result
+    evidence = result["walk_forward"]
+    methodology = evidence["methodology"]
+    assert methodology["development_search"]["family_identity"] == fold_selection[
+        "search_family_identity"
+    ]
+    assert methodology["parameter_space"]["identity"]
+    assert methodology["selection_policy"]["identity"]
+    assert methodology["independent_oos_evidence"]["eligible"] is True
+    independently_eligible, methodology_reason = _valid_rolling_folds(
+        evidence["rolling_primary"]["folds"],
+        methodology,
+        evidence["data_window_contract"],
+    )
+    assert independently_eligible is True, methodology_reason
+    rolling_folds = evidence["rolling_primary"]["folds"]
+    assert all(fold["selection"]["candidate_count"] == 2 for fold in rolling_folds)
+    assert all(fold["selected_params"] == {"grid.levels": 13} for fold in rolling_folds)
+
+
+@pytest.mark.parametrize(
+    ("path", "values"),
+    [
+        ("bootstrap.base_fraction", [0.2, 0.3]),
+        ("constraints.max_open_orders", [20, 30]),
+        ("fees.taker", [0.001, 0.002]),
+        ("fill.mode", ["conservative", "optimistic"]),
+        ("slippage.spread_frac", [0.0, 0.001]),
+    ],
+)
+def test_search_binding_rejects_fixed_assumption_and_ceiling_domains(
+    path: str,
+    values: list[Any],
+) -> None:
+    search_job = _search_job(
+        "project-59",
+        job_id=f"search-fixed-{path}",
+        trials=[
+            _completed_trial(0).model_copy(
+                update={
+                    "parameters": {path: values[0]},
+                    "configuration_identity": "candidate-0",
+                }
+            )
+        ],
+    )
+    preview = search_job.preview.model_copy(
+        update={
+            "dataset_identity": _selection().dataset_identity,
+            "range_identity": _selection().range_identity,
+            "execution_mode": "parameter_search",
+            "normalized_domains": [ResearchSearchDomain(path=path, values=values)],
+        }
+    )
+    identity = search_job.identity.model_copy(
+        update={
+            "dataset": _selection().dataset_identity,
+            "range": _selection().range_identity,
+        }
+    )
+    backend_job = search_job.model_copy(update={"preview": preview, "identity": identity})
+
+    with pytest.raises(CandidateBindingError, match="fixed evidence assumptions or operational ceilings"):
+        _fold_selection_contract(
+            search_job=backend_job,
+            project_id="project-59",
+            candidate_ordinal=0,
+            candidate_configuration_identity="candidate-0",
+            selection=_selection(),
+            selected_trial=backend_job.trials[0],
+        )
+
+
 def _artifact_value(gate: dict[str, Any]) -> Any:
     check = gate["check"]
     if check == "true":
@@ -578,23 +749,35 @@ def _synthetic_walk_forward_contract(symbol: str) -> dict[str, Any]:
     start = datetime(2020, 1, 1, tzinfo=UTC)
     development_end = add_months(start, 48)
     source_end = add_months(development_end, 12)
+    development_identity = f"{symbol}-development-data"
+    range_identity = f"{symbol}-development-range"
     return {
         "source_origin_identity": f"synthetic-source-origin:{symbol}",
+        "source_dataset_identity": development_identity,
+        "source_range_identity": f"{symbol}-source-range",
         "interval": "1mo",
         "source": {
             "start": start.isoformat(),
             "end_exclusive": source_end.isoformat(),
             "records_scope": "development_only",
         },
+        "development_snapshot": {
+            "start": start.isoformat(),
+            "end_exclusive": development_end.isoformat(),
+            "dataset_identity": development_identity,
+            "range_identity": range_identity,
+            "sequence_identity": None,
+        },
         "development": {
             "status": "READY",
             "start": start.isoformat(),
             "end_exclusive": development_end.isoformat(),
-            "dataset_identity": f"{symbol}-development-data",
-            "range_identity": f"{symbol}-development-range",
+            "dataset_identity": development_identity,
+            "range_identity": range_identity,
         },
         "locked_holdout": {
             "status": "NOT_EVALUATED",
+            "required_months": 12,
             "start": development_end.isoformat(),
             "end_exclusive": source_end.isoformat(),
             "values_read": False,

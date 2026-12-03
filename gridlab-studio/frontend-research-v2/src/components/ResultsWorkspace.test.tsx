@@ -705,7 +705,7 @@ describe("ResultsWorkspace", () => {
       .toContain("audit=walk_forward_BTCEUR_rolling_primary");
     expect(screen.getByRole("link", { name: "Audit development coverage range" }).getAttribute("href"))
       .toContain("audit=walk_forward_BTCEUR_rolling_primary");
-    expect(screen.getByRole("link", { name: "Audit walk-forward artifact identity" }).getAttribute("href"))
+    expect(screen.getByRole("link", { name: "Audit source walk-forward artifact identity" }).getAttribute("href"))
       .toContain("audit=walk_forward_BTCEUR_rolling_primary");
     expect(screen.getByRole("link", { name: "Review fold 1 evidence" }).getAttribute("href"))
       .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");

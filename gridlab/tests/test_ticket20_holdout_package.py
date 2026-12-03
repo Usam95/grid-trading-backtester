@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -22,9 +23,16 @@ from gridlab.research.holdout_package import (
     seal_package,
     transfer_package,
 )
-from gridlab.research.development_holdout import add_months
+from gridlab.research.development_holdout import (
+    DERIVATION_POLICY,
+    add_months,
+    content_identity,
+    derive_window_contract,
+)
 from gridlab.research.methodology import (
+    development_search_binding_identity,
     fold_selection_decision_identity,
+    independent_fold_local_evidence,
     stable_identity,
 )
 from gridlab.research.panel_robustness import PANEL_SYMBOLS, REQUIRED_PANEL_SYMBOLS
@@ -42,28 +50,68 @@ def _walk_forward_window_contract(
     *,
     holdout_ready: bool,
 ) -> dict:
-    development_end = add_months(source_start, 48)
-    source_end = add_months(development_end, 12)
+    base = derive_window_contract(
+        source_start,
+        training_months=24,
+        rolling_folds=8,
+        test_months=3,
+        holdout_months=12,
+    )
+    origin_identity = f"synthetic-source-origin:{symbol}"
+    source_dataset_identity = f"synthetic-source-dataset:{symbol}"
+    interval = "1mo"
+    source_range_identity = content_identity(
+        "development-holdout-source-range/v1",
+        {
+            "source_origin_identity": origin_identity,
+            "start": base["source"]["start"],
+            "end_exclusive": base["source"]["end_exclusive"],
+            "interval": interval,
+            "derivation_policy": DERIVATION_POLICY,
+        },
+    )
+    holdout_reference = {
+        "source_dataset_identity": source_dataset_identity,
+        "source_range_identity": source_range_identity,
+        "start": base["locked_holdout"]["start"],
+        "end_exclusive": base["locked_holdout"]["end_exclusive"],
+        "interval": interval,
+        "derivation_policy": DERIVATION_POLICY,
+    }
     return {
-        "source_origin_identity": f"synthetic-source-origin:{symbol}",
-        "interval": "1mo",
+        **base,
+        "development_only": True,
+        "holdout_exposed": False,
+        "source_origin_identity": origin_identity,
+        "source_dataset_identity": source_dataset_identity,
+        "source_range_identity": source_range_identity,
+        "interval": interval,
+        "derivation_policy": DERIVATION_POLICY,
         "source": {
-            "start": source_start.isoformat(),
-            "end_exclusive": source_end.isoformat(),
+            **base["source"],
+            "dataset_identity": source_dataset_identity,
+            "range_identity": source_range_identity,
+            "sequence_identity": None,
+            "identity_kind": "BACKEND_SOURCE_DATASET",
             "records_scope": "development_only",
         },
         "development": {
+            **base["development"],
             "status": "READY",
             "start": source_start.isoformat(),
-            "end_exclusive": development_end.isoformat(),
+            "end_exclusive": base["development"]["end_exclusive"],
             "dataset_identity": development_dataset_identity,
             "range_identity": f"synthetic-development-range:{symbol}",
         },
         "locked_holdout": {
+            **base["locked_holdout"],
             "status": "READY" if holdout_ready else "NOT_EVALUATED",
-            "start": development_end.isoformat(),
-            "end_exclusive": source_end.isoformat(),
-            "dataset_identity": "synthetic-locked-holdout" if holdout_ready else None,
+            "dataset_identity": content_identity(
+                "locked-holdout-range-reference/v1", holdout_reference
+            ),
+            "range_identity": content_identity("locked-holdout-range/v1", holdout_reference),
+            "sequence_identity": None,
+            "identity_kind": "SOURCE_RANGE_REFERENCE",
             "values_read": False,
             "values_exposed": False,
         },
@@ -253,8 +301,30 @@ def _independent_ticket17_artifact(
     execution_configuration_identity: str = "synthetic-execution-configuration:candidate",
     development_dataset_identity: str = "development-dataset",
     source_start: datetime = datetime(2021, 1, 1, tzinfo=timezone.utc),
+    search_request_identity: str = "synthetic-ticket17-search-request",
 ) -> dict:
     symbols = list(PANEL_SYMBOLS)
+    search_space_identity = stable_identity(
+        "synthetic-search-space/v1", {"grid.levels": [8, 12]}
+    )
+    search_candidates_identity = stable_identity(
+        "synthetic-search-candidates/v1",
+        [{"grid.levels": 8}, {"grid.levels": 12}],
+    )
+    source_search = {
+        "classification": "development_search",
+        "candidate_pool_source": "normalized_search_parameter_space/v1",
+        "family_identity": "synthetic-ticket17-search-family",
+        "request_identity": search_request_identity,
+        "dataset_identity": development_dataset_identity,
+        "range_identity": "synthetic-ticket17-search-range",
+        "range_start": source_start.isoformat(),
+        "range_end_exclusive": add_months(source_start, 1).isoformat(),
+        "parameter_space_identity": search_space_identity,
+        "candidate_configurations_identity": search_candidates_identity,
+    }
+    source_search["identity"] = development_search_binding_identity(source_search)
+    assert source_search["identity"] is not None
     rows = []
     method_rows = []
     frozen_exposure = {}
@@ -328,7 +398,7 @@ def _independent_ticket17_artifact(
             "genuine_fold_local_parameter_selection": "COMPUTED",
             "rolling_walk_forward_evaluation": "COMPUTED",
             "expanding_window_sensitivity": "COMPUTED",
-            "development_search": "NOT_BOUND",
+            "development_search": "BOUND",
             "independent_out_of_sample_evidence": "ELIGIBLE",
             "locked_promotion_holdout": "SEALED_NOT_EVALUATED",
         },
@@ -349,7 +419,7 @@ def _independent_ticket17_artifact(
             "execution_configuration_identity": execution_configuration_identity,
             "development_dataset_identity": development_dataset_identity,
         },
-        "development_search": {"status": "NOT_BOUND"},
+        "development_search": source_search,
         "locked_promotion_holdout": {
             "classification": "locked_promotion_holdout",
             "status": "SEALED_NOT_EVALUATED",
@@ -360,6 +430,7 @@ def _independent_ticket17_artifact(
     methodology["identity"] = stable_identity("ticket113-panel-methodology/v1", methodology)
     artifact = {
         "schema": "panel-regime-adverse-evidence/v1",
+        "development_search": source_search,
         "data_window_contracts": {
             symbol: _walk_forward_window_contract(
                 symbol,
@@ -400,37 +471,24 @@ def _candidate_handoff_artifacts(
     family: str = "family",
     holdout_end: str = "2026-01-01T00:00:00Z",
     holdout_start: str = "2025-01-01T00:00:00Z",
+    search_request_identity: str = "synthetic-ticket17-search-request",
 ) -> tuple[dict, dict, dict, dict[str, str]]:
     configuration_id = f"synthetic-execution-configuration:{candidate}"
     holdout_start_at = datetime.fromisoformat(holdout_start.replace("Z", "+00:00"))
     development_start = add_months(holdout_start_at, -48)
     source_origin_identity = "synthetic-source-origin:BTCEUR"
-    data_window = {
-        "development_only": True,
-        "holdout_exposed": False,
-        "source_origin_identity": source_origin_identity,
-        "interval": "1mo",
-        "source": {
-            "start": development_start.isoformat(),
-            "end_exclusive": holdout_end,
-            "records_scope": "development_only",
-        },
-        "development": {
-            "status": "READY",
-            "dataset_identity": "development-dataset",
-            "start": development_start.isoformat(),
-            "end_exclusive": holdout_start,
-            "range_identity": "synthetic-development-range:BTCEUR",
-        },
-        "locked_holdout": {
-            "status": "READY",
-            "dataset_identity": "locked-holdout-dataset",
-            "start": holdout_start,
-            "end_exclusive": holdout_end,
-            "values_read": False,
-            "values_exposed": False,
-        },
-    }
+    data_window = _walk_forward_window_contract(
+        "BTCEUR", development_start, "development-dataset", holdout_ready=True
+    )
+    requested_holdout_end = datetime.fromisoformat(
+        holdout_end.replace("Z", "+00:00")
+    ).astimezone(timezone.utc)
+    derived_holdout_end = datetime.fromisoformat(
+        data_window["locked_holdout"]["end_exclusive"]
+    )
+    if requested_holdout_end != derived_holdout_end:
+        data_window["source"]["end_exclusive"] = holdout_end
+        data_window["locked_holdout"]["end_exclusive"] = holdout_end
     ticket16 = {
         "schema": "walk-forward-return-activity-evidence/v1",
         "provenance": {"computed": True, "unverified_sections": []},
@@ -456,8 +514,12 @@ def _candidate_handoff_artifacts(
         execution_configuration_identity=configuration_id,
         development_dataset_identity="development-dataset",
         source_start=development_start,
+        search_request_identity=search_request_identity,
     )
     ticket17_id = ticket17["identity"]["artifact_id"]
+    source_search = ticket17["methodology"]["development_search"]
+    source_search_identity = development_search_binding_identity(source_search)
+    assert source_search_identity is not None
     finalist = {
         "outcome": "ELIGIBLE",
         "failure_reasons": [],
@@ -470,6 +532,7 @@ def _candidate_handoff_artifacts(
                 "selection_exposed": False,
                 "ticket16": {"artifact_id": ticket16["identity"]["artifact_id"]},
                 "ticket17": {"artifact_id": ticket17_id},
+                "source_search": source_search,
             }
         },
         "upstream_evidence": {
@@ -477,6 +540,7 @@ def _candidate_handoff_artifacts(
             "ticket17_artifact_id": ticket17_id,
             "execution_configuration_identity": configuration_id,
             "development_dataset_identity": "development-dataset",
+            "development_search_identity": source_search_identity,
         },
     }
     selection = {
@@ -499,6 +563,7 @@ def _candidate_handoff_artifacts(
                 "selection_exposed": False,
                 "ticket16_artifact_id": ticket16["identity"]["artifact_id"],
                 "ticket17_artifact_id": ticket17_id,
+                "source_search": source_search,
             }
         },
     }
@@ -549,8 +614,15 @@ def _rebind_selection_to_ticket17(selection: dict, ticket17_artifact_id: str) ->
     )
 
 
-def freeze(candidate: str = "candidate", family: str = "family") -> HoldoutFreeze:
-    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts(candidate, family)
+def freeze(
+    candidate: str = "candidate",
+    family: str = "family",
+    *,
+    search_request_identity: str = "synthetic-ticket17-search-request",
+) -> HoldoutFreeze:
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts(
+        candidate, family, search_request_identity=search_request_identity
+    )
     return HoldoutFreeze.from_candidate_handoff(
         ticket16_artifact=ticket16,
         ticket17_artifact=ticket17,
@@ -767,6 +839,26 @@ def test_ticket20_rejects_misclassified_ticket18_finalist_methodology() -> None:
         )
 
 
+def test_ticket20_rejects_a_resealed_nonadjacent_candidate_holdout_range() -> None:
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts()
+    selection["data_window_contract"] = deepcopy(selection["data_window_contract"])
+    selection["data_window_contract"]["locked_holdout"]["start"] = (
+        "2025-02-01T00:00:00+00:00"
+    )
+    selection_payload = {key: value for key, value in selection.items() if key != "identity"}
+    selection["identity"]["artifact_id"] = _content_identity(
+        "candidate-selection/v1:sha256", selection_payload
+    )
+
+    with pytest.raises(ValueError, match="Ticket 18 locked_holdout boundaries"):
+        HoldoutFreeze.from_candidate_handoff(
+            ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
+            candidate_selection_artifact=selection,
+            execution_identities=execution_identities,
+        )
+
+
 def test_ticket20_rejects_a_misclassified_ticket17_artifact() -> None:
     ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts()
     nested = ticket17["panel"]["symbol_results"][0]["walk_forward"]
@@ -954,17 +1046,66 @@ def test_ticket20_historical_v1_package_is_readable_but_cannot_advance(
 
 def test_second_candidate_is_rejected_by_durable_family_claim(tmp_path: Path) -> None:
     store = SQLiteHoldoutPackageStore(tmp_path / "holdout.sqlite3")
-    evaluate(store, freeze("candidate-a"))
+    evaluate(
+        store,
+        freeze("candidate-a", search_request_identity="search-request:omitted-default-seed"),
+    )
     calls: list[str] = []
 
     with pytest.raises(ValueError, match="already consumed"):
         evaluate(
             store,
-            freeze("candidate-b"),
+            freeze("candidate-b", search_request_identity="search-request:explicit-default-seed"),
             minute_runner=lambda: calls.append("minute") or path(),
             event_runner=lambda: calls.append("event") or path(fingerprint="b"),
         )
     assert calls == []
+
+
+def test_holdout_family_is_bound_to_source_search_not_ticket18_trial_seed() -> None:
+    first = freeze(
+        "candidate-a",
+        family="ticket18-family-a",
+        search_request_identity="search-request:omitted-default-seed",
+    )
+    second = freeze(
+        "candidate-b",
+        family="ticket18-family-b",
+        search_request_identity="search-request:explicit-default-seed",
+    )
+
+    assert first.family_id == second.family_id
+    assert first.family_id == "synthetic-ticket17-search-family"
+    assert (
+        first.identities["development_search_binding"]
+        != second.identities["development_search_binding"]
+    )
+    assert first.candidate_id != second.candidate_id
+
+
+def test_ticket113_independent_methodology_can_pass_when_economic_breadth_fails() -> None:
+    artifact = _independent_ticket17_artifact()
+    for row in artifact["panel"]["symbol_results"]:
+        row["rolling_passed"] = False
+        row["expanding_passed"] = False
+    artifact["panel"]["breadth_rule"].update(
+        symbols_passing=0,
+        proposed_symbol_passing=False,
+        passed=False,
+    )
+    artifact["methodology"]["panel_candidate_eligibility"].update(
+        passed=False,
+        eligible_symbol_count=0,
+        eligible_symbols=[],
+        proposed_symbol_eligible=False,
+        reason="synthetic economic breadth failure",
+    )
+    _reseal_ticket17(artifact)
+
+    eligible, reason = independent_fold_local_evidence(artifact)
+
+    assert eligible is True
+    assert "separate" in reason
 
 
 def test_prepare_seal_transfer_and_admit_are_distinct_no_paper_actions(tmp_path: Path) -> None:
@@ -1021,7 +1162,7 @@ def test_freeze_requires_exactly_twelve_months_and_complete_identities() -> None
     ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts(
         holdout_end="2025-12-01T00:00:00Z"
     )
-    with pytest.raises(ValueError, match="12 consecutive months"):
+    with pytest.raises(ValueError, match="locked holdout must begin at the development boundary"):
         HoldoutFreeze.from_candidate_handoff(
             ticket16_artifact=ticket16,
             ticket17_artifact=ticket17,
@@ -1053,7 +1194,7 @@ def test_consumption_and_package_lifecycle_survive_store_restart(tmp_path: Path)
 
     reopened = SQLiteHoldoutPackageStore(database)
     loaded = reopened.load(sealed.package_id)
-    assert reopened.consumed_candidate("family") == frozen.candidate_id
+    assert reopened.consumed_candidate(frozen.family_id) == frozen.candidate_id
     assert loaded == sealed
 
     calls: list[str] = []

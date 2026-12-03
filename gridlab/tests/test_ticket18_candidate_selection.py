@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import pytest
+from copy import deepcopy
 from datetime import datetime, timezone
 
+import gridlab.research.candidate_selection as candidate_selection_module
 from gridlab.research.candidate_selection import (
     APPROVED_SEARCH_PARAMETERS,
+    _development_input,
     _required_manifest_gates,
     enumerate_trials,
     select_candidates,
 )
+from gridlab.research.execution_identity import execution_configuration_identity
+from gridlab.research.methodology import development_search_binding_identity
 from gridlab.research.walk_forward import REQUIRED_HARD_GATE_MANIFEST
 from gridlab.research.development_holdout import add_months
 
@@ -146,6 +151,121 @@ def test_ticket18_fails_closed_when_upstream_evidence_omits_fill_mode() -> None:
     )
 
     assert "ticket16_conservative_fill_mode" in artifact["trials"][0]["failure_reasons"]
+
+
+@pytest.mark.parametrize(
+    ("binding_mode", "methodology_eligible"),
+    [
+        ("matching", True),
+        ("different_search_family", False),
+        ("wrong_candidate_identity", False),
+        ("missing_sibling", True),
+    ],
+)
+def test_ticket18_binds_exact_search_family_without_conflating_economic_gates(
+    monkeypatch: pytest.MonkeyPatch,
+    binding_mode: str,
+    methodology_eligible: bool,
+) -> None:
+    monkeypatch.setattr(
+        candidate_selection_module,
+        "independent_fold_local_evidence",
+        lambda _artifact: (True, "synthetic independent fold-local evidence"),
+    )
+    base = _development_base()
+    development_base, contract = _development_input(base)
+    execution_ids = {}
+    for level in (8, 12):
+        candidate = deepcopy(development_base)
+        candidate.setdefault("grid", {})["levels"] = level
+        execution_ids[level] = execution_configuration_identity(
+            candidate,
+            development_dataset_identity=contract["development"].get("dataset_identity"),
+            interval=contract.get("interval"),
+        )
+
+    def ticket17(level: int, *, family: str) -> dict:
+        search = {
+            "classification": "development_search",
+            "candidate_pool_source": "normalized_search_parameter_space/v1",
+            "family_identity": family,
+            "request_identity": "search-request:ticket18",
+            "dataset_identity": "search-dataset:ticket18",
+            "range_identity": "search-range:ticket18",
+            "range_start": "2020-01-01T00:00:00+00:00",
+            "range_end_exclusive": "2020-02-01T00:00:00+00:00",
+            "parameter_space_identity": "search-space:ticket18",
+            "candidate_configurations_identity": "search-candidates:ticket18",
+        }
+        search["identity"] = development_search_binding_identity(search)
+        return {
+            "identity": {
+                "artifact_id": f"ticket17:{level}",
+                "execution_configuration_identity": execution_ids[level],
+            },
+            "methodology": {"development_search": search},
+            "development_search": search,
+        }
+
+    second_family = (
+        "search-family:other"
+        if binding_mode == "different_search_family"
+        else "search-family:ticket18"
+    )
+    ticket17_by_identity = {
+        execution_ids[8]: ticket17(8, family="search-family:ticket18"),
+    }
+    if binding_mode not in {"missing_sibling", "wrong_candidate_identity"}:
+        ticket17_by_identity[execution_ids[12]] = ticket17(12, family=second_family)
+    if binding_mode == "wrong_candidate_identity":
+        ticket17_by_identity[execution_ids[8]]["identity"][
+            "execution_configuration_identity"
+        ] = execution_ids[12]
+    ticket16_by_identity = {
+        identity: {
+            "identity": {
+                "artifact_id": f"ticket16:{level}",
+                "execution_configuration_identity": identity,
+            }
+        }
+        for level, identity in execution_ids.items()
+    }
+
+    artifact = select_candidates(
+        base,
+        {"grid.levels": [8, 12]},
+        seed=3,
+        trial_budget=2,
+        ticket16={"by_execution_configuration_identity": ticket16_by_identity},
+        ticket17={"by_execution_configuration_identity": ticket17_by_identity},
+        dataset_identities=["development-dataset"],
+        fixed_assumptions={},
+        evaluator=lambda _spec, _count: {"metrics": {}},
+    )
+
+    independent = artifact["methodology"]["independent_oos_evidence"]
+    assert independent["eligible"] is methodology_eligible
+    assert artifact["status"] == "NO_ELIGIBLE_CANDIDATE"
+    assert artifact["ticket20_handoff_eligible"] is False
+    if methodology_eligible:
+        assert independent["source_search"]["identity"]
+    if binding_mode == "missing_sibling":
+        trials_by_level = {
+            trial["parameters"]["grid.levels"]: trial for trial in artifact["trials"]
+        }
+        assert trials_by_level[8]["methodology"]["independent_oos_evidence"]["eligible"] is True
+        assert next(
+            gate
+            for gate in trials_by_level[12]["gates"]
+            if gate["name"] == "ticket17_execution_identity"
+        )["passed"] is False
+        assert all(trial["outcome"] == "GATE_FAILED" for trial in artifact["trials"])
+    elif not methodology_eligible:
+        assert independent["source_search"] is None
+        assert all(
+            "ticket17_search_family_identity" in trial["failure_reasons"]
+            for trial in artifact["trials"]
+        )
 
 
 def test_hard_gates_and_dsr_precede_ranking_and_explain_no_candidate() -> None:

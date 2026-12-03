@@ -298,35 +298,21 @@ def test_ticket113_invalid_search_combinations_are_recorded_without_aborting_sel
     assert "misclassifies an invalid candidate configuration" in reason
 
 
-def test_ticket113_optimistic_fill_candidate_is_recorded_and_cannot_qualify(
+def test_ticket113_fill_assumptions_cannot_be_fold_local_search_dimensions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     candles = _monthly_candles(60, start=datetime(2021, 7, 1, tzinfo=timezone.utc))
-    executed_fill_modes: list[str] = []
-
-    def conservative_backtest(spec: dict, **kwargs) -> dict:
-        mode = spec.get("fill", {}).get("mode", "conservative")
-        assert mode == "conservative"
-        executed_fill_modes.append(mode)
-        return _deterministic_candidate_backtest(spec, **kwargs)
-
-    monkeypatch.setattr(walk_forward_module, "run_backtest", conservative_backtest)
-    evidence = walk_forward_evidence(
-        _walk_forward_spec(candles),
-        {"fill.mode": ["conservative", "optimistic"]},
-        methodology_context={"candidate_pool_result_independent": True},
+    monkeypatch.setattr(
+        walk_forward_module,
+        "_build_data",
+        lambda _spec: pytest.fail("fixed fill assumptions must be rejected before data access"),
     )
 
-    evaluations = evidence["folds"][0]["selection"]["candidate_evaluations"]
-    invalid = next(item for item in evaluations if item["status"] == "INVALID_CONFIGURATION")
-    assert invalid["parameters"] == {"fill.mode": "optimistic"}
-    assert invalid["score"] is None
-    assert "research evidence requires conservative fill mode" in invalid[
-        "failure_reasons"
-    ][0]
-    assert set(executed_fill_modes) == {"conservative"}
-    assert evidence["methodology"]["independent_oos_evidence"]["eligible"] is False
-    assert independent_fold_local_evidence(evidence)[0] is False
+    with pytest.raises(ValueError, match="outside the approved research search space"):
+        walk_forward_evidence(
+            _walk_forward_spec(candles),
+            {"fill.mode": ["conservative", "optimistic"]},
+        )
 
 
 def test_ticket113_undefined_scores_do_not_select_an_invalid_configuration(
@@ -446,7 +432,31 @@ def test_ticket113_independent_gate_rejects_resealed_fold_boundary_claims(
     assert expected_reason in reason
 
 
-def test_ticket113_rejects_data_or_allocation_parameter_paths_before_loading_data(
+def test_ticket113_independent_gate_rejects_a_resealed_nonadjacent_holdout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candles = _monthly_candles(60, start=datetime(2021, 7, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr(walk_forward_module, "run_backtest", _deterministic_candidate_backtest)
+    evidence = walk_forward_evidence(
+        _walk_forward_spec(candles),
+        {"grid.levels": [8, 12]},
+        candidate_configurations=[{"grid.levels": 8}, {"grid.levels": 12}],
+        methodology_context={"candidate_pool_result_independent": True},
+    )
+    evidence["data_window_contract"]["locked_holdout"]["start"] = (
+        "2025-08-01T00:00:00+00:00"
+    )
+    payload = {key: value for key, value in evidence.items() if key != "identity"}
+    evidence["identity"]["artifact_id"] = stable_identity("sha256", payload)
+    evidence["identity"]["report_id"] = stable_identity("sha256", {"report": payload})
+
+    eligible, reason = independent_fold_local_evidence(evidence)
+
+    assert eligible is False
+    assert "locked holdout must begin at the development boundary" in reason
+
+
+def test_ticket113_rejects_data_assumption_or_ceiling_paths_before_loading_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -456,7 +466,15 @@ def test_ticket113_rejects_data_or_allocation_parameter_paths_before_loading_dat
     )
     spec = _walk_forward_spec(_monthly_candles(60))
 
-    for path in ("data.records", "initial_cash"):
+    for path in (
+        "data.records",
+        "initial_cash",
+        "bootstrap.base_fraction",
+        "constraints.max_open_orders",
+        "fees.taker",
+        "fill.mode",
+        "slippage.spread_frac",
+    ):
         with pytest.raises(ValueError, match="outside the approved research search space"):
             walk_forward_evidence(spec, {path: ["mutation"]})
 

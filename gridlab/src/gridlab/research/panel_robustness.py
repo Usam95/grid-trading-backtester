@@ -597,9 +597,11 @@ def _panel_symbol_result(
             and (fold_selection or {}).get("candidate_pool_result_independent") is True
             else None
         )
-        methodology_context = None
+        methodology_context = {
+            "fold_local_price_calibration": "training_first_close_margin_10pct/v1"
+        } if not base.get("grid") or symbol.upper() != str(base.get("symbol") or "").upper() else {}
         if fold_selection is not None:
-            methodology_context = {
+            methodology_context.update({
                 "candidate_configuration_identity": fold_selection.get(
                     "candidate_configuration_identity"
                 ),
@@ -622,12 +624,10 @@ def _panel_symbol_result(
                     "candidate_configurations_identity": fold_selection.get(
                         "candidate_configurations_identity"
                     ),
-                "candidate_pool_source": fold_selection.get(
-                    "candidate_pool_source"
-                ),
+                    "candidate_pool_source": fold_selection.get("candidate_pool_source"),
                 },
-            "candidate_source": fold_selection.get("candidate_pool_source"),
-            }
+                "candidate_source": fold_selection.get("candidate_pool_source"),
+            })
         evidence = walk_forward_evidence(
             spec,
             space,
@@ -667,7 +667,8 @@ def _panel_symbol_result(
         ]
 
     walk_forward = {
-        "schema": evidence["schema"],
+        "schema": "walk-forward-evidence-projection/v1",
+        "source_artifact_schema": evidence["schema"],
         "identity": evidence["identity"],
         "data_window_contract": window_contract,
         "provenance": {
@@ -795,9 +796,10 @@ def _panel_methodology(
         for item in symbols
         if item.get("eligible") is True
     }
-    joint_panel_symbols = sorted(
-        set(canonical_panel_symbols) & economic_symbols & independent_symbols
-    )
+    joint_panel_symbols = [
+        symbol for symbol in PANEL_SYMBOLS
+        if symbol in economic_symbols and symbol in independent_symbols
+    ]
     joint_proposed = (
         proposed_symbol in economic_symbols and proposed_symbol in independent_symbols
     )
@@ -827,6 +829,7 @@ def _panel_methodology(
             "candidate_configurations_identity": fold_contract.get(
                 "candidate_configurations_identity"
             ),
+            "candidate_pool_source": fold_contract.get("candidate_pool_source"),
             "candidate_configuration_identity": fold_contract.get(
                 "candidate_configuration_identity"
             ),

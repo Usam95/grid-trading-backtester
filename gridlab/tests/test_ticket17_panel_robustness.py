@@ -181,6 +181,49 @@ def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selectio
     assert walk_forward["methodology"]["frozen_candidate_exposure"]["direct_interval_overlap_count"] == 1
     assert walk_forward["methodology"]["frozen_candidate_exposure"]["retrospective_selection_exposure_count"] == 8
 
+    # A non-proposed panel symbol must calibrate each rolling grid from that
+    # fold's training records, not from discarded early development history.
+    panel_symbol = next(item for item in PANEL_SYMBOLS if item != symbol)
+    original = copy.deepcopy(panel_robustness_module._records(base, symbol))
+    changed = copy.deepcopy(original)
+    first_months = sorted({str(row["timestamp"])[:7] for row in changed})[:3]
+    for row in (item for item in changed if str(item["timestamp"])[:7] in first_months):
+        for field in ("open", "high", "low", "close"):
+            row[field] = float(row[field]) * 2
+    before = panel_robustness_module._panel_symbol_result(base, panel_symbol, original, space)
+    after = panel_robustness_module._panel_symbol_result(base, panel_symbol, changed, space)
+    assert before["status"] == after["status"] == "VERIFIED"
+    from gridlab.research.methodology import _valid_rolling_folds
+    assert _valid_rolling_folds(
+        before["walk_forward"]["rolling_primary"]["folds"],
+        before["walk_forward"]["methodology"],
+        before["walk_forward"]["data_window_contract"],
+    )[0] is True
+    forged = copy.deepcopy(before["walk_forward"]["rolling_primary"]["folds"])
+    forged[0]["selection"]["fold_configuration"]["grid"]["lower"] *= 0.5
+    assert "calibration changes undeclared assumptions" in _valid_rolling_folds(
+        forged,
+        before["walk_forward"]["methodology"],
+        before["walk_forward"]["data_window_contract"],
+    )[1]
+    default_grid = copy.deepcopy(base)
+    default_grid.pop("grid", None)
+    default_result = panel_robustness_module._panel_symbol_result(
+        default_grid, symbol, panel_robustness_module._records(default_grid, symbol), space
+    )
+    assert default_result["status"] == "VERIFIED"
+    assert all(
+        fold["selection"]["fold_calibration"] == "training_first_close_margin_10pct/v1"
+        for fold in default_result["walk_forward"]["rolling_primary"]["folds"]
+    )
+    for left, right in zip(
+        before["walk_forward"]["rolling_primary"]["folds"][1:],
+        after["walk_forward"]["rolling_primary"]["folds"][1:],
+    ):
+        assert left["selection"]["fold_configuration"] == right["selection"]["fold_configuration"]
+        assert left["selection"]["selected_configuration_identity"] == right["selection"]["selected_configuration_identity"]
+        assert left == right
+
 
 def test_ticket17_supports_progress_and_cancellation() -> None:
     stages: list[tuple[str, float]] = []
