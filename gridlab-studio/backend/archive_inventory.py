@@ -194,22 +194,22 @@ def _plan_for_symbol(
                 "reason": (
                     "disk_verification_failed"
                     if month in (disk_findings or {})
-                    else "quality_findings"
+                    else "known_source_quality_gap"
                     if has_quality_failure
                     else f"verification_{partition.get('verification_status', 'missing')}"
                 ),
                 "operation": (
                     "reverify_existing_partition"
                     if month in (disk_findings or {})
+                    else "review_known_source_quality_gap"
+                    if has_quality_failure
                     else "reconcile_metadata_and_reverify_source"
                 ),
                 "preserves_admitted_partition": True,
                 "coverage_start": partition.get("coverage_start"),
                 "coverage_end": partition.get("coverage_end"),
                 "expected_rows": partition.get("row_count"),
-                "estimated_download_bytes": int(partition.get("byte_size", 0))
-                if has_quality_failure
-                else 0,
+                "estimated_download_bytes": 0,
                 "estimated_storage_bytes": 0,
                 "source_labels": [],
             }
@@ -344,7 +344,9 @@ def build_archive_inventory(
         source_start, source_end = _coverage_bounds(dataset.get("coverage", {}))
         complete_verified_range = (
             len(verified_ranges) == 1
-            and _range_bounds(verified_ranges[0]) == (source_start, source_end)
+            and _range_covers_available_span(
+                verified_ranges[0], source_start=source_start, source_end=source_end
+            )
         )
         if verified_ranges and not complete_verified_range:
             blockers.append("verified coverage is partial or split into disjoint ranges")
@@ -514,12 +516,32 @@ def _coverage_bounds(coverage: object) -> tuple[str | None, str | None]:
     )
 
 
-def _range_bounds(range_item: object) -> tuple[str | None, str | None]:
-    if not isinstance(range_item, dict):
-        return None, None
+def _range_covers_available_span(
+    range_item: object, *, source_start: str | None, source_end: str | None
+) -> bool:
+    """Allow an intraday first observation on a date-only listing boundary.
+
+    Catalog coverage records calendar dates, while verified partition ranges
+    begin at the first admitted candle. A market first observed partway through
+    its first date must not be classified as incomplete solely for lacking
+    candles before its first observation. The verified range must still end at
+    the exclusive end of source coverage and start within that first UTC day.
+    """
+    if source_start is None or source_end is None or not isinstance(range_item, dict):
+        return False
     try:
-        start = datetime.fromisoformat(str(range_item["start"]))
-        end = datetime.fromisoformat(str(range_item["end"]))
+        first_date_start = datetime.fromisoformat(source_start)
+        available_end = datetime.fromisoformat(source_end)
+        range_start = datetime.fromisoformat(str(range_item["start"]))
+        range_end = datetime.fromisoformat(str(range_item["end"]))
     except (KeyError, TypeError, ValueError):
-        return None, None
-    return start.isoformat(), end.isoformat()
+        return False
+    if any(
+        value.tzinfo is None
+        for value in (first_date_start, available_end, range_start, range_end)
+    ):
+        return False
+    return (
+        first_date_start <= range_start < first_date_start + timedelta(days=1)
+        and range_end == available_end
+    )

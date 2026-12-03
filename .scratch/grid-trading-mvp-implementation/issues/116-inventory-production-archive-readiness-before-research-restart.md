@@ -125,3 +125,24 @@ in `analysis-reports/production-archive-readiness-2026-12-03.md`. Remaining
 archive findings are explicit operational work, not hidden by this ticket's
 resolution. Focused inventory tests passed 8/8; three official-source fallback
 tests passed; both generated TypeScript contracts passed their checks.
+
+## Data preparation follow-up (2026-12-03)
+
+The operator then ran bounded durable synchronization jobs for the remaining
+symbols and a final all-symbol refresh. The index at
+`2026-12-03T20:45:54.176538+00:00` reports zero pending partitions and current
+metadata. All ten symbols reach 2026-12-03 UTC. Every active local manifest and
+partition checksum verifies; one-day strict replay snapshots succeeded for all
+ten symbols with 1,440 candles each.
+
+The inventory now distinguishes 89 known official source-quality gaps from
+executable repairs. Its repair action refuses to dispatch a review-only item.
+The source-quality findings remain blocked over their affected older spans.
+Checksum-verified official daily files at all eight distinct malformed
+timestamps reproduce a truncated or missing row; a full BTCEUR March 2023
+daily replacement reproduced the monthly source's 81 gaps and one invalid row
+and was not promoted. No candle was invented or quality gate weakened. PEPEEUR's
+one continuous range is now correctly marked ready despite its intraday first
+listing date. The exact available ranges and per-symbol state are in the dated
+report. The focused inventory tests pass 10/10; the historical source-planning
+tests still pass. No research or historical evidence was changed.

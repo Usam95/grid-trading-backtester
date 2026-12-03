@@ -120,11 +120,12 @@ def test_metadata_changes_change_inventory_and_repair_plan() -> None:
         "source coverage: known gap 2025-01-12",
     ]
     assert first_row["repair_plan"][0]["operation"] == "acquire_official_partition"
-    assert second_row["repair_plan"][0]["reason"] == "quality_findings"
+    assert second_row["repair_plan"][0]["reason"] == "known_source_quality_gap"
     assert (
         second_row["repair_plan"][0]["operation"]
-        == "reconcile_metadata_and_reverify_source"
+        == "review_known_source_quality_gap"
     )
+    assert second_row["repair_plan"][0]["estimated_download_bytes"] == 0
     assert any(
         plan["reason"] == "source_known_gap:2025-01-12"
         for plan in second_row["repair_plan"]
@@ -240,6 +241,34 @@ def test_repair_action_rejects_stale_identity_and_dispatches_selected_symbol(
     assert repository.calls == ["BTCEUR"]
 
 
+def test_repair_action_does_not_dispatch_review_only_quality_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.app import execute_production_archive_repair
+    from backend.schemas import ProductionArchiveRepairRequest
+
+    index = _index()
+    index["datasets"][0]["pending_partition_months"] = []
+    index["datasets"][0]["coverage"]["known_gap_dates"] = []
+    index["datasets"][0]["partitions"][0]["quality"]["gaps"] = 2
+    current = build_archive_inventory(index)
+    monkeypatch.setattr(
+        "backend.app.production_archive_inventory", lambda _root: current
+    )
+
+    class Repository:
+        root = tmp_path
+
+    with pytest.raises(HTTPException, match="no executable repair"):
+        execute_production_archive_repair(
+            ProductionArchiveRepairRequest(
+                inventory_identity=current["inventory_identity"], symbol="BTCEUR"
+            ),
+            Repository(),
+            object(),
+        )
+
+
 def test_archive_index_metadata_size_is_bounded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -270,6 +299,30 @@ def test_disjoint_verified_segments_are_reported_as_partial() -> None:
         in dataset["strict_replay_blockers"]
     )
     assert dataset["verified_duration_seconds"] == 31 * 86_400 + 5 * 86_400
+
+
+def test_intraday_first_observation_matches_date_only_source_coverage() -> None:
+    index = _index()
+    dataset = index["datasets"][0]
+    dataset["coverage"].update(
+        {"first_date": "2025-01-01", "last_date": "2025-01-31"}
+    )
+    dataset["verified_ranges"] = [
+        {
+            "start": "2025-01-01T08:00:00+00:00",
+            "end": "2025-02-01T00:00:00+00:00",
+        }
+    ]
+
+    result = build_archive_inventory(
+        index, observed_at=datetime(2026, 12, 3, tzinfo=timezone.utc)
+    )
+
+    row = result["datasets"][0]
+    assert row["strict_replay_readiness"] == "ready"
+    assert "verified coverage is partial or split into disjoint ranges" not in row[
+        "strict_replay_blockers"
+    ]
 
 
 def test_stale_and_conflicting_metadata_fail_closed() -> None:

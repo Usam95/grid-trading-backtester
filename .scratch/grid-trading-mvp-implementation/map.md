@@ -110,9 +110,11 @@ active branches, and worktrees before reserving a number.
 - Ticket 116 — resolved: inventory and verify production archive manifests and
   partition checksums, report descriptive and strict-replay readiness, and
   provide stale-plan-checked per-symbol repair dispatch through the existing
-  durable sync path. A real PEPEEUR repair completed; the dated ten-symbol
-  inventory documents 41 pending partitions and 47 quality/source metadata
-  reconciliation items. Historical research remains unchanged.
+  durable sync path. All ten symbols were refreshed through 2026-12-03 UTC;
+  the dated inventory records zero pending partitions, a common verified
+  ten-symbol range from 2024-05-23 to 2026-12-03, and 89 older official
+  source-quality findings kept outside strict replay. Historical research
+  remains unchanged.
   See [Ticket 116](issues/116-inventory-production-archive-readiness-before-research-restart.md).
 
 - Ticket 104 — resolved on `codex/ticket-104-research-e2e-validation`, based on

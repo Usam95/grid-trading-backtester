@@ -1,36 +1,58 @@
 # Production archive readiness — 2026-12-03
 
-This is a metadata and checksum inventory of the backend-owned Binance Spot
-EUR archive, observed after the Ticket 116 PEPEEUR repair. It did not decode
-market-value columns or run research. The authoritative, repeatable result is
-the backend `GET /api/studio/production-archive/inventory` response; this table
-is a dated snapshot of that result. The index was refreshed at
-`2026-12-03T19:01:01.897801+00:00`.
+This is the backend-owned Binance Spot EUR archive inventory after the dataset
+preparation run. The index was refreshed at `2026-12-03T20:45:54.176538+00:00`;
+its metadata identity is
+`4066d44091b4843fea7ccc5fed85143ec2352c890ddbb7f9dc8c810768440b71`.
+The current inventory identity is
+`b1e936b0827720dd473502c1e36fcc859c869412d602a86bf207bde87fe0d4a6`.
+The authoritative, repeatable result is the backend
+`GET /api/studio/production-archive/inventory` response. This dated report
+does not replace it.
 
-| Symbol | Locally admitted coverage (UTC, end exclusive) | Verified duration (days) | Strict replay | Planned repairs |
-| --- | --- | ---: | --- | ---: |
-| ADAEUR | 2021-01-01 to 2026-07-28 | 1822.0 | blocked | 4 |
-| BNBEUR | 2020-01-03 08:00 to 2026-07-28 | 2004.7 | partial | 14 |
-| BTCEUR | 2020-01-03 08:00 to 2026-07-29 | 2005.7 | blocked | 13 |
-| DOGEEUR | 2021-01-29 12:00 to 2026-07-28 | 1793.5 | partial | 8 |
-| ETHEUR | 2020-01-03 08:00 to 2026-07-28 | 2004.7 | blocked | 13 |
-| LTCEUR | 2021-01-01 to 2026-07-28 | 1822.0 | partial | 10 |
-| PEPEEUR | 2024-05-23 08:00 to 2026-12-03 | 923.7 | partial | 0 |
-| SOLEUR | 2021-05-28 10:00 to 2026-07-28 | 1763.6 | blocked | 4 |
-| XLMEUR | 2021-01-01 to 2026-07-28 | 1822.0 | partial | 9 |
-| XRPEUR | 2020-01-03 08:00 to 2026-07-29 | 2005.7 | blocked | 13 |
+| Symbol | Locally admitted coverage (UTC, end exclusive) | Admitted MiB | Known quality partitions | Full-span strict replay |
+| --- | --- | ---: | ---: | --- |
+| ADAEUR | 2020-11-13 10:00 to 2026-12-03 | 124.6 | 9 | blocked |
+| BNBEUR | 2020-01-03 08:00 to 2026-12-03 | 148.0 | 13 | blocked |
+| BTCEUR | 2020-01-03 08:00 to 2026-12-03 | 237.3 | 13 | blocked |
+| DOGEEUR | 2021-01-29 12:00 to 2026-12-03 | 119.8 | 7 | blocked |
+| ETHEUR | 2020-01-03 08:00 to 2026-12-03 | 205.6 | 13 | blocked |
+| LTCEUR | 2020-11-06 10:00 to 2026-12-03 | 118.2 | 9 | blocked |
+| PEPEEUR | 2024-05-23 08:00 to 2026-12-03 | 34.9 | 0 | ready |
+| SOLEUR | 2021-05-28 10:00 to 2026-12-03 | 127.4 | 4 | blocked |
+| XLMEUR | 2020-12-11 10:00 to 2026-12-03 | 79.5 | 8 | blocked |
+| XRPEUR | 2020-01-03 08:00 to 2026-12-03 | 143.7 | 13 | blocked |
 
-All active local partition manifests and Parquet file checksums passed the
-inventory verification. The refreshed index still has 41 pending partitions.
-The 88 remaining plan items comprise 41 official partition acquisitions and
-47 metadata/source-quality reconciliations. A repair item is not proof that
-official source bytes are available or that a historical gap can be filled.
-The inventory response carries each symbol's exact gaps, blockers, identities,
-admitted bytes, and separate pending byte estimates.
+All active local partition manifests and Parquet checksums passed verification.
+Actual admitted bytes total 1,404,026,840. The archive has **zero pending
+partitions**. The 89 remaining plan rows are `review_known_source_quality_gap`
+items for older checksum-valid official partitions. They are source-quality
+findings, not outstanding downloads or automatic metadata repairs.
 
-The completed PEPEEUR durable repair processed six partitions and advanced its
-local coverage through 2026-12-03 UTC. Its strict replay state remains partial;
-zero planned repairs therefore does not mean continuous strict replay over the
-whole local span. No symbol in this snapshot is archive-wide strict replay
-ready. Research should select only backend-verified continuous intervals after
-the remaining quality and coverage findings are reviewed.
+The nine symbols other than PEPEEUR each have a continuous backend-verified
+strict replay range `[2023-04-01T00:00:00Z, 2026-12-03T00:00:00Z)` (1,342
+days). PEPEEUR has one continuous range
+`[2024-05-23T08:00:00Z, 2026-12-03T00:00:00Z)`. Therefore the common ten-symbol
+strict replay range is
+`[2024-05-23T08:00:00Z, 2026-12-03T00:00:00Z)`; for the other nine,
+the common range starts on 2023-04-01. The blocked full-span label on nine
+symbols does not block these clean intervals. A one-day strict replay snapshot
+for `[2026-12-01, 2026-12-02)` succeeded for every symbol with exactly 1,440
+candles each. This validates the production snapshot path on a recent day;
+the continuous interval boundaries come from backend-verified range metadata.
+
+The 89 older quality-affected months retain genuine gaps or excluded invalid
+one-minute source rows. Their monthly source files match published checksums.
+One full-month replacement probe using independently checksummed official
+daily BTCEUR March 2023 files produced the same 81 gaps and one invalid row,
+so the existing monthly partition remained active. Separately, the eight
+distinct malformed timestamps were checked against checksum-valid official
+daily files: seven have a row with an incomplete one-minute close time and
+one has no row at that timestamp. Daily archives therefore do not establish
+a valid repair for these findings. The source defects remain visible and
+excluded from strict replay intervals; no candles were invented or altered.
+
+The data preparation used durable, bounded archive jobs and preserved admitted
+historical partitions. It did not run research, choose a candidate, or change
+historical research records. The future research calendar and decision policy
+still need to be chosen against the verified intervals above.

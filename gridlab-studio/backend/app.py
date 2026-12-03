@@ -969,9 +969,17 @@ def execute_production_archive_repair(
         raise HTTPException(
             status_code=422, detail=f"unknown archive symbol: {requested}"
         )
-    if not row["repair_plan"]:
+    executable_operations = {
+        "acquire_official_partition",
+        "reverify_existing_partition",
+    }
+    if not any(
+        item.get("operation") in executable_operations
+        for item in row["repair_plan"]
+    ):
         raise HTTPException(
-            status_code=409, detail=f"no current repair is planned for {requested}"
+            status_code=409,
+            detail=f"no executable repair is currently planned for {requested}",
         )
     # Dispatch through the existing durable, bounded archive-sync job boundary.
     # The worker refreshes official source metadata and atomically publishes
