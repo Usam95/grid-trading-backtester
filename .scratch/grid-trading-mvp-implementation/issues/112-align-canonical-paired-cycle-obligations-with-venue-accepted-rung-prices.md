@@ -16,12 +16,14 @@ three-candle reproduction are persisted in
 analysis-reports/ticket-59-follow-up-paired-cycle-provenance.md and
 analysis-reports/ticket-59-paired-cycle-price-binding-repro.py.
 
-**Ticket 58 dependency:** the canonical paired-price correction is complete on
-the feature branch and will unblock Ticket 58 when integrated. Ticket 58 owns
-truthful presentation of unavailable paired-cycle evidence, including
-`unbound_paired_order_obligation` and `partial_grid_fills_are_not_supported`.
+**Ticket 58 dependency:** the canonical paired-price correction is integrated
+into `codex/regime-aware-research-studio-migration` at merge commit
+`095d9c8f7108b1c950557599f0376d97901f5e64` and no longer blocks Ticket 58.
+Ticket 58 owns truthful presentation of unavailable paired-cycle evidence,
+including `unbound_paired_order_obligation` and
+`partial_grid_fills_are_not_supported`.
 
-**Status:** ready-for-human
+**Status:** resolved
 
 ## Evidence and source boundary
 
@@ -293,8 +295,8 @@ and the exact paired-price contract. Ticket 108 should consume:
 
 Ticket 108 must not reproduce the quantizer, candidate-plan admission, accepted
 price correction, or paired-cycle binding. It may continue accepted-order and
-Paper economic design after this branch is integrated into the local
-integration branch. Synchronizing the canonical contract into
+Paper economic design using the contract integrated at
+`095d9c8f7108b1c950557599f0376d97901f5e64`. Synchronizing the canonical contract into
 `codex/azure-infra` is a separate handoff step and is not performed by this
 repository change. Ticket 108 does not depend on V2 presentation, Search
 capacity, or the separate holdout-summary clarification.
@@ -312,12 +314,14 @@ prices with venue orders`). Exact-tick quantizer correction:
 `823c1b99b463dcedbc9b82a364a86b9240b4c199`. The branch also contains focused
 test and capacity-evidence commits `f77617631ef9f1e01775f97bed99c45d2df2f8b8`,
 `ee18cee10d0ca9f070a732d687b5ef3a76dc4545`, and
-`5fd5367c12fcab224051d4e1336daae84bfa61fb`. All commits use
-`usam.sersultanov@gmail.com`. Integration base
-`codex/regime-aware-research-studio-migration` remains at
-`b4924f67182740fa55485b4edc273db821c3b29c`; that matched the user's last
-confirmed HEAD when checked before the feature branch was created. The feature
-branch is not merged.
+`5fd5367c12fcab224051d4e1336daae84bfa61fb`. The prepared documentation
+commit is `c8f9ac280956f79bb1dfb12ff817d89ac2f55232` with subject
+`docs: record Ticket 112 implementation evidence`. All commits use
+`usam.sersultanov@gmail.com`. The feature branch was merged into
+`codex/regime-aware-research-studio-migration` at
+`095d9c8f7108b1c950557599f0376d97901f5e64`, which is the verified local
+integration HEAD. The integration worktree was clean before the merge; Git
+reported a successful `ort` merge. No push was performed.
 
 Ticket 112's engine/accounting correction and backend comparison acceptance are
 complete. The possible archive-wide holdout-summary exposure remains a separate
@@ -327,14 +331,15 @@ not a standalone Ticket 112 acceptance blocker if this branch did not introduce
 or regress the behavior. The source diff confirms no Studio backend, research
 data-access, or holdout-isolation code changed. The finding is transferred to
 Ticket 114; it remains unverified there. Ticket 112's applicable acceptance
-criteria are complete, and its status will be resolved with local integration.
-The Ticket 58 dependency is ready to be unblocked when this branch is integrated.
+criteria are complete, and Ticket 112 is resolved following local integration.
+Ticket 58 is unblocked from Ticket 112 and remains responsible for presenting
+computed cycles and the two separate unavailable states.
 
 ### Integration regression checkpoint
 
-At the checkpoint, the latest local integration ref was still
+At the pre-integration checkpoint, the local integration ref was
 `b4924f67182740fa55485b4edc273db821c3b29c`, the feature branch's merge base.
-On the prospective integration tree, the focused Ticket 112 engine/accounting,
+On that prospective integration tree, the focused Ticket 112 engine/accounting,
 Ticket 48 evidence, Ticket 15 epoch-transition, and Ticket 97 cancellation
 regressions passed (exit 0). The Ticket 57 compare-contract tests
 `test_incompatible_benchmark_evidence_is_not_compared` and
@@ -344,3 +349,14 @@ The full Ticket 57 Results workspace module had one unrelated existing failure:
 result identities for its fixture payloads, but produced the same identity.
 Neither that test nor its backend implementation is changed by Ticket 112; its
 four preceding module tests passed. No unrelated identity code was changed.
+
+After those focused regressions passed, the feature branch was merged without
+conflicts into the then-current integration HEAD
+`b4924f67182740fa55485b4edc273db821c3b29c`. The merge commit and final local
+integration HEAD are `095d9c8f7108b1c950557599f0376d97901f5e64`; the
+integration worktree was clean before the merge. The merge contained only the
+Ticket 112 feature, tests, capacity report, and its prepared documentation. No
+later integration commit was present to require additional regression
+execution. The possible legacy audit-summary exposure remains separately
+recorded under Ticket 114, and the historical accounting limitations remain
+fail-closed and outside Ticket 112.
