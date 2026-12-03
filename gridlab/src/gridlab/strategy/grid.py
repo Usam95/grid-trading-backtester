@@ -16,6 +16,8 @@ engine remains the single authority over cash and order state.
 
 from __future__ import annotations
 
+from decimal import Decimal
+from math import isfinite
 from typing import Optional, Sequence
 
 from gridlab.canonical._identity import content_identity
@@ -97,6 +99,8 @@ class GridStrategy(Strategy):
         self._transition_pending: bool = False
         self._transition_record: dict | None = None
         self._transition_failed_signature: tuple | None = None
+        self._last_plan_admission_failure: tuple[str, dict] | None = None
+        self._last_candidate_activation_rung_index: int | None = None
         self._pending_transition_late_fills: list[Fill] = []
         self._pending_transition_late_fill_order_ids_seen: set[str] = set()
 
@@ -298,21 +302,169 @@ class GridStrategy(Strategy):
         return snapshot.state if snapshot is not None else None
 
     def _candidate_plan(self, ctx: StrategyContext) -> tuple[float, float, list[float]] | None:
+        self._last_plan_admission_failure = None
+        self._last_candidate_activation_rung_index = None
         if self._regime_mode and self._regime_policy is not None:
             if self._grid_config is None:
                 return None
-            return self._regime_policy.build_candidate_grid(self._grid_config, ctx)
-        bounds = self.range_policy.compute(ctx)
-        if bounds is None:
-            return None
-        lower, upper = bounds
+            candidate = self._regime_policy.build_candidate_grid(self._grid_config, ctx)
+            if candidate is None:
+                return None
+            lower, upper, levels = candidate
+        else:
+            bounds = self.range_policy.compute(ctx)
+            if bounds is None:
+                return None
+            lower, upper = bounds
+            levels = self.spacing_policy.levels(lower, upper, self.levels, ctx)
         if lower >= upper:
             return None
-        levels = self.spacing_policy.levels(lower, upper, self.levels, ctx)
-        levels = sorted(price for price in levels if price > 0)
         if len(levels) < 2:
             return None
-        return lower, upper, levels
+        if any(not isfinite(price) or price <= 0 for price in levels):
+            self._last_plan_admission_failure = (
+                "grid_plan_contains_invalid_rung_price",
+                {"levels": tuple(levels)},
+            )
+            return None
+        if any(right <= left for left, right in zip(levels, levels[1:])):
+            self._last_plan_admission_failure = (
+                "grid_plan_rungs_are_not_strictly_ordered",
+                {"levels": tuple(levels)},
+            )
+            return None
+
+        config = self._backtest_config
+        quantizer = (
+            ExchangeQuantizer(config.exchange_rules) if config is not None else None
+        )
+        reference_price = ctx.candle.close
+        activation_indexes = [
+            index
+            for index, price in enumerate(levels)
+            if abs(price - reference_price) <= _EPS
+        ]
+        if len(activation_indexes) > 1:
+            self._last_plan_admission_failure = (
+                "grid_plan_has_multiple_activation_rungs",
+                {"activation_rung_indexes": tuple(activation_indexes)},
+            )
+            return None
+        activation_rung_index = activation_indexes[0] if activation_indexes else None
+
+        normalized_levels: list[float] = []
+        for index, price in enumerate(levels):
+            side = None
+            if quantizer is not None and quantizer.enabled and index != activation_rung_index:
+                side = Side.BUY if price < reference_price else Side.SELL
+            normalized = (
+                quantizer.quantize_price(price, side=side)
+                if quantizer is not None and quantizer.enabled
+                else price
+            )
+            if not isfinite(normalized) or normalized <= 0:
+                self._last_plan_admission_failure = (
+                    "venue_quantization_produced_invalid_rung_price",
+                    {"rung_index": index, "price": price, "normalized_price": normalized},
+                )
+                return None
+            normalized_levels.append(normalized)
+
+        if len(set(normalized_levels)) != len(normalized_levels):
+            self._last_plan_admission_failure = (
+                "venue_quantization_collapsed_rungs",
+                {"levels": tuple(normalized_levels)},
+            )
+            return None
+        if any(
+            right < left
+            for left, right in zip(normalized_levels, normalized_levels[1:])
+        ):
+            self._last_plan_admission_failure = (
+                "venue_quantization_broke_rung_ordering",
+                {"levels": tuple(normalized_levels)},
+            )
+            return None
+
+        center = len(normalized_levels) // 2
+        admitted_quantities: list[float] = []
+        for index, price in enumerate(normalized_levels):
+            quantity = self.sizing_policy.size(price, abs(index - center), ctx)
+            if not isfinite(quantity) or quantity <= 0:
+                self._last_plan_admission_failure = (
+                    "grid_plan_contains_invalid_rung_quantity",
+                    {"rung_index": index, "quantity": quantity},
+                )
+                return None
+            if quantizer is not None and quantizer.enabled:
+                side = None
+                if index != activation_rung_index:
+                    side = Side.BUY if levels[index] < reference_price else Side.SELL
+                result = quantizer.apply(price, quantity, side=side)
+                if not result.ok:
+                    self._last_plan_admission_failure = (
+                        f"exchange_rules_rejected_candidate_order:{result.reason}",
+                        {
+                            "rung_index": index,
+                            "price": price,
+                            "quantity": quantity,
+                            "reason": result.reason,
+                        },
+                    )
+                    return None
+                if result.price != price:
+                    self._last_plan_admission_failure = (
+                        "venue_rung_price_changed_during_admission",
+                        {
+                            "rung_index": index,
+                            "price": price,
+                            "accepted_price": result.price,
+                        },
+                    )
+                    return None
+                quantity = result.qty
+            admitted_quantities.append(quantity)
+
+        maker_fee = Decimal(str(config.fees.maker)) if config is not None else Decimal("0")
+        for index, (buy_price, sell_price) in enumerate(
+            zip(normalized_levels, normalized_levels[1:])
+        ):
+            for quantity in (admitted_quantities[index], admitted_quantities[index + 1]):
+                if quantizer is not None and quantizer.enabled:
+                    buy_order = quantizer.apply(buy_price, quantity, side=Side.BUY)
+                    sell_order = quantizer.apply(sell_price, quantity, side=Side.SELL)
+                    if not buy_order.ok or not sell_order.ok:
+                        reason = (
+                            buy_order.reason if not buy_order.ok else sell_order.reason
+                        )
+                        self._last_plan_admission_failure = (
+                            f"exchange_rules_rejected_paired_cycle:{reason}",
+                            {"lower_rung_index": index, "quantity": quantity},
+                        )
+                        return None
+                quantity_value = Decimal(str(quantity))
+                cycle_result = (
+                    Decimal(str(sell_price))
+                    * quantity_value
+                    * (Decimal("1") - maker_fee)
+                    - Decimal(str(buy_price))
+                    * quantity_value
+                    * (Decimal("1") + maker_fee)
+                )
+                if cycle_result <= 0:
+                    self._last_plan_admission_failure = (
+                        "adjacent_cycle_not_positive_after_maker_fees",
+                        {
+                            "lower_rung_index": index,
+                            "buy_price": buy_price,
+                            "sell_price": sell_price,
+                            "quantity": quantity,
+                        },
+                    )
+                    return None
+
+        self._last_candidate_activation_rung_index = activation_rung_index
+        return normalized_levels[0], normalized_levels[-1], normalized_levels
 
     def _nearest_index_below(self, price: float) -> int:
         plan = self.plan
@@ -337,7 +489,12 @@ class GridStrategy(Strategy):
             return []  # warmup; try again next bar
         lower, upper, levels = candidate
         previous = self.plan
-        preview_plan = GridPlan(lower=lower, upper=upper, levels=levels)
+        preview_plan = GridPlan(
+            lower=lower,
+            upper=upper,
+            levels=levels,
+            activation_rung_index=self._last_candidate_activation_rung_index,
+        )
         grid_plan_epoch_id = content_identity(
             "grid-plan-epoch/v1",
             {
@@ -354,6 +511,11 @@ class GridStrategy(Strategy):
         )
         if self._regime_mode and not preview_actions:
             return []
+        if self._backtest_config is not None and self._backtest_config.exchange_rules.enabled:
+            ok, reason, details = self._validate_candidate(preview_actions, ctx)
+            if not ok:
+                self._last_plan_admission_failure = (reason, details)
+                return []
         self.plan = preview_plan
         self._stop_price = None
         self._take_price = None
@@ -383,7 +545,12 @@ class GridStrategy(Strategy):
         if candidate is None:
             return None
         lower, upper, levels = candidate
-        return (lower, upper, tuple(levels))
+        return (
+            lower,
+            upper,
+            tuple(levels),
+            self._last_candidate_activation_rung_index,
+        )
 
     def _draft_seed_actions(
         self,
@@ -396,7 +563,7 @@ class GridStrategy(Strategy):
         center = len(plan.levels) // 2
         actions: list[EngineAction] = []
         for i, lv in enumerate(plan.levels):
-            if abs(lv - price) <= _EPS:
+            if i == plan.activation_rung_index or abs(lv - price) <= _EPS:
                 continue
             below = lv < price
             if below:
@@ -463,7 +630,7 @@ class GridStrategy(Strategy):
             if qty <= 0 or price <= 0:
                 return False, "candidate order has non-positive price or quantity", {"orders": order_details}
             if quantizer.enabled:
-                result = quantizer.apply(price, qty)
+                result = quantizer.apply(price, qty, side=action.side)
                 if not result.ok:
                     return False, f"exchange rules rejected candidate order: {result.reason}", {
                         "orders": order_details,
@@ -578,9 +745,29 @@ class GridStrategy(Strategy):
                 return [EngineAction.cancel_all()]
             candidate = self._candidate_plan(ctx)
             if candidate is None:
+                if self._last_plan_admission_failure is not None:
+                    reason, details = self._last_plan_admission_failure
+                    self._transition_record.update(
+                        {
+                            "status": "failed",
+                            "validation_passed": False,
+                            "validation_reason": reason,
+                            "validation_details": details,
+                            "failure_reason": reason,
+                            **self._pending_transition_late_fill_evidence(),
+                        }
+                    )
+                    failed_signature = self._transition_record["candidate_signature"]
+                    self._clear_pending_transition()
+                    self._transition_failed_signature = failed_signature
                 return []
             lower, upper, levels = candidate
-            preview_plan = GridPlan(lower=lower, upper=upper, levels=levels)
+            preview_plan = GridPlan(
+                lower=lower,
+                upper=upper,
+                levels=levels,
+                activation_rung_index=self._last_candidate_activation_rung_index,
+            )
             preview_epoch_id = content_identity(
                 "grid-plan-epoch/v1",
                 {

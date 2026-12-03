@@ -966,7 +966,8 @@ def _wall_decomposition(job: Any, started: float, execution_finished: float) -> 
         "measurement_status": "MEASURED",
         "method": (
             "perf_counter intervals recorded per trial in workers and per callback "
-            "in the coordinator; each pool instant is owned by one category by priority"
+            "in the coordinator; each pool instant is owned by one category by priority. "
+            "Categories are attribution only, not causal or independently removable cost."
         ),
         "end_to_end_seconds": end_to_end,
         "exclusive_seconds": {
@@ -1215,7 +1216,9 @@ def recover_existing_baseline(profile_dir: Path) -> dict[str, Any]:
         "wall_time_target_status": "MET" if elapsed <= target else "MISSED",
         "wall_time_target_ratio": elapsed / target if target else None,
         "job_creation_seconds": None,
-        "process_pool_wall_seconds": staged.get("coordinator_wall_seconds"),
+        "process_pool_wall_seconds": staged.get(
+            "parallel_batch_wall_seconds", staged.get("coordinator_wall_seconds")
+        ),
         "phase_worker_seconds": phase_seconds,
         "normalized_worker_phase_seconds_at_configured_worker_count": normalized_worker_seconds,
         "normalized_worker_phase_shares_of_end_to_end": normalized_shares,
@@ -1577,7 +1580,12 @@ def run_profile(mode: str) -> dict[str, Any]:
             "job_creation_seconds": job_creation_seconds,
             "process_pool_wall_seconds": job.diagnostics.get("staged_phases", {})
             .get("BROAD_EXPLORATION", {})
-            .get("coordinator_wall_seconds"),
+            .get(
+                "parallel_batch_wall_seconds",
+                job.diagnostics.get("staged_phases", {})
+                .get("BROAD_EXPLORATION", {})
+                .get("coordinator_wall_seconds"),
+            ),
             "phase_worker_seconds": phase_seconds,
             "normalized_worker_phase_seconds_at_configured_worker_count": normalized_worker_phase_seconds,
             "normalized_worker_phase_shares_of_end_to_end": normalized_worker_time_shares,
@@ -1783,7 +1791,7 @@ def _render_report(payload: dict[str, Any]) -> str:
         f"| Durable terminal status | {baseline.get('status_projection', {}).get('status', 'not measured')} | {after_status_text} |",
         f"| Inclusive process-pool wall interval | {baseline.get('process_pool_wall_seconds', 'not measured')} s | {after_pool_text} |",
         "",
-        "Per-trial phase durations below are accumulated worker-seconds. Dividing by the configured worker count is a normalized reference, not a phase wall measurement or a conservative bound. The total process-pool interval includes pool lifecycle, dispatch/wait, worker execution, and result collection; the separate exclusive pool categories use coordinator perf-counter intervals and do not overlap one another.",
+        "Per-trial phase durations below are accumulated worker-seconds. Dividing by the configured worker count is a normalized reference, not a phase wall measurement or a conservative bound. The total process-pool interval includes pool lifecycle, dispatch/wait, worker execution, and result collection; the separate exclusive pool categories use coordinator perf-counter intervals and do not overlap one another. When worker replay overlaps coordinator activity, category priority assigns that instant to one owner; these values are attribution only and do not identify causal or removable wall cost.",
         "",
         "## Phase attribution",
         "",
@@ -1845,7 +1853,7 @@ def _render_report(payload: dict[str, Any]) -> str:
             *(
                 [
                     f"- Selected component: `{payload['selected_component']}`.",
-                    f"- Selection evidence: `{payload.get('selection_evidence', {}).get('baseline_wall_seconds', 'not recorded')}` s of coordinator wall time (`{payload.get('selection_evidence', {}).get('baseline_end_to_end_share_percent', 'not recorded')}%` of baseline end-to-end) was spent in `{payload.get('selection_evidence', {}).get('measured_category', 'not recorded')}`.",
+                    f"- Selection evidence: `{payload.get('selection_evidence', {}).get('baseline_wall_seconds', 'not recorded')}` s of coordinator wall time (`{payload.get('selection_evidence', {}).get('baseline_end_to_end_share_percent', 'not recorded')}%` of baseline end-to-end) was attributed to `{payload.get('selection_evidence', {}).get('measured_category', 'not recorded')}`.",
                     f"- That category measured `{comparison.get('baseline_selected_component_wall_seconds', 'not recorded')}` s before and `{comparison.get('after_selected_component_wall_seconds', 'not recorded')}` s after.",
                 ]
                 if payload.get("selected_component")

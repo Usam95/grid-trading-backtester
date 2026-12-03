@@ -44,6 +44,7 @@ export function ProjectWorkspace({
   destination,
   result,
   section,
+  auditRecordKey,
   research,
 }: {
   port: ResearchProjectPort;
@@ -51,6 +52,7 @@ export function ProjectWorkspace({
   destination?: WorkflowDestination;
   result?: ResultSelectionRoute;
   section?: ResultSectionKey;
+  auditRecordKey?: string;
   research?: ResearchContextRoute;
 }) {
   const [project, setProject] = useState<ResearchProject>();
@@ -250,6 +252,7 @@ export function ProjectWorkspace({
             project={project}
             selection={result}
             section={section}
+            auditRecordKey={auditRecordKey}
             onResultsAvailable={markResultsAvailable}
           />
         ) : (

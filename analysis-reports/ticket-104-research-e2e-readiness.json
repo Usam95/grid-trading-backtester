@@ -1,0 +1,2275 @@
+{
+  "schema": "ticket-104-readiness/v2",
+  "date": "2026-12-01",
+  "ticket": 104,
+  "qualification": "VALIDATION_ONLY",
+  "pipeline_readiness": "BLOCKED_FOR_CANDIDATE_PROMOTION",
+  "production_holdout_consumed": false,
+  "real_candidate_admission_allowed": false,
+  "source": {
+    "commit": "9e61fa55a849206f426aacd5e4aa562e2dcbf6b6",
+    "status": "clean",
+    "tree_identity": "6c3ae895b72ae2afd96dcddf426c3e1e793b91db89045396998c99bfb12e067e",
+    "dependency_identity": "4a50bf228d49e52a71ac0873399441fd51be6b512128871c2e4080bfe43df27e"
+  },
+  "dataset": {
+    "identity": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
+    "source_kind": "monthly_archive",
+    "symbol": "SOLEUR",
+    "source_month": "2021-05",
+    "latest_admitted_month_end": "2025-07-01",
+    "production_holdout_opened": false
+  },
+  "execution_prerequisites": {
+    "manual_database_preparation": false,
+    "smoke_and_integration_require_local_verified_soleur_archive": true,
+    "missing_archive_outcome": "dataset stage BLOCKED with a preserved report",
+    "fresh_checkout_without_archive_exercises_data_to_run_path": false
+  },
+  "execution": {
+    "engine_identity": "gridlab-engine/1.0.0",
+    "kernel_identity": "backend.research_search_service canonical executor"
+  },
+  "workflow_stage_order": [
+    "project",
+    "dataset",
+    "separation",
+    "configuration",
+    "benchmark",
+    "planning",
+    "feasibility",
+    "durable_submission",
+    "canonical_execution",
+    "progress",
+    "artifacts",
+    "walk_forward",
+    "panel_robustness",
+    "evidence_binding",
+    "candidate_selection",
+    "candidate_freeze",
+    "holdout_consumption",
+    "holdout_replay",
+    "package",
+    "studio_integration"
+  ],
+  "profiles": {
+    "smoke": {
+      "validation_id": "ticket105-smoke-capacity-v5-clean",
+      "report": ".artifacts/research-e2e/ticket105-smoke-capacity-v5-clean/report.json",
+      "cli_exit_code": 0,
+      "target_wall_seconds": 60,
+      "qualification": "VALIDATION_ONLY",
+      "source_commit": "9e61fa55a849206f426aacd5e4aa562e2dcbf6b6",
+      "source_status": "clean",
+      "source_tree_identity": "6c3ae895b72ae2afd96dcddf426c3e1e793b91db89045396998c99bfb12e067e",
+      "dependency_identity": "4a50bf228d49e52a71ac0873399441fd51be6b512128871c2e4080bfe43df27e",
+      "configuration_identity": "research-config/v1:sha256:d5409cd9e82fcf3b3372c8f955b88b9aa69578d9a6dcdd2181ebcdff2b2b97a7",
+      "timing_seconds": {
+        "total_cli": 12.866403,
+        "instrumented_wall": 13.271833,
+        "worker": 11.551808,
+        "cold_start": 3.105547,
+        "first_canonical_execution": 7.01495,
+        "warm_canonical_execution": null,
+        "artifact_retrieval": 0.059706599975470454
+      },
+      "resources": {
+        "process_cpu_seconds": 5.703125,
+        "rss_bytes": 207048704,
+        "peak_rss_bytes": 215072768,
+        "aggregate_peak_process_tree_working_set_bytes": 652247040,
+        "storage_bytes": 1693815,
+        "peak_temporary_storage_bytes": 0,
+        "disk_free_bytes": 61172424704
+      },
+      "trial_accounting": {
+        "admission": "admitted",
+        "completed_trials": 1,
+        "executed_trials": 1,
+        "failed_trials": 0,
+        "planned_trials": 1,
+        "rejected_trials": 0,
+        "requested_trial_budget": 1,
+        "reused_trials": 0,
+        "terminal_status": "COMPLETED"
+      },
+      "stages": [
+        [
+          "project",
+          "PASSED",
+          0.027
+        ],
+        [
+          "dataset",
+          "PASSED",
+          0.757
+        ],
+        [
+          "separation",
+          "PASSED",
+          0.003
+        ],
+        [
+          "configuration",
+          "PASSED",
+          0.028
+        ],
+        [
+          "benchmark",
+          "PASSED",
+          0.416
+        ],
+        [
+          "planning",
+          "PASSED",
+          0.425
+        ],
+        [
+          "feasibility",
+          "PASSED",
+          0.0
+        ],
+        [
+          "durable_submission",
+          "PASSED",
+          0.439
+        ],
+        [
+          "canonical_execution",
+          "PASSED",
+          7.015
+        ],
+        [
+          "progress",
+          "PASSED",
+          0.0
+        ],
+        [
+          "artifacts",
+          "PASSED",
+          0.06
+        ],
+        [
+          "walk_forward",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "panel_robustness",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "evidence_binding",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "candidate_selection",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "candidate_freeze",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "holdout_consumption",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "holdout_replay",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "package",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "studio_integration",
+          "PASSED",
+          9.272
+        ]
+      ],
+      "stage_details": {
+        "project": {
+          "details": [
+            "created and reopened through the durable Studio API"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "dataset": {
+          "details": [
+            "strict selection resolved against a checksum-verified copied archive manifest and explicitly bound",
+            "source_kind=monthly_archive; source month=2021-05",
+            "only a partition ending before 2025-07 was copied into this run-local archive"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "dataset": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
+            "normalized_sha256": "3761f1394a6c196d8dc58db2fbf6aa9d0c3aa635be0025f9b4fa69dd6dbdbb5b",
+            "partition": "5d95a96db34bed61512273408e64fa45837085a0e94f77e0732841a43270d2d2",
+            "range": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2",
+            "selection": "f752af72375d40f785248fb8ba4daa0cdc00082783e5447c74be8fd96087ffbc"
+          },
+          "measurements": {
+            "archive_bytes": 220648,
+            "rows": 5160
+          }
+        },
+        "separation": {
+          "details": [
+            "Ticket 101 split_records contract passed on 60 synthetic monthly markers",
+            "locked holdout identity is isolated; its values were not stored or consumed"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "development": "sha256:428be15a345d581b480c79c98c7d532b80ca1e1107f18979861bd304e6664b95",
+            "holdout": "sha256:3551522212c38832105b7a651e51f1a7af48dcff5cddd8a432cc879098d17768"
+          },
+          "measurements": {}
+        },
+        "configuration": {
+          "details": [
+            "backend preview and immutable configuration save passed"
+          ],
+          "input_identities": {
+            "dataset": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
+            "range": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2"
+          },
+          "output_identities": {
+            "configuration": "research-config/v1:sha256:d5409cd9e82fcf3b3372c8f955b88b9aa69578d9a6dcdd2181ebcdff2b2b97a7"
+          },
+          "measurements": {}
+        },
+        "benchmark": {
+          "details": [
+            "durable canonical benchmark and backend compatibility check completed"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "selection": "sha256:e0906870322856cce16df19ae9fea80c0be63b2cc1a0a9314c043e44488b87a3"
+          },
+          "measurements": {}
+        },
+        "planning": {
+          "details": [
+            "1 deterministic trial(s) planned"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "family": "sha256:6d37a8ff2e6360a1bb114a2367a7af59a0b960a8f97767d69b50712f357c9423"
+          },
+          "measurements": {}
+        },
+        "feasibility": {
+          "details": [
+            "backend feasibility admitted this bounded family; no economic qualification implied"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "durable_submission": {
+          "details": [
+            "project-scoped search durably admitted by the production capacity boundary"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "family": "sha256:6d37a8ff2e6360a1bb114a2367a7af59a0b960a8f97767d69b50712f357c9423",
+            "job": "35b713db-def4-4bd1-8d85-51a45a8ce443"
+          },
+          "measurements": {}
+        },
+        "canonical_execution": {
+          "details": [
+            "canonical engine executed through the durable research-search worker"
+          ],
+          "input_identities": {
+            "configuration": "research-config/v1:sha256:d5409cd9e82fcf3b3372c8f955b88b9aa69578d9a6dcdd2181ebcdff2b2b97a7",
+            "dataset": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
+            "family": "sha256:6d37a8ff2e6360a1bb114a2367a7af59a0b960a8f97767d69b50712f357c9423"
+          },
+          "output_identities": {
+            "engine": "gridlab-engine/1.0.0",
+            "kernel": "backend.research_search_service canonical executor"
+          },
+          "measurements": {
+            "completed_trials": 1,
+            "executed_trials": 1,
+            "failed_trials": 0,
+            "planned_trials": 1,
+            "rejected_trials": 0,
+            "reused_trials": 0
+          }
+        },
+        "progress": {
+          "details": [
+            "terminal=COMPLETED; progress=100; work=5160/5160"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {
+            "completed_trials": 1,
+            "executed_trials": 1,
+            "failed_trials": 0,
+            "planned_trials": 1,
+            "rejected_trials": 0,
+            "reused_trials": 0
+          }
+        },
+        "artifacts": {
+          "details": [
+            "result catalogue and every completed trial's sealed artifact retrieved through Studio API",
+            "trial=0; artifact_id=research-artifact:8f39e0d56f7962371b3828d8a00ed030795c790749e560ea9881b6ab407b93d7; artifact_digest=90762a68cd02d29ad7268ae6ae5b97c8897a5d19749a647ac94a5afad65190a1"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "artifact": "research-artifact:8f39e0d56f7962371b3828d8a00ed030795c790749e560ea9881b6ab407b93d7",
+            "artifact_digest": "90762a68cd02d29ad7268ae6ae5b97c8897a5d19749a647ac94a5afad65190a1",
+            "result": "research-result:sha256:0b92b37f17956e116c102a67b1d2e1e560bbfc7a5349cd346475a87167c327f6",
+            "retrieval_ordinals": "0"
+          },
+          "measurements": {}
+        },
+        "walk_forward": {
+          "details": [
+            "The validation archive contains one verified pre-holdout monthly partition, below production walk-forward calendar requirements.",
+            "single-trial smoke does not qualify candidates or consume holdout"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "panel_robustness": {
+          "details": [
+            "The frozen five-symbol panel and required production calendar are absent from this one-symbol validation archive.",
+            "single-trial smoke does not qualify candidates or consume holdout"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "evidence_binding": {
+          "details": [
+            "The project workflow does not bind candidate-specific Ticket 16–18 evidence into a qualified handoff.",
+            "single-trial smoke does not qualify candidates or consume holdout"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "candidate_selection": {
+          "details": [
+            "NO_ELIGIBLE_CANDIDATE is valid; validation-only results cannot qualify.",
+            "single-trial smoke does not qualify candidates or consume holdout"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "candidate_freeze": {
+          "details": [
+            "No eligible candidate was frozen.",
+            "single-trial smoke does not qualify candidates or consume holdout"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "holdout_consumption": {
+          "details": [
+            "No project-scoped API connects candidate freeze to atomic Ticket 103 holdout consumption.",
+            "single-trial smoke does not qualify candidates or consume holdout"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "holdout_replay": {
+          "details": [
+            "No candidate freeze or project-scoped holdout route exists.",
+            "single-trial smoke does not qualify candidates or consume holdout"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "package": {
+          "details": [
+            "No project-scoped package preparation/admission API is exposed by Research Studio.",
+            "single-trial smoke does not qualify candidates or consume holdout"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "studio_integration": {
+          "details": [
+            "project, dataset, configuration, benchmark, search preview/submission/status/result, and durable result routes exercised"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        }
+      },
+      "controls": [],
+      "canonical_result": {
+        "job_id": "35b713db-def4-4bd1-8d85-51a45a8ce443",
+        "family_identity": "sha256:6d37a8ff2e6360a1bb114a2367a7af59a0b960a8f97767d69b50712f357c9423",
+        "artifact": {
+          "artifact": "research-artifact:8f39e0d56f7962371b3828d8a00ed030795c790749e560ea9881b6ab407b93d7",
+          "artifact_digest": "90762a68cd02d29ad7268ae6ae5b97c8897a5d19749a647ac94a5afad65190a1",
+          "result": "research-result:sha256:0b92b37f17956e116c102a67b1d2e1e560bbfc7a5349cd346475a87167c327f6",
+          "retrieval_ordinals": "0"
+        }
+      },
+      "durable_search": {
+        "job_id": "35b713db-def4-4bd1-8d85-51a45a8ce443",
+        "status": "COMPLETED",
+        "phase": "SEALED",
+        "configured_workers": 2,
+        "active_workers_high_water": 1,
+        "completed_trials": 1,
+        "planned_trials": 1,
+        "failed_trials": 0,
+        "invalid_trials": 0,
+        "duplicate_trials": 0,
+        "rejected_trials": 0,
+        "memory_high_water_bytes": 239607808,
+        "parallel_efficiency": 0.28127403126523665,
+        "winner_eligible": 1,
+        "trial_timings": {
+          "0": {
+            "worker_seconds": 3.387649300013436,
+            "end_to_end_seconds": 3.557325400004629,
+            "canonical_replay_seconds": 1.426958399999421,
+            "artifact_encoding_seconds": 0.3291445999930147
+          }
+        },
+        "artifact_bindings": [
+          {
+            "trial_ordinal": 0,
+            "artifact_id": "research-artifact:8f39e0d56f7962371b3828d8a00ed030795c790749e560ea9881b6ab407b93d7",
+            "result_id": "research-result:sha256:0b92b37f17956e116c102a67b1d2e1e560bbfc7a5349cd346475a87167c327f6",
+            "configuration_identity": "research-config/v1:sha256:d5409cd9e82fcf3b3372c8f955b88b9aa69578d9a6dcdd2181ebcdff2b2b97a7",
+            "engine_identity": "gridlab-engine/1.0.0",
+            "build_identity": "gridlab-studio-backend/1.0.0",
+            "dataset_identity": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
+            "range_identity": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2",
+            "result_digest": "db7b588d4e2b535262514596ca23edbe568f4848dec3401d4a326b66a146e38a",
+            "result_byte_length": 4935929,
+            "artifact_byte_length": 661748,
+            "manifest_digest": "90762a68cd02d29ad7268ae6ae5b97c8897a5d19749a647ac94a5afad65190a1",
+            "manifest_byte_length": 792,
+            "manifest_identity_digest": "2690f0c6a0396664352747525d31878e5608b45278f8a826db4284fce1570a2e",
+            "manifest_identity_byte_length": 1942,
+            "sections": [
+              {
+                "section_key": "compare",
+                "digest": "04b1002e266116f54daaeede9e51545039f36781554de6fb945c0b1bab1845e7",
+                "byte_length": 107
+              },
+              {
+                "section_key": "evidence_and_audit",
+                "digest": "c05a113a485ac5bfa3eeede621e64a95099f38e487db8e7d507aaf4b36a1efc6",
+                "byte_length": 8551
+              },
+              {
+                "section_key": "grid_and_trades",
+                "digest": "d021e6825c762f247ac0732d0edc085ad93cd29a97c0661a588da73f79415766",
+                "byte_length": 2889
+              },
+              {
+                "section_key": "overview",
+                "digest": "717d9e141867a5ec6c0a430ad32ccd3e5055ab113ad9633d3f93aaed323804a2",
+                "byte_length": 2506
+              },
+              {
+                "section_key": "performance",
+                "digest": "3c73b1bcf7a7e52bb4e31e822e8c703c893e388e650a0f988141e43a12295311",
+                "byte_length": 36384
+              },
+              {
+                "section_key": "regimes_and_adaptation",
+                "digest": "21bfd4772aee122dbb64d38a3e5f5e920808655fae5d1c2fad9f64007635ee66",
+                "byte_length": 611289
+              },
+              {
+                "section_key": "robustness",
+                "digest": "c48af1e2b469cf8c869097540babee7b3e9810571595fb4a312b69e12a372a8a",
+                "byte_length": 22
+              }
+            ]
+          }
+        ],
+        "artifact_retrieval_ordinals": [
+          0
+        ],
+        "database_bytes": 1441792
+      },
+      "failure": null
+    },
+    "integration": {
+      "validation_id": "ticket105-integration-capacity-v5-clean",
+      "report": ".artifacts/research-e2e/ticket105-integration-capacity-v5-clean/report.json",
+      "cli_exit_code": 1,
+      "target_wall_seconds": 300,
+      "qualification": "VALIDATION_ONLY",
+      "source_commit": "9e61fa55a849206f426aacd5e4aa562e2dcbf6b6",
+      "source_status": "clean",
+      "source_tree_identity": "6c3ae895b72ae2afd96dcddf426c3e1e793b91db89045396998c99bfb12e067e",
+      "dependency_identity": "4a50bf228d49e52a71ac0873399441fd51be6b512128871c2e4080bfe43df27e",
+      "configuration_identity": "research-config/v1:sha256:8414dfa0f2a1d5327d785c682010bf9dac64d03aa034f0726e983e285b527ac6",
+      "timing_seconds": {
+        "total_cli": 162.210459,
+        "instrumented_wall": 162.736935,
+        "worker": 160.411767,
+        "cold_start": 4.333601,
+        "first_canonical_execution": 12.225212,
+        "warm_canonical_execution": null,
+        "artifact_retrieval": 0.16013000000384636
+      },
+      "resources": {
+        "process_cpu_seconds": 9.71875,
+        "rss_bytes": 207511552,
+        "peak_rss_bytes": 219172864,
+        "aggregate_peak_process_tree_working_set_bytes": 1453293568,
+        "storage_bytes": 2422321,
+        "peak_temporary_storage_bytes": 4428538,
+        "disk_free_bytes": 61192916992
+      },
+      "trial_accounting": {
+        "admission": "admitted",
+        "completed_trials": 2,
+        "executed_trials": 2,
+        "failed_trials": 0,
+        "planned_trials": 2,
+        "rejected_trials": 0,
+        "requested_trial_budget": 2,
+        "reused_trials": 0,
+        "terminal_status": "COMPLETED"
+      },
+      "stages": [
+        [
+          "project",
+          "PASSED",
+          0.027
+        ],
+        [
+          "dataset",
+          "PASSED",
+          0.168
+        ],
+        [
+          "separation",
+          "PASSED",
+          0.003
+        ],
+        [
+          "configuration",
+          "PASSED",
+          0.551
+        ],
+        [
+          "benchmark",
+          "PASSED",
+          0.403
+        ],
+        [
+          "planning",
+          "PASSED",
+          0.505
+        ],
+        [
+          "feasibility",
+          "PASSED",
+          0.0
+        ],
+        [
+          "durable_submission",
+          "PASSED",
+          0.441
+        ],
+        [
+          "canonical_execution",
+          "PASSED",
+          12.225
+        ],
+        [
+          "progress",
+          "PASSED",
+          0.0
+        ],
+        [
+          "artifacts",
+          "PASSED",
+          0.16
+        ],
+        [
+          "walk_forward",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "panel_robustness",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "evidence_binding",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "candidate_selection",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "candidate_freeze",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "holdout_consumption",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "holdout_replay",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "package",
+          "NOT_IMPLEMENTED",
+          0.0
+        ],
+        [
+          "studio_integration",
+          "PASSED",
+          14.608
+        ]
+      ],
+      "stage_details": {
+        "project": {
+          "details": [
+            "created and reopened through the durable Studio API"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "dataset": {
+          "details": [
+            "strict selection resolved against a checksum-verified copied archive manifest and explicitly bound",
+            "source_kind=monthly_archive; source month=2021-05",
+            "only a partition ending before 2025-07 was copied into this run-local archive"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "dataset": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
+            "normalized_sha256": "3761f1394a6c196d8dc58db2fbf6aa9d0c3aa635be0025f9b4fa69dd6dbdbb5b",
+            "partition": "5d95a96db34bed61512273408e64fa45837085a0e94f77e0732841a43270d2d2",
+            "range": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2",
+            "selection": "42cbf37bae11d013c46deb646c5ee107a939a3355aee0af5fedb388f8ab0798c"
+          },
+          "measurements": {
+            "archive_bytes": 220648,
+            "rows": 5160
+          }
+        },
+        "separation": {
+          "details": [
+            "Ticket 101 split_records contract passed on 60 synthetic monthly markers",
+            "locked holdout identity is isolated; its values were not stored or consumed"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "development": "sha256:428be15a345d581b480c79c98c7d532b80ca1e1107f18979861bd304e6664b95",
+            "holdout": "sha256:3551522212c38832105b7a651e51f1a7af48dcff5cddd8a432cc879098d17768"
+          },
+          "measurements": {}
+        },
+        "configuration": {
+          "details": [
+            "backend preview and immutable configuration save passed"
+          ],
+          "input_identities": {
+            "dataset": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
+            "range": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2"
+          },
+          "output_identities": {
+            "configuration": "research-config/v1:sha256:8414dfa0f2a1d5327d785c682010bf9dac64d03aa034f0726e983e285b527ac6"
+          },
+          "measurements": {}
+        },
+        "benchmark": {
+          "details": [
+            "durable canonical benchmark and backend compatibility check completed"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "selection": "sha256:a976e4adb74b6bb710a08b6178af84358e93dfb2836962cef3d88ac411337ba3"
+          },
+          "measurements": {}
+        },
+        "planning": {
+          "details": [
+            "2 deterministic trial(s) planned"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "family": "sha256:6ce3899e558995521abdf93ccdafa3afed6c04905165d72f12082f9333f51813"
+          },
+          "measurements": {}
+        },
+        "feasibility": {
+          "details": [
+            "backend feasibility admitted this bounded family; no economic qualification implied"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "durable_submission": {
+          "details": [
+            "project-scoped search durably admitted by the production capacity boundary"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "family": "sha256:6ce3899e558995521abdf93ccdafa3afed6c04905165d72f12082f9333f51813",
+            "job": "49900688-58f5-421d-92a1-e1799e49424a"
+          },
+          "measurements": {}
+        },
+        "canonical_execution": {
+          "details": [
+            "canonical engine executed through the durable research-search worker"
+          ],
+          "input_identities": {
+            "configuration": "research-config/v1:sha256:8414dfa0f2a1d5327d785c682010bf9dac64d03aa034f0726e983e285b527ac6",
+            "dataset": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
+            "family": "sha256:6ce3899e558995521abdf93ccdafa3afed6c04905165d72f12082f9333f51813"
+          },
+          "output_identities": {
+            "engine": "gridlab-engine/1.0.0",
+            "kernel": "backend.research_search_service canonical executor"
+          },
+          "measurements": {
+            "completed_trials": 2,
+            "executed_trials": 2,
+            "failed_trials": 0,
+            "planned_trials": 2,
+            "rejected_trials": 0,
+            "reused_trials": 0
+          }
+        },
+        "progress": {
+          "details": [
+            "terminal=COMPLETED; progress=100; work=10320/10320"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {
+            "completed_trials": 2,
+            "executed_trials": 2,
+            "failed_trials": 0,
+            "planned_trials": 2,
+            "rejected_trials": 0,
+            "reused_trials": 0
+          }
+        },
+        "artifacts": {
+          "details": [
+            "result catalogue and every completed trial's sealed artifact retrieved through Studio API",
+            "trial=0; artifact_id=research-artifact:da1e4d21bd799cb6d9d951cba769f239969a786e15d399ac939d29208efe3097; artifact_digest=41ceb5a563cab3e6c72552b8741f0b036b5711b321bca82319103836737bbe6d",
+            "trial=1; artifact_id=research-artifact:7c8f17f9b08578aa71f22fa908ae2078824f9454e9178e101d5539fc3eb58b30; artifact_digest=7d5ac970fa18899591277291bcc1162f1900b166acfb715910976f79fb3abfa4"
+          ],
+          "input_identities": {},
+          "output_identities": {
+            "artifact": "research-artifact:da1e4d21bd799cb6d9d951cba769f239969a786e15d399ac939d29208efe3097",
+            "artifact_digest": "41ceb5a563cab3e6c72552b8741f0b036b5711b321bca82319103836737bbe6d",
+            "result": "research-result:sha256:242e07a37aee4d1c388d582b3a427295d1fa81deec3b4dd73731ba85b2df3f00",
+            "retrieval_ordinals": "0,1"
+          },
+          "measurements": {}
+        },
+        "walk_forward": {
+          "details": [
+            "The validation archive contains one verified pre-holdout monthly partition, below production walk-forward calendar requirements."
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "panel_robustness": {
+          "details": [
+            "The frozen five-symbol panel and required production calendar are absent from this one-symbol validation archive."
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "evidence_binding": {
+          "details": [
+            "The project workflow does not bind candidate-specific Ticket 16–18 evidence into a qualified handoff."
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "candidate_selection": {
+          "details": [
+            "NO_ELIGIBLE_CANDIDATE is valid; validation-only results cannot qualify."
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "candidate_freeze": {
+          "details": [
+            "No eligible candidate was frozen."
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "holdout_consumption": {
+          "details": [
+            "No project-scoped API connects candidate freeze to atomic Ticket 103 holdout consumption."
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "holdout_replay": {
+          "details": [
+            "No candidate freeze or project-scoped holdout route exists."
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "package": {
+          "details": [
+            "No project-scoped package preparation/admission API is exposed by Research Studio."
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        },
+        "studio_integration": {
+          "details": [
+            "project, dataset, configuration, benchmark, search preview/submission/status/result, and durable result routes exercised"
+          ],
+          "input_identities": {},
+          "output_identities": {},
+          "measurements": {}
+        }
+      },
+      "controls": [
+        {
+          "name": "Process-parallel canonical worker contract",
+          "status": "PASSED",
+          "details": [
+            "Ticket 76 spawn, process, artifact, retry, and duplicate-claim contracts; contract-level evidence, not an admitted project search family.",
+            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\backtester\\.venv\\Scripts\\python.exe -m pytest gridlab-studio/tests/test_ticket76_parallel_search.py -q",
+            "exit=0",
+            "wall_seconds=117.796",
+            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\.codex-home\\worktrees\\ticket-105-requalify-search-capacity\\backtester\\.artifacts\\research-e2e\\ticket105-integration-capacity-v5-clean\\process-parallel-canonical-workers.log"
+          ]
+        },
+        {
+          "name": "Candidate evidence, hard-gate, and ineligible-handoff controls",
+          "status": "PASSED",
+          "details": [
+            "Development-only data flow, execution-identity binding, hard-gate-before-ranking, and unverified-handoff rejection.",
+            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\backtester\\.venv\\Scripts\\python.exe -m pytest gridlab/tests/test_ticket101_development_holdout.py gridlab/tests/test_ticket102_execution_identity.py gridlab/tests/test_ticket18_candidate_selection.py gridlab-studio/tests/test_ticket18_candidate_selection_api.py -q",
+            "exit=0",
+            "wall_seconds=19.727",
+            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\.codex-home\\worktrees\\ticket-105-requalify-search-capacity\\backtester\\.artifacts\\research-e2e\\ticket105-integration-capacity-v5-clean\\candidate-evidence-and-gates.log"
+          ]
+        },
+        {
+          "name": "Atomic holdout and package lifecycle controls",
+          "status": "PASSED",
+          "details": [
+            "Synthetic contract inputs verify one-winner holdout consumption, immutable package transitions, hash checks, and no Paper authority; no production holdout is read.",
+            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\backtester\\.venv\\Scripts\\python.exe -m pytest gridlab/tests/test_ticket103_atomic_holdout.py gridlab/tests/test_ticket20_holdout_package.py -q",
+            "exit=0",
+            "wall_seconds=5.125",
+            "C:\\Users\\W4TV5V8\\PROJECTS\\Codex\\.codex-home\\worktrees\\ticket-105-requalify-search-capacity\\backtester\\.artifacts\\research-e2e\\ticket105-integration-capacity-v5-clean\\atomic-holdout-and-package-lifecycle.log"
+          ]
+        },
+        {
+          "name": "Studio holdout and package route inventory",
+          "status": "BLOCKED",
+          "details": [
+            "missing routes: /api/studio/research/projects/{project_id}/holdout/evaluate, /api/studio/research/projects/{project_id}/packages"
+          ]
+        }
+      ],
+      "canonical_result": {
+        "job_id": "49900688-58f5-421d-92a1-e1799e49424a",
+        "family_identity": "sha256:6ce3899e558995521abdf93ccdafa3afed6c04905165d72f12082f9333f51813",
+        "artifact": {
+          "artifact": "research-artifact:da1e4d21bd799cb6d9d951cba769f239969a786e15d399ac939d29208efe3097",
+          "artifact_digest": "41ceb5a563cab3e6c72552b8741f0b036b5711b321bca82319103836737bbe6d",
+          "result": "research-result:sha256:242e07a37aee4d1c388d582b3a427295d1fa81deec3b4dd73731ba85b2df3f00",
+          "retrieval_ordinals": "0,1"
+        }
+      },
+      "durable_search": {
+        "job_id": "49900688-58f5-421d-92a1-e1799e49424a",
+        "status": "COMPLETED",
+        "phase": "SEALED",
+        "configured_workers": 2,
+        "active_workers_high_water": 2,
+        "completed_trials": 2,
+        "planned_trials": 2,
+        "failed_trials": 0,
+        "invalid_trials": 0,
+        "duplicate_trials": 0,
+        "rejected_trials": 0,
+        "memory_high_water_bytes": 239251456,
+        "parallel_efficiency": 0.5493761320925139,
+        "winner_eligible": 0,
+        "trial_timings": {
+          "0": {
+            "worker_seconds": 4.020027599995956,
+            "end_to_end_seconds": 4.166854399984004,
+            "canonical_replay_seconds": 1.4258631000120658,
+            "artifact_encoding_seconds": 0.7394612999923993
+          },
+          "1": {
+            "worker_seconds": 8.035845600010362,
+            "end_to_end_seconds": 8.160168600006728,
+            "canonical_replay_seconds": 5.54940320001333,
+            "artifact_encoding_seconds": 0.36222390001057647
+          }
+        },
+        "artifact_bindings": [
+          {
+            "trial_ordinal": 0,
+            "artifact_id": "research-artifact:da1e4d21bd799cb6d9d951cba769f239969a786e15d399ac939d29208efe3097",
+            "result_id": "research-result:sha256:242e07a37aee4d1c388d582b3a427295d1fa81deec3b4dd73731ba85b2df3f00",
+            "configuration_identity": "research-config/v1:sha256:007d2a5f4d6647af62d1ca46a7c38fca4f658f276823bb810a03c9fd3f1b2cfe",
+            "engine_identity": "gridlab-engine/1.0.0",
+            "build_identity": "gridlab-studio-backend/1.0.0",
+            "dataset_identity": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
+            "range_identity": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2",
+            "result_digest": "127046012df2262e50b60342aa8a4fb69f7effc8c9410ecf78875ebd4be0c13b",
+            "result_byte_length": 4857467,
+            "artifact_byte_length": 652176,
+            "manifest_digest": "41ceb5a563cab3e6c72552b8741f0b036b5711b321bca82319103836737bbe6d",
+            "manifest_byte_length": 792,
+            "manifest_identity_digest": "c72f808b7bcb8c74751d5284ff83f690a0d092751e8a14886365f5b7aef05097",
+            "manifest_identity_byte_length": 1942,
+            "sections": [
+              {
+                "section_key": "compare",
+                "digest": "04b1002e266116f54daaeede9e51545039f36781554de6fb945c0b1bab1845e7",
+                "byte_length": 107
+              },
+              {
+                "section_key": "evidence_and_audit",
+                "digest": "86a54f02174b402fdd3d73b79b6e6fe7f3bcd92e75bb44485ff18559d2b6735b",
+                "byte_length": 8452
+              },
+              {
+                "section_key": "grid_and_trades",
+                "digest": "74a33222665438e1eaefbea28e832793531071add7dfd5a12588f3ef075c99ca",
+                "byte_length": 2669
+              },
+              {
+                "section_key": "overview",
+                "digest": "34310a7c19de091a2565ac02d7a0ba5a4fe638e1ef820f100aa7d78f5bb0c4e5",
+                "byte_length": 2420
+              },
+              {
+                "section_key": "performance",
+                "digest": "3292a235d31438296443eaf8e05f64e8a3b5df62b5d800c73e15a18551aed707",
+                "byte_length": 36442
+              },
+              {
+                "section_key": "regimes_and_adaptation",
+                "digest": "360462db5d74a1217a9260072f517e29d895f8ef2234236abe4cecfe589da785",
+                "byte_length": 602064
+              },
+              {
+                "section_key": "robustness",
+                "digest": "c48af1e2b469cf8c869097540babee7b3e9810571595fb4a312b69e12a372a8a",
+                "byte_length": 22
+              }
+            ]
+          },
+          {
+            "trial_ordinal": 1,
+            "artifact_id": "research-artifact:7c8f17f9b08578aa71f22fa908ae2078824f9454e9178e101d5539fc3eb58b30",
+            "result_id": "research-result:sha256:3f64c06c5732f136adfb14ceb935f89ad74392c66e668fc7822a8695d932f50c",
+            "configuration_identity": "research-config/v1:sha256:27727c34ac80cd75537c721edf0ff3d32f16707f95ab80ec96dd584bcfa874ac",
+            "engine_identity": "gridlab-engine/1.0.0",
+            "build_identity": "gridlab-studio-backend/1.0.0",
+            "dataset_identity": "17fa25b593bf78e7d07a15b44ca9bd5e727557f09e09ca263fc60a8a3519d1f7",
+            "range_identity": "7928d49ba409b615c35414e763e5b22f46b4cb87a9550faeb20b54637081f1d2",
+            "result_digest": "503d91f5ee4ce388b2b3ea09aa80ca570372076c32d3ec9fe3af790a513ab06c",
+            "result_byte_length": 4880851,
+            "artifact_byte_length": 656515,
+            "manifest_digest": "7d5ac970fa18899591277291bcc1162f1900b166acfb715910976f79fb3abfa4",
+            "manifest_byte_length": 792,
+            "manifest_identity_digest": "a5e866b223d72f0de6086460eae022d512f4464decb665d05a49eabc51412aaf",
+            "manifest_identity_byte_length": 1942,
+            "sections": [
+              {
+                "section_key": "compare",
+                "digest": "04b1002e266116f54daaeede9e51545039f36781554de6fb945c0b1bab1845e7",
+                "byte_length": 107
+              },
+              {
+                "section_key": "evidence_and_audit",
+                "digest": "e55e9d13dc75ca88bab9b1b14d5140c13bd3b90430024e55f5f5d004c480e46a",
+                "byte_length": 8526
+              },
+              {
+                "section_key": "grid_and_trades",
+                "digest": "3f9b77b64cf76c53be6f74e4929268a77e3b715771f200e31cb946640a37130f",
+                "byte_length": 2843
+              },
+              {
+                "section_key": "overview",
+                "digest": "75285d134d74676855fa952f86ba59170e369fbbe1348a2b0688b4bc16b27fba",
+                "byte_length": 2498
+              },
+              {
+                "section_key": "performance",
+                "digest": "4fb9b62a5f92443948434fb57d41920eb5c3e51ff3672bbea936505a89722863",
+                "byte_length": 36383
+              },
+              {
+                "section_key": "regimes_and_adaptation",
+                "digest": "713f9b4186548fc4ea7e6347395c80ce7ddfcfc69b5560c9a8a0ab4d70c96994",
+                "byte_length": 606136
+              },
+              {
+                "section_key": "robustness",
+                "digest": "c48af1e2b469cf8c869097540babee7b3e9810571595fb4a312b69e12a372a8a",
+                "byte_length": 22
+              }
+            ]
+          }
+        ],
+        "artifact_retrieval_ordinals": [
+          0,
+          1
+        ],
+        "database_bytes": 2162688
+      },
+      "failure": null
+    },
+    "recovery": {
+      "validation_id": "final-recovery-rerun",
+      "report": ".artifacts/research-e2e/final-recovery-rerun/report.json",
+      "cli_exit_code": 0,
+      "target_wall_seconds": 1200,
+      "qualification": "VALIDATION_ONLY",
+      "source_tree_identity": "20a038c7ce7959a02814648a3770640533593786553ef83d9fcb204a82b676a8",
+      "timing_seconds": {
+        "total_cli": 162.766177,
+        "worker": 161.892056,
+        "cold_start": null,
+        "first_canonical_execution": null,
+        "warm_canonical_execution": null
+      },
+      "resources": {
+        "process_cpu_seconds": 0.515625,
+        "rss_bytes": 39907328,
+        "peak_rss_bytes": 41218048,
+        "storage_bytes": 23523,
+        "disk_free_bytes": 22741991424
+      },
+      "stages": [
+        [
+          "project",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "dataset",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "separation",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "configuration",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "benchmark",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "planning",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "feasibility",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "durable_submission",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "canonical_execution",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "progress",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "artifacts",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "walk_forward",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "panel_robustness",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "evidence_binding",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "candidate_selection",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "candidate_freeze",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "holdout_consumption",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "holdout_replay",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "package",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "studio_integration",
+          "NOT_APPLICABLE",
+          0.0
+        ]
+      ],
+      "controls": [
+        [
+          "worker_failure_and_recovery",
+          "PASSED",
+          93.358
+        ],
+        [
+          "cancellation_and_terminal_consistency",
+          "PASSED",
+          10.439
+        ],
+        [
+          "backend_restart_and_reattachment",
+          "PASSED",
+          16.033
+        ],
+        [
+          "artifact_and_holdout_integrity",
+          "PASSED",
+          27.317
+        ],
+        [
+          "duplicate_or_lost_trial_prevention",
+          "PASSED",
+          14.69
+        ]
+      ]
+    }
+  },
+  "confirmed_blockers": [
+    {
+      "id": "walk-forward-and-panel-calendar",
+      "status": "BLOCKED",
+      "reason": "the validation input is one verified SOLEUR month; production walk-forward calendar and five-symbol panel inputs are absent",
+      "follow_up": null
+    },
+    {
+      "id": "candidate-evidence-holdout-package-integration",
+      "status": "BLOCKED",
+      "reason": "project-scoped candidate evidence handoff, holdout evaluation route, and package route are absent",
+      "missing_routes": [
+        "/api/studio/research/projects/{project_id}/holdout/evaluate",
+        "/api/studio/research/projects/{project_id}/packages"
+      ],
+      "follow_up": null
+    }
+  ],
+  "post_profile_change": {
+    "summary": "The bounded timeout cleanup fallback and report-preservation path were hardened after profile execution.",
+    "verification": "gridlab-studio/tests/test_ticket104_research_e2e.py: 6 passed; Ruff passed",
+    "normal_profile_path_changed": false
+  },
+  "safety": {
+    "locked_production_holdout_read": false,
+    "real_candidate_promoted": false,
+    "paper_testnet_live_authority": false,
+    "capacity_or_financial_threshold_weakened": false,
+    "validation_results_may_authorize_candidate_promotion": false
+  },
+  "previous_profiles": {
+    "smoke": {
+      "validation_id": "final-smoke-elevated",
+      "report": ".artifacts/research-e2e/final-smoke-elevated/report.json",
+      "cli_exit_code": 1,
+      "target_wall_seconds": 60,
+      "qualification": "VALIDATION_ONLY",
+      "source_tree_identity": "20a038c7ce7959a02814648a3770640533593786553ef83d9fcb204a82b676a8",
+      "configuration_identity": "research-config/v1:sha256:396306dd70142dadd1850026e6ff2caa1aa08cdcbc391ad5e30d11bdc485cc19",
+      "timing_seconds": {
+        "total_cli": 7.742394,
+        "worker": 6.487142,
+        "cold_start": 3.031506,
+        "first_canonical_execution": 1.815135,
+        "warm_canonical_execution": null
+      },
+      "resources": {
+        "process_cpu_seconds": 5.25,
+        "rss_bytes": 255078400,
+        "peak_rss_bytes": 276819968,
+        "storage_bytes": 5838836,
+        "disk_free_bytes": 22724780032
+      },
+      "trial_accounting": {
+        "admission": "blocked",
+        "requested_trial_budget": 1,
+        "planned_trials": 0,
+        "executed_trials": 0,
+        "completed_trials": 0,
+        "rejected_trials": 0,
+        "failed_trials": 0,
+        "reused_trials": 0
+      },
+      "stages": [
+        [
+          "project",
+          "PASSED",
+          0.025
+        ],
+        [
+          "dataset",
+          "PASSED",
+          0.168
+        ],
+        [
+          "separation",
+          "PASSED",
+          0.003
+        ],
+        [
+          "configuration",
+          "PASSED",
+          0.648
+        ],
+        [
+          "benchmark",
+          "PASSED",
+          0.44
+        ],
+        [
+          "planning",
+          "BLOCKED",
+          0.63
+        ],
+        [
+          "feasibility",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "durable_submission",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "canonical_execution",
+          "PASSED",
+          2.31
+        ],
+        [
+          "progress",
+          "PASSED",
+          0.0
+        ],
+        [
+          "artifacts",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "walk_forward",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "panel_robustness",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "evidence_binding",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "candidate_selection",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "candidate_freeze",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "holdout_consumption",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "holdout_replay",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "package",
+          "NOT_APPLICABLE",
+          0.0
+        ],
+        [
+          "studio_integration",
+          "BLOCKED",
+          4.319
+        ]
+      ],
+      "canonical_result": {
+        "job_id": "af14f086-c964-49b0-b47b-c5ec8cf8373f",
+        "result_json_sha256": "1a628bc586cd8ad580e21a2294d55a29acec06dd18248baa7be00cf924585052"
+      }
+    },
+    "integration": {
+      "validation_id": "final-integration-elevated",
+      "report": ".artifacts/research-e2e/final-integration-elevated/report.json",
+      "cli_exit_code": 1,
+      "target_wall_seconds": 300,
+      "qualification": "VALIDATION_ONLY",
+      "source_tree_identity": "20a038c7ce7959a02814648a3770640533593786553ef83d9fcb204a82b676a8",
+      "configuration_identity": "research-config/v1:sha256:c87ef4e47a52d9f6cbf4722813ed41d971a8cd22d38497bc7304c4d1b22671c8",
+      "timing_seconds": {
+        "total_cli": 119.059011,
+        "worker": 117.484094,
+        "cold_start": 3.546297,
+        "first_canonical_execution": 1.819633,
+        "warm_canonical_execution": null
+      },
+      "resources": {
+        "process_cpu_seconds": 5.640625,
+        "rss_bytes": 254533632,
+        "peak_rss_bytes": 275927040,
+        "storage_bytes": 5843825,
+        "disk_free_bytes": 22716751872
+      },
+      "trial_accounting": {
+        "admission": "blocked",
+        "requested_trial_budget": 2,
+        "planned_trials": 0,
+        "executed_trials": 0,
+        "completed_trials": 0,
+        "rejected_trials": 0,
+        "failed_trials": 0,
+        "reused_trials": 0
+      },
+      "stages": [
+        [
+          "project",
+          "PASSED",
+          0.03
+        ],
+        [
+          "dataset",
+          "PASSED",
+          0.161
+        ],
+        [
+          "separation",
+          "PASSED",
+          0.002
+        ],
+        [
+          "configuration",
+          "PASSED",
+          0.554
+        ],
+        [
+          "benchmark",
+          "PASSED",
+          0.401
+        ],
+        [
+          "planning",
+          "BLOCKED",
+          0.575
+        ],
+        [
+          "feasibility",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "durable_submission",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "canonical_execution",
+          "PASSED",
+          2.318
+        ],
+        [
+          "progress",
+          "PASSED",
+          0.0
+        ],
+        [
+          "artifacts",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "walk_forward",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "panel_robustness",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "evidence_binding",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "candidate_selection",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "candidate_freeze",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "holdout_consumption",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "holdout_replay",
+          "BLOCKED",
+          0.0
+        ],
+        [
+          "package",
+          "NOT_IMPLEMENTED",
+          0.0
+        ],
+        [
+          "studio_integration",
+          "BLOCKED",
+          4.13
+        ]
+      ],
+      "controls": [
+        [
+          "research_search_capacity_admission",
+          "BLOCKED",
+          null
+        ],
+        [
+          "independent_canonical_gridlab_run",
+          "PASSED",
+          null
+        ],
+        [
+          "ticket76_process_parallel_contract",
+          "PASSED",
+          93.33
+        ],
+        [
+          "candidate_evidence_hard_gate_handoff_contracts",
+          "PASSED",
+          12.837
+        ],
+        [
+          "ticket103_20_atomic_holdout_package_contracts",
+          "PASSED",
+          4.753
+        ],
+        [
+          "studio_holdout_package_route_inventory",
+          "BLOCKED",
+          null
+        ]
+      ],
+      "canonical_result": {
+        "job_id": "74bdfbfa-2aa3-4bdd-a222-5eb31dba0757",
+        "result_json_sha256": "7845da882a1f76b69a38c87cb1ce5eb6bce4a46b013b78059de02ef90b19f2bc"
+      }
+    }
+  },
+  "ticket105": {
+    "status": "CAPACITY_REQUALIFIED_BOUNDED_SEARCH_EXECUTED",
+    "capacity_report": "analysis-reports/research-capacity-qualification.json",
+    "capacity_report_identity": "sha256:bd8bba0f886beea6b214ff00733ca4bdbf1a512f56b6abfff23be67ada29d6b2",
+    "capacity_decision": "BOUNDED",
+    "capacity_completion": {
+      "completed_at": "2026-12-01T02:16:58.831870+01:00",
+      "exit_code": 0,
+      "status": "COMPLETED"
+    },
+    "capacity_source_revision": "fb1f969b62451c2d7b556f3313643dfa0883109c",
+    "capacity_scope_status": "clean",
+    "capacity_implementation_identity": "sha256:1364bbb999f6a77001481dfb9823a8b85193c9c1592206e3531fd5a56e69cd28",
+    "capacity_implementation_identity_schema": "research-capacity-implementation/v5",
+    "capacity_implementation_source_path_count": 94,
+    "capacity_scope_expansion_superseded_identity": "sha256:7f409c1c7bbdae16ae34a2dd7142ec7e18b5bdbbe9376c5aec6a53145060477f",
+    "earlier_intermediate_capacity_implementation_identity": "sha256:11582297543dff6c55369372642d28842ccfeceea3d602f45343af93bec8fa12",
+    "capacity_scope_review": {
+      "initial_ticket105_scope_omitted_authoritative_search_executor_imports": true,
+      "current_scope_is_explicit_local_import_closure": true,
+      "current_scope_includes_search_worker_gridlab_run_adapter_and_results_navigation": true,
+      "python_parent_package_initializers_are_hashed": true,
+      "v3_scope_omitted_executed_parent_initializers": true,
+      "v4_scope_omitted_resolvable_package_alias_submodules": true,
+      "package_alias_submodules_are_hashed": true,
+      "service_module_and_its_imported_search_dependencies_are_hashed": true,
+      "regression_guard": "test_search_executor_import_closure_is_capacity_scoped"
+    },
+    "capacity_dependency_identity": "sha256:6de9f27afd4830b1cc03ce9a3072db00b5b17df1e86fccd88c5e6f57fff534b5",
+    "capacity_workload_identity": "sha256:8d5108f70a6e0a5f8156224257d2e9597c845b29465194795f8a0b2f98a605c3",
+    "capacity_workstation_identity": "sha256:6e58472ffe0d3d365dcd3c38f6ad45e6f1005b062e8701f3b22c5e28e07290df",
+    "capacity_predecessor_report_identity": "sha256:2a6c973f0e87737d87a3b78c2fba3f58ceb5236955472901414662bdbbdf135b",
+    "capacity_implementation_source_paths": [
+      "gridlab-studio/backend/research_capacity.py",
+      "gridlab-studio/backend/research_search.py",
+      "gridlab-studio/backend/research_search_service.py",
+      "gridlab-studio/backend/research_search_parallel.py",
+      "gridlab-studio/backend/research_cache.py",
+      "gridlab-studio/backend/research_artifacts.py",
+      "gridlab-studio/backend/research_identity.py",
+      "gridlab-studio/backend/studio_runs.py",
+      "gridlab-studio/backend/schemas.py",
+      "gridlab-studio/backend/app.py",
+      "gridlab/src/gridlab/engine/compiled.py",
+      "gridlab/src/gridlab/canonical",
+      "gridlab-studio/backend/__init__.py",
+      "gridlab-studio/backend/benchmark_registry.py",
+      "gridlab-studio/backend/gridlab_runs.py",
+      "gridlab-studio/backend/presets.py",
+      "gridlab-studio/backend/research_admissibility.py",
+      "gridlab-studio/backend/research_configurations.py",
+      "gridlab-studio/backend/research_results.py",
+      "gridlab-studio/backend/research_static_feasibility.py",
+      "gridlab-studio/backend/research_timing.py",
+      "gridlab-studio/backend/service.py",
+      "gridlab-studio/backend/studio_analysis.py",
+      "gridlab-studio/backend/studio_panels.py",
+      "gridlab/src/gridlab/__init__.py",
+      "gridlab/src/gridlab/_version.py",
+      "gridlab/src/gridlab/accounting/__init__.py",
+      "gridlab/src/gridlab/accounting/allocation.py",
+      "gridlab/src/gridlab/accounting/ledger.py",
+      "gridlab/src/gridlab/api/facade.py",
+      "gridlab/src/gridlab/api/__init__.py",
+      "gridlab/src/gridlab/api/canonical_translation.py",
+      "gridlab/src/gridlab/config/__init__.py",
+      "gridlab/src/gridlab/config/config.py",
+      "gridlab/src/gridlab/config/models.py",
+      "gridlab/src/gridlab/config/regime.py",
+      "gridlab/src/gridlab/core/actions.py",
+      "gridlab/src/gridlab/core/__init__.py",
+      "gridlab/src/gridlab/core/enums.py",
+      "gridlab/src/gridlab/core/events.py",
+      "gridlab/src/gridlab/core/models.py",
+      "gridlab/src/gridlab/data/__init__.py",
+      "gridlab/src/gridlab/data/binance_archive.py",
+      "gridlab/src/gridlab/data/binance_catalog.py",
+      "gridlab/src/gridlab/data/binance_high_frequency.py",
+      "gridlab/src/gridlab/data/binance_panel.py",
+      "gridlab/src/gridlab/data/derived_interval.py",
+      "gridlab/src/gridlab/data/loaders.py",
+      "gridlab/src/gridlab/data/source.py",
+      "gridlab/src/gridlab/engine/engine.py",
+      "gridlab/src/gridlab/engine/__init__.py",
+      "gridlab/src/gridlab/engine/projection_accounting.py",
+      "gridlab/src/gridlab/execution/__init__.py",
+      "gridlab/src/gridlab/execution/constraints.py",
+      "gridlab/src/gridlab/execution/exchange_rules.py",
+      "gridlab/src/gridlab/execution/fees.py",
+      "gridlab/src/gridlab/execution/fills.py",
+      "gridlab/src/gridlab/execution/margin.py",
+      "gridlab/src/gridlab/execution/slippage.py",
+      "gridlab/src/gridlab/indicators/indicators.py",
+      "gridlab/src/gridlab/indicators/__init__.py",
+      "gridlab/src/gridlab/indicators/regime.py",
+      "gridlab/src/gridlab/research/regime_evidence.py",
+      "gridlab/src/gridlab/research/__init__.py",
+      "gridlab/src/gridlab/research/adverse_execution.py",
+      "gridlab/src/gridlab/research/candidate_selection.py",
+      "gridlab/src/gridlab/research/development_holdout.py",
+      "gridlab/src/gridlab/research/execution_identity.py",
+      "gridlab/src/gridlab/research/execution_policy.py",
+      "gridlab/src/gridlab/research/grid_search.py",
+      "gridlab/src/gridlab/research/holdout_package.py",
+      "gridlab/src/gridlab/research/monte_carlo.py",
+      "gridlab/src/gridlab/research/panel_robustness.py",
+      "gridlab/src/gridlab/research/regime_classifiers.py",
+      "gridlab/src/gridlab/research/robustness.py",
+      "gridlab/src/gridlab/research/transition_posture.py",
+      "gridlab/src/gridlab/research/walk_forward.py",
+      "gridlab/src/gridlab/results/__init__.py",
+      "gridlab/src/gridlab/results/benchmarks.py",
+      "gridlab/src/gridlab/results/metrics.py",
+      "gridlab/src/gridlab/results/report.py",
+      "gridlab/src/gridlab/strategy/base.py",
+      "gridlab/src/gridlab/strategy/__init__.py",
+      "gridlab/src/gridlab/strategy/grid.py",
+      "gridlab/src/gridlab/strategy/policies/base.py",
+      "gridlab/src/gridlab/strategy/policies/__init__.py",
+      "gridlab/src/gridlab/strategy/policies/filters.py",
+      "gridlab/src/gridlab/strategy/policies/range.py",
+      "gridlab/src/gridlab/strategy/policies/recenter.py",
+      "gridlab/src/gridlab/strategy/policies/regime_aware.py",
+      "gridlab/src/gridlab/strategy/policies/sizing.py",
+      "gridlab/src/gridlab/strategy/policies/sltp.py",
+      "gridlab/src/gridlab/strategy/policies/spacing.py",
+      "gridlab/src/gridlab/strategy/regime_transition.py"
+    ],
+    "capacity_dependency_paths": [
+      "uv.lock"
+    ],
+    "capacity_admission_identity_components": [
+      "capacity Search source implementation identity and compatible source revision",
+      "backend dependency lock identity",
+      "workload declaration and capacity boundary identities",
+      "workload data/input and Search workload identities",
+      "build identity",
+      "workstation identity (OS, architecture, processor, Python implementation/version/bitness, CPU count)",
+      "calibration report identity and schema/integrity fields"
+    ],
+    "capacity_admission_demand_inputs": [
+      "execution mode",
+      "available bar count",
+      "requested, replayable, and projected canonical trial counts",
+      "raw combination count",
+      "finalist count",
+      "estimated storage bytes"
+    ],
+    "search_execution_identity_components": [
+      "engine and build provenance",
+      "project and bound configuration identity",
+      "dataset and range identities",
+      "benchmark identity",
+      "search mode, normalized domains, family identity, deterministic policy, and seed"
+    ],
+    "execution_identity_is_per_trial_and_is_not_a_calibration_key": true,
+    "prior_capacity_implementation_identity": "sha256:21c2da8b8ee820aac8df4e19e132fbfa319190f2c3bf0ef5a03547b6db1fbd05",
+    "prior_capacity_dependency_identity": "sha256:f738503f9c0f22ffcf79628360e1cacf224a577ab2e52edda24eac02b92c4f45",
+    "workstation_unchanged_from_prior_evidence": true,
+    "workstation_identity_facts": {
+      "os": "Windows-11-10.0.26200-SP0",
+      "machine": "AMD64",
+      "processor": "AMD64 Family 25 Model 116 Stepping 1, AuthenticAMD",
+      "python_implementation": "CPython",
+      "python": "3.12.10",
+      "pointer_bits": 64,
+      "cpu_count": 16
+    },
+    "prior_source_changes_invalidating_evidence": [
+      "gridlab-studio/backend/app.py",
+      "gridlab-studio/backend/research_search_parallel.py",
+      "gridlab-studio/backend/research_search_service.py",
+      "gridlab-studio/backend/schemas.py",
+      "gridlab-studio/backend/studio_runs.py"
+    ],
+    "capacity_change_categories_requiring_current_evidence": [
+      "any source change within the 94-entry declared Search executor import closure",
+      "uv.lock dependency identity changes",
+      "workload, capacity-boundary, or qualification-report identity changes",
+      "workstation identity changes (OS, architecture, processor, Python runtime/bitness, CPU count)",
+      "source revision or build identity incompatible with the capacity report"
+    ],
+    "identity_policy": {
+      "source_text_line_endings_normalized": true,
+      "frontend_lockfiles_participate": false,
+      "tests_and_docs_participate_as_source": false,
+      "frontend_source_and_frontend_lockfiles_participate": false,
+      "uv_lock_participates": true,
+      "source_invalidation_granularity": "whole_file_within_explicit_94_entry_Search_import_closure",
+      "capacity_implementation_identity_schema": "research-capacity-implementation/v5",
+      "unrelated_changes_inside_mixed_scope_files_can_invalidate": true,
+      "confirmed_false_positive_sources": [
+        "unrelated changes elsewhere in a mixed backend module such as app.py, schemas.py, or service.py",
+        "development/test dependency version changes recorded in uv.lock"
+      ],
+      "maintainable_identity_design": "Keep the exact fail-closed source closure. If repeated refresh cost becomes material, split Search-required imports from broad backend/service modules and maintain a backend runtime dependency lock; do not weaken source identity checks.",
+      "note": "studio_analysis imports backend.service, whose module-level imports pull additional GridLab research modules into the Search closure. uv.lock includes development dependencies, so changes to unrelated code in these whole-file-scoped modules or to a test/development package can conservatively requalify. This measured refresh is short; a module/runtime-lock split is a future design option, not required to safely admit the current bounded profile."
+    },
+    "admission": {
+      "one_trial_preview": "admitted",
+      "integration_preview": "admitted",
+      "integration_domain": {
+        "grid.levels": [
+          8,
+          10
+        ]
+      },
+      "same_bounded_calibration_required_for_one_trial_and_research": true,
+      "separate_lightweight_validation_admission_profile_exists": false,
+      "strictly_bounded_validation_supported_by_existing_production_gate": true,
+      "validation_workloads_are_permanently_non_qualifying": true,
+      "production_boundary_bypass": false,
+      "trial_and_resource_limits_changed": false
+    },
+    "requalification": {
+      "duration_seconds": 13.401864,
+      "aggregate_peak_process_tree_working_set_bytes": 201621504,
+      "peak_temporary_storage_bytes": 1516432,
+      "bounded_production_probe": {
+        "bounded_trial_count": 32,
+        "cache_reused_after_restart": true,
+        "canonical_replay_capacity": "UNQUALIFIED",
+        "finalist_ordinals": [
+          0
+        ],
+        "first_elapsed_seconds": 4.402893399994355,
+        "first_executed_trials": 32,
+        "first_status": "COMPLETED",
+        "full_status_bytes": 253064,
+        "immutable_artifact_bindings": 32,
+        "operator_status_bytes": 91500,
+        "production_path": "research_search_service.execute_research_search_job",
+        "restart_reuse_elapsed_seconds": 4.787354600004619,
+        "second_executed_trials": 0,
+        "second_reused_trials": 32,
+        "second_status": "COMPLETED",
+        "status_trial_preview_count": 4,
+        "winner_eligible": true
+      },
+      "measurement_label": "capacity-import-alias-v5",
+      "heavy_historical_measurements_reused": true,
+      "large_scale_campaign_started": false
+    },
+    "profiles": {
+      "smoke": {
+        "configuration_domain": {},
+        "actual_search_trial_seconds": 3.387649300013436,
+        "end_to_end_trial_seconds": 3.557325400004629,
+        "canonical_replay_seconds": 1.426958399999421,
+        "artifact_encoding_seconds": 0.3291445999930147
+      },
+      "integration": {
+        "configuration_domain": {
+          "grid.levels": [
+            8,
+            10
+          ]
+        },
+        "distinct_configurations_planned_and_completed": 2,
+        "trial_worker_and_post_receipt_seal_seconds": [
+          4.020027599995956,
+          8.035845600010362
+        ],
+        "trial_end_to_end_seconds": [
+          4.166854399984004,
+          8.160168600006728
+        ],
+        "canonical_replay_seconds": [
+          1.4258631000120658,
+          5.54940320001333
+        ],
+        "artifact_encoding_seconds": [
+          0.7394612999923993,
+          0.36222390001057647
+        ],
+        "process_parallel_control_seconds": 117.796,
+        "process_parallel_control_limit_seconds": 190,
+        "candidate_evidence_control_seconds": 19.727,
+        "atomic_holdout_package_control_seconds": 5.125
+      }
+    },
+    "stage_comparison": {
+      "smoke": [
+        {
+          "stage": "project",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.025,
+          "current_duration_seconds": 0.027
+        },
+        {
+          "stage": "dataset",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.168,
+          "current_duration_seconds": 0.757
+        },
+        {
+          "stage": "separation",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.003,
+          "current_duration_seconds": 0.003
+        },
+        {
+          "stage": "configuration",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.648,
+          "current_duration_seconds": 0.028
+        },
+        {
+          "stage": "benchmark",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.44,
+          "current_duration_seconds": 0.416
+        },
+        {
+          "stage": "planning",
+          "previous_status": "BLOCKED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.63,
+          "current_duration_seconds": 0.425
+        },
+        {
+          "stage": "feasibility",
+          "previous_status": "BLOCKED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "durable_submission",
+          "previous_status": "BLOCKED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.439
+        },
+        {
+          "stage": "canonical_execution",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 2.31,
+          "current_duration_seconds": 7.015
+        },
+        {
+          "stage": "progress",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "artifacts",
+          "previous_status": "BLOCKED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.06
+        },
+        {
+          "stage": "walk_forward",
+          "previous_status": "NOT_APPLICABLE",
+          "current_status": "NOT_APPLICABLE",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "panel_robustness",
+          "previous_status": "NOT_APPLICABLE",
+          "current_status": "NOT_APPLICABLE",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "evidence_binding",
+          "previous_status": "NOT_APPLICABLE",
+          "current_status": "NOT_APPLICABLE",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "candidate_selection",
+          "previous_status": "NOT_APPLICABLE",
+          "current_status": "NOT_APPLICABLE",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "candidate_freeze",
+          "previous_status": "NOT_APPLICABLE",
+          "current_status": "NOT_APPLICABLE",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "holdout_consumption",
+          "previous_status": "NOT_APPLICABLE",
+          "current_status": "NOT_APPLICABLE",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "holdout_replay",
+          "previous_status": "NOT_APPLICABLE",
+          "current_status": "NOT_APPLICABLE",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "package",
+          "previous_status": "NOT_APPLICABLE",
+          "current_status": "NOT_APPLICABLE",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "studio_integration",
+          "previous_status": "BLOCKED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 4.319,
+          "current_duration_seconds": 9.272
+        }
+      ],
+      "integration": [
+        {
+          "stage": "project",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.03,
+          "current_duration_seconds": 0.027
+        },
+        {
+          "stage": "dataset",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.161,
+          "current_duration_seconds": 0.168
+        },
+        {
+          "stage": "separation",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.002,
+          "current_duration_seconds": 0.003
+        },
+        {
+          "stage": "configuration",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.554,
+          "current_duration_seconds": 0.551
+        },
+        {
+          "stage": "benchmark",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.401,
+          "current_duration_seconds": 0.403
+        },
+        {
+          "stage": "planning",
+          "previous_status": "BLOCKED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.575,
+          "current_duration_seconds": 0.505
+        },
+        {
+          "stage": "feasibility",
+          "previous_status": "BLOCKED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "durable_submission",
+          "previous_status": "BLOCKED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.441
+        },
+        {
+          "stage": "canonical_execution",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 2.318,
+          "current_duration_seconds": 12.225
+        },
+        {
+          "stage": "progress",
+          "previous_status": "PASSED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "artifacts",
+          "previous_status": "BLOCKED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.16
+        },
+        {
+          "stage": "walk_forward",
+          "previous_status": "BLOCKED",
+          "current_status": "BLOCKED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "panel_robustness",
+          "previous_status": "BLOCKED",
+          "current_status": "BLOCKED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "evidence_binding",
+          "previous_status": "BLOCKED",
+          "current_status": "BLOCKED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "candidate_selection",
+          "previous_status": "BLOCKED",
+          "current_status": "BLOCKED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "candidate_freeze",
+          "previous_status": "BLOCKED",
+          "current_status": "BLOCKED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "holdout_consumption",
+          "previous_status": "BLOCKED",
+          "current_status": "BLOCKED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "holdout_replay",
+          "previous_status": "BLOCKED",
+          "current_status": "BLOCKED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "package",
+          "previous_status": "NOT_IMPLEMENTED",
+          "current_status": "NOT_IMPLEMENTED",
+          "previous_duration_seconds": 0.0,
+          "current_duration_seconds": 0.0
+        },
+        {
+          "stage": "studio_integration",
+          "previous_status": "BLOCKED",
+          "current_status": "PASSED",
+          "previous_duration_seconds": 4.13,
+          "current_duration_seconds": 14.608
+        }
+      ]
+    },
+    "verification": {
+      "capacity_tests": {
+        "command": "python -m pytest gridlab-studio/tests/test_ticket92_capacity_qualification.py -q",
+        "result": "15 passed"
+      },
+      "ticket104_runner_tests": {
+        "command": "python -m pytest gridlab-studio/tests/test_ticket104_research_e2e.py -q",
+        "result": "9 passed"
+      },
+      "ticket57_results_tests_except_baseline_failure": {
+        "command": "python -m pytest gridlab-studio/tests/test_ticket57_results_workspace.py -q -k 'not test_result_identity_binds_the_persisted_evidence_payload'",
+        "result": "10 passed"
+      },
+      "known_ticket57_baseline_failure": {
+        "test": "test_result_identity_binds_the_persisted_evidence_payload",
+        "result": "fails on this branch and the clean Ticket 104 baseline; terminal job snapshots are immutable"
+      },
+      "ruff": "passed for all modified Python implementation/test files",
+      "standards_review": "completed; final v5 review found no issues",
+      "specification_review": "completed; final v5 review found no gaps"
+    },
+    "validation_evidence_paths": {
+      "smoke": ".artifacts/research-e2e/ticket105-smoke-capacity-v5-clean/report.json",
+      "integration": ".artifacts/research-e2e/ticket105-integration-capacity-v5-clean/report.json",
+      "capacity_measurement": ".artifacts/ticket105-measurements/capacity-import-alias-v5-measurement.json",
+      "smoke_measurement": ".artifacts/ticket105-measurements/smoke-capacity-v5-clean-measurement.json",
+      "integration_measurement": ".artifacts/ticket105-measurements/integration-capacity-v5-clean-measurement.json"
+    },
+    "search_execution_verification": {
+      "smoke_single_trial_admitted_and_completed": true,
+      "integration_distinct_configurations": [
+        8,
+        10
+      ],
+      "parameter_validation_and_static_feasibility": "PASSED",
+      "configuration_deduplication": {
+        "status": "PASSED",
+        "distinct_configuration_identities": 2,
+        "duplicate_trials": 0,
+        "invalid_trials": 0,
+        "rejected_trials": 0,
+        "explanation": "the production planner ran its configuration-identity deduplication pass for both configurations; no duplicate, invalid, or rejected trial was produced"
+      },
+      "durable_search_submission": "PASSED",
+      "actual_process_worker_execution": "PASSED; configured 2 workers; active-worker high-water 2",
+      "artifact_retrieval_ordinals": [
+        0,
+        1
+      ],
+      "integration_trial_accounting": {
+        "admission": "admitted",
+        "completed_trials": 2,
+        "executed_trials": 2,
+        "failed_trials": 0,
+        "planned_trials": 2,
+        "rejected_trials": 0,
+        "requested_trial_budget": 2,
+        "reused_trials": 0,
+        "terminal_status": "COMPLETED"
+      },
+      "execution_provenance": "configuration, dataset, range, engine, build, result and sealed artifact identities persisted",
+      "validation_qualification": "VALIDATION_ONLY",
+      "smoke_technical_winner_eligible_flag": 1,
+      "technical_winner_flag_is_production_promotion_authority": false,
+      "direct_search_job_to_candidate_promotion_route_exists": false,
+      "validation_results_may_authorize_production_candidate_promotion": false,
+      "production_holdout_read_or_consumed": false
+    },
+    "next_actual_integration_blocker": {
+      "stage": "Development walk-forward evaluation",
+      "reason": "the only verified pre-holdout input is the one-month SOLEUR 2021-05 partition; it cannot satisfy production walk-forward calendar requirements",
+      "next_after_that": "five-symbol panel archive and production calendar are absent",
+      "later_route_gaps": [
+        "candidate-specific Ticket 16-18 evidence handoff",
+        "project-scoped atomic holdout-evaluation route",
+        "project-scoped package route"
+      ]
+    },
+    "performance_measurements": {
+      "capacity_requalification_seconds": 13.401864,
+      "profiles": {
+        "smoke": {
+          "total_profile_outer_wall_seconds": 13.271833,
+          "profile_report_wall_seconds": 12.866403,
+          "target_wall_seconds": 60,
+          "target_headroom_seconds": 46.728,
+          "cold_search_startup_seconds": 3.105547,
+          "search_stage_wall_seconds": 7.01495,
+          "trial_worker_seconds": [
+            3.387649300013436
+          ],
+          "trial_end_to_end_seconds": [
+            3.557325400004629
+          ],
+          "canonical_replay_seconds": [
+            1.426958399999421
+          ],
+          "artifact_encoding_seconds": [
+            0.3291445999930147
+          ],
+          "artifact_materialization_seconds": 0.059706599975470454,
+          "peak_process_tree_memory_bytes": 652247040,
+          "storage_bytes": 1693815,
+          "peak_temporary_storage_bytes": 0
+        },
+        "integration": {
+          "total_profile_outer_wall_seconds": 162.736935,
+          "profile_report_wall_seconds": 162.210459,
+          "target_wall_seconds": 300,
+          "target_headroom_seconds": 137.263,
+          "cold_search_startup_seconds": 4.333601,
+          "search_stage_wall_seconds": 12.225212,
+          "trial_worker_seconds": [
+            4.020027599995956,
+            8.035845600010362
+          ],
+          "trial_end_to_end_seconds": [
+            4.166854399984004,
+            8.160168600006728
+          ],
+          "canonical_replay_seconds": [
+            1.4258631000120658,
+            5.54940320001333
+          ],
+          "artifact_encoding_seconds": [
+            0.7394612999923993,
+            0.36222390001057647
+          ],
+          "artifact_materialization_seconds": 0.16013000000384636,
+          "peak_process_tree_memory_bytes": 1453293568,
+          "storage_bytes": 2422321,
+          "peak_temporary_storage_bytes": 4428538
+        }
+      }
+    }
+  },
+  "previous_schema": "ticket-104-readiness/v1"
+}

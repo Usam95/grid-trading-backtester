@@ -5,8 +5,21 @@ record why one exact symbol-specific candidate is selected, and prepare an
 immutable qualification handoff while preserving all rejected alternatives,
 gates, evidence, and authority boundaries.
 
-**Blocked by:** 58 — Add the interactive grid and trade evidence explorer; 59 —
-Integrate comparison, robustness, and audit evidence.
+**Blocked by:** 58 — Add the interactive grid and trade evidence explorer.
+
+Tickets 59, 112, and 113 are resolved and integrated. Ticket 58 remains a
+separate dependency for paired-cycle presentation and unavailable states.
+Ticket 114 retains the separate historical holdout-exposure question.
+
+Ticket 60 must resolve the complete authoritative Search trial ledger and
+candidate set from one project, job, result, and Search family; a caller-supplied
+subset must not reduce the alternative count used for selection diagnostics.
+Resolve the full standalone Ticket 16 artifact and the sealed Ticket 17 panel
+artifact for that exact candidate configuration, execution assumptions, and
+development dataset. The nested Ticket 17 walk-forward projection references
+the standalone artifact; it is not itself the full Ticket 16 artifact. Consume
+backend methodology and economic gates separately. Frozen or selection-exposed
+folds remain ineligible, and no locked holdout values may be read.
 
 **Status:** ready-for-agent
 

@@ -10,17 +10,19 @@ engine actually did.
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 from importlib import import_module
 
 import pytest
 
-pytestmark = pytest.mark.research_integrity
-
-panel_robustness_module = import_module("gridlab.research.panel_robustness")
-walk_forward_module = import_module("gridlab.research.walk_forward")
-
+from gridlab.config.models import FillConfig, SlippageConfig
+from gridlab.core.enums import OrderType, Side
+from gridlab.core.models import Candle, Order
+from gridlab.execution.fills import resolve_fill
+from gridlab.execution.slippage import SlippageModel
 from gridlab.research import adverse_execution
 from gridlab.research.candidate_selection import select_candidates
+from gridlab.research.execution_identity import execution_configuration_identity
 from gridlab.research.panel_robustness import (
     EvidenceCancelled,
     PANEL_SYMBOLS,
@@ -31,6 +33,10 @@ from gridlab.research.panel_robustness import (
 from gridlab.research.regime_classifiers import TrendParameters, VolatilityParameters
 
 from ticket17_panel_fixture import candles, next_start, panel_base
+
+pytestmark = pytest.mark.research_integrity
+panel_robustness_module = import_module("gridlab.research.panel_robustness")
+walk_forward_module = import_module("gridlab.research.walk_forward")
 
 
 def _base(**spec: object) -> dict[str, object]:
@@ -66,6 +72,7 @@ def _strip_identities(artifact: dict) -> dict:
     """
     stripped = copy.deepcopy(artifact)
     stripped.pop("identity", None)
+    stripped.pop("data_window_contracts", None)
     stripped["provenance"].pop("dataset_identities", None)
     stripped["provenance"].pop("execution_budget", None)
     for item in stripped["panel"]["symbol_results"]:
@@ -86,6 +93,7 @@ def test_ticket17_evidence_is_computed_not_fixture_backed(evidence: dict) -> Non
     assert provenance["computed"] is True, provenance["unverified_sections"]
     assert provenance["unverified_sections"] == []
     assert set(provenance["computed_sections"]) == set(provenance["required_sections"])
+    assert evidence["execution_policy"]["fill_mode"] == "conservative"
 
 
 def test_ticket17_reports_its_measured_execution_budget(evidence: dict) -> None:
@@ -99,18 +107,137 @@ def test_ticket17_reports_its_measured_execution_budget(evidence: dict) -> None:
     )
     assert budget["mode"] == expected
     assert budget["walk_forward_runs"] >= 1
+    assert budget["fold_candidate_evaluation_runs"] == budget["walk_forward_runs"] * 8 * 2
+    assert budget["fold_test_evaluation_runs"] == budget["walk_forward_runs"] * 8 * 3
+    assert budget["producer_evaluation_runs"] == 2 + len(adverse_execution.STRESS_NAMES)
+    assert budget["engine_runs"] == (
+        budget["fold_candidate_evaluation_runs"]
+        + budget["fold_test_evaluation_runs"]
+        + budget["producer_evaluation_runs"]
+    )
+
+
+def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _base()
+    symbol = str(base["symbol"])
+    space = {"grid.levels": [10, 12]}
+    base["panel_candidate_configurations"] = [
+        {"grid.levels": 10},
+        {"grid.levels": 12},
+    ]
+    base["panel_fold_selection_contract"] = {
+        "candidate_configuration_identity": "search-selected-engine-config",
+        "candidate_pool_result_independent": True,
+        "search_family_identity": "search-family-59",
+        "search_request_identity": "search-request-59",
+        "search_dataset_identity": "search-dataset-59",
+        "search_range_identity": "search-range-59",
+        "search_range_start": "2019-11-01T00:00:00+00:00",
+        "search_range_end_exclusive": "2020-01-01T00:00:00+00:00",
+        "parameter_space_identity": "search-space-59",
+        "candidate_configurations_identity": "search-candidates-59",
+        "candidate_pool_source": "normalized_search_parameter_space/v1",
+    }
+
+    def deterministic_run(spec, *, include_trades=True, **_kwargs):
+        level = spec.get("grid", {}).get("levels", 10)
+        records = spec["data"]["records"]
+        mean_close = sum(float(row["close"]) for row in records) / len(records)
+        score = 1.0 if level == 12 else 0.0
+        final_equity = 250.0 + level + mean_close / 100.0
+        return {
+            "metrics": {"deflated_sharpe": score, "max_drawdown": -0.01},
+            "final_equity": final_equity,
+            "trades": [],
+        }
+
+    monkeypatch.setattr(walk_forward_module, "run_backtest", deterministic_run)
+    result = panel_robustness_module._panel_symbol_result(
+        base,
+        symbol,
+        panel_robustness_module._records(base, symbol),
+        space,
+    )
+
+    assert result["status"] == "VERIFIED"
+    walk_forward = result["walk_forward"]
+    assert walk_forward["methodology"]["independent_oos_evidence"]["eligible"] is True
+    assert walk_forward["methodology"]["selection_policy"]["candidate_source"] == (
+        base["panel_fold_selection_contract"]["candidate_pool_source"]
+    )
+    assert walk_forward["methodology"]["development_search"]["family_identity"] == "search-family-59"
+    assert all(
+        fold["selected_params"] == {"grid.levels": 12}
+        for fold in walk_forward["rolling_primary"]["folds"]
+    )
+    assert all(
+        fold["selection"]["classification"] == "genuine_fold_local_parameter_selection"
+        and fold["selection"]["candidate_count"] == 2
+        and fold["selection"]["candidate_evaluations"][0]["parameters"] == {"grid.levels": 12}
+        for fold in walk_forward["rolling_primary"]["folds"]
+    )
+    assert walk_forward["methodology"]["frozen_candidate_exposure"]["direct_interval_overlap_count"] == 1
+    assert walk_forward["methodology"]["frozen_candidate_exposure"]["retrospective_selection_exposure_count"] == 8
+
+    # A non-proposed panel symbol must calibrate each rolling grid from that
+    # fold's training records, not from discarded early development history.
+    panel_symbol = next(item for item in PANEL_SYMBOLS if item != symbol)
+    original = copy.deepcopy(panel_robustness_module._records(base, symbol))
+    changed = copy.deepcopy(original)
+    first_months = sorted({str(row["timestamp"])[:7] for row in changed})[:3]
+    for row in (item for item in changed if str(item["timestamp"])[:7] in first_months):
+        for field in ("open", "high", "low", "close"):
+            row[field] = float(row[field]) * 2
+    before = panel_robustness_module._panel_symbol_result(base, panel_symbol, original, space)
+    after = panel_robustness_module._panel_symbol_result(base, panel_symbol, changed, space)
+    assert before["status"] == after["status"] == "VERIFIED"
+    from gridlab.research.methodology import _valid_rolling_folds
+    assert _valid_rolling_folds(
+        before["walk_forward"]["rolling_primary"]["folds"],
+        before["walk_forward"]["methodology"],
+        before["walk_forward"]["data_window_contract"],
+    )[0] is True
+    forged = copy.deepcopy(before["walk_forward"]["rolling_primary"]["folds"])
+    forged[0]["selection"]["fold_configuration"]["grid"]["lower"] *= 0.5
+    assert "calibration changes undeclared assumptions" in _valid_rolling_folds(
+        forged,
+        before["walk_forward"]["methodology"],
+        before["walk_forward"]["data_window_contract"],
+    )[1]
+    default_grid = copy.deepcopy(base)
+    default_grid.pop("grid", None)
+    default_result = panel_robustness_module._panel_symbol_result(
+        default_grid, symbol, panel_robustness_module._records(default_grid, symbol), space
+    )
+    assert default_result["status"] == "VERIFIED"
+    assert all(
+        fold["selection"]["fold_calibration"] == "training_first_close_margin_10pct/v1"
+        for fold in default_result["walk_forward"]["rolling_primary"]["folds"]
+    )
+    for left, right in zip(
+        before["walk_forward"]["rolling_primary"]["folds"][1:],
+        after["walk_forward"]["rolling_primary"]["folds"][1:],
+    ):
+        assert left["selection"]["fold_configuration"] == right["selection"]["fold_configuration"]
+        assert left["selection"]["selected_configuration_identity"] == right["selection"]["selected_configuration_identity"]
+        assert left == right
 
 
 def test_ticket17_supports_progress_and_cancellation() -> None:
-    stages: list[str] = []
+    stages: list[tuple[str, float]] = []
 
     with pytest.raises(EvidenceCancelled):
         panel_regime_adverse_evidence(
             _base(),
-            progress=lambda stage, fraction: stages.append(stage),
+            progress=lambda stage, fraction: stages.append((stage, fraction)),
             should_cancel=lambda: len(stages) >= 2,
         )
     assert stages, "cancellation must not prevent progress being reported"
+    assert any("candidate" in stage for stage, _fraction in stages), (
+        "cancellation should be checked inside fold-local candidate evaluation"
+    )
 
 
 # --- The defect this ticket exists to fix --------------------------------
@@ -197,7 +324,7 @@ def test_ticket17_incomplete_symbol_coverage_fails_closed() -> None:
     assert "panel.symbol_results" in artifact["provenance"]["unverified_sections"]
     for item in artifact["panel"]["symbol_results"]:
         assert item["status"] == "INSUFFICIENT_COVERAGE"
-        assert str(REQUIRED_MONTHS) in item["reason"]
+        assert "development months" in item["reason"]
         assert item["flow_adjusted_return"] is None
     assert artifact["panel"]["breadth_rule"]["passed"] is False
 
@@ -374,6 +501,122 @@ def test_ticket17_stress_assumptions_are_declared(evidence: dict) -> None:
         assumption = item["assumption"]
         assert assumption["description"]
         assert item["changed_execution_configuration"] or assumption["replay_inputs_transformed"]
+        if item["name"] in {"latency", "combined"}:
+            assert assumption["transform_identity"].startswith("sha256:")
+
+
+@pytest.mark.parametrize("name", ["latency", "combined"])
+@pytest.mark.parametrize(
+    ("side", "open_price"),
+    [(Side.BUY, 90.0), (Side.SELL, 110.0)],
+)
+def test_latency_stress_cannot_gap_fill_from_an_open_outside_its_transformed_range(
+    name: str, side: Side, open_price: float
+) -> None:
+    source = [{
+        "timestamp": "2025-01-01T00:00:00+00:00",
+        "open": open_price,
+        "high": 120.0,
+        "low": 80.0,
+        "close": 100.0,
+        "volume": 10.0,
+    }]
+    _, transformed = adverse_execution.TRANSFORMS[name]({}, source)
+    row = transformed[0]
+    candle = Candle(
+        datetime(2025, 1, 1, tzinfo=timezone.utc),
+        row["open"], row["high"], row["low"], row["close"], row["volume"], index=0,
+    )
+    order = Order("T", side, OrderType.LIMIT, 1.0, price=100.0)
+    fill_config = FillConfig()
+    slippage = SlippageModel(SlippageConfig())
+    fill = resolve_fill(order, candle, fill_config, slippage, market_ref_price=100.0)
+    original = source[0]
+    baseline = Candle(
+        candle.timestamp,
+        original["open"], original["high"], original["low"], original["close"],
+        original["volume"], index=0,
+    )
+    baseline_fill = resolve_fill(order, baseline, fill_config, slippage, market_ref_price=100.0)
+
+    assert fill.filled
+    assert candle.low <= candle.open <= candle.high
+    if side is Side.BUY:
+        assert candle.low <= fill.price <= candle.high
+        assert fill.price >= baseline_fill.price
+    else:
+        assert candle.low <= fill.price <= candle.high
+        assert fill.price <= baseline_fill.price
+
+
+def test_adverse_range_transforms_are_deterministic_and_preserve_valid_ohlc() -> None:
+    from random import Random
+
+    rows = [
+        {"open": 150.0, "high": 160.0, "low": 80.0, "close": 100.0, "volume": 1.0},
+        {"open": 50.0, "high": 120.0, "low": 40.0, "close": 100.0, "volume": 1.0},
+        {"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1.0},
+        {"open": 1e250, "high": 1.1e250, "low": 0.9e250, "close": 1e250, "volume": 1.0},
+    ]
+    random = Random(100)
+    for _ in range(64):
+        close = random.uniform(1.0, 10_000.0)
+        low = random.uniform(0.01, close)
+        high = random.uniform(close, close * 2.0)
+        rows.append({
+            "open": random.uniform(low, high),
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": random.uniform(0.0, 100.0),
+        })
+
+    first = adverse_execution._compressed_range_records(rows)
+    second = adverse_execution._compressed_range_records(rows)
+
+    assert first == second
+    assert all(row["low"] <= row["open"] <= row["high"] for row in first)
+    assert all(row["low"] <= row["close"] <= row["high"] for row in first)
+
+
+def test_adverse_transform_identity_binds_parameters_and_transformed_records() -> None:
+    records = [{"open": 90.0, "high": 120.0, "low": 80.0, "close": 100.0, "volume": 10.0}]
+
+    first = adverse_execution.assumption_of("latency", {}, records)
+    repeated = adverse_execution.assumption_of("latency", {}, records)
+    changed = adverse_execution.assumption_of(
+        "latency", {}, [{**records[0], "close": 101.0}]
+    )
+
+    assert first["transform_identity"].startswith("sha256:")
+    assert first["transform_identity"] == repeated["transform_identity"]
+    assert first["transform_identity"] != changed["transform_identity"]
+
+
+def test_ticket17_rejects_optimistic_fill_mode() -> None:
+    with pytest.raises(ValueError, match="conservative"):
+        panel_regime_adverse_evidence({"fill": {"mode": "optimistic"}})
+
+
+def test_ticket17_incomplete_artifact_still_records_effective_fill_mode() -> None:
+    artifact = panel_regime_adverse_evidence(
+        {
+            "symbol": "TEST",
+            "panel_data": {"TEST": {"kind": "dataframe", "records": []}},
+        }
+    )
+
+    assert artifact["provenance"]["computed"] is False
+    assert artifact["execution_policy"]["fill_mode"] == "conservative"
+    assert artifact["provenance"]["required_gate_manifest"] == [
+        dict(gate) for gate in panel_robustness_module.REQUIRED_HARD_GATE_MANIFEST
+    ]
+    assert artifact["identity"]["execution_configuration_identity"] == (
+        execution_configuration_identity(
+            {"symbol": "TEST", "fill": {"mode": "conservative"}},
+            development_dataset_identity=None,
+        )
+    )
 
 
 # --- Invariants ----------------------------------------------------------
@@ -406,6 +649,46 @@ def test_ticket17_keeps_buy_and_hold_separate_from_realized_grid_economics(
     assert economics["positive_realized_paired_cycle_evidence"]["separate_gate"] is True
 
 
+def test_ticket17_preserves_rolling_and_expanding_fold_evidence(evidence: dict) -> None:
+    symbol = next(
+        item
+        for item in evidence["panel"]["symbol_results"]
+        if item["symbol"] == evidence["panel"]["proposed_symbol"]
+    )
+    walk_forward = symbol["walk_forward"]
+
+    assert walk_forward["selection"]["primary_path"] == "rolling_primary"
+    assert walk_forward["selection"]["expanding_influences_primary"] is False
+    assert (
+        walk_forward["development"]["dataset_identity"]
+        == symbol["dataset_identity"]
+    )
+    assert walk_forward["development"]["start"]
+    assert walk_forward["development"]["end_exclusive"]
+
+    for path, key in (
+        ("rolling_primary", "rolling_primary"),
+        ("expanding_sensitivity", "expanding_sensitivity"),
+    ):
+        result_path = walk_forward[path]
+        folds = result_path["folds"]
+        assert len(folds) == symbol["total_folds"]
+        assert result_path["summary"] == walk_forward["summary"][key]
+        assert result_path["gates"] == walk_forward["summary"]["gates"][key]
+        assert isinstance(result_path["failure_reasons"], list)
+        for fold in folds:
+            assert fold["path"] == path
+            assert fold["training"]["start"] < fold["training"]["end_exclusive"]
+            assert fold["test"]["start"] < fold["test"]["end_exclusive"]
+            assert fold["reset_proof"]["cross_fold_state_carried"] is False
+            assert fold["configuration_identity"]
+            assert fold["allocation_denominator"]["value"] == 250
+            assert fold["results"]["fees_paid"] >= 0
+            assert "flow_adjusted_return" in fold["results"]
+            assert "completed_cycles" in fold["results"]
+            assert fold["gate_reasons"]
+
+
 def test_ticket17_flow_adjusted_denominator_matches_the_allocation(evidence: dict) -> None:
     flow = evidence["economics"]["flow_adjusted_total_result"]
     assert flow["per_symbol_allocation"] == 250.0
@@ -430,7 +713,7 @@ def test_ticket17_panel_aggregation_does_not_compound_reset_fold_returns(
     monkeypatch.setattr(
         panel_robustness_module,
         "_run",
-        lambda spec: {
+        lambda spec, **_kwargs: {
             "metrics": {"total_return": 0.1, "final_equity": 260.0, "max_drawdown": -0.1},
             "trades": [],
             "benchmarks": {"buy_and_hold": {"total_return": 0.05}},
@@ -598,7 +881,11 @@ def test_ticket17_preserves_dataset_identities(evidence: dict) -> None:
     identities = evidence["provenance"]["dataset_identities"]
     assert identities
     for symbol, identity in identities.items():
-        assert identity.startswith("dataset/v1:sha256:")
+        assert identity.startswith("sha256:")
+        window_contract = evidence["data_window_contracts"][symbol]
+        assert identity == window_contract["development"]["dataset_identity"]
+        assert identity != window_contract["source_dataset_identity"]
+        assert identity != window_contract["locked_holdout"]["dataset_identity"]
         match = next(
             item for item in evidence["panel"]["symbol_results"] if item["symbol"] == symbol
         )
@@ -610,7 +897,18 @@ def test_ticket17_dataset_identity_tracks_the_data_not_the_symbol_name(evidence:
     altered = _base()
     proposed = str(altered["symbol"])
     records = list(altered["panel_data"][proposed]["records"])  # type: ignore[index]
-    records[-1] = {**records[-1], "close": float(records[-1]["close"]) * 1.05}
+    development_end = datetime.fromisoformat(
+        evidence["data_window_contracts"][proposed]["development"]["end_exclusive"]
+    )
+    development_index = next(
+        index
+        for index, row in enumerate(records)
+        if datetime.fromisoformat(str(row["timestamp"])) < development_end
+    )
+    records[development_index] = {
+        **records[development_index],
+        "close": float(records[development_index]["close"]) * 1.05,
+    }
     altered["panel_data"][proposed] = {"kind": "dataframe", "records": records}  # type: ignore[index]
     altered["data"] = altered["panel_data"][proposed]  # type: ignore[index]
 
@@ -622,20 +920,68 @@ def test_ticket17_dataset_identity_tracks_the_data_not_the_symbol_name(evidence:
     )
 
 
+def test_ticket102_ticket16_ticket17_and_ticket18_share_execution_identity(
+    evidence: dict,
+) -> None:
+    """Synthetic monthly fixture; this asserts identity plumbing, not economics."""
+    base = _base()
+    ticket16 = walk_forward_module.walk_forward_evidence(
+        base, {"grid.levels": [10]}
+    )
+    proposed = str(base["symbol"])
+    selection = select_candidates(
+        base,
+        {},
+        seed=7,
+        trial_budget=1,
+        ticket16=ticket16,
+        ticket17=evidence,
+        dataset_identities=[
+            evidence["provenance"]["dataset_identities"][proposed]
+        ],
+        fixed_assumptions={},
+        evaluator=lambda _spec, _count: {},
+    )
+
+    ticket16_identity = ticket16["identity"]["execution_configuration_identity"]
+    ticket17_identity = evidence["identity"]["execution_configuration_identity"]
+    ticket18_identity = selection["trials"][0]["execution_configuration_identity"]
+    development_identity = evidence["identity"]["development_dataset_identity"]
+    assert ticket16_identity == ticket17_identity == ticket18_identity
+    assert ticket16["identity"]["development_dataset_identity"] == development_identity
+    assert selection["trials"][0]["development_dataset_identity"] == development_identity
+    panel_dataset_gate = next(
+        gate
+        for gate in selection["trials"][0]["gates"]
+        if gate["name"] == "ticket17_panel_development_dataset_identities"
+    )
+    assert panel_dataset_gate["passed"] is True
+
+
 # --- Candidate selection gating -----------------------------------------
 
 
 def _selection(ticket17: dict | None) -> dict:
+    base = _base()
     return select_candidates(
-        {"symbol": "BTCEUR", "grid": {"levels": 8, "lower": 90.0, "upper": 110.0}},
-        {"grid.levels": [8, 10]},
+        base,
+        {},
         seed=7,
-        trial_budget=2,
-        ticket16={"summary": {"gates": {}}},
+        trial_budget=1,
+        ticket16={},
         ticket17=ticket17 or {},
         dataset_identities=["dataset/v1:sha256:test"],
         fixed_assumptions={},
-        evaluator=lambda spec, count: {"metrics": {"deflated_sharpe": 0.99}},
+        evaluator=lambda spec, count: {
+            "metrics": {"deflated_sharpe": 0.99},
+            "paired_cycles": [],
+            "paired_cycle_provenance": {
+                "available": True,
+                "source": "canonical-allocation-projection/v1",
+                "identity": "fixture-cycle-ledger",
+                "count": 0,
+            },
+        },
     )
 
 
@@ -647,9 +993,12 @@ def _gate_of(selection: dict, name: str) -> dict:
     raise AssertionError(f"gate {name} was never evaluated")
 
 
-def test_ticket17_computed_provenance_allows_eligibility(evidence: dict) -> None:
-    """The gate must be able to pass, or the blocking tests below prove nothing."""
+def test_ticket17_computed_provenance_gate_can_pass_without_overriding_failed_economics(
+    evidence: dict,
+) -> None:
+    """Computed provenance is distinct from the artifact's actual gate outcome."""
     assert _gate_of(_selection(evidence), "ticket17_computed_provenance")["passed"] is True
+    assert all(trial["outcome"] != "ELIGIBLE" for trial in _selection(evidence)["trials"])
 
 
 def test_ticket17_fixture_provenance_blocks_candidate_eligibility(evidence: dict) -> None:

@@ -2803,6 +2803,41 @@ class SqliteStudioRunStore:
             self._connection.execute("BEGIN IMMEDIATE")
             current = self._read_search_lifecycle_in_transaction(job.id)
             if current is not None:
+                if job.status == "CANCELLED" and current.status not in {
+                    "COMPLETED",
+                    "CANCELLED",
+                    "FAILED",
+                }:
+                    # Compatibility snapshots can still request cancellation,
+                    # but the durable ledger owns the terminal transition and
+                    # closes its current unfinished trials.
+                    self._connection.commit()
+                    self.cancel_research_search_job(
+                        job.id, include_details=False
+                    )
+                    self.finalize_cancelling_research_search_job(job.id)
+                    return
+                if current.status == "CANCELLING":
+                    # A stale full snapshot must not advance stage state or
+                    # reopen trial admission after cancellation was requested.
+                    self._connection.commit()
+                    return
+                terminal_artifact_migration = False
+                if current.status in {"COMPLETED", "CANCELLED", "FAILED"}:
+                    existing_job = self._read_search_job_in_transaction(job.id)
+                    terminal_artifact_migration = bool(
+                        existing_job is not None
+                        and job.status == current.status
+                        and existing_job.result_storage == "embedded"
+                        and job.result_storage == "artifacts"
+                        and job.model_copy(
+                            update={"result_storage": "embedded"}
+                        )
+                        == existing_job
+                    )
+                    if job.status != current.status or not terminal_artifact_migration:
+                        self._connection.commit()
+                        return
                 owner_mismatch = (
                     current.worker_id is not None and job.worker_id != current.worker_id
                 )
@@ -2842,6 +2877,7 @@ class SqliteStudioRunStore:
                         current.status != "QUEUED"
                         and job.updated_at < current.updated_at
                         and not recovery_release
+                        and not terminal_artifact_migration
                     )
                 ):
                     self._connection.commit()
@@ -5307,8 +5343,12 @@ class SqliteStudioRunStore:
                 compact = _compact_search_trial(current, trial)
                 persisted_trial = compact.model_copy(update={"result": trial.result})
             trials[ordinal] = persisted_trial
-            counts = self._search_counts(current.model_copy(update={"trials": trials}))
             cancelling = lifecycle.status == "CANCELLING"
+            summary_base = current.model_copy(update={"trials": trials})
+            if cancelling:
+                summary_base = self._cancel_unfinished_search_trials(summary_base)
+                trials = summary_base.trials
+            counts = self._search_counts(summary_base)
             planned_count = max(1, counts["planned_trials"])
             sealed_count = sum(
                 item.status
@@ -5356,7 +5396,7 @@ class SqliteStudioRunStore:
                 }
             )
             summary_updated = self._merge_search_lifecycle(
-                current.model_copy(update={"trials": trials, **counts}),
+                summary_base.model_copy(update=counts),
                 lifecycle_updated,
             )
             if current.result_storage == "artifacts":
@@ -5377,8 +5417,14 @@ class SqliteStudioRunStore:
                 self._connection.commit()
                 return None
             detailed_trials[ordinal] = persisted_trial
+            detailed_base = detailed.model_copy(update={"trials": detailed_trials})
+            if cancelling:
+                detailed_base = self._cancel_unfinished_search_trials(detailed_base)
+                detailed_base = detailed_base.model_copy(
+                    update={"diagnostics": summary_base.diagnostics}
+                )
             detailed_updated = self._merge_search_lifecycle(
-                detailed.model_copy(update={"trials": detailed_trials}),
+                detailed_base,
                 lifecycle_updated,
             )
             self._write_search_job_in_transaction(detailed_updated)
@@ -5417,7 +5463,8 @@ class SqliteStudioRunStore:
                 or ordinal >= len(summary.trials)
                 or worker_id is None
                 or lifecycle.worker_id != worker_id
-                or lifecycle.status in {"COMPLETED", "CANCELLED", "FAILED"}
+                or lifecycle.status
+                in {"CANCELLING", "COMPLETED", "CANCELLED", "FAILED"}
             ):
                 self._connection.commit()
                 return None
@@ -6294,6 +6341,38 @@ class SqliteStudioRunStore:
             LIMIT 1
             """,
             (cache_key,),
+        ).fetchone()
+        return (
+            None
+            if row is None
+            else PanelRobustnessJob.model_validate(json.loads(row[0]))
+        )
+
+    def latest_panel_robustness_job_for_candidate(
+        self,
+        *,
+        project_id: str,
+        job_id: str,
+        candidate_ordinal: int,
+        result_id: str,
+    ) -> PanelRobustnessJob | None:
+        row = self._connection.execute(
+            """
+            SELECT payload_json
+            FROM studio_panel_robustness_jobs
+            WHERE json_extract(payload_json, '$.request.candidate_binding.project_id') = ?
+              AND json_extract(payload_json, '$.request.candidate_binding.job_id') = ?
+              AND CAST(
+                    json_extract(
+                        payload_json,
+                        '$.request.candidate_binding.candidate_ordinal'
+                    ) AS INTEGER
+                  ) = ?
+              AND json_extract(payload_json, '$.request.candidate_binding.result_id') = ?
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (project_id, job_id, candidate_ordinal, result_id),
         ).fetchone()
         return (
             None

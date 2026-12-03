@@ -54,6 +54,7 @@ from backend.research_artifacts import (
     verify_artifact_record,
 )
 from backend.research_timing import (
+    ELAPSED_SCOPE_DEFINITIONS,
     ResearchTimingRecorder,
     partition_wall_window,
     wall_interval_recording_enabled,
@@ -183,6 +184,19 @@ def _record_trial_diagnostics_or_raise(
     return updated
 
 
+def _stop_after_seal_cancellation(
+    database: Path, job_id: str, updated: ResearchSearchJob | None
+) -> bool:
+    """Skip diagnostic writes after cancellation and finish its terminal state."""
+    if updated is None:
+        return True
+    if updated.status == "CANCELLING":
+        with SqliteStudioRunStore(database) as store:
+            store.finalize_cancelling_research_search_job(job_id)
+        return True
+    return updated.status == "CANCELLED"
+
+
 _WALL_BATCH_KEYS = ("wall_partition",)
 
 
@@ -205,21 +219,23 @@ def _accumulate_staged_phase_diagnostics(
     stage: str,
     batch: dict[str, Any],
     *,
-    coordinator_wall_seconds: float,
+    parallel_batch_wall_seconds: float,
 ) -> None:
-    """Keep operational worker/cache facts grouped by durable search stage."""
+    """Aggregate bounded process facts by stage and across the whole job."""
     phases = aggregate.setdefault("staged_phase_diagnostics", {})
     phase = phases.setdefault(
         stage,
         {
             "batch_count": 0,
-            "coordinator_wall_seconds": 0.0,
+            "parallel_batch_wall_seconds": 0.0,
             "worker_cache_diagnostics": {},
             "pool": {},
         },
     )
     phase["batch_count"] += 1
-    phase["coordinator_wall_seconds"] += max(float(coordinator_wall_seconds), 0.0)
+    phase["parallel_batch_wall_seconds"] += max(
+        float(parallel_batch_wall_seconds), 0.0
+    )
     for key, value in (batch.get("worker_cache_diagnostics") or {}).items():
         phase["worker_cache_diagnostics"][str(key)] = (
             phase["worker_cache_diagnostics"].get(str(key), 0) + int(value)
@@ -228,14 +244,149 @@ def _accumulate_staged_phase_diagnostics(
     for key, value in batch.items():
         if key in {"worker_cache_diagnostics", "diagnostics", *_WALL_BATCH_KEYS}:
             continue
-        if key in {"memory_high_water_bytes", "process_message_bytes"}:
+        if key == "process_message_bytes":
+            pool[key] = int(pool.get(key, 0)) + int(value or 0)
+        elif key in {
+            "memory_high_water_bytes",
+            "configured_workers",
+            "active_workers_high_water",
+        }:
             pool[key] = max(int(pool.get(key, 0)), int(value or 0))
         else:
             pool[key] = value
     if "diagnostics" in batch:
-        phase["process_diagnostics"] = batch["diagnostics"]
+        phase["process_diagnostics"] = _merge_process_diagnostics(
+            phase.get("process_diagnostics"), batch["diagnostics"]
+        )
     if "wall_partition" in batch:
         phase.setdefault("wall_partition", []).append(batch["wall_partition"])
+    _accumulate_process_summary(
+        aggregate.setdefault("process_summary", _empty_process_summary()),
+        batch,
+        parallel_batch_wall_seconds=parallel_batch_wall_seconds,
+    )
+
+
+def _merge_process_diagnostics(
+    current: dict[str, Any] | None, incoming: dict[str, Any]
+) -> dict[str, Any]:
+    """Keep one stage-local process summary without nested cumulative trials."""
+    result = {
+        key: incoming.get(key, (current or {}).get(key))
+        for key in ("mode", "allocation_tracing_enabled", "process_memory_metric")
+        if key in incoming or key in (current or {})
+    }
+    result["identity_bearing"] = False
+    old_memory = (current or {}).get("memory_measurements", {})
+    new_memory = incoming.get("memory_measurements", {})
+    if isinstance(new_memory, dict):
+        memory = {**old_memory, **new_memory}
+        for key in (
+            "per_process_lifetime_peak_working_set_bytes",
+            "per_trial_peak_working_set_bytes",
+        ):
+            values = [
+                int(value)
+                for value in (old_memory.get(key), new_memory.get(key))
+                if value is not None
+            ]
+            if values:
+                memory[key] = max(values)
+        result["memory_measurements"] = memory
+    result["allocation_trace_peak_bytes"] = max(
+        int((current or {}).get("allocation_trace_peak_bytes", 0)),
+        int(incoming.get("allocation_trace_peak_bytes", 0)),
+    )
+    return result
+
+
+def _empty_process_summary() -> dict[str, Any]:
+    return {
+        "schema_version": "bounded-search-process-diagnostics/v1",
+        "identity_bearing": False,
+        "process_message_bytes": 0,
+        "process_message_measurement": {
+            "units": "bytes",
+            "aggregation": "sum across process-pool batches",
+            "counted": [
+                "serialized coordinator task messages including their task envelope",
+                "serialized worker progress, lifecycle, and result messages",
+            ],
+            "excluded": [
+                "cancel and stop control messages",
+                "pipe framing and operating-system transport overhead",
+            ],
+        },
+        "configured_workers_high_water": 0,
+        "active_workers_high_water": 0,
+        "memory": {
+            "units": "bytes",
+            "aggregation": "maximum worker process lifetime peak across batches",
+            "process_tree_aggregate_peak_working_set_bytes": None,
+            "process_tree_measurement_status": "NOT_MEASURED_BY_SEARCH_POOL",
+            "per_process_lifetime_peak_working_set_bytes": 0,
+            "per_trial_peak_working_set_bytes": None,
+            "per_trial_measurement_status": "NOT_MEASURED",
+        },
+        "timing": {
+            "parallel_batch_wall_seconds": 0.0,
+            "parallel_batch_wall_scope": (
+                "Coordinator call elapsed from trial admission through process-pool "
+                "result collection; includes queue, dispatch, pipe waits, worker "
+                "execution, result receipt, and callbacks."
+            ),
+            "process_pool_partition_window_seconds": 0.0,
+            "process_pool_partition_categories_seconds": {},
+            "process_pool_partition_measurement_status": "NOT_CAPTURED",
+            "wall_partition_attribution_only": True,
+            "wall_partition_causal_or_removable_cost": False,
+        },
+        "elapsed_scope_definitions": ELAPSED_SCOPE_DEFINITIONS,
+    }
+
+
+def _accumulate_process_summary(
+    summary: dict[str, Any],
+    batch: dict[str, Any],
+    *,
+    parallel_batch_wall_seconds: float,
+) -> None:
+    summary["identity_bearing"] = False
+    summary["process_message_bytes"] += max(
+        int(batch.get("process_message_bytes", 0) or 0), 0
+    )
+    summary["configured_workers_high_water"] = max(
+        summary["configured_workers_high_water"],
+        int(batch.get("configured_workers", 0) or 0),
+    )
+    summary["active_workers_high_water"] = max(
+        summary["active_workers_high_water"],
+        int(
+            batch.get(
+                "active_workers_high_water", batch.get("active_workers", 0)
+            )
+            or 0
+        ),
+    )
+    memory = summary["memory"]
+    memory["per_process_lifetime_peak_working_set_bytes"] = max(
+        int(memory["per_process_lifetime_peak_working_set_bytes"]),
+        int(batch.get("memory_high_water_bytes", 0) or 0),
+    )
+    timing = summary["timing"]
+    timing["parallel_batch_wall_seconds"] += max(
+        float(parallel_batch_wall_seconds), 0.0
+    )
+    partition = batch.get("wall_partition")
+    if not isinstance(partition, dict):
+        return
+    timing["process_pool_partition_measurement_status"] = "CAPTURED"
+    timing["process_pool_partition_window_seconds"] += max(
+        float(partition.get("window_seconds", 0.0)), 0.0
+    )
+    categories = timing["process_pool_partition_categories_seconds"]
+    for name, seconds in partition.get("categories", {}).items():
+        categories[name] = categories.get(name, 0.0) + max(float(seconds), 0.0)
 
 
 def _project_or_error(project_id: str, store: SqliteStudioRunStore) -> ResearchProject:
@@ -665,7 +816,7 @@ class ResearchSearchApplicationService:
                                     reusable["trial_ordinal"],
                                 ),
                             )
-                        if updated is None or updated.status == "CANCELLED":
+                        if _stop_after_seal_cancellation(database, job_id, updated):
                             return {}
                         RESEARCH_CACHE.put_trial(
                             TrialOutcomeReference(
@@ -702,7 +853,7 @@ class ResearchSearchApplicationService:
                         worker_id=owner_worker_id,
                         allow_legacy_embedded=legacy_compatibility,
                     )
-                if updated is None or updated.status == "CANCELLED":
+                if _stop_after_seal_cancellation(database, job_id, updated):
                     return {}
                 continue
             planned_by_ordinal[planned.ordinal] = planned
@@ -744,6 +895,7 @@ class ResearchSearchApplicationService:
                 "cpu_utilization_percent": None,
                 "memory_high_water_bytes": 0,
                 "process_message_bytes": 0,
+                "active_workers_high_water": 0,
                 "worker_cache_diagnostics": {},
                 "diagnostics": process_memory_diagnostics(
                     allocation_tracing=diagnostic_mode
@@ -816,9 +968,11 @@ class ResearchSearchApplicationService:
                 configured_workers=worker_count,
                 active_workers=0,
                 queued_trials=len(tasks),
-                diagnostics=process_memory_diagnostics(
-                    allocation_tracing=diagnostic_mode
-                ),
+                diagnostics={
+                    "process": process_memory_diagnostics(
+                        allocation_tracing=diagnostic_mode
+                    )
+                },
             )
             if initial is None:
                 raise ResearchSearchProgressError(
@@ -861,7 +1015,11 @@ class ResearchSearchApplicationService:
             worker_elapsed = max(float(getattr(result, "elapsed_seconds", 0.0)), 0.0)
             peak_memory = max(int(getattr(result, "peak_memory_bytes", 0)), 0)
             if result.status == "COMPLETED":
-                timing = ResearchTimingRecorder()
+                timing = ResearchTimingRecorder(
+                    elapsed_scope_id=(
+                        "process_worker_plus_post_receipt_coordinator/v1"
+                    )
+                )
                 timing.merge(getattr(result, "diagnostics", None))
                 parent_started = time.perf_counter()
                 reference = result.artifact_reference
@@ -990,7 +1148,7 @@ class ResearchSearchApplicationService:
                     raise ResearchSearchProgressError(
                         "worker lease lost while sealing artifact"
                     )
-                if updated.status == "CANCELLED":
+                if _stop_after_seal_cancellation(database, job_id, updated):
                     return
                 diagnostics = timing.finalize(
                     status="COMPLETED",
@@ -1050,7 +1208,11 @@ class ResearchSearchApplicationService:
                     )
                 completed_results += 1
             elif result.status == "FAILED":
-                timing = ResearchTimingRecorder()
+                timing = ResearchTimingRecorder(
+                    elapsed_scope_id=(
+                        "process_worker_plus_post_receipt_coordinator/v1"
+                    )
+                )
                 timing.merge(getattr(result, "diagnostics", None))
                 parent_started = time.perf_counter()
                 failed = planned.model_copy(
@@ -1070,18 +1232,12 @@ class ResearchSearchApplicationService:
                             worker_id=owner_worker_id,
                             allow_legacy_embedded=legacy_compatibility,
                         )
-                    if updated is not None:
-                        _record_trial_diagnostics_or_raise(
-                            database,
-                            job_id,
-                            result.ordinal,
-                            failed.diagnostics,
-                            owner_worker_id,
-                        )
                 if updated is None:
                     raise ResearchSearchProgressError(
                         "worker lease lost while sealing failure"
                     )
+                if _stop_after_seal_cancellation(database, job_id, updated):
+                    return
                 diagnostics = timing.finalize(
                     status="FAILED",
                     worker_elapsed_seconds=worker_elapsed,
@@ -1102,8 +1258,13 @@ class ResearchSearchApplicationService:
                     diagnostics,
                     owner_worker_id,
                 )
+            # The production pool reports cancellation at the pool level and
+            # terminates its workers; it does not return child CANCELLED results.
+            # Keep this branch defensive for injected pool implementations.
             elif result.status == "CANCELLED":
-                timing = ResearchTimingRecorder()
+                timing = ResearchTimingRecorder(
+                    elapsed_scope_id="process_worker_function_through_staging/v1"
+                )
                 timing.merge(getattr(result, "diagnostics", None))
                 cancelled = planned.model_copy(
                     update={
@@ -1225,16 +1386,11 @@ class ResearchSearchApplicationService:
                 store.finalize_cancelling_research_search_job(job_id)
             discard_staged_job_staging(staging_root, job_id=job_id)
         final = report.snapshot
-        with SqliteStudioRunStore(database) as store:
-            current = store.get_research_search_job_status(job_id)
-        timing_diagnostics = (
-            {} if current is None else dict(current.diagnostics.get("trial_timings", {}))
-        )
         process_diagnostics = process_memory_diagnostics(
             allocation_tracing=diagnostic_mode,
             allocation_trace_peak_bytes=final.allocation_trace_high_water_bytes,
+            process_lifetime_peak_working_set_bytes=final.memory_high_water_bytes,
         )
-        process_diagnostics["trial_timings"] = timing_diagnostics
         wall_partition = None
         if pool_started is not None and pool_ended is not None:
             leaf_seconds: dict[str, float] = {}
@@ -1271,6 +1427,7 @@ class ResearchSearchApplicationService:
             "cpu_utilization_percent": final.cpu_utilization_percent,
             "memory_high_water_bytes": final.memory_high_water_bytes,
             "process_message_bytes": final.process_message_bytes,
+            "active_workers_high_water": final.active_workers_high_water,
             "worker_cache_diagnostics": worker_cache_diagnostics,
             "diagnostics": process_diagnostics,
         }
@@ -1433,16 +1590,15 @@ class ResearchSearchApplicationService:
                                 worker_id=owner_worker_id,
                                 allow_legacy_embedded=legacy_compatibility,
                             )
-                        if updated is not None:
-                            _record_trial_diagnostics_or_raise(
-                                database,
-                                job_id,
-                                planned.ordinal,
-                                sealed.diagnostics,
-                                owner_worker_id,
-                            )
-                        if updated is None or updated.status == "CANCELLED":
+                        if _stop_after_seal_cancellation(database, job_id, updated):
                             return
+                        _record_trial_diagnostics_or_raise(
+                            database,
+                            job_id,
+                            planned.ordinal,
+                            sealed.diagnostics,
+                            owner_worker_id,
+                        )
                         raise ResearchSearchIdentityMismatch(mismatch)
                     with timing.phase("model_projection"):
                         evidence_payload = evidence.model_dump(mode="json")
@@ -1484,16 +1640,15 @@ class ResearchSearchApplicationService:
                                 worker_id=owner_worker_id,
                                 allow_legacy_embedded=legacy_compatibility,
                             )
-                        if updated is not None:
-                            _record_trial_diagnostics_or_raise(
-                                database,
-                                job_id,
-                                planned.ordinal,
-                                sealed.diagnostics,
-                                owner_worker_id,
-                            )
-                        if updated is None or updated.status == "CANCELLED":
+                        if _stop_after_seal_cancellation(database, job_id, updated):
                             return
+                        _record_trial_diagnostics_or_raise(
+                            database,
+                            job_id,
+                            planned.ordinal,
+                            sealed.diagnostics,
+                            owner_worker_id,
+                        )
                         raise ResearchSearchIdentityMismatch(mismatch)
                     if claimed.preview.build_provenance is not None:
                         admitted = claimed.preview.build_provenance.model_dump(
@@ -1591,7 +1746,7 @@ class ResearchSearchApplicationService:
                                 else None
                             ),
                         )
-                if updated is None or updated.status == "CANCELLED":
+                if _stop_after_seal_cancellation(database, job_id, updated):
                     return
                 final_diagnostics = timing.finalize(
                     status=sealed.status,
@@ -1973,6 +2128,19 @@ class ResearchSearchApplicationService:
                 )
         legacy_compatibility = current.result_storage != "artifacts"
         aggregate_parallel: dict[str, Any] = {}
+        if current.diagnostics.get("staged_phases"):
+            aggregate_parallel["staged_phase_diagnostics"] = copy.deepcopy(
+                current.diagnostics["staged_phases"]
+            )
+        previous_process_summary = current.diagnostics.get("process")
+        if (
+            isinstance(previous_process_summary, dict)
+            and previous_process_summary.get("schema_version")
+            == "bounded-search-process-diagnostics/v1"
+        ):
+            aggregate_parallel["process_summary"] = copy.deepcopy(
+                previous_process_summary
+            )
         while True:
             with SqliteStudioRunStore(database) as store:
                 current = store.get_research_search_job_status(job_id)
@@ -2016,13 +2184,40 @@ class ResearchSearchApplicationService:
                         aggregate_parallel,
                         current.stage,
                         diagnostics,
-                        coordinator_wall_seconds=time.perf_counter() - phase_started,
+                        parallel_batch_wall_seconds=time.perf_counter()
+                        - phase_started,
                     )
                     aggregate_parallel.update(
                         {
                             key: value
                             for key, value in diagnostics.items()
-                            if key not in {"worker_cache_diagnostics", "diagnostics", "wall_partition"}
+                            if key
+                            not in {
+                                "worker_cache_diagnostics",
+                                "diagnostics",
+                                "wall_partition",
+                                "process_message_bytes",
+                                "memory_high_water_bytes",
+                                "configured_workers",
+                                "active_workers_high_water",
+                            }
+                        }
+                    )
+                    process_summary = aggregate_parallel["process_summary"]
+                    aggregate_parallel.update(
+                        {
+                            "configured_workers": process_summary[
+                                "configured_workers_high_water"
+                            ],
+                            "active_workers_high_water": process_summary[
+                                "active_workers_high_water"
+                            ],
+                            "memory_high_water_bytes": process_summary[
+                                "memory"
+                            ]["per_process_lifetime_peak_working_set_bytes"],
+                            "process_message_bytes": process_summary[
+                                "process_message_bytes"
+                            ],
                         }
                     )
                 else:
@@ -2091,8 +2286,30 @@ class ResearchSearchApplicationService:
                                 }
                             )
                         )
+                        if "staged_phase_diagnostics" in aggregate_parallel:
+                            persisted_diagnostics = dict(updated.diagnostics)
+                            persisted_diagnostics["staged_phases"] = aggregate_parallel[
+                                "staged_phase_diagnostics"
+                            ]
+                            persisted_diagnostics["process"] = aggregate_parallel[
+                                "process_summary"
+                            ]
+                            updated = updated.model_copy(
+                                update={"diagnostics": persisted_diagnostics}
+                            )
+                        aggregate_fields = {
+                            key: value
+                            for key, value in aggregate_parallel.items()
+                            if key
+                            not in {
+                                "staged_phase_diagnostics",
+                                "process_summary",
+                                "active_workers_high_water",
+                            }
+                        }
                         store.save_research_search_job(
-                            updated, allow_legacy_embedded=legacy_compatibility
+                            updated.model_copy(update=aggregate_fields),
+                            allow_legacy_embedded=legacy_compatibility,
                         )
             with SqliteStudioRunStore(database) as store:
                 current = store.get_research_search_job_status(job_id)
@@ -2124,14 +2341,22 @@ class ResearchSearchApplicationService:
                     aggregate_fields = {
                         key: value
                         for key, value in aggregate_parallel.items()
-                        if key not in {"staged_phase_diagnostics", "wall_partition"}
+                        if key
+                        not in {
+                            "staged_phase_diagnostics",
+                            "process_summary",
+                            "wall_partition",
+                            "active_workers_high_water",
+                        }
                     }
                     diagnostics = {
                         **final.diagnostics,
                         "staged_phases": staged_phase_diagnostics,
                     }
-                    if "diagnostics" in aggregate_parallel:
-                        diagnostics["process"] = aggregate_parallel["diagnostics"]
+                    if "process_summary" in aggregate_parallel:
+                        diagnostics["process"] = aggregate_parallel[
+                            "process_summary"
+                        ]
                     store.save_research_search_job(
                         final.model_copy(
                             update={
@@ -2315,7 +2540,9 @@ class ResearchSearchApplicationService:
                     )
                 if claimed_trial is None:
                     continue
-                timing = ResearchTimingRecorder()
+                timing = ResearchTimingRecorder(
+                    record_wall_intervals=wall_interval_recording_enabled()
+                )
                 trial_started = time.perf_counter()
                 completed_before = sum(
                     item.status == "COMPLETED"
@@ -2382,7 +2609,7 @@ class ResearchSearchApplicationService:
                                         reusable["trial_ordinal"],
                                     ),
                                 )
-                            if updated is None or updated.status == "CANCELLED":
+                            if _stop_after_seal_cancellation(database, job_id, updated):
                                 return
                             _record_trial_diagnostics_or_raise(
                                 database,
@@ -2525,7 +2752,7 @@ class ResearchSearchApplicationService:
                                 worker_id=worker_id,
                                 allow_legacy_embedded=legacy_compatibility,
                             )
-                        if updated is None or updated.status == "CANCELLED":
+                        if _stop_after_seal_cancellation(database, job_id, updated):
                             return
                         raise ResearchSearchIdentityMismatch(mismatch)
                     evidence_provenance = evidence_payload.setdefault("provenance", {})
@@ -2569,7 +2796,7 @@ class ResearchSearchApplicationService:
                                 worker_id=worker_id,
                                 allow_legacy_embedded=legacy_compatibility,
                             )
-                        if updated is None or updated.status == "CANCELLED":
+                        if _stop_after_seal_cancellation(database, job_id, updated):
                             return
                         raise ResearchSearchIdentityMismatch(mismatch)
                     if (
@@ -2683,7 +2910,7 @@ class ResearchSearchApplicationService:
                                 else None
                             ),
                         )
-                if updated is None or updated.status == "CANCELLED":
+                if _stop_after_seal_cancellation(database, job_id, updated):
                     return
                 final_diagnostics = timing.finalize(
                     status=sealed.status,
@@ -2727,14 +2954,40 @@ class ResearchSearchApplicationService:
                 current = store.get_research_search_job_status(job_id)
                 if current is not None:
                     parallel_diagnostics.pop("wall_partition", None)
+                    active_workers_high_water = parallel_diagnostics.pop(
+                        "active_workers_high_water", 0
+                    )
                     cache_diagnostics = {
                         **RESEARCH_CACHE.scope_diagnostics(cache_scope),
                         **parallel_diagnostics.pop("worker_cache_diagnostics", {}),
                     }
+                    process_diagnostics = parallel_diagnostics.pop(
+                        "diagnostics", None
+                    )
                     updates: dict[str, Any] = {
                         "cache_diagnostics": cache_diagnostics,
                         "updated_at": datetime.now(timezone.utc),
                     }
+                    if process_diagnostics is not None:
+                        process_diagnostics.update(
+                            {
+                                "identity_bearing": False,
+                                "configured_workers_high_water": parallel_diagnostics.get(
+                                    "configured_workers", 0
+                                ),
+                                "active_workers_high_water": active_workers_high_water,
+                                "process_message_bytes": parallel_diagnostics.get(
+                                    "process_message_bytes", 0
+                                ),
+                                "process_message_measurement": _empty_process_summary()[
+                                    "process_message_measurement"
+                                ],
+                            }
+                        )
+                        updates["diagnostics"] = {
+                            **current.diagnostics,
+                            "process": process_diagnostics,
+                        }
                     updates.update(parallel_diagnostics)
                     store.save_research_search_job(
                         current.model_copy(update=updates),

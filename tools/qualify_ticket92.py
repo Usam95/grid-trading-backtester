@@ -13,6 +13,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,8 @@ sys.path.insert(0, str(ROOT / "gridlab" / "src"))
 sys.path.insert(0, str(ROOT / "gridlab-studio"))
 
 from backend.research_capacity import (  # noqa: E402
+    _CAPACITY_DEPENDENCY_LOCKFILES,
+    _CAPACITY_IMPLEMENTATION_SOURCE_PATHS,
     CAPACITY_CALIBRATION_SCHEMA_VERSION,
     CAPACITY_QUALIFICATION_SCHEMA_VERSION,
     CAPACITY_REPORT_RELATIVE_PATH,
@@ -30,7 +33,9 @@ from backend.research_capacity import (  # noqa: E402
     capacity_implementation_identity,
     capacity_report_identity,
     declared_capacity_boundaries,
+    declared_capacity_workloads,
     dependency_identity,
+    workstation_identity,
 )
 from gridlab.canonical._identity import content_identity  # noqa: E402
 from tools import benchmark_ticket79  # noqa: E402
@@ -47,8 +52,22 @@ def _git(*args: str) -> str:
 
 
 def _source_status() -> tuple[str, bool]:
-    dirty = bool(_git("status", "--short"))
+    paths = [
+        *(path.as_posix() for path in _CAPACITY_IMPLEMENTATION_SOURCE_PATHS),
+        *(path.as_posix() for path in _CAPACITY_DEPENDENCY_LOCKFILES),
+    ]
+    dirty = bool(_git("status", "--short", "--", *paths))
     return ("dirty" if dirty else "clean"), dirty
+
+
+def _record_completion(payload: dict[str, Any]) -> None:
+    completed_at = datetime.now().astimezone().isoformat()
+    payload["generated_at"] = completed_at
+    payload["completion"] = {
+        "completed_at": completed_at,
+        "exit_code": 0,
+        "status": "COMPLETED",
+    }
 
 
 def _bounded_production_probe() -> dict[str, Any]:
@@ -56,13 +75,100 @@ def _bounded_production_probe() -> dict[str, Any]:
         return benchmark_ticket79._production_staged_capacity_probe(Path(temporary))
 
 
+def _ticket79_reuse_error(
+    payload: dict[str, Any],
+    *,
+    current_workstation: str,
+    current_scope_identity: str,
+    current_dependency_identity: str,
+) -> str | None:
+    """Reject raw measurements unless every reusable input identity matches."""
+    calibration = payload.get("calibration")
+    environment = payload.get("environment")
+    if not isinstance(calibration, dict) or not isinstance(environment, dict):
+        return "has no calibration/environment identity"
+    source_revision = environment.get("source_revision")
+    if not source_revision or calibration.get("source_revision") != source_revision:
+        return "has inconsistent measured source-revision metadata"
+    if payload.get("schema_version") != CAPACITY_QUALIFICATION_SCHEMA_VERSION:
+        return "has an unsupported report schema"
+    if (
+        payload.get("workload_version") != CAPACITY_WORKLOAD_VERSION
+        or payload.get("workloads") != declared_capacity_workloads()
+    ):
+        return "has a stale workload declaration"
+    completion = payload.get("completion")
+    if (
+        not isinstance(completion, dict)
+        or completion.get("status") != "COMPLETED"
+        or completion.get("exit_code") != 0
+    ):
+        return "is not a completed measurement"
+    if calibration.get("report_identity") != capacity_report_identity(payload):
+        return "report identity does not match its measurements"
+    if (
+        payload.get("workstation_identity") != current_workstation
+        or calibration.get("workstation_identity") != current_workstation
+        or environment.get("identity") != current_workstation
+    ):
+        return "belongs to a different workstation"
+    if environment.get("capacity_implementation_identity") != current_scope_identity:
+        return "was measured against a different capacity source scope"
+    if environment.get("dependency_identity") != current_dependency_identity:
+        return "was measured against a different dependency identity"
+    if environment.get("capacity_scope_status") not in {
+        "clean",
+        "measured-working-tree",
+    }:
+        return "has no valid capacity source status"
+    git_status = environment.get("git_status")
+    git_dirty_at_start = environment.get("git_dirty_at_start")
+    if git_status not in {"clean", "dirty"} or type(git_dirty_at_start) is not bool:
+        return "has no consistent source status"
+    if git_dirty_at_start != (git_status == "dirty"):
+        return "has inconsistent dirty-source metadata"
+    return None
+
+
 def _old_report() -> tuple[dict[str, Any], str]:
-    # Prefer the parent report after Ticket 92 has been committed. This keeps
-    # reruns from stacking qualification metadata and warnings onto their own
-    # output while still working from the Ticket 79 predecessor on a fresh
-    # working tree.
+    current_workstation = workstation_identity()
+    current_scope_identity = capacity_implementation_identity(ROOT)
+    current_dependency_identity = dependency_identity(ROOT)
+    if not current_scope_identity:
+        raise RuntimeError("capacity implementation identity could not be computed")
+    if not current_dependency_identity:
+        raise RuntimeError("dependency identity could not be computed")
+    if JSON_PATH.exists():
+        try:
+            current = json.loads(JSON_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError("current capacity report could not be read") from exc
+        if isinstance(current, dict) and "qualification" not in current:
+            error = _ticket79_reuse_error(
+                current,
+                current_workstation=current_workstation,
+                current_scope_identity=current_scope_identity,
+                current_dependency_identity=current_dependency_identity,
+            )
+            if error:
+                raise RuntimeError(
+                    f"current Ticket 79 report {error}; rerun tools/benchmark_ticket79.py"
+                )
+            calibration = current["calibration"]
+            return current, str(calibration["report_identity"])
+
+    # Find the newest historical raw report with exact current input identities.
+    # Older qualified reports can remain in history, but measurements whose
+    # implementation, dependencies, workload, or workstation changed are skipped.
     payload: dict[str, Any] | None = None
-    for revision in ("HEAD^", "HEAD"):
+    old_identity: str | None = None
+    revisions = _git(
+        "log",
+        "--format=%H",
+        "--",
+        CAPACITY_REPORT_RELATIVE_PATH.as_posix(),
+    ).splitlines()
+    for revision in revisions:
         try:
             raw = subprocess.check_output(
                 [
@@ -75,15 +181,62 @@ def _old_report() -> tuple[dict[str, Any], str]:
         except subprocess.CalledProcessError:
             continue
         candidate = json.loads(raw.decode("utf-8"))
-        if candidate.get("qualification", {}).get("schema_version") != (
-            "ticket92-research-capacity-qualification/v1"
-        ):
-            payload = candidate
-            break
-    if payload is None:
-        raise RuntimeError("Ticket 79 predecessor capacity report was not found")
-    old_identity = str(payload["calibration"]["report_identity"])
+        if not isinstance(candidate, dict) or "qualification" in candidate:
+            continue
+        error = _ticket79_reuse_error(
+            candidate,
+            current_workstation=current_workstation,
+            current_scope_identity=current_scope_identity,
+            current_dependency_identity=current_dependency_identity,
+        )
+        if error:
+            continue
+        calibration = candidate.get("calibration")
+        if not isinstance(calibration, dict):
+            continue
+        payload = candidate
+        old_identity = str(calibration["report_identity"])
+        break
+    if payload is None or old_identity is None:
+        raise RuntimeError(
+            "no exact-identity Ticket 79 predecessor measurements were found; "
+            "run tools/benchmark_ticket79.py on the current workstation/source/dependencies"
+        )
     return payload, old_identity
+
+
+def _ticket79_provenance_note(payload: dict[str, Any]) -> str:
+    """Explain that Ticket 79's source-bound raw report is T92 input."""
+    environment = payload["environment"]
+    calibration = payload["calibration"]
+    qualification = payload["qualification"]
+    workstation = payload["workstation_identity"]
+    exact_inputs_match = (
+        environment["identity"] == workstation
+        and calibration["workstation_identity"] == workstation
+        and qualification["capacity_implementation_identity"]
+        == environment["capacity_implementation_identity"]
+        and qualification["dependency_identity"]
+        == environment["dependency_identity"]
+        and qualification["predecessor_source_revision"]
+        == environment["source_revision"]
+    )
+    if not exact_inputs_match:
+        raise ValueError(
+            "Ticket 79 raw report provenance does not match Ticket 92 inputs"
+        )
+    return (
+        f"Ticket 79 raw report `{qualification['predecessor_report_identity']}` "
+        f"is the source-bound predecessor input to this Ticket 92 qualification. "
+        f"Its workstation `{workstation}`, source revision "
+        f"`{environment['source_revision']}`, capacity-scope identity "
+        f"`{environment['capacity_implementation_identity']}`, and dependency "
+        f"identity `{environment['dependency_identity']}` match the current "
+        "qualification inputs. Here, `predecessor` describes pipeline order, "
+        "not a measurement from a prior workstation. The Ticket 79 benchmark "
+        "uses a deterministic synthetic fixture; Ticket 59's candidate evidence "
+        "uses the checksum-verified production archive."
+    )
 
 
 def _render(payload: dict[str, Any]) -> str:
@@ -130,13 +283,13 @@ def _render(payload: dict[str, Any]) -> str:
             "",
             "## Measurements",
             "",
-            "Ticket 79's expensive measurements are retained as raw evidence with their original source/report identity; they were not silently generalized. The new bounded probe exercises the production search service, durable SQLite lifecycle, status projection, artifact sealing, cache reuse, restart/reattachment path, and one finalist.",
+            "Ticket 79's expensive raw measurements are retained with their source/report identities and reused only after exact workstation, source, capacity-scope, dependency, and workload checks. The new bounded probe separately exercises the production search service, durable SQLite lifecycle, status projection, artifact sealing, cache reuse, restart/reattachment path, and one finalist.",
             "",
             "| Evidence | Measurement | Interpretation |",
             "| --- | ---: | --- |",
-            f"| Warm 93,000-bar canonical replay | {payload['replay']['93000']['warm_seconds']['median']:.6f}s; RSS {payload['replay']['93000']['peak_rss_bytes']['median']:.0f} B | predecessor measurement, source-bound |",
-            f"| Warm 525,600-bar canonical replay | {payload['replay']['525600']['warm_seconds']['median']:.6f}s; RSS {payload['replay']['525600']['peak_rss_bytes']['median']:.0f} B | predecessor measurement, source-bound |",
-            f"| 512-trial / 90-day family | {payload['trial_families']['512']['elapsed_seconds']['median']:.6f}s; CPU {payload['trial_families']['512']['cpu_utilization_percent']['median']:.3f}%; memory {payload['trial_families']['512']['memory_high_water_bytes']} B | predecessor measurement, source-bound |",
+            f"| Warm 93,000-bar canonical replay | {payload['replay']['93000']['warm_seconds']['median']:.6f}s; RSS {payload['replay']['93000']['peak_rss_bytes']['median']:.0f} B | Ticket 79 raw measurement; exact current-host inputs |",
+            f"| Warm 525,600-bar canonical replay | {payload['replay']['525600']['warm_seconds']['median']:.6f}s; RSS {payload['replay']['525600']['peak_rss_bytes']['median']:.0f} B | Ticket 79 raw measurement; exact current-host inputs |",
+            f"| 512-trial / 90-day family | {payload['trial_families']['512']['elapsed_seconds']['median']:.6f}s; CPU {payload['trial_families']['512']['cpu_utilization_percent']['median']:.3f}%; memory {payload['trial_families']['512']['memory_high_water_bytes']} B | Ticket 79 raw measurement; exact current-host inputs |",
             f"| Bounded production path | {production['first_elapsed_seconds']:.6f}s; {production['bounded_trial_count']} trials; {production['immutable_artifact_bindings']} artifact bindings | current scoped implementation |",
             f"| Restart/cache reuse | executed {production['second_executed_trials']}; reused {production['second_reused_trials']}; cache reuse `{production['cache_reused_after_restart']}` | proven |",
             f"| Artifact sealing / disk growth | {staged['artifact_sealing_seconds']:.6f}s; {staged['database_growth_bytes']} B | raw staged evidence |",
@@ -146,10 +299,12 @@ def _render(payload: dict[str, Any]) -> str:
             "",
             "## Identity and reuse rules",
             "",
-            f"- Current report source revision at measurement: `{qualification['source_revision']}`; current capacity-scope identity: `{qualification['capacity_implementation_identity']}`.",
+            _ticket79_provenance_note(payload),
+            "",
+            f"- Raw measurement source revision: `{payload['environment']['source_revision']}`; Ticket 92 qualification source revision: `{qualification['source_revision']}`; capacity-scope identity: `{qualification['capacity_implementation_identity']}`.",
             f"- Dependency identity: `{qualification['dependency_identity']}`; workload identity: `{qualification['workload_identity']}`; data/input identity: `{qualification['data_identity']}`; search identity: `{qualification['search_identity']}`.",
-            f"- Reused predecessor report `{qualification['predecessor_report_identity']}` only as source-bound historical measurements. A changed economic, engine, build, dependency, data, or search identity invalidates artifact reuse; the existing exact cache identity remains authoritative.",
-            "- The repository was dirty because unrelated user-owned build/test files were present. The capacity source scope is content-identified, and any change within that scope invalidates this report.",
+            f"- Reused exact-input Ticket 79 raw report `{qualification['predecessor_report_identity']}` as the Ticket 92 predecessor input. Here `predecessor` describes pipeline order, not a prior-workstation measurement. A changed economic, engine, build, dependency, data, or search identity invalidates artifact reuse; the existing exact cache identity remains authoritative.",
+            f"- Capacity source status at measurement: `{qualification['capacity_scope_status']}`. Only the declared Search source paths and `uv.lock` determine this status; unrelated documentation, frontend, test, and report edits do not mark capacity inputs dirty.",
             "",
             "## Operational measurement scope",
             "",
@@ -157,7 +312,7 @@ def _render(payload: dict[str, Any]) -> str:
             "",
             """| Dimension | Outcome | Boundary |
 | --- | --- | --- |
-| Resource | **MEASURED** | CPU, memory, disk growth, artifact size, and wall time are source-bound predecessor/current-path evidence. |
+| Resource | **MEASURED** | CPU, memory, disk growth, artifact size, and wall time come from the exact-input Ticket 79 raw run plus the bounded current Ticket 92 production path. |
 | Latency | **MEASURED** | Heartbeat, cancellation, sealing, and bounded lifecycle timings are recorded; heartbeat target remains missed. |
 | Recovery | **MEASURED** | Restart/reattachment, cache reuse, cancellation, and worker retry are recorded. |
 | Isolation | **BOUNDED** | Project-scoped durable SQLite identity and one heavy-job lease are measured; no multi-tenant or venue isolation claim. |
@@ -267,16 +422,6 @@ def main() -> None:
         "capacity_evidence_is_not_profitability": True,
         "trading_authority_granted": False,
     }
-    payload["environment"].update(
-        {
-            "source_revision": source_revision,
-            "dependency_identity": dependency,
-            "capacity_implementation_identity": implementation_identity,
-            "capacity_scope_status": "measured-working-tree" if git_dirty else "clean",
-            "git_status": git_status,
-            "git_dirty_at_start": git_dirty,
-        }
-    )
     payload["warnings"] = [
         *payload["warnings"],
         "Ticket 92 decision is BOUNDED: only the declared workload classes are admitted before execution.",
@@ -291,14 +436,15 @@ def main() -> None:
             "schema_version": CAPACITY_CALIBRATION_SCHEMA_VERSION,
             "workload_version": CAPACITY_WORKLOAD_VERSION,
             "status": "BOUNDED",
-            "source_revision": source_revision,
-            "workstation_identity": payload["workstation_identity"],
             "limits": payload["limits"],
             "warnings": payload["warnings"],
         }
     )
     payload["calibration"]["report_identity"] = capacity_report_identity(payload)
-    JSON_PATH.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _record_completion(payload)
+    JSON_PATH.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     MARKDOWN_PATH.write_text(_render(payload), encoding="utf-8")
     print(
         json.dumps(

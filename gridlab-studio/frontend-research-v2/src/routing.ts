@@ -17,6 +17,7 @@ export type Route =
       research?: ResearchContextRoute;
       result?: ResultSelectionRoute;
       section?: ResultSectionKey;
+      auditRecordKey?: string;
     };
 
 export type ResearchContextRoute = {
@@ -62,6 +63,9 @@ export function parseRoute(hash: string): Route {
     const section = isResultSection(rawSection)
       ? rawSection
       : undefined;
+    const auditRecordKey = section === "evidence_and_audit"
+      ? params.get("audit") ?? undefined
+      : undefined;
     const researchStage = params.get("stage");
     const researchJobId = params.get("job");
     const researchStageValue: ResearchContextRoute["stage"] = researchStage === "benchmarks" || researchStage === "search"
@@ -90,6 +94,7 @@ export function parseRoute(hash: string): Route {
           destination,
           ...(research ? { research } : {}),
           ...(section ? { section } : {}),
+          ...(auditRecordKey ? { auditRecordKey } : {}),
           result: {
             kind: "search_candidate",
             jobId: decodeURIComponent(segments[4]),
@@ -107,6 +112,7 @@ export function parseRoute(hash: string): Route {
           projectId,
           destination,
           ...(section ? { section } : {}),
+          ...(auditRecordKey ? { auditRecordKey } : {}),
           result: {
             kind: "benchmark",
             jobId: decodeURIComponent(segments[4]),

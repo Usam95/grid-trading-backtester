@@ -42,7 +42,109 @@ TRIAL_FAMILY_BUDGET_SECONDS = {512: 15.0 * 60.0}
 STAGED_FAMILY_BUDGET_SECONDS = 60.0
 CAPACITY_REPORT_IDENTITY_SCHEMA = "ticket-79-capacity-report/v1"
 CAPACITY_BOUNDARY_VERSION = "research-capacity-boundaries/v1"
-CAPACITY_IMPLEMENTATION_IDENTITY_SCHEMA = "research-capacity-implementation/v1"
+CAPACITY_IMPLEMENTATION_IDENTITY_SCHEMA = "research-capacity-implementation/v5"
+_CAPACITY_IMPLEMENTATION_SOURCE_PATHS = (
+    Path("gridlab-studio/backend/research_capacity.py"),
+    Path("gridlab-studio/backend/research_search.py"),
+    Path("gridlab-studio/backend/research_search_service.py"),
+    Path("gridlab-studio/backend/research_search_parallel.py"),
+    Path("gridlab-studio/backend/research_cache.py"),
+    Path("gridlab-studio/backend/research_artifacts.py"),
+    Path("gridlab-studio/backend/research_identity.py"),
+    Path("gridlab-studio/backend/studio_runs.py"),
+    Path("gridlab-studio/backend/schemas.py"),
+    Path("gridlab-studio/backend/app.py"),
+    Path("gridlab/src/gridlab/engine/compiled.py"),
+    Path("gridlab/src/gridlab/canonical"),
+    # This explicit local-import closure covers the authoritative Search worker,
+    # package initialization, the GridLab run/evidence adapter, and the Results
+    # artifact-navigation path.
+    # Keep it in sync with test_search_executor_import_closure_is_capacity_scoped.
+    Path("gridlab-studio/backend/__init__.py"),
+    Path("gridlab-studio/backend/benchmark_registry.py"),
+    Path("gridlab-studio/backend/gridlab_runs.py"),
+    Path("gridlab-studio/backend/presets.py"),
+    Path("gridlab-studio/backend/research_admissibility.py"),
+    Path("gridlab-studio/backend/research_configurations.py"),
+    Path("gridlab-studio/backend/research_results.py"),
+    Path("gridlab-studio/backend/research_static_feasibility.py"),
+    Path("gridlab-studio/backend/research_timing.py"),
+    Path("gridlab-studio/backend/service.py"),
+    Path("gridlab-studio/backend/studio_analysis.py"),
+    Path("gridlab-studio/backend/studio_panels.py"),
+    Path("gridlab/src/gridlab/__init__.py"),
+    Path("gridlab/src/gridlab/_version.py"),
+    Path("gridlab/src/gridlab/accounting/__init__.py"),
+    Path("gridlab/src/gridlab/accounting/allocation.py"),
+    Path("gridlab/src/gridlab/accounting/ledger.py"),
+    Path("gridlab/src/gridlab/api/facade.py"),
+    Path("gridlab/src/gridlab/api/__init__.py"),
+    Path("gridlab/src/gridlab/api/canonical_translation.py"),
+    Path("gridlab/src/gridlab/config/__init__.py"),
+    Path("gridlab/src/gridlab/config/config.py"),
+    Path("gridlab/src/gridlab/config/models.py"),
+    Path("gridlab/src/gridlab/config/regime.py"),
+    Path("gridlab/src/gridlab/core/actions.py"),
+    Path("gridlab/src/gridlab/core/__init__.py"),
+    Path("gridlab/src/gridlab/core/enums.py"),
+    Path("gridlab/src/gridlab/core/events.py"),
+    Path("gridlab/src/gridlab/core/models.py"),
+    Path("gridlab/src/gridlab/data/__init__.py"),
+    Path("gridlab/src/gridlab/data/binance_archive.py"),
+    Path("gridlab/src/gridlab/data/binance_catalog.py"),
+    Path("gridlab/src/gridlab/data/binance_high_frequency.py"),
+    Path("gridlab/src/gridlab/data/binance_panel.py"),
+    Path("gridlab/src/gridlab/data/derived_interval.py"),
+    Path("gridlab/src/gridlab/data/loaders.py"),
+    Path("gridlab/src/gridlab/data/source.py"),
+    Path("gridlab/src/gridlab/engine/engine.py"),
+    Path("gridlab/src/gridlab/engine/__init__.py"),
+    Path("gridlab/src/gridlab/engine/projection_accounting.py"),
+    Path("gridlab/src/gridlab/execution/__init__.py"),
+    Path("gridlab/src/gridlab/execution/constraints.py"),
+    Path("gridlab/src/gridlab/execution/exchange_rules.py"),
+    Path("gridlab/src/gridlab/execution/fees.py"),
+    Path("gridlab/src/gridlab/execution/fills.py"),
+    Path("gridlab/src/gridlab/execution/margin.py"),
+    Path("gridlab/src/gridlab/execution/slippage.py"),
+    Path("gridlab/src/gridlab/indicators/indicators.py"),
+    Path("gridlab/src/gridlab/indicators/__init__.py"),
+    Path("gridlab/src/gridlab/indicators/regime.py"),
+    Path("gridlab/src/gridlab/research/regime_evidence.py"),
+    Path("gridlab/src/gridlab/research/__init__.py"),
+    Path("gridlab/src/gridlab/research/adverse_execution.py"),
+    Path("gridlab/src/gridlab/research/candidate_selection.py"),
+    Path("gridlab/src/gridlab/research/development_holdout.py"),
+    Path("gridlab/src/gridlab/research/execution_identity.py"),
+    Path("gridlab/src/gridlab/research/execution_policy.py"),
+    Path("gridlab/src/gridlab/research/grid_search.py"),
+    Path("gridlab/src/gridlab/research/holdout_package.py"),
+    Path("gridlab/src/gridlab/research/monte_carlo.py"),
+    Path("gridlab/src/gridlab/research/panel_robustness.py"),
+    Path("gridlab/src/gridlab/research/regime_classifiers.py"),
+    Path("gridlab/src/gridlab/research/robustness.py"),
+    Path("gridlab/src/gridlab/research/transition_posture.py"),
+    Path("gridlab/src/gridlab/research/walk_forward.py"),
+    Path("gridlab/src/gridlab/results/__init__.py"),
+    Path("gridlab/src/gridlab/results/benchmarks.py"),
+    Path("gridlab/src/gridlab/results/metrics.py"),
+    Path("gridlab/src/gridlab/results/report.py"),
+    Path("gridlab/src/gridlab/strategy/base.py"),
+    Path("gridlab/src/gridlab/strategy/__init__.py"),
+    Path("gridlab/src/gridlab/strategy/grid.py"),
+    Path("gridlab/src/gridlab/strategy/policies/base.py"),
+    Path("gridlab/src/gridlab/strategy/policies/__init__.py"),
+    Path("gridlab/src/gridlab/strategy/policies/filters.py"),
+    Path("gridlab/src/gridlab/strategy/policies/range.py"),
+    Path("gridlab/src/gridlab/strategy/policies/recenter.py"),
+    Path("gridlab/src/gridlab/strategy/policies/regime_aware.py"),
+    Path("gridlab/src/gridlab/strategy/policies/sizing.py"),
+    Path("gridlab/src/gridlab/strategy/policies/sltp.py"),
+    Path("gridlab/src/gridlab/strategy/policies/spacing.py"),
+    Path("gridlab/src/gridlab/strategy/regime_transition.py"),
+)
+_CAPACITY_DEPENDENCY_LOCKFILES = (Path("uv.lock"),)
+_CAPACITY_DEPENDENCY_IDENTITY_SCHEMA = "research-capacity-dependencies/v2"
 
 # These are deliberately conservative admission facts, not a second execution
 # implementation.  The long replay measurements prove one selected canonical
@@ -128,6 +230,12 @@ def declared_capacity_boundaries() -> dict[str, Any]:
     }
 
 
+def _normalized_text_file_digest(path: Path) -> str:
+    """Hash text inputs independently of Git checkout line-ending conversion."""
+    normalized = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.sha256(normalized).hexdigest()
+
+
 def capacity_implementation_identity(root: Path | None = None) -> str | None:
     """Identify the source scope that can change this admission decision.
 
@@ -139,22 +247,8 @@ def capacity_implementation_identity(root: Path | None = None) -> str | None:
     """
 
     repository_root = root or Path(__file__).resolve().parents[2]
-    relative_paths = (
-        Path("gridlab-studio/backend/research_capacity.py"),
-        Path("gridlab-studio/backend/research_search.py"),
-        Path("gridlab-studio/backend/research_search_service.py"),
-        Path("gridlab-studio/backend/research_search_parallel.py"),
-        Path("gridlab-studio/backend/research_cache.py"),
-        Path("gridlab-studio/backend/research_artifacts.py"),
-        Path("gridlab-studio/backend/research_identity.py"),
-        Path("gridlab-studio/backend/studio_runs.py"),
-        Path("gridlab-studio/backend/schemas.py"),
-        Path("gridlab-studio/backend/app.py"),
-        Path("gridlab/src/gridlab/engine/compiled.py"),
-        Path("gridlab/src/gridlab/canonical"),
-    )
     entries: dict[str, str] = {}
-    for relative in relative_paths:
+    for relative in _CAPACITY_IMPLEMENTATION_SOURCE_PATHS:
         path = repository_root / relative
         try:
             if path.is_dir():
@@ -162,15 +256,15 @@ def capacity_implementation_identity(root: Path | None = None) -> str | None:
             else:
                 files = [path]
             for item in files:
-                entries[item.relative_to(repository_root).as_posix()] = hashlib.sha256(
-                    item.read_bytes()
-                ).hexdigest()
+                entries[item.relative_to(repository_root).as_posix()] = (
+                    _normalized_text_file_digest(item)
+                )
         except OSError:
             return None
     return content_identity(CAPACITY_IMPLEMENTATION_IDENTITY_SCHEMA, entries)
 
 
-def declared_capacity_workloads() -> dict[str, dict[str, Any]]:
+def declared_capacity_workloads() -> dict[str, Any]:
     """Return the immutable workload declaration used by the runner and UI."""
     bars = {
         str(count): {
@@ -249,22 +343,17 @@ def workstation_identity() -> str:
     )
 
 
-def dependency_identity() -> str | None:
-    """Identify the lockfiles that a capacity qualification depends on."""
-    root = Path(__file__).resolve().parents[2]
-    lockfiles = (
-        Path("uv.lock"),
-        Path("gridlab-studio/frontend-typed/pnpm-lock.yaml"),
-        Path("gridlab-studio/frontend-research-v2/pnpm-lock.yaml"),
-    )
+def dependency_identity(root: Path | None = None) -> str | None:
+    """Identify backend Python dependencies that can affect Search capacity."""
+    repository_root = root or Path(__file__).resolve().parents[2]
     entries: dict[str, str] = {}
-    for relative in lockfiles:
-        path = root / relative
+    for relative in _CAPACITY_DEPENDENCY_LOCKFILES:
+        path = repository_root / relative
         try:
-            entries[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+            entries[relative.as_posix()] = _normalized_text_file_digest(path)
         except OSError:
             return None
-    return content_identity("research-capacity-dependencies/v1", entries)
+    return content_identity(_CAPACITY_DEPENDENCY_IDENTITY_SCHEMA, entries)
 
 
 def _capacity_report_core(payload: dict[str, Any]) -> dict[str, Any]:
@@ -296,7 +385,7 @@ def capacity_report_identity(payload: dict[str, Any]) -> str:
 
 
 def declared_capacity_limit_ids() -> tuple[str, ...]:
-    """Return every measured record required by the workload declaration."""
+    """Return every measured record required by a capacity report."""
     return (
         "linear-bar-scaling",
         "replay-93000-bars",
@@ -305,6 +394,7 @@ def declared_capacity_limit_ids() -> tuple[str, ...]:
         "trial-32-family",
         "trial-512-90-day",
         "staged-10000-family",
+        "staged-production-bounded-family",
         "staged-10000-full-canonical-replay",
         "heartbeat-latency",
         "heartbeat-scaling",
@@ -407,7 +497,11 @@ def _report_integrity_errors(
     if not isinstance(raw_limits, list):
         errors.append("capacity report limits are missing")
         raw_limits = []
-    reported_ids = [item.get("workload_id") for item in raw_limits if isinstance(item, dict)]
+    reported_ids = [
+        item["workload_id"]
+        for item in raw_limits
+        if isinstance(item, dict) and isinstance(item.get("workload_id"), str)
+    ]
     required_ids = list(declared_capacity_limit_ids())
     if sorted(reported_ids) != sorted(required_ids):
         errors.append("capacity report does not contain every declared workload record exactly once")

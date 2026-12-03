@@ -66,6 +66,7 @@ export function App({ port }: { port: ResearchProjectPort }) {
           destination={route.destination}
           result={route.result}
           section={route.section}
+          auditRecordKey={route.auditRecordKey}
           research={route.research}
         />
       ) : (

@@ -7,6 +7,13 @@ changed for one selected result.
 
 **Blocked by:** 57 — Consolidate completed work in Results.
 
+**Ticket 112 integration:** the canonical paired-price correction is
+integrated at `095d9c8f7108b1c950557599f0376d97901f5e64` and no longer blocks
+Ticket 58. Ticket 58 owns truthful presentation of
+computed cycles and unavailable states, including
+`unbound_paired_order_obligation` and `partial_grid_fills_are_not_supported`.
+Visualization work may proceed after Ticket 57.
+
 **Status:** ready-for-agent
 
 ## Frontend target (Research Studio V2)
@@ -52,6 +59,9 @@ a separate migration feature.
   with time, side, price, base quantity, quote amount, fee asset/amount, order and
   rung identities, epoch, adaptation state, paired obligation/result, and a
   plain-language explanation derived from backend reason codes.
+- Render actual partial-fill records and backend paired-cycle availability and
+  unavailable reasons. Distinguish a computed zero cycle count from unavailable
+  cycle evidence; do not reconstruct cycle completion in the browser.
 - At wider ranges, aggregate visual clutter without losing exact drill-down.
   Disclose aggregation and allow expansion. Never invent a trade marker from an
   equity curve or candle crossing.
@@ -73,6 +83,11 @@ a separate migration feature.
 - [x] Partial fills, multiple fills in one candle, fees in non-quote assets,
   epoch changes, cancelled orders, terminal disposal, and safety events are
   represented without misleading reconstruction.
+- [ ] Partial grid fills remain visible with their actual fill details when
+  paired-cycle evidence reports partial_grid_fills_are_not_supported.
+- [ ] A computed zero cycle count and unavailable paired-cycle evidence have
+  distinct backend-derived presentation states; no cycle is inferred from trade
+  markers or candle crossings.
 - [x] Market downsampling retains all material execution/event references and
   clearly reports source versus returned point counts.
 - [x] A missing evidence dimension is shown as unavailable, not synthesized.
@@ -208,7 +223,9 @@ remains blocked until criterion 3 and the remaining acceptance review close.
 
 ## Answer (fee-accounting completion, 2026-12-03, branch `codex/ticket-58-grid-trade-explorer`)
 
-Status: **implementation complete on the feature branch; integration pending**.
+Status: **open on the feature branch; integration pending**. The newer
+integration-base checklist added two paired-cycle presentation cases that still
+need direct verification before this ticket can close.
 The canonical Spot simulator now supports a declared base-asset fee on buys.
 The gross fill retains its base quantity and native fee asset/amount; the legacy
 FIFO ledger receives only net base holdings, pays gross quote notional, and

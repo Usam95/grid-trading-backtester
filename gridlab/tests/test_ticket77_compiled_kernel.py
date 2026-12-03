@@ -290,6 +290,126 @@ def test_kernel_identity_changes_without_changing_economic_fingerprint() -> None
     assert compiled.execution_provenance.identity != reference.execution_provenance.identity
 
 
+@pytest.mark.skipif(
+    __import__("importlib.util").util.find_spec("numba") is None,
+    reason="Ticket 77 compiled verification requires the optional numba dependency",
+)
+def test_initial_orders_have_next_candle_eligibility_in_both_matchers() -> None:
+    candles = _data(
+        [
+            (100.0, 105.0, 94.0, 100.0, 10.0),
+            (100.0, 105.0, 94.0, 100.0, 10.0),
+        ]
+    )
+    actions = [EngineAction.place_limit(Side.BUY, 95.0, 0.1) for _ in range(5)]
+    config = _config(
+        initial_cash=1_000.0,
+        fees=FeeConfig(maker=0.0, taker=0.0),
+        slippage=SlippageConfig(0.0, 0.0),
+    )
+
+    reference = BacktestEngine(config).run(
+        candles, _SeedStrategy(actions), execution="reference"
+    )
+    compiled = BacktestEngine(config).run(
+        candles, _SeedStrategy(actions), execution="compiled"
+    )
+
+    _assert_engine_parity(reference, compiled)
+    assert reference.execution_provenance.selected_path == "reference"
+    assert compiled.execution_provenance.selected_path == "compiled"
+    assert [fill.bar_index for fill in reference.fills] == [1] * 5
+
+
+@pytest.mark.skipif(
+    __import__("importlib.util").util.find_spec("numba") is None,
+    reason="Ticket 77 compiled verification requires the optional numba dependency",
+)
+def test_optimistic_on_start_orders_keep_same_candle_eligibility_in_both_matchers() -> None:
+    candles = _data(
+        [
+            (100.0, 105.0, 94.0, 100.0, 10.0),
+            (100.0, 105.0, 94.0, 100.0, 10.0),
+        ]
+    )
+    config = _config(
+        fill=FillConfig(mode=FillMode.OPTIMISTIC),
+        initial_cash=1_000.0,
+        fees=FeeConfig(maker=0.0, taker=0.0),
+        slippage=SlippageConfig(0.0, 0.0),
+    )
+    strategy = _SeedStrategy([EngineAction.place_limit(Side.BUY, 95.0, 0.1)])
+
+    reference = BacktestEngine(config).run(candles, strategy, execution="reference")
+    compiled = BacktestEngine(config).run(
+        candles, _SeedStrategy([EngineAction.place_limit(Side.BUY, 95.0, 0.1)]),
+        execution="compiled",
+    )
+
+    _assert_engine_parity(reference, compiled)
+    assert [fill.bar_index for fill in reference.fills] == [0]
+
+
+@pytest.mark.skipif(
+    __import__("importlib.util").util.find_spec("numba") is None,
+    reason="Ticket 77 compiled verification requires the optional numba dependency",
+)
+def test_order_lifecycle_eligibility_and_terminal_actions_have_full_parity() -> None:
+    from gridlab.config.models import BootstrapConfig
+
+    candles = _data(
+        [
+            (100.0, 105.0, 90.0, 100.0, 10.0),
+            (100.0, 105.0, 90.0, 101.0, 10.0),
+            (101.0, 104.0, 100.0, 102.0, 10.0),
+        ]
+    )
+    starts = [EngineAction.place_limit(Side.BUY, 95.0, 0.1) for _ in range(5)]
+
+    class LifecycleStrategy(_SeedStrategy):
+        def on_bar(self, ctx):  # type: ignore[no-untyped-def]
+            if ctx.bar_index != 0:
+                return []
+            return [
+                EngineAction.cancel(ctx.open_orders[0].id),
+                EngineAction.place_limit(Side.BUY, 95.0, 0.1),
+                EngineAction.place_limit(Side.SELL, 104.0, 0.1, reduce_only=True),
+                EngineAction.place_stop(Side.SELL, 95.0, 0.1),
+                EngineAction.place_market(Side.BUY, 0.1),
+            ]
+
+        def on_finish(self, ctx):  # type: ignore[no-untyped-def]
+            return [EngineAction.flatten()]
+
+    config = _config(
+        initial_cash=1_000.0,
+        fees=FeeConfig(maker=0.001, taker=0.002),
+        slippage=SlippageConfig(0.0, 0.0),
+        bootstrap=BootstrapConfig(base_fraction=0.5),
+    )
+    reference = BacktestEngine(config).run(
+        candles, LifecycleStrategy(starts), execution="reference"
+    )
+    compiled = BacktestEngine(config).run(
+        candles, LifecycleStrategy(starts), execution="compiled"
+    )
+
+    _assert_engine_parity(reference, compiled)
+    assert compiled.execution_provenance.selected_path == "compiled"
+    # Candle-zero equity includes both the independent bootstrap fill and the
+    # strategy's immediate market action, including their taker fees.
+    assert reference.equity[0] == pytest.approx(998.98)
+    assert next(fill for fill in reference.fills if fill.reason == "bootstrap").bar_index == 0
+    assert next(fill for fill in reference.fills if fill.reason == "market").bar_index == 0
+    assert next(fill for fill in reference.fills if fill.reason == "stop").bar_index == 1
+    assert all(fill.order_id != "o1" for fill in reference.fills)
+    assert all(
+        next(fill for fill in reference.fills if fill.order_id == f"o{order_id}").bar_index == 1
+        for order_id in (2, 3, 4, 5, 6, 7, 8)
+    )
+    assert next(fill for fill in reference.fills if fill.reason == "flatten").bar_index == 2
+
+
 def _generated_corpus_case(
     seed: int,
 ) -> tuple[InMemoryDataSource, BacktestConfig, dict[int, list[EngineAction]], bool]:

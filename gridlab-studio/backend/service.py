@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from gridlab.api.canonical_translation import characterize_legacy_backtest
+from gridlab.api.facade import run_backtest as run_research_backtest
 from gridlab.api.facade import (
     BacktestSpec,
     _build_config,
@@ -2155,7 +2156,11 @@ def run_candidate_selection(
         }
 
     def evaluate(spec: dict, n_trials: int) -> dict:
-        result = run_backtest({**spec, "n_trials": n_trials}, include_trades=True)
+        result = run_research_backtest(
+            {**spec, "n_trials": n_trials},
+            include_trades=True,
+            include_paired_cycle_evidence=True,
+        )
         return result
 
     return select_candidates(

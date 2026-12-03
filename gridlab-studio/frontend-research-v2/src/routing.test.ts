@@ -82,6 +82,24 @@ describe("hash route parsing", () => {
     });
   });
 
+  it("restores an exact upstream audit record on the selected candidate", () => {
+    const href = `${searchResultHref("project-57", "search-57", 0, "result:57")}` +
+      "&section=evidence_and_audit&audit=regime_cell_UPTREND_HIGH";
+    expect(parseRoute(href)).toEqual({
+      kind: "project",
+      projectId: "project-57",
+      destination: "results",
+      section: "evidence_and_audit",
+      auditRecordKey: "regime_cell_UPTREND_HIGH",
+      result: {
+        kind: "search_candidate",
+        jobId: "search-57",
+        ordinal: 0,
+        resultId: "result:57",
+      },
+    });
+  });
+
   it("restores an exact benchmark artifact identity", () => {
     const href = benchmarkResultHref("project-57", "benchmark-57", "artifact:57");
     expect(parseRoute(href)).toEqual({

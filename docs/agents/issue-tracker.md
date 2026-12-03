@@ -10,6 +10,25 @@ Issues and specs for this workspace live as Markdown files in `.scratch/`.
 - Triage state is recorded as a `Status:` line near the top of each issue.
 - Comments and conversation history append under `## Comments`.
 
+## Global ticket number allocation
+
+Ticket numbers are globally unique across the `backtester` and
+`backtester-azure-infra` repositories; they are not repository-local counters.
+Before allocating a number in either repository, inspect both repositories'
+issue maps and issue files, all active local and remote branch tips, linked
+worktrees, and explicit reserved or proposed numbers in maps and handoffs.
+Treat an unmerged, claimed, proposed, or otherwise active number as occupied.
+Allocate the next integer above the highest occupied or reserved number found
+across both repositories; do not infer availability from one checkout or from a
+missing file on the current branch. Coordinate with active agents to prevent
+concurrent allocations. If either repository or its active refs cannot be
+inspected, do not allocate; report the inventory blocker first.
+
+Reserve the selected number in the issue filename and map in the same change.
+Update titles, dependency edges, links, branch-name examples, and implementation
+handoffs together. A renumbering supersedes the earlier allocation; document
+that supersession so old commits are not mistaken for active tickets.
+
 ## Publishing and fetching
 
 To publish, create the appropriate file under `.scratch/<effort-slug>/`. To fetch, read the referenced path or numbered issue.

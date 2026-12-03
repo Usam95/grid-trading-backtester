@@ -1,6 +1,141 @@
 # Grid trading MVP implementation map
 
+## Global ticket allocation
+
+Ticket numbers are globally unique across the Backtester and
+backtester-azure-infra repositories. Azure occupies Tickets 108–111; this
+Backtester follow-up uses 112–114. Future allocations must follow
+`docs/agents/issue-tracker.md` and inspect both repositories' maps, issue files,
+active branches, and worktrees before reserving a number.
+
 ## Decisions so far
+
+- Ticket 100 — resolved on `codex/ticket-100-causal-research-execution`, based
+  on the integration head containing Ticket 99. Conservative on-start resting
+  orders now wait until a later candle, and latency/combined transforms preserve
+  valid OHLC with content-bound transform identities. Focused engine, fill,
+  Ticket 16/17/18/20, Ticket 19, Ticket 77 parity, and no-lookahead checks passed.
+  Controlled evidence changed from a bar-0 fill/equity 1005/holdings 1.0 to no
+  fill/equity 1000/holdings 0; historical Ticket 17 economics are invalidated
+  and require a later full-scale rerun. Commit `ea4925e` is contained in required
+  integration base `9a20ab3` on `codex/regime-aware-research-studio-migration`.
+  Ticket 101's prerequisite was verified against that base. See
+  [Ticket 100](issues/100-preserve-causal-canonical-research-execution.md).
+
+- Ticket 101 — resolved on `codex/ticket-101-development-holdout-isolation`.
+  The shared fold-geometry contract derives 48 development months
+  `[2021-07-01, 2025-07-01)` and a separate 12-month holdout
+  `[2025-07-01, 2026-07-01)` from the 60-month source window. Ticket 16–18
+  engine inputs stop before the holdout; source, development, and locked-holdout
+  identities are distinct and deterministic. Holdout-only shocks leave Ticket
+  17 development sections and Ticket 18 metrics unchanged; missing development
+  fails closed while missing holdout is reported separately. Focused Ticket
+  16/17/18, route, boundary, identity, and derived-interval regressions passed.
+  Historical Ticket 16/17/18 artifacts and Ticket 20 decisions relying on them
+  require requalification; prior artifacts remain intact. Implementation commit
+  `c2615129cb6e9923aed0a7c80d35fe1f2dd79436` and resolution commit
+  `9a94d896804eb910da9e247df6997bfdcf261aad` were fast-forwarded into the
+  integration base on 2026-11-30. Ticket 102 is now unblocked. See
+  [Ticket 101](issues/101-isolate-development-evidence-from-holdout.md).
+
+- Ticket 102 — resolved on `codex/ticket-102-candidate-evidence-binding`.
+  Tickets 16–18 now share a normalized execution-configuration identity bound to
+  the exact development dataset; Ticket 17's producer-owned 17-gate manifest and
+  all panel development dataset identities are enforced before ranking. Missing,
+  stale, mismatched, incomplete, and explicitly fixture-backed evidence fails
+  closed. Focused Ticket 16/17/18, identity/provenance/accounting, API, and
+  fixture-backed reduced-scale route tests pass. The reduced route used a
+  two-month window and one fold; zero positive paired-cycle value means it does
+  not qualify candidate economics. No full-scale candidate-specific production
+  evidence was produced, so current posture remains `NO_ELIGIBLE_CANDIDATE`.
+  Implementation commit `2c62054be443a45dd8ffc58b70cc66b9fd252c22` and
+  resolution commit `38e899e0afae46b8c867c623a99558f6537cb57a` were fast-forwarded
+  into the integration branch on 2026-11-30; no merge commit was created. See
+  [Ticket 102](issues/102-bind-candidate-gates-to-execution-identity.md).
+
+- Ticket 103 — resolved on `codex/ticket-103-atomic-holdout`
+  (`142b02c13f04ee3a27674ffa2b8120187c060e15`): the existing SQLite store
+  claims the family, exact verified Ticket 16/18 finalist handoff, holdout range,
+  freeze, and bundle intent before either runner starts. A controlled two-
+  connection interleaving rejects the runner-up before its callbacks; atomic
+  minute/event sealing, explicit restart recovery, same-state package byte
+  identity, transition allowlists, and independent admission hashes are covered.
+  Legacy records remain readable but cannot authorize new evaluations. The
+  current Studio API has no holdout-evaluation/package route; its unverified
+  candidate-selection response cannot create a freeze. Focused Ticket 103/20
+  engine and Ticket 18 API regressions passed (44); no real locked holdout was
+  evaluated. Implementation commit 142b02c13f04ee3a27674ffa2b8120187c060e15
+  is an ancestor of integration head 8e488b65ae40e3fa0958f048e62997edac004ff2;
+  the named feature branch ref was not merged. See
+  [Ticket 103](issues/103-enforce-atomic-holdout-consumption-and-admission.md).
+
+- Ticket 112 — implementation and focused regressions are complete on
+  `codex/ticket-112-venue-quantized-paired-cycle-binding`. Clean-source
+  production Search computed level-10 cycle evidence and level-12 computed
+  zero; the exact backend comparison grouped those results and explicitly
+  excluded level 8 for unavailable paired-cycle evidence. Per operator
+  acceptance, the backend comparison satisfies Ticket 112; production-browser
+  side-by-side presentation is not required. The possible locked-holdout summary
+  exposure was transferred to Ticket 114 and is not a Ticket 112 blocker because
+  its source diff changed no audit or holdout-isolation behavior. Ticket 112 is
+  resolved and integrated at `095d9c8f7108b1c950557599f0376d97901f5e64`.
+  Ticket 58 is unblocked from Ticket 112 and retains its separate unavailable
+  evidence responsibilities. See the
+  [Ticket 112 Answer](issues/112-align-canonical-paired-cycle-obligations-with-venue-accepted-rung-prices.md).
+  Investigation and the deterministic reproduction remain in the
+  [Ticket 59 follow-up report](../../analysis-reports/ticket-59-follow-up-paired-cycle-provenance.md)
+  and [reproducible diagnostic](../../analysis-reports/ticket-59-paired-cycle-price-binding-repro.py).
+
+- Ticket 113 — resolved and locally integrated at merge
+  `201fb11d2729a26b452fc655fafcdece5e8abea6`. Implementation commits
+  `2a65cf7b9ef24f2934630c123a6625436862fd2b` and `1a0caf7` are preserved.
+  Ticket 60 may consume the new backend methodology evidence after Ticket 58.
+
+- Ticket 114 — proposal, ready for human review: prevent previously exposed
+  historical ranges from qualifying as unseen promotion holdouts. Tickets 101
+  and 103 cover development isolation/requalification and atomic single-family
+  consumption, respectively, but do not enforce a cross-artifact historical
+  exposure check. No holdout values were accessed; no replacement interval is
+  selected. This proposal is separate from Tickets 112 and 113 and is not
+  approved for implementation.
+
+- Ticket 104 — resolved on `codex/ticket-104-research-e2e-validation`, based on
+  integration commit `c8ba39dfd985421bead655fae315dc2ff29f888a`; feature branch
+  not merged. Implementation commit `1f8770df8b57886ef9b3cb39cb4b8dc15b9582fb`
+  (`test(research): establish fast end-to-end pipeline validation`). Added
+  isolated bounded `smoke`, `integration`, and `recovery`
+  profiles, machine and human reports, stage dependency enforcement, identity
+  and resource measurements, and cleanup-safe timeout reporting. Smoke completed
+  in 7.742s, integration in 119.059s, and recovery in 162.766s (5/5 recovery
+  groups passed). Search remains correctly blocked by stale capacity evidence;
+  the Studio project flow lacks candidate-scoped holdout and package routes, and
+  one-month validation data cannot establish production walk-forward/panel
+  evidence. No real holdout was accessed. Evidence and full stage matrix are in
+  [Ticket 104 readiness](../../analysis-reports/ticket-104-research-e2e-readiness.md)
+  and its JSON companion. Ticket 105 was the next unblocked capacity
+  requalification and has since been resolved below. The missing
+  project-scoped routes remain blocked by Tickets 60 and 103. See
+  [Ticket 104](issues/104-establish-fast-end-to-end-research-pipeline-validation.md).
+
+- Ticket 105 — resolved on `codex/ticket-105-requalify-bounded-search-capacity`,
+  based on `codex/regime-aware-research-studio-migration`; feature branch not
+  merged. Capacity identity schema v5 covers 94 explicit Search executor and
+  transitive-import files, including parent package initializers and resolvable
+  package aliases; the closure regression checks each. Docs, frontend
+  source/locks, tests, and reports do not invalidate Search source identity;
+  whole-file changes within mixed scoped modules and development dependency
+  changes in `uv.lock` do. Source revision `fb1f969`, capacity identity
+  `sha256:1364bbb999f6a77001481dfb9823a8b85193c9c1592206e3531fd5a56e69cd28`,
+  and unchanged workstation qualified `BOUNDED`; refresh took 13.402s with
+  historical evidence reused. Clean-source durable Search smoke completed 1/1
+  in 13.272s; integration completed 2/2 distinct configurations in 162.737s
+  with two process workers. Both sealed artifacts were retrieved (ordinals 0
+  and 1). Results remain `VALIDATION_ONLY`; no promotion authority or holdout
+  access.
+  The next blocker is the one-month walk-forward calendar, followed by the
+  five-symbol panel and candidate/holdout/package route gaps. The 10,000-trial
+  full canonical replay remains unqualified. See [Ticket 105](issues/105-requalify-bounded-search-capacity-for-current-identity.md)
+  and the updated [Ticket 104 readiness report](../../analysis-reports/ticket-104-research-e2e-readiness.md).
 
 - Ticket 83 — resolved (2026-09-06). Search identity mismatches now preserve one
   durable failed attempted trial with the expected/actual identity and stable
@@ -269,6 +404,38 @@
 
 - Ticket 26 -- resolved (all 9 criteria now met, coordinator-verified after reverting one broken intermediate agent attempt): completed the remaining scope on top of the prior partial state -- a real base/quote balance ledger debited/credited per fill under the project's existing Binance-shaped fee-asset convention (BUY fee in base, SELL fee in quote), a typed ReconciliationCase wired to Ticket 24's exact pattern (paper is self-consistent by construction), all five grid adaptation states fixtured (confirmed-downtrend, confirmed-uptrend, ranging/neutral, insufficient-evidence fail-closed, recovery/re-arm), rate-limit refusal past a configured open-order threshold, ambiguous wildcard-cancel-pattern rejection, and a PaperModeAdapter implementing the same ModeAdapter Protocol as Ticket 21's fake-venue adapter so Paper is now selectable through the identical runtime entry point. 17/17 Ticket 26 tests pass; full Ticket 20-29 sweep has no regressions.
 
+- Ticket 97 — resolved (2026-11-29). Durable cancellation now seals an
+  in-flight completed or failed trial and closes the remaining unfinished trial
+  ledger atomically. Stale stage saves and terminal full-job rewrites are
+  rejected, startup repairs legacy cancelled jobs, and sealed artifact identity
+  is preserved. Ticket 97 focused regressions (10/10), the Ticket 64 store
+  cancellation case, Ticket 76 process-pool cancellation, Ticket 95 250 ms
+  polling, and Ruff pass. Broader compatibility tests retain confirmed
+  integration-base failures in reviewed-plan identity and the missing
+  `_compact_mapping` import. See [Ticket 97](issues/97-preserve-terminal-search-cancellation-consistency.md).
+- Ticket 98 — resolved on `codex/ticket-98-dead-worker-recovery`, based on the
+  Ticket 97 integration base. Worker replacement now restarts dispatch against
+  the authoritative slot table, dequeues only after a successful pipe send, and
+  reports exhausted startup/idle failures without trial attribution. Deterministic
+  lifecycle faults, Ticket 96 transport guarantees, 1/2/4-worker real-spawn
+  artifact parity, focused durable-search cases, and staging cleanup passed. A
+  real staged-search test remains environment-blocked by workstation/source
+  capacity identity before worker startup; no gate was bypassed. See
+  [Ticket 98](issues/98-repair-dead-search-worker-recovery.md).
+- Ticket 99 — resolved on `codex/ticket-99-truthful-search-diagnostics`, based
+  on the integration base containing Tickets 97 and 98. Search diagnostics now
+  distinguish priority attribution from removable wall time, process-lifetime
+  from per-trial memory, and worker execution from post-receipt coordinator
+  processing. Staged process/message/timing summaries use documented sum/max
+  aggregation and retain no cumulative trial timing copies. The reduced-scale
+  three-trial/two-stage service fixture measured 7,299 bytes / 29 SQL writes for
+  BROAD_EXPLORATION and 5,968 bytes / 20 writes for LOCAL_REFINEMENT. Focused
+  Ticket 99, 76, 86, 95, 97, 98, and selected 64 tests passed; known 64/78
+  admission-fixture compatibility failures are recorded
+  in the ticket. Fast-forward merged locally into
+  `codex/regime-aware-research-studio-migration` at `5b04b771`; not pushed. See
+  [Ticket 99](issues/99-make-search-diagnostics-truthful-and-bounded.md).
+
 ## Research Studio consolidation continuation — Tickets 52–67
 
 These tickets do **not** introduce a second product specification or replace the
@@ -328,10 +495,17 @@ status snapshot above are authoritative for today’s frontier.
 - [Ticket 67 — Qualify Ticket 56 end to end](issues/67-qualify-ticket56-end-to-end.md) — `wontfix`; user declined a separate qualification effort.
 - [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — resolved on `codex/ticket-57-results-workspace` and merged into the Ticket 68 integration branch.
 - [Ticket 68 — Surface live research progress and runtime estimates](issues/68-live-research-progress-feedback.md) — resolved; durable replay heartbeats, range-scaled estimates, and truthful V2 activity states verified.
-- [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — future; blocked by 57.
-- [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — future; blocked by 55 and 57.
-- [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by 58 and 59.
+- [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — ready-for-agent; start dependency is 57. Ticket 112's canonical paired-price correction is integrated and no longer blocks Ticket 58; actual partial fills and explicit unavailable-cycle states, including `unbound_paired_order_obligation` and `partial_grid_fills_are_not_supported`, remain Ticket 58 acceptance work.
+- [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — **resolved** on `codex/ticket-59-robustness-evidence`; archive-derived calendar readiness, current-workstation bounded Search, two actual candidate-bound computed Ticket 17 artifacts, durable reconnect/exact reuse, gate presentation, and per-summary-cell upstream audit navigation passed focused and real-backend browser verification. Both candidates correctly failed economic gates; Search comparison explicitly excluded summaries whose paired-cycle provenance was unverified. See the latest Ticket 59 Answer and the appended research workflow audit.
+- [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by Ticket 58. Tickets 59, 112, and 113 are resolved and integrated. Ticket 60 must resolve the complete Search family and full standalone Ticket 16 evidence for the exact candidate before handoff.
+- Ticket 59 follow-up: the two bounded Search results were excluded from Compare
+  for both unavailable paired-cycle evidence and dirty-source provenance. The
+  full identities and reproduction are in the [follow-up report](../../analysis-reports/ticket-59-follow-up-paired-cycle-provenance.md);
+  Ticket 59 itself remains resolved.
 - [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — future; blocked by 53–60.
+- [Ticket 112 — Align canonical paired-cycle obligations with venue-accepted rung prices](issues/112-align-canonical-paired-cycle-obligations-with-venue-accepted-rung-prices.md) — **resolved and integrated** at `095d9c8f7108b1c950557599f0376d97901f5e64`. The possible archive-wide holdout-summary exposure is transferred to Ticket 114 and is not a Ticket 112 blocker.
+- [Ticket 113 — Preserve walk-forward parameter-selection and evaluation integrity](issues/113-preserve-walk-forward-parameter-selection-and-evaluation-integrity.md) — resolved and locally integrated at `201fb11d2729a26b452fc655fafcdece5e8abea6`; implementation commits `2a65cf7b9ef24f2934630c123a6625436862fd2b` and `1a0caf7`.
+- [Ticket 114 — Prevent historically exposed ranges from qualifying as unseen holdouts](issues/114-prevent-reuse-of-historically-exposed-range-as-unseen-holdout.md) — ready-for-human proposal only; now records the Ticket 112 legacy audit-summary exposure as unverified metadata. It depends on resolved Tickets 101 and 103, blocks no current ticket, and is separate from approved corrective work.
 
 Tickets 64–66 are resolved and merged. Ticket 67 is closed `wontfix` by user
 decision. Ticket 56's bounded closure cleanup is resolved, and Ticket 57 is
@@ -362,20 +536,41 @@ feature tickets:
 Tickets 90–93 have no implementation blockers and can proceed independently; Tickets 90–92 are resolved and Ticket 92 is resolved as a bounded qualification decision. Ticket 93 is the remaining documentation follow-up in this sequence.
 They must preserve backend authority, canonical accounting, immutable evidence,
 strict replay, project isolation, and the research-only boundary. The primary
-V2 feature sequence remains `58 -> 59 -> 60 -> 61`, with Ticket 59 still
-depending on the authoritative evidence prerequisites declared in its ticket.
+V2 feature sequence remains `58 -> 59 -> 60 -> 61`; Ticket 59 is resolved and
+merged into `codex/regime-aware-research-studio-migration` at
+`d5579ee8055b72ae05519ff1f11b59563d018315`. Ticket 58 remains the
+outstanding Ticket 60 blocker. Tickets 59 and 113 are integrated;
+Ticket 112's paired-price correction is resolved and integrated, so it no
+longer blocks Ticket 58's implementation or acceptance of the canonical
+paired-price contract.
 
 ### Current status snapshot
 
 The older sections of this map retain historical planning narrative. For the
 current checkout, the ticket files and this snapshot are authoritative:
 
-- Tickets 58, 59, 60, and 61 are `ready-for-agent` and are the remaining V2
-  product frontier.
+- Ticket 58 remains `ready-for-agent`; Ticket 59 is **resolved and merged** at
+  `d5579ee8055b72ae05519ff1f11b59563d018315`, with an
+  archive-derived `[2021-07-01, 2026-07-01)` source calendar and a separate
+  48-month development window. Ticket 60 remains blocked by Ticket 58.
+  Ticket 61 is future and remains blocked by the V2
+  sequence.
+- Ticket 112 is **resolved and integrated** at
+  `095d9c8f7108b1c950557599f0376d97901f5e64`. The possible legacy
+  audit-summary exposure is recorded separately
+  in Ticket 114 and does not block Ticket 112 because the branch changed no
+  audit or holdout-isolation behavior. Ticket 58 remains `ready-for-agent`,
+  unblocked by Ticket 112, and owns downstream rendering of the two independent
+  unavailable states.
+  Ticket 113 is resolved and locally integrated. Ticket 60 owns the Candidates
+  decision workflow and exact evidence lookup. Ticket 114 is a
+  ready-for-human proposal only; it blocks no current ticket and must not be
+  implemented before approval.
 - Tickets 62–66, 68–92 are resolved; Ticket 67 is `wontfix` by user decision.
-- Tickets 79 and 81 retain their deliberately partial predecessor capacity
-  evidence; Ticket 92 is resolved as **BOUNDED** and owns the current capacity
-  admission decision.
+- Ticket 79's three-sample raw capacity run was refreshed against the current
+  workstation/source/dependency identities for Ticket 59; Ticket 92 remains
+  **BOUNDED** and owns the current admission decision. Its synthetic capacity
+  workload is separate from Ticket 59's checksum-verified production archive.
 - Tickets 90–93 are audit follow-up tickets and are all resolved in the current
   snapshot; Ticket 92 remains **BOUNDED** rather than generally qualified.
 - Tickets 94–95 are the lean correctness/performance follow-up from the
@@ -481,9 +676,11 @@ P1 boundaries that are not covered by open Tickets 58–61:
 
 Ticket 58 was tightened in place to cover project-scoped selected-result caching
 and the complete Results port capability guard. This avoids a duplicate frontend
-ticket. The shortest safe frontier is `82 || 83 || 84`, then `58 || 59`, then
-`60`, then `61`; Ticket 59 requires both 82 and 83 before it composes authoritative
-audit/gate evidence.
+ticket. The audit's then-current dependency sketch was `82 || 83 || 84`, then
+`58 || 59`, then `60`, then `61`; Ticket 59 required both 82 and 83 before it
+composed authoritative audit/gate evidence. Current acceptance tracking records
+Tickets 112 and 113 as resolved and integrated. Ticket 58 remains Ticket 60's
+separate dependency. The current status snapshot below governs.
 
 The dependency graph permits Tickets 69, 71, and 72 to begin independently, but
 serial execution avoids integration conflicts and keeps the main agent's
