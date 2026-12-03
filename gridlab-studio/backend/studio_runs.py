@@ -260,6 +260,17 @@ class ProjectRevisionConflictError(RuntimeError):
         )
 
 
+class ImmutableResearchRecordConflictError(ValueError):
+    """An immutable project record identity was reused for different content."""
+
+    def __init__(self, record_kind: str, record_id: str) -> None:
+        self.record_kind = record_kind
+        self.record_id = record_id
+        super().__init__(
+            f"{record_kind} identity already exists with different canonical content: {record_id}"
+        )
+
+
 class ArchiveJobOverlapError(RuntimeError):
     """A new archive writer conflicts with already-active acquisition work."""
 
@@ -591,6 +602,42 @@ class SqliteStudioRunStore:
         )
         self._connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS studio_research_candidate_decisions (
+                project_id TEXT NOT NULL,
+                decision_id TEXT NOT NULL,
+                content_digest TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (project_id, decision_id)
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_candidate_decisions_scope_idx
+            ON studio_research_candidate_decisions (project_id, created_at DESC)
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_candidate_handoffs (
+                project_id TEXT NOT NULL,
+                handoff_id TEXT NOT NULL,
+                content_digest TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (project_id, handoff_id)
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_candidate_handoffs_scope_idx
+            ON studio_research_candidate_handoffs (project_id, created_at DESC)
+            """
+        )
+        self._connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS studio_research_trial_artifacts (
                 artifact_id TEXT PRIMARY KEY,
                 source_job_id TEXT NOT NULL,
@@ -734,6 +781,14 @@ class SqliteStudioRunStore:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'studio_research_trial_result_migrations'"
         ).fetchone()
+        candidate_decisions = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_candidate_decisions'"
+        ).fetchone()
+        candidate_handoffs = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_candidate_handoffs'"
+        ).fetchone()
         capacity = self._connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
             (_HEAVY_CAPACITY_TABLE,),
@@ -746,6 +801,8 @@ class SqliteStudioRunStore:
             or legacy_payloads is None
             or result_migrations is None
             or trial_result_migrations is None
+            or candidate_decisions is None
+            or candidate_handoffs is None
             or capacity is None
         ):
             return False
@@ -2242,6 +2299,174 @@ class SqliteStudioRunStore:
         return (
             None if row is None else ResearchProject.model_validate(json.loads(row[0]))
         )
+
+    def _save_immutable_candidate_record(
+        self,
+        *,
+        table: str,
+        id_column: str,
+        record_kind: str,
+        project_id: str,
+        record_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Insert one project-owned immutable record, or verify its exact reuse."""
+        if not project_id or not record_id:
+            raise ValueError("project_id and backend-assigned record_id are required")
+        if not isinstance(payload, dict):
+            raise TypeError("immutable candidate record payload must be a JSON object")
+        payload_json = canonical_json(payload).decode("utf-8")
+        identity_bytes = canonical_json(
+            {"project_id": project_id, "record_id": record_id, "payload": payload}
+        )
+        digest = "sha256:" + hashlib.sha256(identity_bytes).hexdigest()
+        created_at = datetime.now(timezone.utc).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            project = self._connection.execute(
+                "SELECT 1 FROM studio_research_projects WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+            if project is None:
+                raise KeyError(project_id)
+            existing = self._connection.execute(
+                f"SELECT content_digest, created_at, payload_json FROM {table} "
+                f"WHERE project_id = ? AND {id_column} = ?",
+                (project_id, record_id),
+            ).fetchone()
+            if existing is not None:
+                existing_digest, existing_created_at, existing_payload = existing
+                if existing_digest != digest or existing_payload != payload_json:
+                    raise ImmutableResearchRecordConflictError(record_kind, record_id)
+                self._connection.commit()
+                return {
+                    "project_id": project_id,
+                    f"{record_kind}_id": record_id,
+                    "content_digest": digest,
+                    "created_at": str(existing_created_at),
+                    "payload": json.loads(existing_payload),
+                }
+            self._connection.execute(
+                f"INSERT INTO {table} "
+                f"(project_id, {id_column}, content_digest, created_at, payload_json) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (project_id, record_id, digest, created_at, payload_json),
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+        return {
+            "project_id": project_id,
+            f"{record_kind}_id": record_id,
+            "content_digest": digest,
+            "created_at": created_at,
+            "payload": json.loads(payload_json),
+        }
+
+    def _get_immutable_candidate_record(
+        self,
+        *,
+        table: str,
+        id_column: str,
+        record_kind: str,
+        project_id: str,
+        record_id: str,
+    ) -> dict[str, Any] | None:
+        row = self._connection.execute(
+            f"SELECT content_digest, created_at, payload_json FROM {table} "
+            f"WHERE project_id = ? AND {id_column} = ?",
+            (project_id, record_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "project_id": project_id,
+            f"{record_kind}_id": record_id,
+            "content_digest": str(row[0]),
+            "created_at": str(row[1]),
+            "payload": json.loads(row[2]),
+        }
+
+    def save_candidate_decision(
+        self, project_id: str, decision_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Persist a project-scoped immutable decision; identity is backend-assigned."""
+        return self._save_immutable_candidate_record(
+            table="studio_research_candidate_decisions",
+            id_column="decision_id",
+            record_kind="decision",
+            project_id=project_id,
+            record_id=decision_id,
+            payload=payload,
+        )
+
+    def get_candidate_decision(
+        self, project_id: str, decision_id: str
+    ) -> dict[str, Any] | None:
+        """Read one immutable candidate decision within its project boundary."""
+        return self._get_immutable_candidate_record(
+            table="studio_research_candidate_decisions",
+            id_column="decision_id",
+            record_kind="decision",
+            project_id=project_id,
+            record_id=decision_id,
+        )
+
+    def list_candidate_decisions(self, project_id: str) -> list[dict[str, Any]]:
+        rows = self._connection.execute(
+            "SELECT decision_id FROM studio_research_candidate_decisions "
+            "WHERE project_id = ? ORDER BY created_at, decision_id",
+            (project_id,),
+        ).fetchall()
+        return [
+            record
+            for (decision_id,) in rows
+            if (
+                record := self.get_candidate_decision(project_id, str(decision_id))
+            )
+            is not None
+        ]
+
+    def save_candidate_handoff(
+        self, project_id: str, handoff_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Persist a prepared immutable handoff manifest, without runtime actions."""
+        return self._save_immutable_candidate_record(
+            table="studio_research_candidate_handoffs",
+            id_column="handoff_id",
+            record_kind="handoff",
+            project_id=project_id,
+            record_id=handoff_id,
+            payload=payload,
+        )
+
+    def get_candidate_handoff(
+        self, project_id: str, handoff_id: str
+    ) -> dict[str, Any] | None:
+        """Read one prepared handoff manifest within its project boundary."""
+        return self._get_immutable_candidate_record(
+            table="studio_research_candidate_handoffs",
+            id_column="handoff_id",
+            record_kind="handoff",
+            project_id=project_id,
+            record_id=handoff_id,
+        )
+
+    def list_candidate_handoffs(self, project_id: str) -> list[dict[str, Any]]:
+        rows = self._connection.execute(
+            "SELECT handoff_id FROM studio_research_candidate_handoffs "
+            "WHERE project_id = ? ORDER BY created_at, handoff_id",
+            (project_id,),
+        ).fetchall()
+        return [
+            record
+            for (handoff_id,) in rows
+            if (
+                record := self.get_candidate_handoff(project_id, str(handoff_id))
+            )
+            is not None
+        ]
 
     def list_projects(self) -> list[ResearchProject]:
         rows = self._connection.execute(

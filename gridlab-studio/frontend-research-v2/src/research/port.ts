@@ -1,4 +1,18 @@
 import type { components } from "../api/schema";
+import type { ResearchCandidatesPort } from "./candidates";
+
+export type {
+  CandidateDecisionAlternative,
+  CandidateDecisionCandidate,
+  CandidateDecisionGate,
+  CandidateHandoffManifest,
+  CandidateReference,
+  CandidateSelectionRecord,
+  PrepareCandidateHandoffRequest,
+  RecordCandidateDecisionRequest,
+  ResearchCandidateDecisionView,
+  ResearchCandidatesPort,
+} from "./candidates";
 
 /**
  * Research Studio V2 API seam.
@@ -284,6 +298,13 @@ export function isResearchResultsPort(port: ResearchProjectPort): port is Resear
     typeof candidate.getCandidateEvidence === "function" &&
     typeof candidate.submitCandidateRobustnessJob === "function" &&
     typeof candidate.compareSearchCandidates === "function";
+}
+
+export function isResearchCandidatesPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchCandidatesPort {
+  const candidate = port as Partial<ResearchCandidatesPort>;
+  return typeof candidate.getCandidateDecisionView === "function" &&
+    typeof candidate.recordCandidateDecision === "function" &&
+    typeof candidate.prepareCandidateHandoff === "function";
 }
 
 /** Distinguishable failure kinds so the shell can explain, not just fail. */

@@ -21,7 +21,7 @@ the standalone artifact; it is not itself the full Ticket 16 artifact. Consume
 backend methodology and economic gates separately. Frozen or selection-exposed
 folds remain ineligible, and no locked holdout values may be read.
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 ## Frontend target (Research Studio V2)
 
@@ -119,3 +119,25 @@ git status --short
 
 Report `COMPLETE` or `BLOCKED`, branch, commit SHA, integration status, tests,
 warnings, and risks. If complete and merged, Ticket 61 is the next ticket.
+
+## Progress (2026-12-03)
+
+Status: **claimed, implementation incomplete, not integrated**. The isolated
+feature branch has a V2 Candidates review surface that renders only
+backend-supplied ordering, gates, eligibility, alternatives, and blockers. It
+has project-scoped client commands for decision and handoff, plus insert-once
+SQLite record storage in the existing Studio run store. These are preparation
+seams; no route currently grants selection or handoff authority.
+
+The current backend has no durable, project-bound lookup for the complete
+standalone Ticket 16 artifact of an exact Search candidate. The existing
+Ticket 18 endpoint accepts caller-supplied Ticket 16/17 dictionaries and
+cannot serve as Ticket 60's authoritative source. The Ticket 17 panel's
+nested walk-forward projection is not a substitute. Selection and handoff
+remain unavailable until the backend resolves the full Search family,
+standalone Ticket 16 artifact, and sealed Ticket 17 artifact under matching
+identities and applies the hard gates and multiple-testing policy.
+
+Focused checkpoint checks: immutable store tests 3 passed; V2 Candidates and
+client tests 14 passed; V2 typecheck and Ruff passed. No route-level or browser
+selection/refresh test has passed, and no acceptance criterion is claimed.
