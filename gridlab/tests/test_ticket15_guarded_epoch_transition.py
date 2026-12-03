@@ -26,10 +26,14 @@ from gridlab.strategy.policies.sizing import FixedBaseSizing
 from conftest import ds, make_candles
 
 
-def _engine_config(*, exchange_rules: ExchangeRulesConfig | None = None) -> BacktestConfig:
+def _engine_config(
+    *,
+    exchange_rules: ExchangeRulesConfig | None = None,
+    maker_fee: float = 0.0002,
+) -> BacktestConfig:
     return BacktestConfig(
         initial_cash=10_000.0,
-        fees=FeeConfig(0.0002, 0.0005),
+        fees=FeeConfig(maker_fee, 0.0005),
         slippage=SlippageConfig(0.0, 0.0),
         fill=FillConfig(mode=FillMode.CONSERVATIVE),
         exchange_rules=exchange_rules or ExchangeRulesConfig(),
@@ -42,6 +46,7 @@ def _regime_grid(
     range_policy: str = "atr",
     spacing: str = "arithmetic",
     spacing_atr_multiplier: float = 1.0,
+    maker_fee: float = 0.0002,
     minimum_center_shift_atr: float = 0.3,
     minimum_range_width_change_fraction: float = 0.3,
     exchange_rules: ExchangeRulesConfig | None = None,
@@ -67,6 +72,7 @@ def _regime_grid(
         ),
     )
     cfg = _engine_config(
+        maker_fee=maker_fee,
         exchange_rules=exchange_rules
         or (
             ExchangeRulesConfig(
@@ -254,6 +260,7 @@ def _run(
     min_notional: float = 0.0,
     spacing: str = "arithmetic",
     spacing_atr_multiplier: float = 1.0,
+    maker_fee: float = 0.0002,
     sizing: object | None = None,
     exchange_rules: ExchangeRulesConfig | None = None,
 ) -> tuple[object, GridStrategy]:
@@ -261,6 +268,7 @@ def _run(
         min_notional=min_notional,
         spacing=spacing,
         spacing_atr_multiplier=spacing_atr_multiplier,
+        maker_fee=maker_fee,
         exchange_rules=exchange_rules,
     )
     strat = GridStrategy.from_config(grid, sizing or FixedBaseSizing(1.0))
@@ -723,6 +731,7 @@ def test_ticket15_tight_spacing_does_not_reject_at_engine_level() -> None:
         _trend_up_transition_candles(),
         spacing="atr",
         spacing_atr_multiplier=0.01,
+        maker_fee=0.0,
     )
 
     assert res.rejections == {}
