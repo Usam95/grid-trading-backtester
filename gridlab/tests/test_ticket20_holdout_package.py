@@ -36,6 +36,37 @@ from gridlab.research.methodology import (
     stable_identity,
 )
 from gridlab.research.panel_robustness import PANEL_SYMBOLS, REQUIRED_PANEL_SYMBOLS
+from gridlab.research.holdout_exposure import (
+    ExposureCoverage,
+    ExposureSnapshot,
+    historical_baseline_snapshot,
+)
+
+
+def synthetic_reviewed_exposure_snapshot() -> ExposureSnapshot:
+    baseline = historical_baseline_snapshot()
+    coverage = ExposureCoverage(
+        source_system="binance-spot-official",
+        source_lineage="binance-spot-official:BTCEUR",
+        symbol="BTCEUR",
+        start=datetime(2030, 1, 1, tzinfo=timezone.utc),
+        end_exclusive=datetime(2032, 1, 1, tzinfo=timezone.utc),
+        reviewer_identity="synthetic-test-reviewer",
+        inventory_identity="synthetic-test-inventory",
+        resolved_unknown_consumers=("ticket112-archive-wide-evidence-and-audit",),
+    )
+    return ExposureSnapshot.create(baseline.records, (coverage,), baseline.uncertainties)
+
+
+@pytest.fixture(autouse=True)
+def install_synthetic_exposure_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = SQLiteHoldoutPackageStore.__init__
+
+    def initialize(store: SQLiteHoldoutPackageStore, path: Path) -> None:
+        original(store, path)
+        store.activate_exposure_snapshot(synthetic_reviewed_exposure_snapshot())
+
+    monkeypatch.setattr(SQLiteHoldoutPackageStore, "__init__", initialize)
 
 
 def _content_identity(prefix: str, value: object) -> str:
@@ -82,6 +113,7 @@ def _walk_forward_window_contract(
         **base,
         "development_only": True,
         "holdout_exposed": False,
+        "symbol": symbol,
         "source_origin_identity": origin_identity,
         "source_dataset_identity": source_dataset_identity,
         "source_range_identity": source_range_identity,
@@ -476,7 +508,6 @@ def _candidate_handoff_artifacts(
     configuration_id = f"synthetic-execution-configuration:{candidate}"
     holdout_start_at = datetime.fromisoformat(holdout_start.replace("Z", "+00:00"))
     development_start = add_months(holdout_start_at, -48)
-    source_origin_identity = "synthetic-source-origin:BTCEUR"
     data_window = _walk_forward_window_contract(
         "BTCEUR", development_start, "development-dataset", holdout_ready=True
     )
@@ -621,13 +652,17 @@ def freeze(
     search_request_identity: str = "synthetic-ticket17-search-request",
 ) -> HoldoutFreeze:
     ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts(
-        candidate, family, search_request_identity=search_request_identity
+        candidate, family,
+        holdout_start="2030-01-01T00:00:00Z",
+        holdout_end="2031-01-01T00:00:00Z",
+        search_request_identity=search_request_identity,
     )
     return HoldoutFreeze.from_candidate_handoff(
         ticket16_artifact=ticket16,
         ticket17_artifact=ticket17,
         candidate_selection_artifact=selection,
         execution_identities=execution_identities,
+        exposure_snapshot=synthetic_reviewed_exposure_snapshot(),
     )
 
 
