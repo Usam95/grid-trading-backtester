@@ -43,6 +43,23 @@ historically exposed data from being presented as an unseen holdout.
 This finding uses interval and artifact metadata only. No holdout values were
 read for this proposal.
 
+### Ticket 112 metadata-only follow-up
+
+Ticket 112's bounded Search records report `holdout_exposed=false`, and no
+holdout replay was launched. A separate legacy `evidence_and_audit` response
+was recorded as archive-wide and included summaries outside the requested
+range. Available records cannot establish whether those summaries included
+the locked holdout, so holdout integrity for that response remains unverified.
+The Search-job flag does not attest the separate audit response.
+
+The Ticket 112 source diff changes engine, exchange-quantization, and grid
+strategy code plus focused tests and capacity reports. It does not change
+`gridlab-studio/backend`, research-data access, or holdout-isolation code; this
+finding is not a Ticket 112-introduced holdout-isolation regression. No
+holdout values were accessed and the potentially exposing request was not
+repeated. Track this metadata uncertainty under Ticket 114 without starting
+implementation or requalification under this proposal.
+
 ## Required implementation
 
 - Define a backend-owned exposure record using immutable source and derived
