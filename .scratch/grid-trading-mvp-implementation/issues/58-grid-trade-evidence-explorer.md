@@ -7,9 +7,12 @@ changed for one selected result.
 
 **Blocked by:** 57 — Consolidate completed work in Results.
 
-**Acceptance prerequisite:** 112 — Align canonical paired-cycle obligations
-with venue-accepted rung prices. Visualization work may proceed after Ticket
-57, but paired-cycle evidence acceptance remains gated on Ticket 112.
+**Ticket 112 integration:** the canonical paired-price correction is complete
+on its feature branch and will no longer block Ticket 58 after integration.
+Ticket 58 owns truthful presentation of
+computed cycles and unavailable states, including
+`unbound_paired_order_obligation` and `partial_grid_fills_are_not_supported`.
+Visualization work may proceed after Ticket 57.
 
 **Status:** ready-for-agent
 

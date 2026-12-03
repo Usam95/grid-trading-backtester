@@ -28,6 +28,7 @@ class GridPlan:
     lower: float
     upper: float
     levels: list[float]   # ascending rung prices
+    activation_rung_index: int | None = None
 
     @property
     def center(self) -> float:

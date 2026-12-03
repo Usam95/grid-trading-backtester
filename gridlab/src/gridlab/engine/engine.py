@@ -322,7 +322,11 @@ class BacktestEngine:
                     if action.stop_price is not None:
                         q_stop = self.quantizer.quantize_price(action.stop_price)
                 else:
-                    res = self.quantizer.apply(ref_price, action.qty)
+                    res = self.quantizer.apply(
+                        ref_price,
+                        action.qty,
+                        side=action.side if action.grid_intent is not None else None,
+                    )
                     if not res.ok:
                         record_rejection(
                             RejectReason.MIN_NOTIONAL

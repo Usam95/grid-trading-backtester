@@ -69,11 +69,19 @@ active branches, and worktrees before reserving a number.
   the named feature branch ref was not merged. See
   [Ticket 103](issues/103-enforce-atomic-holdout-consumption-and-admission.md).
 
-- Ticket 112 — approved, ready for implementation: align the canonical
-  paired-cycle obligation price with the venue-accepted rung price while
-  preserving exact contract checks. It blocks Ticket 58 acceptance for
-  paired-cycle evidence. Investigation and the deterministic reproduction are
-  in the [Ticket 59 follow-up report](../../analysis-reports/ticket-59-follow-up-paired-cycle-provenance.md)
+- Ticket 112 — implementation and focused regressions are complete on
+  `codex/ticket-112-venue-quantized-paired-cycle-binding`. Clean-source
+  production Search computed level-10 cycle evidence and level-12 computed
+  zero; the exact backend comparison grouped those results and explicitly
+  excluded level 8 for unavailable paired-cycle evidence. Per operator
+  acceptance, the backend comparison satisfies Ticket 112; production-browser
+  side-by-side presentation is not required. The possible locked-holdout summary
+  exposure was transferred to Ticket 114 and is not a Ticket 112 blocker because
+  its source diff changed no audit or holdout-isolation behavior. The branch is
+  not yet locally integrated. See the
+  [Ticket 112 Answer](issues/112-align-canonical-paired-cycle-obligations-with-venue-accepted-rung-prices.md).
+  Investigation and the deterministic reproduction remain in the
+  [Ticket 59 follow-up report](../../analysis-reports/ticket-59-follow-up-paired-cycle-provenance.md)
   and [reproducible diagnostic](../../analysis-reports/ticket-59-paired-cycle-price-binding-repro.py).
 
 - Ticket 113 — approved, ready for implementation: preserve walk-forward
@@ -485,7 +493,7 @@ status snapshot above are authoritative for today’s frontier.
 - [Ticket 67 — Qualify Ticket 56 end to end](issues/67-qualify-ticket56-end-to-end.md) — `wontfix`; user declined a separate qualification effort.
 - [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — resolved on `codex/ticket-57-results-workspace` and merged into the Ticket 68 integration branch.
 - [Ticket 68 — Surface live research progress and runtime estimates](issues/68-live-research-progress-feedback.md) — resolved; durable replay heartbeats, range-scaled estimates, and truthful V2 activity states verified.
-- [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — ready-for-agent; existing start dependency is 57. Ticket 112 blocks acceptance of paired-cycle evidence; actual partial fills and explicit unavailable cycle status must be rendered from backend evidence.
+- [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — ready-for-agent; start dependency is 57. Ticket 112's canonical paired-price correction is ready to unblock Ticket 58 once locally integrated; actual partial fills and explicit unavailable-cycle states, including `unbound_paired_order_obligation` and `partial_grid_fills_are_not_supported`, remain Ticket 58 acceptance work.
 - [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — **resolved** on `codex/ticket-59-robustness-evidence`; archive-derived calendar readiness, current-workstation bounded Search, two actual candidate-bound computed Ticket 17 artifacts, durable reconnect/exact reuse, gate presentation, and per-summary-cell upstream audit navigation passed focused and real-backend browser verification. Both candidates correctly failed economic gates; Search comparison explicitly excluded summaries whose paired-cycle provenance was unverified. See the latest Ticket 59 Answer and the appended research workflow audit.
 - [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by 58, 59, and 113 for the independently selected walk-forward evidence workflow. Ticket 112 is inherited through Ticket 58 acceptance.
 - Ticket 59 follow-up: the two bounded Search results were excluded from Compare
@@ -493,9 +501,9 @@ status snapshot above are authoritative for today’s frontier.
   full identities and reproduction are in the [follow-up report](../../analysis-reports/ticket-59-follow-up-paired-cycle-provenance.md);
   Ticket 59 itself remains resolved.
 - [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — future; blocked by 53–60.
-- [Ticket 112 — Align canonical paired-cycle obligations with venue-accepted rung prices](issues/112-align-canonical-paired-cycle-obligations-with-venue-accepted-rung-prices.md) — ready-for-agent; acceptance prerequisite for Ticket 58 paired-cycle evidence.
+- [Ticket 112 — Align canonical paired-cycle obligations with venue-accepted rung prices](issues/112-align-canonical-paired-cycle-obligations-with-venue-accepted-rung-prices.md) — acceptance complete; local integration pending. The possible archive-wide holdout-summary exposure is transferred to Ticket 114 and is not a Ticket 112 blocker.
 - [Ticket 113 — Preserve walk-forward parameter-selection and evaluation integrity](issues/113-preserve-walk-forward-parameter-selection-and-evaluation-integrity.md) — ready-for-agent; blocks Ticket 60's independent walk-forward evidence workflow.
-- [Ticket 114 — Prevent historically exposed ranges from qualifying as unseen holdouts](issues/114-prevent-reuse-of-historically-exposed-range-as-unseen-holdout.md) — ready-for-human proposal only; depends on resolved Tickets 101 and 103, blocks no current ticket, and is separate from approved corrective work.
+- [Ticket 114 — Prevent historically exposed ranges from qualifying as unseen holdouts](issues/114-prevent-reuse-of-historically-exposed-range-as-unseen-holdout.md) — ready-for-human proposal only; now records the Ticket 112 legacy audit-summary exposure as unverified metadata. It depends on resolved Tickets 101 and 103, blocks no current ticket, and is separate from approved corrective work.
 
 Tickets 64–66 are resolved and merged. Ticket 67 is closed `wontfix` by user
 decision. Ticket 56's bounded closure cleanup is resolved, and Ticket 57 is
@@ -531,7 +539,9 @@ merged into `codex/regime-aware-research-studio-migration` at
 `d5579ee8055b72ae05519ff1f11b59563d018315`. Tickets 58 and 59 remain blockers
 for Ticket 60. Ticket 113 is also required
 before Ticket 60 uses evidence as independently selected walk-forward evidence;
-Ticket 112 gates Ticket 58's paired-cycle evidence acceptance.
+Ticket 112 originally gated Ticket 58's paired-cycle evidence acceptance; after
+the correction is integrated, it no longer blocks Ticket 58's implementation
+or acceptance of the canonical paired-price contract.
 
 ### Current status snapshot
 
@@ -545,8 +555,13 @@ current checkout, the ticket files and this snapshot are authoritative:
   113 for its independent-evidence workflow; Ticket 112 is inherited through
   Ticket 58 acceptance. Ticket 61 is future and remains blocked by the V2
   sequence.
-- Tickets 112 and 113 are ready-for-agent; Ticket 112 blocks Ticket 58
-  acceptance for paired-cycle evidence, and Ticket 113 blocks the applicable
+- Ticket 112's applicable acceptance criteria are complete; local integration
+  is pending. The possible legacy audit-summary exposure is recorded separately
+  in Ticket 114 and does not block Ticket 112 because the branch changed no
+  audit or holdout-isolation behavior. Integration will unblock Ticket 58;
+  Ticket 58 remains `ready-for-agent` and owns downstream rendering of the two
+  independent unavailable states.
+  Ticket 113 remains `ready-for-agent` and blocks the applicable
   Ticket 60 independent walk-forward evidence workflow. Ticket 114 is a
   ready-for-human proposal only; it blocks no current ticket and must not be
   implemented before approval.
