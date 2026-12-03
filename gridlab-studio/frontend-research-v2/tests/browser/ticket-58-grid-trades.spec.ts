@@ -85,7 +85,7 @@ test("drives the canonical grid and trade evidence: pan, zoom, crosshair, layers
   const inspector = page.getByRole("complementary", { name: "Evidence inspector" });
   await expect(inspector.getByText("Engine fill")).toBeVisible();
   await expect(inspector.getByText("Fee asset", { exact: true })).toBeVisible();
-  await expect(inspector.getByText(/EUR \(simulated quote denomination\)/)).toBeVisible();
+  await expect(inspector.getByText(/BTC \(simulated fee denomination\)/)).toBeVisible();
   await expect(chart.locator('[aria-pressed="true"]')).toHaveCount(1);
 
   await page.screenshot({ path: testInfo.outputPath("ticket-58-desktop.png"), fullPage: true });

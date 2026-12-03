@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from gridlab.config.models import FeeConfig
 from gridlab.core.enums import Liquidity
+from gridlab.core.enums import Side
 
 
 class FeeModel:
@@ -23,3 +24,20 @@ class FeeModel:
     def fee(self, notional: float, liquidity: Liquidity) -> float:
         """Fee in quote currency for a fill of the given notional."""
         return abs(notional) * self.rate(liquidity)
+
+    def native_fee(
+        self,
+        *,
+        side: Side,
+        quantity: float,
+        price: float,
+        liquidity: Liquidity,
+        base_asset: str | None,
+        quote_asset: str,
+    ) -> tuple[float, str]:
+        """Return the charged native quantity and its declared asset."""
+        if side is Side.BUY and self._cfg.buy_fee_asset == "base":
+            if not base_asset:
+                raise ValueError("base fee asset is not declared")
+            return quantity * self.rate(liquidity), base_asset
+        return self.fee(price * quantity, liquidity), quote_asset

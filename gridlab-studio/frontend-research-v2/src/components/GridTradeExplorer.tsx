@@ -706,7 +706,7 @@ function Inspector({ section, entry, order }: { section: GridTradeSection; entry
     rows.push([
       "Fee asset",
       fill.fee.status === "computed"
-        ? `${fill.fee.asset} (simulated quote denomination)`
+        ? `${fill.fee.asset} (simulated fee denomination)`
         : `Unavailable: ${explainReason(fill.fee.reason_code, fill.fee.detail)}`,
     ]);
     rows.push(["Fee amount", fill.fee.status === "computed" ? fill.fee.amount : "Withheld without a proven fee asset"]);

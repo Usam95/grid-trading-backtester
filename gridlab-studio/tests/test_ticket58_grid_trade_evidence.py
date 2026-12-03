@@ -106,14 +106,16 @@ def _engine_run(
     levels: int = 6,
     lower: float = 60.0,
     upper: float = 120.0,
+    buy_fee_asset: str = "quote",
 ):
     candles = _candles(closes, volumes=volumes)
     fill = FillConfig(mode=FillMode.CONSERVATIVE, participation=participation)
     config = BacktestConfig(
         symbol="BTCEUR",
+        base_asset="BTC" if buy_fee_asset == "base" else None,
         quote_currency="EUR",
         initial_cash=1000.0,
-        fees=FeeConfig(0.001, 0.001),
+        fees=FeeConfig(0.001, 0.001, buy_fee_asset=buy_fee_asset),
         slippage=SlippageConfig(0.0, 0.0),
         fill=fill,
     )
@@ -590,6 +592,45 @@ def test_fee_union_rejects_contradictory_states_and_withholds_unproven_assets() 
         and fill.fee.reason_code == "fee_asset_not_recorded_by_canonical_source"
         for fill in unproven.fills.items
     )
+
+
+def test_base_fee_from_canonical_engine_is_computed_in_typed_section() -> None:
+    result, candles = _engine_run(
+        [100.0, 100.0, 60.0, 110.0, 110.0, 70.0, 110.0],
+        buy_fee_asset="base",
+    )
+    assert result.paired_cycle_evidence_available, result.paired_cycle_evidence_unavailable_reason
+    payload = _grid_trade_evidence_for_run(
+        result=result,
+        candles=candles,
+        dataset={"base_asset": "BTC", "quote_asset": "EUR"},
+        snapshot={},
+        dataset_identity="dataset:ticket58",
+        range_identity="range:ticket58",
+        epoch_records=[],
+        transition_records=[],
+        posture_evidence=None,
+    )
+    assert isinstance(payload, GridTradeEvidenceSection)
+    typed = _section_response(
+        section="grid_and_trades",
+        payload=payload.model_dump(mode="json"),
+        project_id="project:ticket58",
+        job_id="job:ticket58-base-fee",
+        ordinal=0,
+        result_id="result:ticket58-base-fee",
+        execution_identity=result.execution_provenance.identity,
+    )
+    assert isinstance(typed, ResearchGridTradeSectionResponse)
+    fills = _fill_items(typed.payload)
+    native_buy_fees = [
+        fill for fill in fills
+        if fill.side == "BUY" and fill.fee.status == "computed"
+        and fill.fee.asset == "BTC"
+    ]
+    assert native_buy_fees
+    assert all(fill.ledger_entry_id is not None for fill in native_buy_fees)
+    assert all(Decimal(fill.fee.amount) > 0 for fill in native_buy_fees)
 
 
 def test_one_aggregated_point_expands_to_exactly_its_source_bars_with_events_retained() -> (

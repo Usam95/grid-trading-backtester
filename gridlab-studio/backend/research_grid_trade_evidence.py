@@ -368,12 +368,12 @@ def build_grid_trade_evidence(
                     ),
                 )
                 continue
-            if event.fill.fee_asset != source.quote_asset:
+            if event.fill.fee_asset not in {source.quote_asset, source.base_asset}:
                 fee_by_fill_event[index] = GridTradeFeeUnavailable(
                     reason_code="non_quote_fee_asset_not_supported_by_canonical_engine",
                     detail=(
-                        "The canonical simulator currently computes and charges fees in the "
-                        "quote asset. Non-quote fee economics are not implemented."
+                        "The canonical simulator has no declared funding or valuation for "
+                        "this fee asset."
                     ),
                 )
                 continue

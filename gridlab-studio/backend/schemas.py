@@ -279,6 +279,7 @@ class SizingSpec(_Block):
 class FeesSpec(_Block):
     maker: Optional[float] = Field(default=None, ge=0, le=0.05)
     taker: Optional[float] = Field(default=None, ge=0, le=0.05)
+    buy_fee_asset: Optional[Literal["quote", "base"]] = None
 
 
 class SlippageSpec(_Block):
@@ -660,6 +661,7 @@ class ResearchDataSelection(_Block):
     dataset_identity: str
     symbol: str
     quote_asset: str
+    base_asset: Optional[str] = None
     interval: str
     role: ResearchDataSelectionRole
     requested_start: datetime

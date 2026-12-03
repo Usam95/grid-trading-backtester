@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
+import pytest
+
 from gridlab.config.config import BacktestConfig
 from gridlab.config.models import FeeConfig, FillConfig, SlippageConfig
+from gridlab.api.facade import BacktestSpec, _build_config
 from gridlab.accounting import ManagedOrderState
 from gridlab.core.actions import EngineAction, GridOrderIntent
 from gridlab.core.enums import FillMode, Side
@@ -95,6 +100,58 @@ def test_real_grid_buy_and_accepted_paired_sell_complete_one_ticket08_cycle():
     assert paired_fill.grid_provenance.role == "paired_sell"
     assert paired_fill.grid_provenance.origin_order_id == origin_fill.order_id
     assert paired_fill.grid_provenance.paired_obligation_id == cycle.pair_obligation_id
+
+
+def test_base_asset_buy_fee_reduces_inventory_and_paired_sell_quantity():
+    candles = make_candles([100.0, 90.0, 100.0, 100.0])
+    config = BacktestConfig(
+        symbol="BTCUSDT",
+        base_asset="BTC",
+        quote_currency="USDT",
+        initial_cash=1000.0,
+        fees=FeeConfig(maker=0.01, taker=0.0, buy_fee_asset="base"),
+        slippage=SlippageConfig(0.0, 0.0),
+        fill=FillConfig(mode=FillMode.CONSERVATIVE),
+    )
+    accounting = _accounting()
+
+    result = BacktestEngine(config).run(
+        ds(candles, symbol="BTCUSDT"),
+        _fixed_long_grid(),
+        accounting=accounting,
+    )
+
+    assert accounting.available, (
+        accounting.unavailable_reason,
+        [(fill.side, fill.qty, fill.fee_asset, fill.fee) for fill in result.fills],
+        [item.paired_base_quantity for item in accounting.projection.pair_obligations],
+    )
+    origin, paired = [fill for fill in result.fills if fill.reason == "limit"]
+    assert (origin.side, origin.qty, origin.fee_asset, origin.fee) == (
+        Side.BUY, 1.0, "BTC", 0.01,
+    )
+    assert (paired.side, paired.qty, paired.fee_asset) == (Side.SELL, 0.99, "USDT")
+    assert accounting.projection.balance("BTC") == 0
+    assert accounting.projection.fee_paid("BTC") == Decimal("0.01")
+    assert len(accounting.projection.completed_cycles) == 1
+    assert accounting.projection.completed_cycles[0].realized_quote_result == Decimal("8.01")
+    assert result.final_equity == 1008.01
+
+
+def test_base_fee_policy_requires_declared_spot_assets_and_bounded_rate():
+    with pytest.raises(ValueError, match="declared base asset"):
+        BacktestConfig(fees=FeeConfig(buy_fee_asset="base"))
+    with pytest.raises(ValueError, match="below one"):
+        FeeConfig(maker=1.0, buy_fee_asset="base")
+    config = _build_config(BacktestSpec(
+        symbol="BTCEUR",
+        base_asset="BTC",
+        quote_asset="EUR",
+        fees={"maker": 0.001, "taker": 0.001, "buy_fee_asset": "base"},
+    ))
+    assert config.base_asset == "BTC"
+    assert config.quote_currency == "EUR"
+    assert config.fees.buy_fee_asset == "base"
 
 
 def test_actual_order_decimal_scale_is_used_when_venue_filters_are_unavailable():

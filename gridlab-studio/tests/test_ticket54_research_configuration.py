@@ -44,7 +44,12 @@ def test_catalogue_preview_and_immutable_project_configuration(tmp_path: Path) -
             "Risk and constraints",
             "Venue rules",
         ]
-        assert len(body["fields"]) == 60
+        assert len(body["fields"]) == 61
+        assert any(
+            field["path"] == "fees.buy_fee_asset"
+            and field["allowed_values"] == ["quote", "base"]
+            for field in body["fields"]
+        )
         preview = client.post(
             f"/api/studio/research/projects/{project['id']}/configuration/preview",
             json={"values": {"grid.regime.gates.persistence_bars": 7}},

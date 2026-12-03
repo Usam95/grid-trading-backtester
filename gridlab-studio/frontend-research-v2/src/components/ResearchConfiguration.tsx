@@ -19,7 +19,7 @@ const GUIDED_PATHS = new Set([
   "grid.regime.action_policy.trend_up_allowed_actions", "grid.regime.action_policy.trend_down_allowed_actions",
   "grid.regime.action_policy.uncertain_allowed_actions",
   "sizing.mode", "sizing.value", "bootstrap.base_fraction", "initial_cash",
-  "fees.maker", "fees.taker", "fill.mode", "constraints.max_gross_exposure_frac",
+  "fees.maker", "fees.taker", "fees.buy_fee_asset", "fill.mode", "constraints.max_gross_exposure_frac",
 ]);
 
 function readPath(value: Record<string, unknown>, path: string): unknown {

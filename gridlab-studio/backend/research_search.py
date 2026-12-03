@@ -1006,7 +1006,11 @@ def _build_plan_provenance(
         spec=GridLabRunSubmissionSpec.model_validate(configuration.effective),
     )
     execution = build_gridlab_execution_provenance(
-        request, execution_defaults, symbol=selection.symbol
+        request,
+        execution_defaults,
+        symbol=selection.symbol,
+        base_asset=selection.base_asset,
+        quote_asset=selection.quote_asset,
     )
     return ResearchBuildProvenance.model_validate(
         build_research_build_provenance(

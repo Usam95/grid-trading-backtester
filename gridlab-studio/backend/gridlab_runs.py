@@ -760,11 +760,17 @@ def build_gridlab_execution_provenance(
     request: GridLabRunRequest,
     configuration: StudioConfiguration,
     symbol: str | None = None,
+    base_asset: str | None = None,
+    quote_asset: str | None = None,
 ) -> ExecutionProvenance:
     """Resolve the selected canonical implementation for a reviewed run."""
     effective = _effective_grid_config(request, configuration)
     if symbol is not None:
         effective = {**effective, "symbol": symbol}
+    if base_asset is not None:
+        effective = {**effective, "base_asset": base_asset}
+    if quote_asset is not None:
+        effective = {**effective, "quote_asset": quote_asset}
     spec = BacktestSpec.from_dict(effective)
     return select_execution(_build_config(spec), spec.execution).provenance
 
@@ -1070,6 +1076,8 @@ def _run_engine(
     submitted = request.model_dump(exclude_none=True)
     effective = _effective_grid_config(request, configuration)
     effective["symbol"] = cast(str, dataset["symbol"])
+    effective["base_asset"] = _authoritative_base_asset(dataset, {})
+    effective["quote_asset"] = cast(str, dataset["quote_asset"])
 
     # The canonical run receives a fresh strategy/engine, while its market
     # array and past-only indicator traces are immutable process-scope values.

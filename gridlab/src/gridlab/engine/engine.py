@@ -229,7 +229,13 @@ class BacktestEngine:
 
         replay_started = perf_counter()
 
-        ledger = Ledger(cfg.initial_cash, cfg.market_type, cfg.symbol)
+        ledger = Ledger(
+            cfg.initial_cash,
+            cfg.market_type,
+            cfg.symbol,
+            base_asset=cfg.base_asset,
+            quote_asset=cfg.quote_currency,
+        )
         open_orders: dict[str, Order] = {}
         reserved_cash: dict[str, float] = {}   # order_id -> reserved quote
         reserved_base: dict[str, float] = {}   # order_id -> reserved base (spot sells)
@@ -444,8 +450,14 @@ class BacktestEngine:
                 qty = min(qty, cap)
                 if qty <= 0:
                     return 0.0
-            notional = price * qty
-            fee = self.fee_model.fee(notional, liq)
+            fee, fee_asset = self.fee_model.native_fee(
+                side=order.side,
+                quantity=qty,
+                price=price,
+                liquidity=liq,
+                base_asset=cfg.base_asset,
+                quote_asset=cfg.quote_currency,
+            )
             fill = Fill(
                 order_id=order.id,
                 symbol=order.symbol,
@@ -459,7 +471,7 @@ class BacktestEngine:
                 client_tag=order.client_tag,
                 reason=reason,
                 grid_provenance=order.grid_provenance,
-                fee_asset=cfg.quote_currency,
+                fee_asset=fee_asset,
             )
             ledger.apply_fill(fill, bar_index=idx)
             fills_log.append(fill)
@@ -670,7 +682,14 @@ class BacktestEngine:
             if qty > 0:
                 side = Side.BUY if cfg.bootstrap.side.name == "LONG" else Side.SELL
                 price = self.slip_model.apply(c0.open, side)
-                fee = self.fee_model.fee(price * qty, Liquidity.TAKER)
+                fee, fee_asset = self.fee_model.native_fee(
+                    side=side,
+                    quantity=qty,
+                    price=price,
+                    liquidity=Liquidity.TAKER,
+                    base_asset=cfg.base_asset,
+                    quote_asset=cfg.quote_currency,
+                )
                 boot = Fill(
                     order_id="bootstrap",
                     symbol=cfg.symbol,
@@ -682,7 +701,7 @@ class BacktestEngine:
                     timestamp=c0.timestamp,
                     bar_index=0,
                     reason="bootstrap",
-                    fee_asset=cfg.quote_currency,
+                    fee_asset=fee_asset,
                 )
                 ledger.apply_fill(boot, bar_index=0)
                 fills_log.append(boot)

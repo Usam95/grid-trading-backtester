@@ -258,7 +258,7 @@ class GridProjectionAccounting:
         if fill.fee_asset is None:
             self._mark_unavailable("canonical_fill_fee_asset_missing")
             return
-        if fill.fee_asset != self.context.quote_asset:
+        if fill.fee_asset not in {self.context.quote_asset, self.context.base_asset}:
             self._mark_unavailable("non_quote_fee_asset_not_supported_by_engine_accounting")
             return
         provenance = order.grid_provenance
@@ -421,7 +421,7 @@ class GridProjectionAccounting:
         if fill.fee_asset is None:
             self._mark_unavailable("canonical_fill_fee_asset_missing")
             return
-        if fill.fee_asset != self.context.quote_asset:
+        if fill.fee_asset not in {self.context.quote_asset, self.context.base_asset}:
             self._mark_unavailable("non_quote_fee_asset_not_supported_by_engine_accounting")
             return
         self._fill_sequence += 1

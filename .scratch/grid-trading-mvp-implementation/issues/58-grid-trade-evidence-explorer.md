@@ -70,7 +70,7 @@ a separate migration feature.
   fills and proves each marker resolves to exact backend evidence.
 - [x] Zoom, pan, presets, layer toggles, crosshair, table/chart selection, and
   evidence inspection work on desktop and narrow viewports.
-- [ ] Partial fills, multiple fills in one candle, fees in non-quote assets,
+- [x] Partial fills, multiple fills in one candle, fees in non-quote assets,
   epoch changes, cancelled orders, terminal disposal, and safety events are
   represented without misleading reconstruction.
 - [x] Market downsampling retains all material execution/event references and
@@ -79,7 +79,7 @@ a separate migration feature.
 - [x] Navigating between two projects with repeated job/result identifiers cannot
   render a section cached for the other project, and an incomplete Results port
   is rejected before a detail request.
-- [ ] Performance remains usable on a full-history result under a declared point
+- [x] Performance remains usable on a full-history result under a declared point
   and event budget.
 - [x] Backend contract/property tests, frontend interaction/accessibility tests,
   and a real-backend browser workflow cover zoom and event drill-down.
@@ -205,3 +205,33 @@ non-quote fee asset without extending economic accounting. Legacy embedded
 result migration can take over 40 s on this generated workload, but the
 artifact-first publication path's first section read met the budget. Ticket 60
 remains blocked until criterion 3 and the remaining acceptance review close.
+
+## Answer (fee-accounting completion, 2026-12-03, branch `codex/ticket-58-grid-trade-explorer`)
+
+Status: **implementation complete on the feature branch; integration pending**.
+The canonical Spot simulator now supports a declared base-asset fee on buys.
+The gross fill retains its base quantity and native fee asset/amount; the legacy
+FIFO ledger receives only net base holdings, pays gross quote notional, and
+values the fee in quote at the fill price for summary metrics. The authoritative
+allocation projection posts the native base debit and sizes the paired rung
+sell from acquired base holdings. Sells remain quote-fee denominated. A
+third-asset fee has no funding or valuation contract and remains explicitly
+unavailable; it is never presented as computed.
+
+The typed Studio fee policy and V2 configuration editor can select this model.
+The bound dataset provides base and quote asset identity to the execution
+config, and new durable data selections retain the base asset for research
+build provenance. Canonical engine evidence is checked one-to-one against the
+allocation ledger before the selected-result section reports a computed BTC
+fee. A real-backend Playwright run on 5,000 deterministic synthetic candles
+inspected that BTC fee in the V2 UI. No production-market performance claim is
+made; the full-history qualification is recorded in
+`analysis-reports/ticket-58-full-history-performance.md`.
+
+Verification: 62 focused Python tests passed (engine projection, engine,
+ledger, Ticket 54 configuration, Ticket 58 evidence); Ruff and `git diff
+--check` passed; V2 TypeScript typecheck and build passed; one real-backend
+Playwright inspector workflow passed. Ticket 53 data-binding tests could not
+run in this worktree because `.studio/production-archive` is uninitialized;
+the first isolated failure was archive initialization before the changed code.
+The historical complete baseline gate was not requested or run.

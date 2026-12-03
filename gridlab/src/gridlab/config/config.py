@@ -27,6 +27,7 @@ class BacktestConfig:
     market_type: MarketType = MarketType.SPOT
     initial_cash: float = 10_000.0
     quote_currency: str = "USDT"
+    base_asset: str | None = None
 
     fees: FeeConfig = field(default_factory=FeeConfig)
     slippage: SlippageConfig = field(default_factory=SlippageConfig)
@@ -44,6 +45,12 @@ class BacktestConfig:
     def __post_init__(self) -> None:
         if self.initial_cash <= 0:
             raise ValueError("initial_cash must be positive")
+        if self.fees.buy_fee_asset == "base" and (
+            not self.base_asset or self.base_asset == self.quote_currency
+        ):
+            raise ValueError("base-asset buy fees require a distinct declared base asset")
+        if self.fees.buy_fee_asset == "base" and self.market_type is not MarketType.SPOT:
+            raise ValueError("base-asset buy fees are supported only for Spot")
         if self.market_type is MarketType.SPOT and self.margin.leverage != 1.0:
             raise ValueError("SPOT market cannot use leverage > 1.0")
         if self.market_type is MarketType.SPOT and self.margin.allow_short:

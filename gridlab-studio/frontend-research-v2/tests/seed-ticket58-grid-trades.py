@@ -88,9 +88,10 @@ def _candles() -> list[Candle]:
 def _canonical_result(candles: list[Candle]):
     config = BacktestConfig(
         symbol="BTCEUR",
+        base_asset="BTC",
         quote_currency="EUR",
         initial_cash=1000.0,
-        fees=FeeConfig(0.001, 0.001),
+        fees=FeeConfig(0.001, 0.001, buy_fee_asset="base"),
         slippage=SlippageConfig(0.0, 0.0),
         fill=FillConfig(mode=FillMode.CONSERVATIVE),
     )

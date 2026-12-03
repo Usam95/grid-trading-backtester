@@ -54,13 +54,23 @@ class Ledger:
     """Cash + FIFO position lots. Derives equity and the closed-trade list."""
 
     __slots__ = (
-        "market_type", "symbol", "cash", "_long", "_short",
+        "market_type", "symbol", "base_asset", "quote_asset", "cash", "_long", "_short",
         "realized_pnl", "fees_paid", "closed_trades", "_lot_seq",
     )
 
-    def __init__(self, initial_cash: float, market_type: MarketType, symbol: str) -> None:
+    def __init__(
+        self,
+        initial_cash: float,
+        market_type: MarketType,
+        symbol: str,
+        *,
+        base_asset: str | None = None,
+        quote_asset: str | None = None,
+    ) -> None:
         self.market_type = market_type
         self.symbol = symbol
+        self.base_asset = base_asset
+        self.quote_asset = quote_asset
         self.cash = float(initial_cash)
         self._long: deque[Lot] = deque()
         self._short: deque[Lot] = deque()
@@ -130,8 +140,22 @@ class Ledger:
         """Apply a fill, updating cash + lots and emitting any closed trades."""
         if fill.qty <= 0:
             return []
-        per_unit_fee = fill.fee / fill.qty
-        self.fees_paid += fill.fee
+        if fill.fee < 0:
+            raise ValueError("fill fee cannot be negative")
+        base_fee_buy = (
+            self.market_type is MarketType.SPOT
+            and fill.side is Side.BUY
+            and self.base_asset is not None
+            and fill.fee_asset == self.base_asset
+        )
+        if fill.fee_asset is not None and not base_fee_buy and fill.fee_asset != self.quote_asset:
+            raise ValueError("legacy ledger cannot charge a third-asset or sell-side base fee")
+        if base_fee_buy and fill.fee >= fill.qty:
+            raise ValueError("base fee must be smaller than received base quantity")
+        effective_qty = fill.qty - fill.fee if base_fee_buy else fill.qty
+        fee_quote_value = fill.fee * fill.price if base_fee_buy else fill.fee
+        per_unit_fee = fee_quote_value / effective_qty
+        self.fees_paid += fee_quote_value
 
         if fill.side is Side.BUY:
             closing, closing_side, opening, opening_side = (
@@ -140,7 +164,7 @@ class Ledger:
             closing, closing_side, opening, opening_side = (
                 self._long, PositionSide.LONG, self._short, PositionSide.SHORT)
 
-        remaining = fill.qty
+        remaining = effective_qty
         gross_realized = 0.0
         new_trades: list[ClosedTrade] = []
 
@@ -186,7 +210,7 @@ class Ledger:
         # 3) Cash accounting.
         if self.market_type is MarketType.SPOT:
             if fill.side is Side.BUY:
-                self.cash -= fill.price * fill.qty + fill.fee
+                self.cash -= fill.price * fill.qty + (0.0 if base_fee_buy else fill.fee)
             else:
                 self.cash += fill.price * fill.qty - fill.fee
         else:
