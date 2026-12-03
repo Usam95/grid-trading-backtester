@@ -522,7 +522,7 @@ status snapshot above are authoritative for today’s frontier.
   Ticket 59 itself remains resolved.
 - [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — future; blocked by 53–60.
 - [Ticket 112 — Align canonical paired-cycle obligations with venue-accepted rung prices](issues/112-align-canonical-paired-cycle-obligations-with-venue-accepted-rung-prices.md) — **resolved and integrated** at `095d9c8f7108b1c950557599f0376d97901f5e64`. The possible archive-wide holdout-summary exposure is transferred to Ticket 114 and is not a Ticket 112 blocker.
-- [Ticket 115 — Preserve side-specific activation-rung prices in canonical grid plans](issues/115-preserve-side-specific-activation-rung-prices.md) — implemented and integrated for human review; follows Ticket 112 and supplies Ticket 108's accepted-order price contract. The exact plan retains directional prices and v1 replay remains frozen where needed. Ticket 108 still owns its online order producer and economic persistence.
+- [Ticket 115 — Preserve side-specific activation-rung prices in canonical grid plans](issues/115-preserve-side-specific-activation-rung-prices.md) — resolved after local integration and operator closeout; follows Ticket 112 and supplies Ticket 108's accepted-order price contract. The exact plan retains directional prices and v1 replay remains frozen where needed. Ticket 108 still owns its online order producer and economic persistence.
 - [Ticket 113 — Preserve walk-forward parameter-selection and evaluation integrity](issues/113-preserve-walk-forward-parameter-selection-and-evaluation-integrity.md) — resolved and locally integrated at `201fb11d2729a26b452fc655fafcdece5e8abea6`; implementation commits `2a65cf7b9ef24f2934630c123a6625436862fd2b` and `1a0caf7`.
 - [Ticket 114 — Prevent historically exposed ranges from qualifying as unseen holdouts](issues/114-prevent-reuse-of-historically-exposed-range-as-unseen-holdout.md) — ready-for-human proposal only; now records the Ticket 112 legacy audit-summary exposure as unverified metadata. It depends on resolved Tickets 101 and 103, blocks no current ticket, and is separate from approved corrective work.
 
@@ -557,33 +557,30 @@ They must preserve backend authority, canonical accounting, immutable evidence,
 strict replay, project isolation, and the research-only boundary. The primary
 V2 feature sequence remains `58 -> 59 -> 60 -> 61`; Ticket 59 is resolved and
 merged into `codex/regime-aware-research-studio-migration` at
-`d5579ee8055b72ae05519ff1f11b59563d018315`. Ticket 58 remains the
-outstanding Ticket 60 blocker. Tickets 59 and 113 are integrated;
-Ticket 112's paired-price correction is resolved and integrated, so it no
-longer blocks Ticket 58's implementation or acceptance of the canonical
-paired-price contract.
+`d5579ee8055b72ae05519ff1f11b59563d018315`. Ticket 58 is resolved and
+integrated at `13f859b`, as are Tickets 112 and 113. Ticket 60 is claimed on
+its feature branch and remains incomplete for the evidence and holdout reasons
+recorded there.
 
 ### Current status snapshot
 
 The older sections of this map retain historical planning narrative. For the
 current checkout, the ticket files and this snapshot are authoritative:
 
-- Ticket 58 remains `ready-for-agent`; Ticket 59 is **resolved and merged** at
+- Ticket 58 is **resolved and integrated** at `13f859b`; Ticket 59 is **resolved and merged** at
   `d5579ee8055b72ae05519ff1f11b59563d018315`, with an
   archive-derived `[2021-07-01, 2026-07-01)` source calendar and a separate
-  48-month development window. Ticket 60 remains blocked by Ticket 58.
+  48-month development window. Ticket 58 no longer blocks Ticket 60.
   Ticket 61 is future and remains blocked by the V2
   sequence.
 - Ticket 112 is **resolved and integrated** at
   `095d9c8f7108b1c950557599f0376d97901f5e64`. The possible legacy
-  audit-summary exposure is recorded separately
-  in Ticket 114 and does not block Ticket 112 because the branch changed no
-  audit or holdout-isolation behavior. Ticket 58 remains `ready-for-agent`,
-  unblocked by Ticket 112, and owns downstream rendering of the two independent
+  audit-summary exposure is handled separately by Ticket 114 and does not block
+  Ticket 112. Ticket 58 delivered the downstream rendering of the two independent
   unavailable states.
   Ticket 113 is resolved and locally integrated. Ticket 60 owns the Candidates
-  decision workflow and exact evidence lookup. Ticket 114 is a
-  ready-for-human proposal only; it blocks no current ticket and must not be
+  decision workflow and exact evidence lookup. Ticket 114 is resolved and
+  integrated; it blocks no current ticket and must not be
   implemented before approval.
   Ticket 116 is resolved for production-archive inventory and explicit repair
   execution. Remaining archive findings are documented; no research restarted.
@@ -700,8 +697,8 @@ and the complete Results port capability guard. This avoids a duplicate frontend
 ticket. The audit's then-current dependency sketch was `82 || 83 || 84`, then
 `58 || 59`, then `60`, then `61`; Ticket 59 required both 82 and 83 before it
 composed authoritative audit/gate evidence. Current acceptance tracking records
-Tickets 112 and 113 as resolved and integrated. Ticket 58 remains Ticket 60's
-separate dependency. The current status snapshot below governs.
+Tickets 112 and 113 as resolved and integrated. Ticket 58's separate dependency
+for Ticket 60 is satisfied. The current status snapshot below governs.
 
 The dependency graph permits Tickets 69, 71, and 72 to begin independently, but
 serial execution avoids integration conflicts and keeps the main agent's

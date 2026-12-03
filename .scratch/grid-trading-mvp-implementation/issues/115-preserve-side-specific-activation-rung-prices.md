@@ -6,9 +6,9 @@
 
 **Blocked by:** 112 — Align canonical paired-cycle obligations with venue-accepted rung prices (resolved and integrated).
 
-**Blocks:** 108 — Implement isolated ENGINEERING_PAPER runtime, specifically accepted-order and Paper economic effects. Independent no-op ingress and context work may continue.
+**Blocks:** No remaining implementation edge: the side-specific price contract is merged. Ticket 108 retains the exact ongoing order-decision and Paper-economic work, tracked separately through Ticket 117.
 
-**Status:** ready-for-human
+**Status:** resolved
 
 ## Evidence
 
@@ -65,3 +65,8 @@ git diff --check
 ```
 
 Earlier focused regression runs passed for canonical adaptive/initial-epoch behavior, Ticket 112 accepted-price/accounting behavior, epoch transitions, and dependent Ticket 21/22/23/24/27/30 runtime behavior. Verification was bounded to these affected modules; no broad baseline, historical artifact requalification, or holdout inspection was performed. Implementation base: `e2dba3af9e13aa627b6985c7d6a7d958e867d46f`.
+
+
+### Resolution closeout — 2026-12-03
+
+The operator confirmed the locally merged Ticket 115 implementation may be marked complete. Implementation `6ebe23e2e6945ac30a2fe21077dc61b73c0ed3c9` is an ancestor of integration merge `0e83e823aa1de1cea3313930aeb13d5589502d51` and Azure merge `7f06359210033ede454d936db66e0de44b64338a`. The focused Ticket 112/115, canonical epoch, accounting, and runtime recovery regressions passed during integration; the later Azure price/epoch focused rerun passed. This closes the side-specific activation-price contract only. Ticket 117 owns the exact ongoing strategy decision producer; Ticket 108 retains Paper effects and remains claimed. No remote push, live feed, Paper runtime, or Azure action occurred.
