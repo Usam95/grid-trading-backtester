@@ -587,10 +587,10 @@ def _evaluate_principal(
     )
     maximum_inventory = bootstrap_inventory + buy_inventory
 
-    active_rungs = [rung for rung in quantized_rungs if rung.role != "INACTIVE"]
-    for left, right in zip(active_rungs, active_rungs[1:]):
-        if left.role != "BUY" or right.role != "SELL":
+    for left, right in zip(quantized_rungs, quantized_rungs[1:]):
+        if left.role != "BUY" or right.role not in {"SELL", "INACTIVE"}:
             continue
+        assert right.sell_price is not None
         acquired = _round_to_increment(
             quantities_by_rung[left.index] * (Decimal("1") - configuration.maker_fee.decimal),
             venue_rules.step_size.decimal,
@@ -606,8 +606,8 @@ def _evaluate_principal(
             * quantities_by_rung[left.index]
             * (Decimal("1") + configuration.maker_fee.decimal)
         )
-        sell_proceeds = (
-            right.price.decimal * acquired * (Decimal("1") - configuration.maker_fee.decimal)
+        sell_proceeds = right.sell_price.decimal * acquired * (
+            Decimal("1") - configuration.maker_fee.decimal
         )
         net_margin = sell_proceeds - buy_cost - execution_allowance - safety_margin
         positive = net_margin > 0
@@ -617,7 +617,7 @@ def _evaluate_principal(
                 buy_rung_index=left.index,
                 sell_rung_index=right.index,
                 buy_price=left.price,
-                sell_price=right.price,
+                sell_price=right.sell_price,
                 cycle_quantity=_exact(acquired, "base_quantity"),
                 net_margin=_exact(net_margin, "quote_quantity"),
                 positive=positive,
@@ -732,6 +732,11 @@ def derive_initial_epoch(
     bootstrap_evidence: BootstrapEvidence,
     admission_context: PlanAdmissionContext | None = None,
 ) -> InitialEpochActivation:
+    # Import locally to keep canonical package initialization independent from
+    # the legacy execution package's convenience exports.
+    from gridlab.core.enums import Side
+    from gridlab.execution.exchange_rules import ExchangeQuantizer
+
     if activation_price.kind != "price" or activation_price.decimal <= 0:
         raise ValueError("activation price must be a positive exact price")
     context = admission_context or PlanAdmissionContext.initial()
@@ -842,11 +847,18 @@ def derive_initial_epoch(
                 if price > activation_price.decimal
                 else "INACTIVE"
             )
-        rounding = ROUND_FLOOR if provisional_role != "SELL" else ROUND_CEILING
-        quantized_price = _round_to_increment(
+        buy_price = ExchangeQuantizer.quantize_exact_price(
             price,
             venue_rules.tick_size.decimal,
-            rounding=rounding,
+            side=Side.BUY,
+        )
+        sell_price = ExchangeQuantizer.quantize_exact_price(
+            price,
+            venue_rules.tick_size.decimal,
+            side=Side.SELL,
+        )
+        quantized_price = (
+            sell_price if provisional_role == "SELL" else buy_price
         )
         role = (
             "INACTIVE"
@@ -857,7 +869,13 @@ def derive_initial_epoch(
             if provisional_role == "SELL"
             else "INACTIVE"
         )
-        rung = QuantizedRung(index, _exact(quantized_price, "price"), role)
+        rung = QuantizedRung(
+            index,
+            _exact(quantized_price, "price"),
+            role,
+            buy_price=_exact(buy_price, "price"),
+            sell_price=_exact(sell_price, "price"),
+        )
         quantized_rungs.append(rung)
     prices = tuple(rung.price.decimal for rung in quantized_rungs)
     if prices != tuple(sorted(set(prices))):
@@ -1098,7 +1116,7 @@ def derive_initial_epoch(
         foreign_open_orders=venue_rules.foreign_open_orders,
     )
     plan = DerivedGridPlan(
-        schema_version="grid-plan/v1",
+        schema_version="grid-plan/v2",
         lower=_exact(lower, "price"),
         upper=_exact(upper, "price"),
         reference_price=observation.reference_price,
@@ -1115,7 +1133,7 @@ def derive_initial_epoch(
             fee_reserve=configuration.fee_reserve,
         ),
         derivation_semantics=(
-            f"adaptive-initial-obligation-backed-{configuration.spacing.value.lower()}/v1"
+            f"adaptive-initial-obligation-backed-{configuration.spacing.value.lower()}/v2"
         ),
         activation_price=activation_price,
         bootstrap_obligation=bootstrap_obligation,

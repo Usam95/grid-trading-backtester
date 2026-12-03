@@ -101,6 +101,9 @@ class GridStrategy(Strategy):
         self._transition_failed_signature: tuple | None = None
         self._last_plan_admission_failure: tuple[str, dict] | None = None
         self._last_candidate_activation_rung_index: int | None = None
+        self._last_candidate_logical_levels: tuple[float, ...] = ()
+        self._last_candidate_buy_prices: tuple[float, ...] = ()
+        self._last_candidate_sell_prices: tuple[float, ...] = ()
         self._pending_transition_late_fills: list[Fill] = []
         self._pending_transition_late_fill_order_ids_seen: set[str] = set()
 
@@ -304,6 +307,9 @@ class GridStrategy(Strategy):
     def _candidate_plan(self, ctx: StrategyContext) -> tuple[float, float, list[float]] | None:
         self._last_plan_admission_failure = None
         self._last_candidate_activation_rung_index = None
+        self._last_candidate_logical_levels = ()
+        self._last_candidate_buy_prices = ()
+        self._last_candidate_sell_prices = ()
         if self._regime_mode and self._regime_policy is not None:
             if self._grid_config is None:
                 return None
@@ -352,15 +358,24 @@ class GridStrategy(Strategy):
             return None
         activation_rung_index = activation_indexes[0] if activation_indexes else None
 
+        buy_prices = tuple(
+            quantizer.quantize_price(price, side=Side.BUY)
+            if quantizer is not None and quantizer.enabled
+            else price
+            for price in levels
+        )
+        sell_prices = tuple(
+            quantizer.quantize_price(price, side=Side.SELL)
+            if quantizer is not None and quantizer.enabled
+            else price
+            for price in levels
+        )
         normalized_levels: list[float] = []
         for index, price in enumerate(levels):
-            side = None
-            if quantizer is not None and quantizer.enabled and index != activation_rung_index:
-                side = Side.BUY if price < reference_price else Side.SELL
             normalized = (
-                quantizer.quantize_price(price, side=side)
-                if quantizer is not None and quantizer.enabled
-                else price
+                buy_prices[index]
+                if index == activation_rung_index or price < reference_price
+                else sell_prices[index]
             )
             if not isfinite(normalized) or normalized <= 0:
                 self._last_plan_admission_failure = (
@@ -385,6 +400,16 @@ class GridStrategy(Strategy):
                 {"levels": tuple(normalized_levels)},
             )
             return None
+        if any(
+            len(set(prices)) != len(prices)
+            or any(right <= left for left, right in zip(prices, prices[1:]))
+            for prices in (buy_prices, sell_prices)
+        ):
+            self._last_plan_admission_failure = (
+                "venue_quantization_collapsed_directional_rungs",
+                {"buy_prices": buy_prices, "sell_prices": sell_prices},
+            )
+            return None
 
         center = len(normalized_levels) // 2
         admitted_quantities: list[float] = []
@@ -400,6 +425,8 @@ class GridStrategy(Strategy):
                 side = None
                 if index != activation_rung_index:
                     side = Side.BUY if levels[index] < reference_price else Side.SELL
+                else:
+                    side = Side.BUY
                 result = quantizer.apply(price, quantity, side=side)
                 if not result.ok:
                     self._last_plan_admission_failure = (
@@ -427,7 +454,7 @@ class GridStrategy(Strategy):
 
         maker_fee = Decimal(str(config.fees.maker)) if config is not None else Decimal("0")
         for index, (buy_price, sell_price) in enumerate(
-            zip(normalized_levels, normalized_levels[1:])
+            zip(buy_prices, sell_prices[1:])
         ):
             for quantity in (admitted_quantities[index], admitted_quantities[index + 1]):
                 if quantizer is not None and quantizer.enabled:
@@ -464,6 +491,9 @@ class GridStrategy(Strategy):
                     return None
 
         self._last_candidate_activation_rung_index = activation_rung_index
+        self._last_candidate_logical_levels = tuple(levels)
+        self._last_candidate_buy_prices = buy_prices
+        self._last_candidate_sell_prices = sell_prices
         return normalized_levels[0], normalized_levels[-1], normalized_levels
 
     def _nearest_index_below(self, price: float) -> int:
@@ -494,9 +524,13 @@ class GridStrategy(Strategy):
             upper=upper,
             levels=levels,
             activation_rung_index=self._last_candidate_activation_rung_index,
+            logical_levels=self._last_candidate_logical_levels,
+            buy_prices=self._last_candidate_buy_prices,
+            sell_prices=self._last_candidate_sell_prices,
+            schema_version="grid-plan/v2",
         )
         grid_plan_epoch_id = content_identity(
-            "grid-plan-epoch/v1",
+            "grid-plan-epoch/v2",
             {
                 "epoch_index": len(self.epochs),
                 "bar_index": ctx.bar_index,
@@ -504,6 +538,10 @@ class GridStrategy(Strategy):
                 "lower": lower,
                 "upper": upper,
                 "levels": tuple(levels),
+                "logical_levels": preview_plan.logical_levels,
+                "buy_prices": preview_plan.buy_prices,
+                "sell_prices": preview_plan.sell_prices,
+                "schema_version": preview_plan.schema_version,
             },
         )
         preview_actions = self._draft_seed_actions(
@@ -550,6 +588,9 @@ class GridStrategy(Strategy):
             upper,
             tuple(levels),
             self._last_candidate_activation_rung_index,
+            self._last_candidate_logical_levels,
+            self._last_candidate_buy_prices,
+            self._last_candidate_sell_prices,
         )
 
     def _draft_seed_actions(
@@ -576,24 +617,38 @@ class GridStrategy(Strategy):
                 side = Side.SELL
             if not self.filter_policy.allow(side, ctx):
                 continue
-            qty = self.sizing_policy.size(lv, abs(i - center), ctx)
+            order_price = (
+                plan.buy_prices[i]
+                if side is Side.BUY and plan.buy_prices
+                else plan.sell_prices[i]
+                if side is Side.SELL and plan.sell_prices
+                else lv
+            )
+            qty = self.sizing_policy.size(order_price, abs(i - center), ctx)
             if qty <= 0:
                 continue
             paired_index = i + 1 if side is Side.BUY else i - 1
             if paired_index < 0 or paired_index >= len(plan.levels):
                 continue
+            paired_price = (
+                plan.sell_prices[paired_index]
+                if side is Side.BUY and plan.sell_prices
+                else plan.buy_prices[paired_index]
+                if side is Side.SELL and plan.buy_prices
+                else plan.levels[paired_index]
+            )
             role = "origin_buy" if side is Side.BUY else "seeded_sell"
             actions.append(
                 EngineAction.place_limit(
                     side,
-                    lv,
+                    order_price,
                     qty,
                     client_tag=f"grid:{i}",
                     grid_intent=GridOrderIntent(
                         grid_plan_epoch_id=grid_plan_epoch_id,
                         rung_id=f"rung:{i}",
                         paired_rung_id=f"rung:{paired_index}",
-                        paired_price=plan.levels[paired_index],
+                        paired_price=paired_price,
                         role=role,
                     ),
                 )
@@ -767,9 +822,13 @@ class GridStrategy(Strategy):
                 upper=upper,
                 levels=levels,
                 activation_rung_index=self._last_candidate_activation_rung_index,
+                logical_levels=self._last_candidate_logical_levels,
+                buy_prices=self._last_candidate_buy_prices,
+                sell_prices=self._last_candidate_sell_prices,
+                schema_version="grid-plan/v2",
             )
             preview_epoch_id = content_identity(
-                "grid-plan-epoch/v1",
+                "grid-plan-epoch/v2",
                 {
                     "epoch_index": len(self.epochs),
                     "bar_index": ctx.bar_index,
@@ -777,6 +836,10 @@ class GridStrategy(Strategy):
                     "lower": lower,
                     "upper": upper,
                     "levels": tuple(levels),
+                    "logical_levels": preview_plan.logical_levels,
+                    "buy_prices": preview_plan.buy_prices,
+                    "sell_prices": preview_plan.sell_prices,
+                    "schema_version": preview_plan.schema_version,
                 },
             )
             preview_actions = self._draft_seed_actions(
@@ -1020,7 +1083,7 @@ class GridStrategy(Strategy):
                 j = i + 1
                 if j <= top and f"grid:{j}" not in active_tags:
                     if self.filter_policy.allow(Side.SELL, ctx):
-                        price = self._level_price(j)
+                        price = plan.sell_prices[j] if plan.sell_prices else self._level_price(j)
                         qty = fill.qty
                         provenance = fill.grid_provenance
                         epoch_id = (
@@ -1055,7 +1118,7 @@ class GridStrategy(Strategy):
                         Side.BUY, ctx
                     )
                     if allow_buy:
-                        price = self._level_price(j)
+                        price = plan.buy_prices[j] if plan.buy_prices else self._level_price(j)
                         qty = self.sizing_policy.size(price, abs(j - len(plan.levels) // 2), ctx)
                         epoch_id = (
                             fill.grid_provenance.grid_plan_epoch_id

@@ -30,11 +30,11 @@ from gridlab.canonical.initial_epoch import (
     derive_initial_epoch,
 )
 from gridlab.canonical.plan import (
-    BootstrapObligation,
-    GridObligation,
     VenueRuleEvidence,
 )
 from gridlab.canonical.values import ExactDecimal
+from gridlab.core.enums import Side
+from gridlab.execution.exchange_rules import ExchangeQuantizer
 
 
 UTC = timezone.utc
@@ -217,7 +217,7 @@ def test_rung_geometry_includes_bounds_and_never_inserts_activation_price(
     assert plan.unquantized_rungs[-1] == plan.upper
     if spacing is Spacing.GEOMETRIC:
         assert all(rung.decimal != plan.reference_price.decimal for rung in plan.unquantized_rungs)
-    assert plan.derivation_semantics.endswith(spacing.value.lower() + "/v1")
+    assert plan.derivation_semantics.endswith(spacing.value.lower() + "/v2")
 
 
 def test_exact_activation_rung_is_inactive_and_boundaries_reject_before_bootstrap() -> None:
@@ -238,6 +238,75 @@ def test_exact_activation_rung_is_inactive_and_boundaries_reject_before_bootstra
     assert upper.lifecycle is ActivationLifecycle.REJECTED
     assert lower.bootstrap_obligation is None
     assert upper.bootstrap_obligation is None
+
+
+def test_activation_rung_retains_directional_prices_from_its_logical_target() -> None:
+    rules = replace(venue_rules(), tick_size=exact("1", "price_increment"))
+    result = derive_initial_epoch(
+        configuration=replace(strategy(Spacing.ARITHMETIC), rung_count=3),
+        observation=observation(reference_price="100.2"),
+        decision_time=DomainTime(BOUNDARY),
+        activation_price=exact("100.2", "price"),
+        derivation_causation_id="sha256:" + "a" * 64,
+        venue_rules=rules,
+        bootstrap_evidence=BootstrapEvidence.incomplete(),
+    )
+
+    assert result.epoch is not None
+    assert result.epoch.plan.schema_version == "grid-plan/v2"
+    assert result.epoch.schema_version == "grid-plan-epoch/v2"
+    activation_rung = next(
+        rung for rung in result.epoch.plan.rungs if rung.role == "INACTIVE"
+    )
+    assert (
+        result.epoch.plan.unquantized_rungs[activation_rung.index].decimal
+        == exact("100.2", "price").decimal
+    )
+    assert activation_rung.buy_price == exact("100", "price")
+    assert activation_rung.sell_price == exact("101", "price")
+    assert activation_rung.price == activation_rung.buy_price
+    changed_rungs = tuple(
+        replace(rung, sell_price=exact("102", "price"))
+        if rung.index == activation_rung.index
+        else rung
+        for rung in result.epoch.plan.rungs
+    )
+    changed_epoch = replace(
+        result.epoch,
+        plan=replace(result.epoch.plan, rungs=changed_rungs),
+    )
+    assert changed_epoch.epoch_id != result.epoch.epoch_id
+    assert result.epoch.epoch_id == derive_initial_epoch(
+        configuration=replace(strategy(Spacing.ARITHMETIC), rung_count=3),
+        observation=observation(reference_price="100.2"),
+        decision_time=DomainTime(BOUNDARY),
+        activation_price=exact("100.2", "price"),
+        derivation_causation_id="sha256:" + "a" * 64,
+        venue_rules=rules,
+        bootstrap_evidence=BootstrapEvidence.incomplete(),
+    ).epoch.epoch_id
+
+
+def test_exact_quantizer_covers_buy_sell_and_aligned_prices() -> None:
+    tick = Decimal("1")
+
+    assert ExchangeQuantizer.quantize_exact_price(Decimal("100.8"), tick, side=Side.BUY) == 100
+    assert ExchangeQuantizer.quantize_exact_price(Decimal("100.2"), tick, side=Side.SELL) == 101
+    assert ExchangeQuantizer.quantize_exact_price(Decimal("100"), tick, side=Side.BUY) == 100
+    assert ExchangeQuantizer.quantize_exact_price(Decimal("100"), tick, side=Side.SELL) == 100
+
+
+def test_legacy_v1_epoch_identity_remains_unchanged() -> None:
+    result = characterize_legacy_backtest(
+        symbol="BTCEUR",
+        decision_time=DomainTime(BOUNDARY),
+    )
+
+    assert result.epoch.plan.schema_version == "grid-plan/v1"
+    assert result.epoch.schema_version == "grid-plan-epoch/v1"
+    assert result.epoch.epoch_id == (
+        "sha256:d2d0c0c3255cdea852ba5280d08672918080dd8937ef41ec8ef94ab1c902b3f7"
+    )
 
 
 def test_bootstrap_covers_initial_sells_rounding_fees_and_maximum_inventory() -> None:
@@ -403,7 +472,6 @@ def test_initial_epoch_value_objects_reject_invalid_states() -> None:
 
 
 def test_plan_admission_and_post_only_value_objects_reject_invalid_states() -> None:
-    context = PlanAdmissionContext.initial()
     assessment = PlanAdmissionAssessment(
         schema_version="plan-admission-assessment/v1",
         capital_envelope=exact("250", "quote_quantity"),
