@@ -789,6 +789,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/production-archive/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Production Archive Inventory
+         * @description Return metadata-only archive readiness without scanning partition data.
+         */
+        get: operations["get_production_archive_inventory_api_studio_production_archive_inventory_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/production-archive/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Execute Production Archive Repair
+         * @description Execute explicitly selected symbols from the current inventory plan.
+         */
+        post: operations["execute_production_archive_repair_api_studio_production_archive_repair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/benchmarks/jobs": {
         parameters: {
             query?: never;
@@ -5232,6 +5272,124 @@ export interface components {
              */
             start: string;
         };
+        /** ProductionArchiveInventoryDataset */
+        ProductionArchiveInventoryDataset: {
+            /** Actual Admitted Bytes */
+            actual_admitted_bytes: number;
+            /**
+             * Analysis Readiness
+             * @enum {string}
+             */
+            analysis_readiness: "ready" | "unavailable";
+            /** Dataset Identity */
+            dataset_identity: string;
+            /** Estimated Pending Download Bytes */
+            estimated_pending_download_bytes: number;
+            /** Estimated Pending Storage Bytes */
+            estimated_pending_storage_bytes: number;
+            /** Interval */
+            interval: string;
+            local_coverage: components["schemas"]["ProductionArchiveInventoryRange"];
+            /** Local Duration Seconds */
+            local_duration_seconds: number;
+            /** Local Ranges */
+            local_ranges: components["schemas"]["ProductionArchiveInventoryRange"][];
+            /** Manifest Identities */
+            manifest_identities: string[];
+            /**
+             * Metadata State
+             * @enum {string}
+             */
+            metadata_state: "current" | "stale" | "conflicting";
+            /** Partition Checksums */
+            partition_checksums: string[];
+            /** Partition Identities */
+            partition_identities: string[];
+            /** Partition Source Identities */
+            partition_source_identities: string[];
+            /** Pending Partitions */
+            pending_partitions: string[];
+            /** Preview Identity */
+            preview_identity?: string | null;
+            /** Quality Findings */
+            quality_findings: string[];
+            /** Quote Asset */
+            quote_asset?: string | null;
+            /** Repair Plan */
+            repair_plan?: components["schemas"]["ProductionArchiveRepairPlanItem"][];
+            source_coverage: components["schemas"]["ProductionArchiveInventorySourceCoverage"];
+            /** Source Duration Seconds */
+            source_duration_seconds: number;
+            /** Source Identities */
+            source_identities: string[];
+            /** Strict Replay Blockers */
+            strict_replay_blockers: string[];
+            /**
+             * Strict Replay Readiness
+             * @enum {string}
+             */
+            strict_replay_readiness: "ready" | "partial" | "pending" | "blocked" | "unavailable";
+            /** Symbol */
+            symbol: string;
+            verified_coverage: components["schemas"]["ProductionArchiveInventoryRange"];
+            /** Verified Duration Seconds */
+            verified_duration_seconds: number;
+            /** Verified Ranges */
+            verified_ranges: components["schemas"]["ProductionArchiveInventoryRange"][];
+        };
+        /** ProductionArchiveInventoryRange */
+        ProductionArchiveInventoryRange: {
+            /** End */
+            end?: string | null;
+            /** Identity */
+            identity?: string | null;
+            /** Start */
+            start?: string | null;
+        };
+        /**
+         * ProductionArchiveInventoryResponse
+         * @description Read-only per-symbol archive readiness and metadata repair plan.
+         */
+        ProductionArchiveInventoryResponse: {
+            /** Archive Id */
+            archive_id: string;
+            /** Datasets */
+            datasets: components["schemas"]["ProductionArchiveInventoryDataset"][];
+            /** Inventory Identity */
+            inventory_identity: string;
+            /** Metadata Findings */
+            metadata_findings: string[];
+            /** Metadata Identity */
+            metadata_identity: string;
+            /**
+             * Metadata State
+             * @enum {string}
+             */
+            metadata_state: "current" | "stale" | "conflicting";
+            /**
+             * Observed At
+             * Format: date-time
+             */
+            observed_at: string;
+            /**
+             * Retrieved At
+             * Format: date-time
+             */
+            retrieved_at: string;
+        };
+        /** ProductionArchiveInventorySourceCoverage */
+        ProductionArchiveInventorySourceCoverage: {
+            /** Evidence Urls */
+            evidence_urls?: string[];
+            /** First Date */
+            first_date?: string | null;
+            /** Intervals */
+            intervals?: string[];
+            /** Known Gap Dates */
+            known_gap_dates?: string[];
+            /** Last Date */
+            last_date?: string | null;
+        };
         /** ProductionArchivePartitionEvidence */
         ProductionArchivePartitionEvidence: {
             /** Active */
@@ -5315,6 +5473,52 @@ export interface components {
              * @constant
              */
             verification_status: "verified";
+        };
+        /** ProductionArchiveRepairPlanItem */
+        ProductionArchiveRepairPlanItem: {
+            /** Coverage End */
+            coverage_end?: string | null;
+            /** Coverage Start */
+            coverage_start?: string | null;
+            /**
+             * Estimated Download Bytes
+             * @default 0
+             */
+            estimated_download_bytes: number;
+            /**
+             * Estimated Storage Bytes
+             * @default 0
+             */
+            estimated_storage_bytes: number;
+            /** Expected Rows */
+            expected_rows?: number | null;
+            /** Month */
+            month: string;
+            /** Operation */
+            operation: string;
+            /**
+             * Preserves Admitted Partition
+             * @default false
+             */
+            preserves_admitted_partition: boolean;
+            /** Reason */
+            reason: string;
+            /** Source Kind */
+            source_kind?: string | null;
+            /** Source Labels */
+            source_labels?: string[];
+            /** Symbol */
+            symbol: string;
+        };
+        /**
+         * ProductionArchiveRepairRequest
+         * @description Explicit execution of a reviewed, identity-bound archive repair plan.
+         */
+        ProductionArchiveRepairRequest: {
+            /** Inventory Identity */
+            inventory_identity: string;
+            /** Symbol */
+            symbol: string;
         };
         /** ProductionDatasetProvenance */
         ProductionDatasetProvenance: {
@@ -10632,6 +10836,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PanelRobustnessJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_production_archive_inventory_api_studio_production_archive_inventory_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductionArchiveInventoryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execute_production_archive_repair_api_studio_production_archive_repair_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductionArchiveRepairRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveSyncJob"];
                 };
             };
             /** @description Validation Error */

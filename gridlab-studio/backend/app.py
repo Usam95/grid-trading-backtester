@@ -30,6 +30,7 @@ from starlette.types import Scope
 
 from backend import __version__
 from backend import service
+from backend.archive_inventory import ArchiveInventoryError, production_archive_inventory
 from backend.presets import (
     ECONOMICS_METRICS,
     GUIDE,
@@ -50,6 +51,8 @@ from backend.schemas import (
     DatasetAnalysisRequest,
     DatasetAnalysisResponse,
     DatasetBrowserResponse,
+    ProductionArchiveInventoryResponse,
+    ProductionArchiveRepairRequest,
     StudioDatasetBrowserEntry,
     EpochTransitionPresentation,
     ExperimentsJob,
@@ -924,6 +927,64 @@ def list_studio_datasets(
     return DatasetBrowserResponse.model_validate(
         _guard(DatasetAnalysisService(repository.root).datasets)
     )
+
+
+@app.get(
+    "/api/studio/production-archive/inventory",
+    response_model=ProductionArchiveInventoryResponse,
+)
+def get_production_archive_inventory(
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> ProductionArchiveInventoryResponse:
+    """Return metadata-only archive readiness without scanning partition data."""
+    try:
+        return ProductionArchiveInventoryResponse.model_validate(
+            production_archive_inventory(repository.root)
+        )
+    except ArchiveInventoryError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/studio/production-archive/repair")
+def execute_production_archive_repair(
+    body: ProductionArchiveRepairRequest,
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ArchiveSyncJob:
+    """Execute explicitly selected symbols from the current inventory plan."""
+    try:
+        current = production_archive_inventory(repository.root)
+    except ArchiveInventoryError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if current["inventory_identity"] != body.inventory_identity:
+        raise HTTPException(status_code=409, detail="repair plan is stale")
+    requested = body.symbol.upper()
+    rows = {item["symbol"]: item for item in current["datasets"]}
+    row = rows.get(requested)
+    if row is None:
+        raise HTTPException(
+            status_code=422, detail=f"unknown archive symbol: {requested}"
+        )
+    executable_operations = {
+        "acquire_official_partition",
+        "reverify_existing_partition",
+    }
+    if not any(
+        item.get("operation") in executable_operations
+        for item in row["repair_plan"]
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=f"no executable repair is currently planned for {requested}",
+        )
+    # Dispatch through the existing durable, bounded archive-sync job boundary.
+    # The worker refreshes official source metadata and atomically publishes
+    # verified results while preserving reusable admitted partitions.
+    return create_archive_sync_job(symbol=requested, repository=repository, store=store)
 
 
 @app.post(

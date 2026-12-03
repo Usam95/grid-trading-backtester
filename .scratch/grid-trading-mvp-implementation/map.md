@@ -4,7 +4,8 @@
 
 Ticket numbers are globally unique across the Backtester and
 backtester-azure-infra repositories. Azure occupies Tickets 108–111; this
-Backtester follow-up uses 112–114. Future allocations must follow
+Backtester follow-up uses 112–114 and 116. Ticket 115 is occupied by the active
+`codex/ticket-115-side-specific-activation` branch. Future allocations must follow
 `docs/agents/issue-tracker.md` and inspect both repositories' maps, issue files,
 active branches, and worktrees before reserving a number.
 
@@ -105,6 +106,16 @@ active branches, and worktrees before reserving a number.
   exposure check. No holdout values were accessed; no replacement interval is
   selected. This proposal is separate from Tickets 112 and 113 and is not
   approved for implementation.
+
+- Ticket 116 — resolved: inventory and verify production archive manifests and
+  partition checksums, report descriptive and strict-replay readiness, and
+  provide stale-plan-checked per-symbol repair dispatch through the existing
+  durable sync path. All ten symbols were refreshed through 2026-12-03 UTC;
+  the dated inventory records zero pending partitions, a common verified
+  ten-symbol range from 2024-05-23 to 2026-12-03, and 89 older official
+  source-quality findings kept outside strict replay. Historical research
+  remains unchanged.
+  See [Ticket 116](issues/116-inventory-production-archive-readiness-before-research-restart.md).
 
 - Ticket 104 — resolved on `codex/ticket-104-research-e2e-validation`, based on
   integration commit `c8ba39dfd985421bead655fae315dc2ff29f888a`; feature branch
@@ -571,6 +582,8 @@ current checkout, the ticket files and this snapshot are authoritative:
   decision workflow and exact evidence lookup. Ticket 114 is resolved and
   integrated; it blocks no current ticket and must not be
   implemented before approval.
+  Ticket 116 is resolved for production-archive inventory and explicit repair
+  execution. Remaining archive findings are documented; no research restarted.
 - Tickets 62–66, 68–92 are resolved; Ticket 67 is `wontfix` by user decision.
 - Ticket 79's three-sample raw capacity run was refreshed against the current
   workstation/source/dependency identities for Ticket 59; Ticket 92 remains
