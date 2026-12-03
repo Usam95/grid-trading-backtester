@@ -13,13 +13,12 @@ ticket.
 
 **Blocked by:** 101, 103 (both resolved).
 
-**Blocks:** None while this proposal awaits human approval. If approved, it must
-gate future promotion claims that rely on an unseen holdout.
+**Blocks:** Promotion claims that rely on an unseen holdout.
 
-**Status:** ready-for-human
+**Status:** resolved
 
-This is a proposal for a remaining integrity gap, not authorization to begin
-implementation, run a qualification, or designate any future holdout.
+The operator approved implementation on 2026-12-03. This approval does not
+authorize a qualification run or designate any future holdout.
 
 ## Evidence and existing controls
 
@@ -87,23 +86,23 @@ implementation or requalification under this proposal.
 
 ## Acceptance criteria
 
-- [ ] A deterministic metadata-only regression proves an overlapping historical
+- [x] A deterministic metadata-only regression proves an overlapping historical
       source range remains exposed when represented through a newly derived
       dataset identity.
-- [ ] Exact half-open boundary and symbol/resolution cases distinguish true
+- [x] Exact half-open boundary and symbol/resolution cases distinguish true
       overlap from adjacent non-overlapping ranges.
-- [ ] Missing, legacy, or conflicting lineage is `unknown`/`exposed` and cannot
+- [x] Missing, legacy, or conflicting lineage is `unknown`/`exposed` and cannot
       pass an unseen-holdout gate.
-- [ ] Existing artifact and decision metadata is inventoried without reading
+- [x] Existing artifact and decision metadata is inventoried without reading
       holdout values; the known Tickets 49–51 exposure is not silently cleared.
-- [ ] The holdout-freeze path checks and binds the exposure snapshot before any
+- [x] The holdout-freeze path checks and binds the exposure snapshot before any
       runner starts, while retaining Ticket 103's atomic single-family
       consumption and recovery behavior.
-- [ ] Concurrent claims and restart/reopen behavior cannot bypass or stale the
+- [x] Concurrent claims and restart/reopen behavior cannot bypass or stale the
       exposure check.
-- [ ] Tests use synthetic metadata and prove no runner is invoked on exposed or
+- [x] Tests use synthetic metadata and prove no runner is invoked on exposed or
       unknown ranges. No real holdout values are accessed.
-- [ ] No calendar, future holdout interval, or qualification outcome is chosen
+- [x] No calendar, future holdout interval, or qualification outcome is chosen
       by the implementation agent.
 
 ## Non-goals
@@ -122,3 +121,18 @@ implementation or requalification under this proposal.
   `codex/ticket-114-historical-holdout-exposure-guard`
 - Keep implementation unstarted until a human approves this proposal and its
   data-exposure taxonomy.
+
+## Answer
+
+Implemented an immutable backend exposure snapshot and bound it to new holdout
+freezes. The initial inventory marks the Tickets 49–51 full-window research
+range exposed and the separate Ticket 112 archive-wide audit range unknown.
+Source lineage and exact half-open range are checked when the freeze is made
+and again in the existing SQLite transaction before a runner starts. A claimed
+intent cannot be resumed by another live evaluator. Failed intents retain
+explicit restart recovery; a process that dies while still `CLAIMED` now needs
+a separate stopped-worker recovery procedure before retry.
+
+Verification: 67 focused Ticket 114, Ticket 103, and Ticket 20 tests passed;
+Ruff and `git diff --check` passed. Tests use synthetic metadata and runners.
+No replacement interval or qualification outcome was selected.
