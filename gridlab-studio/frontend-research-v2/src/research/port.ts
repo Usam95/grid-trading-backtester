@@ -77,7 +77,9 @@ export type ResearchResultSectionResponse =
   | components["schemas"]["ResearchResultSectionResponse"];
 export type ResearchGridTradeSectionResponse = components["schemas"]["ResearchGridTradeSectionResponse"];
 export type ResearchGridTradeSectionPayload = ResearchGridTradeSectionResponse["payload"];
-export type ResearchGridTradeBarsResponse = components["schemas"]["ResearchGridTradeBarsResponse"];
+export type ResearchGridTradeBarsResponse =
+  | components["schemas"]["ResearchGridTradeBarsComputed"]
+  | components["schemas"]["ResearchGridTradeBarsUnavailable"];
 
 export type LifecycleState = ResearchProject["lifecycle_state"];
 export type ResumeStep = ResearchProject["resume_step"];

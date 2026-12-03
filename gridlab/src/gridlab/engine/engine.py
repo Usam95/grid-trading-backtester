@@ -459,6 +459,7 @@ class BacktestEngine:
                 client_tag=order.client_tag,
                 reason=reason,
                 grid_provenance=order.grid_provenance,
+                fee_asset=cfg.quote_currency,
             )
             ledger.apply_fill(fill, bar_index=idx)
             fills_log.append(fill)
@@ -568,7 +569,12 @@ class BacktestEngine:
             equity_before = ledger.equity(liq_price)
             fee_rate = self.fee_model.rate(Liquidity.TAKER) + cfg.margin.liquidation_fee_frac
             fill = ledger.force_flatten_fill(
-                liq_price, fee_rate, candle.timestamp, idx, "liquidation"
+                liq_price,
+                fee_rate,
+                candle.timestamp,
+                idx,
+                "liquidation",
+                fee_asset=cfg.quote_currency,
             )
             if fill is not None:
                 ledger.apply_fill(fill, bar_index=idx)
@@ -676,6 +682,7 @@ class BacktestEngine:
                     timestamp=c0.timestamp,
                     bar_index=0,
                     reason="bootstrap",
+                    fee_asset=cfg.quote_currency,
                 )
                 ledger.apply_fill(boot, bar_index=0)
                 fills_log.append(boot)

@@ -19,6 +19,7 @@ async function openGridTrades(page: Page, request: APIRequestContext): Promise<v
 }
 
 test("drives the canonical grid and trade evidence: pan, zoom, crosshair, layers, aggregate expansion, and drill-down", async ({ page, request }, testInfo) => {
+  test.skip(process.env.TICKET58_FULL_HISTORY === "1", "The full-history run uses the dedicated timing case.");
   await page.setViewportSize({ width: 1280, height: 900 });
   await openGridTrades(page, request);
 
@@ -84,7 +85,7 @@ test("drives the canonical grid and trade evidence: pan, zoom, crosshair, layers
   const inspector = page.getByRole("complementary", { name: "Evidence inspector" });
   await expect(inspector.getByText("Engine fill")).toBeVisible();
   await expect(inspector.getByText("Fee asset", { exact: true })).toBeVisible();
-  await expect(inspector.getByText(/Unavailable: the canonical fill does not record the asset/)).toBeVisible();
+  await expect(inspector.getByText(/EUR \(simulated quote denomination\)/)).toBeVisible();
   await expect(chart.locator('[aria-pressed="true"]')).toHaveCount(1);
 
   await page.screenshot({ path: testInfo.outputPath("ticket-58-desktop.png"), fullPage: true });
@@ -92,6 +93,7 @@ test("drives the canonical grid and trade evidence: pan, zoom, crosshair, layers
 });
 
 test("keeps the evidence chart, table, and inspector usable at a 390 px viewport", async ({ page, request }, testInfo) => {
+  test.skip(process.env.TICKET58_FULL_HISTORY === "1", "The full-history run uses the dedicated timing case.");
   await page.setViewportSize({ width: 390, height: 844 });
   await openGridTrades(page, request);
 
@@ -101,4 +103,45 @@ test("keeps the evidence chart, table, and inspector usable at a 390 px viewport
   await page.getByRole("button", { name: "Inspect Sell fill 1 of order" }).first().click();
   await expect(page.getByRole("complementary", { name: "Evidence inspector" }).getByText("Engine fill")).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("ticket-58-narrow.png"), fullPage: true });
+});
+
+test("measures the bounded full-history chart and exact expansion", async ({ page, request }) => {
+  test.skip(process.env.TICKET58_FULL_HISTORY !== "1", "Run only for the declared 525,600-bar qualification.");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const response = await request.get(`/api/studio/research/projects/${SEEDED_PROJECT}/results/catalogue`);
+  expect(response.ok()).toBeTruthy();
+  const catalogue = await response.json() as {
+    items: Array<{ job_type: string; candidates: Array<{ links: { result: string | null } }> }>;
+  };
+  const search = catalogue.items.find((item) => item.job_type === "parameter_search_family");
+  const candidate = search?.candidates.find((item) => item.links.result);
+  expect(candidate?.links.result).toBeTruthy();
+
+  const renderStarted = Date.now();
+  await page.goto(`/research-v2/${candidate!.links.result}&section=grid_and_trades`);
+  const chart = page.getByRole("img", { name: /Evidence chart/ });
+  await expect(chart).toBeVisible();
+  const renderMs = Date.now() - renderStarted;
+  await expect(page.getByText(/Showing \d+ points for 525600 source bars/)).toBeVisible();
+
+  const beforeZoom = await page.locator("#grid-trade-chart-help").textContent();
+  await chart.scrollIntoViewIfNeeded();
+  const box = await chart.boundingBox();
+  expect(box).not.toBeNull();
+  const zoomStarted = Date.now();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.wheel(0, -400);
+  await expect(page.locator("#grid-trade-chart-help")).not.toHaveText(beforeZoom!);
+  const zoomMs = Date.now() - zoomStarted;
+
+  const aggregate = chart.getByRole("button", { name: /Aggregate of \d+ source bars/ }).first();
+  const expandStarted = Date.now();
+  await aggregate.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText(/Exact source bars \d+ to \d+ are shown/)).toBeVisible();
+  const expandMs = Date.now() - expandStarted;
+  console.log(JSON.stringify({ ticket58_browser_full_history: { render_ms: renderMs, wheel_zoom_ms: zoomMs, exact_expansion_ms: expandMs } }));
+  expect(renderMs).toBeLessThanOrEqual(5000);
+  expect(zoomMs).toBeLessThanOrEqual(750);
+  expect(expandMs).toBeLessThanOrEqual(2000);
 });

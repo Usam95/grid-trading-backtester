@@ -29,5 +29,7 @@ export default function globalSetup(): void {
     execSync(`node "${vite}" build`, { cwd: CLASSIC_DIR, stdio: "inherit" });
   }
   execSync(`python "${TICKET57_SEED}"`, { cwd: ROOT, stdio: "inherit" });
-  execSync(`python "${TICKET58_SEED}"`, { cwd: ROOT, stdio: "inherit" });
+  if (process.env.TICKET58_REUSE_SEED !== "1") {
+    execSync(`python "${TICKET58_SEED}"`, { cwd: ROOT, stdio: "inherit" });
+  }
 }

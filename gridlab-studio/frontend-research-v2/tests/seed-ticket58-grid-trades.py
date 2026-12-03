@@ -10,6 +10,9 @@ is not production evidence.
 from __future__ import annotations
 
 import sys
+import json
+import os
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -47,12 +50,16 @@ from backend.schemas import (  # noqa: E402
     ResearchSearchTrial,
 )
 from backend.studio_runs import SqliteStudioRunStore  # noqa: E402
+from backend.research_results import (  # noqa: E402
+    build_search_trial_bar_range,
+    build_search_trial_section,
+)
 
 
 PROJECT_ID = "ticket-58-browser-grid"
 JOB_ID = "ticket-58-browser-search"
 EXECUTION_IDENTITY = "execution-ticket-58-browser"
-BARS = 5000
+BARS = int(os.environ.get("TICKET58_BARS", "5000"))
 
 
 def _candles() -> list[Candle]:
@@ -114,10 +121,13 @@ def _canonical_result(candles: list[Candle]):
 
 
 def main() -> None:
-    database = ROOT / "gridlab-studio" / ".studio" / "playwright.sqlite3"
+    database = Path(os.environ.get("TICKET58_DATABASE", str(ROOT / "gridlab-studio" / ".studio" / "playwright.sqlite3")))
     now = datetime(2026, 8, 30, 10, 0, tzinfo=timezone.utc)
     candles = _candles()
+    engine_started = time.perf_counter()
     result, strategy = _canonical_result(candles)
+    engine_seconds = time.perf_counter() - engine_started
+    projection_started = time.perf_counter()
     section = build_grid_trade_evidence(
         grid_trade_source_from_engine(
             result,
@@ -136,6 +146,7 @@ def main() -> None:
     )
     if not hasattr(section, "candles"):
         raise SystemExit(f"canonical trace unavailable: {section.reason_code}")
+    projection_seconds = time.perf_counter() - projection_started
 
     project = ResearchProject(
         id=PROJECT_ID,
@@ -169,11 +180,13 @@ def main() -> None:
         planned_engine_configuration_identity="engine-configuration-browser-58",
         engine_configuration_identity="engine-configuration-browser-58",
         execution_identity=EXECUTION_IDENTITY,
+        execution_state="executed",
         status="COMPLETED",
         result={
             "schema_version": "gridlab-run-evidence/browser-58",
             "provenance": {
                 "computed": True,
+                "execution_identity": EXECUTION_IDENTITY,
                 "required_sections": ["grid_and_trades"],
                 "unverified_sections": [],
             },
@@ -250,16 +263,103 @@ def main() -> None:
             cache_key="cache-browser-58",
         ),
         trials=[trial],
+        result_storage="artifacts",
         planned_trials=1,
         attempted_trials=1,
         completed_trials=1,
+        executed_trials=1,
         failed_trials=0,
         winner_eligible=False,
     )
     database.parent.mkdir(parents=True, exist_ok=True)
     with SqliteStudioRunStore(database) as store:
         store.save_project(project)
-        store.save_research_search_job(job)
+        artifact_started = time.perf_counter()
+        store.save_research_search_job(job, allow_legacy_embedded=False)
+        artifact_seconds = time.perf_counter() - artifact_started
+        if BARS == 525_600:
+            persisted = store.get_research_search_job_status(JOB_ID)
+            if persisted is None or not persisted.trials[0].result_id:
+                raise SystemExit("full-history artifact was not published")
+            section_call_seconds: dict[str, float] = {}
+            for method_name in (
+                "get_project",
+                "get_research_search_job_operator_status",
+                "get_research_search_trial",
+                "get_research_search_trial_artifact",
+                "migrate_research_result_payloads",
+            ):
+                original = getattr(store, method_name)
+
+                def timed(*args, _original=original, _name=method_name, **kwargs):
+                    started = time.perf_counter()
+                    try:
+                        return _original(*args, **kwargs)
+                    finally:
+                        section_call_seconds[_name] = section_call_seconds.get(_name, 0.0) + time.perf_counter() - started
+
+                setattr(store, method_name, timed)
+            route_started = time.perf_counter()
+            section_response = build_search_trial_section(
+                PROJECT_ID,
+                JOB_ID,
+                0,
+                "grid_and_trades",
+                store,
+                expected_result_id=persisted.trials[0].result_id,
+            )
+            section_seconds = time.perf_counter() - route_started
+            for method_name in section_call_seconds:
+                delattr(store, method_name)
+            section_bytes = len(section_response.model_dump_json().encode("utf-8"))
+            range_start = 1_000
+            range_end = range_start + 4_095
+            range_started = time.perf_counter()
+            range_response = build_search_trial_bar_range(
+                PROJECT_ID,
+                JOB_ID,
+                0,
+                range_start,
+                range_end,
+                store,
+                expected_result_id=persisted.trials[0].result_id,
+            )
+            range_seconds = time.perf_counter() - range_started
+            range_bytes = len(range_response.model_dump_json().encode("utf-8"))
+            chunk_stats = store._connection.execute(
+                "SELECT COUNT(*), COALESCE(SUM(length(payload_blob)), 0), "
+                "COALESCE(MAX(content_byte_length), 0) "
+                "FROM studio_research_trial_artifact_exact_chunks "
+                "WHERE artifact_id = ?",
+                (section_response.artifact_id,),
+            ).fetchone()
+            print(
+                json.dumps(
+                    {
+                        "ticket58_full_history": {
+                            "bars": BARS,
+                            "engine_seconds": round(engine_seconds, 3),
+                            "projection_seconds": round(projection_seconds, 3),
+                            "artifact_publish_seconds": round(artifact_seconds, 3),
+                            "initial_section_route_seconds": round(section_seconds, 3),
+                            "initial_section_call_seconds": {
+                                name: round(seconds, 3)
+                                for name, seconds in section_call_seconds.items()
+                            },
+                            "initial_section_json_bytes": section_bytes,
+                            "retained_points": section_response.payload.sampling.retained_point_count,
+                            "event_references": section_response.payload.sampling.event_anchor_bar_count,
+                            "exact_chunk_count": int(chunk_stats[0]),
+                            "exact_chunks_compressed_bytes": int(chunk_stats[1]),
+                            "largest_exact_chunk_raw_bytes": int(chunk_stats[2]),
+                            "range_bars": len(range_response.bars) if range_response.status == "computed" else 0,
+                            "range_route_seconds": round(range_seconds, 3),
+                            "range_response_json_bytes": range_bytes,
+                        }
+                    },
+                    sort_keys=True,
+                )
+            )
 
 
 if __name__ == "__main__":

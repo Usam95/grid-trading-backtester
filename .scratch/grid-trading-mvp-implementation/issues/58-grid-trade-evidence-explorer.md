@@ -179,3 +179,29 @@ Unmet criteria and blockers:
 - **Safety events:** the scenario produces no liquidation or blocked-exposure record, so safety evidence is covered only by fixtures.
 - **Performance in a browser:** the initial section is above the 1 MiB target, and zoom timing in jsdom is high. Real-browser timing at 4,096 points is needed.
 - **Fee provenance risk:** the projection's `fee_asset` default is still quote-denominated. It is never presented as observed, but it remains a projection assumption.
+
+## Answer (continuation, 2026-12-03, branch `codex/ticket-58-grid-trade-explorer`)
+
+Status: **still open and not merged**. The interrupted follow-up now stores exact
+bars in 1,024-bar immutable chunks with a content-identified manifest, keeps the
+initial section below 1 MiB, reads only intersecting chunks for a range, and
+rejects corrupt chunks. A canonical simulated quote-denominated fee now carries
+its actual source asset through the fill and projection; missing or unsupported
+fee assets remain explicitly unavailable. A canonical liquidation reaches the
+selected-result section route. These changes are supported by the focused
+Ticket 58 backend tests, but non-quote fee accounting is not implemented.
+
+The artifact-first 525,600-bar qualification stored 514 chunks (9,488,838
+compressed bytes). A 4,096-bar cross-chunk request loaded 31,091 compressed
+bytes and returned 679,075 JSON bytes in 0.075 s in a fresh backend process.
+The real-backend browser case measured 730 ms to chart visibility, 386 ms for
+wheel zoom, and 543 ms for exact expansion. Criterion 7 is now supported by
+the declared budgets on the production publication path. See
+`analysis-reports/ticket-58-full-history-performance.md` for the legacy
+migration and generator-process timing limitations.
+
+Criterion 3 remains open because the canonical simulator cannot charge a
+non-quote fee asset without extending economic accounting. Legacy embedded
+result migration can take over 40 s on this generated workload, but the
+artifact-first publication path's first section read met the budget. Ticket 60
+remains blocked until criterion 3 and the remaining acceptance review close.

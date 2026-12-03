@@ -3795,7 +3795,9 @@ GridTradeReasonCode = Literal[
     "serialization_budget_exceeded",
     "source_identity_mismatch",
     "fee_asset_not_recorded_by_canonical_source",
+    "non_quote_fee_asset_not_supported_by_canonical_engine",
     "exact_source_budget_exceeded",
+    "exact_source_storage_budget_exceeded",
 ]
 GridTradeItemT = TypeVar("GridTradeItemT", bound="_Block")
 
@@ -3910,10 +3912,24 @@ class GridTradeExactBar(_Block):
     event_anchor_ids: list[str] = Field(default_factory=list)
 
 
+class GridTradeExactChunkDescriptor(_Block):
+    chunk_index: int = Field(ge=0)
+    start_bar_index: int = Field(ge=0)
+    end_bar_index: int = Field(ge=0)
+    bar_count: int = Field(ge=1)
+    content_digest: str
+    content_byte_length: int = Field(ge=0)
+    payload_digest: str
+    payload_byte_length: int = Field(ge=0)
+
+
 class GridTradeExactSourceComputed(_Block):
     status: Literal["computed"] = "computed"
     bar_count: int = Field(ge=0)
     max_bars_per_request: int = Field(ge=1)
+    chunk_size_bars: Optional[int] = Field(default=None, ge=1)
+    manifest_identity: Optional[str] = None
+    chunks: list[GridTradeExactChunkDescriptor] = Field(default_factory=list)
 
 
 GridTradeExactSourceDimension = Annotated[
@@ -4161,26 +4177,50 @@ class GridTradeEvidenceSection(_Block):
     exact_bars: list[GridTradeExactBar] = Field(default_factory=list)
 
 
-class ResearchGridTradeBarsResponse(_Block):
-    """One bounded, identity-checked range of exact source bars from an immutable result."""
+class ResearchGridTradeBarsComputed(_Block):
+    """A bounded, verified range of exact source bars from an immutable result."""
 
     result_id: str
     project_id: str
     job_id: str
-    candidate_ordinal: Optional[int] = Field(default=None, ge=0)
+    candidate_ordinal: int = Field(ge=0)
     section: Literal["grid_and_trades"]
-    artifact_id: Optional[str] = None
-    artifact_digest: Optional[str] = None
-    source_trace_identity: Optional[str] = None
-    status: Literal["computed", "unavailable"]
-    reason_code: Optional[GridTradeReasonCode] = None
-    detail: Optional[str] = None
+    artifact_id: str
+    artifact_digest: str
+    dataset_identity: str
+    range_identity: str
+    execution_identity: str
+    source_trace_identity: str
+    manifest_identity: Optional[str] = None
+    status: Literal["computed"] = "computed"
     requested_start_bar_index: int = Field(ge=0)
     requested_end_bar_index: int = Field(ge=0)
-    start_bar_index: Optional[int] = Field(default=None, ge=0)
-    end_bar_index: Optional[int] = Field(default=None, ge=0)
+    start_bar_index: int = Field(ge=0)
+    end_bar_index: int = Field(ge=0)
     max_bars_per_request: int = Field(ge=1)
-    bars: list[GridTradeExactBar] = Field(default_factory=list)
+    bars: list[GridTradeExactBar]
+
+
+class ResearchGridTradeBarsUnavailable(_Block):
+    """Exact source bars could not be returned for the declared request."""
+
+    result_id: str
+    project_id: str
+    job_id: str
+    candidate_ordinal: int = Field(ge=0)
+    section: Literal["grid_and_trades"]
+    status: Literal["unavailable"] = "unavailable"
+    reason_code: GridTradeReasonCode
+    detail: str
+    requested_start_bar_index: int = Field(ge=0)
+    requested_end_bar_index: int = Field(ge=0)
+    max_bars_per_request: int = Field(ge=1)
+
+
+ResearchGridTradeBarsResponse = Annotated[
+    Union[ResearchGridTradeBarsComputed, ResearchGridTradeBarsUnavailable],
+    Field(discriminator="status"),
+]
 
 
 class GridTradeSectionUnavailable(_Block):

@@ -20,7 +20,10 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
-from backend.research_grid_trade_evidence import legacy_grid_trade_unavailable
+from backend.research_grid_trade_evidence import (
+    GRID_TRADE_EVIDENCE_SCHEMA_VERSION,
+    legacy_grid_trade_unavailable,
+)
 
 RESULT_ARTIFACT_SCHEMA = "research-trial-artifact/v1"
 # A legacy embedded result can predate the typed evidence envelope entirely.
@@ -43,6 +46,12 @@ ARTIFACT_SECTIONS = (
     "compare",
 )
 ARTIFACT_IDENTITY_SECTIONS = frozenset(("overview",))
+EXACT_BAR_CHUNK_SIZE = 1024
+EXACT_BAR_CHUNK_RAW_BYTE_BUDGET = 1024 * 1024
+EXACT_BAR_CHUNK_COMPRESSED_BYTE_BUDGET = 1024 * 1024
+EXACT_BAR_MANIFEST_BYTE_BUDGET = 256 * 1024
+EXACT_BAR_TOTAL_COMPRESSED_BYTE_BUDGET = 64 * 1024 * 1024
+GRID_TRADE_INITIAL_SECTION_BYTE_BUDGET = 1024 * 1024
 _REGIME_EVIDENCE_SUMMARY_KEYS = (
     "schema_version",
     "evidence_id",
@@ -379,6 +388,211 @@ def artifact_manifest_identity_payload(record: Mapping[str, Any]) -> dict[str, A
     }
 
 
+def exact_bar_manifest_identity(
+    *,
+    identity: Mapping[str, Any],
+    bar_count: int,
+    chunk_size_bars: int,
+    chunks: list[Mapping[str, Any]],
+) -> str:
+    payload = {
+        "identity": dict(identity),
+        "bar_count": bar_count,
+        "chunk_size_bars": chunk_size_bars,
+        "chunks": chunks,
+    }
+    return hashlib.sha256(canonical_json(payload)).hexdigest()
+
+
+def _externalize_grid_trade_exact_bars(
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Move exact source bars out of the initial section into immutable chunks."""
+    source = payload.get("exact_source")
+    exact_bars = payload.get("exact_bars")
+    if (
+        not isinstance(source, dict)
+        or source.get("status") != "computed"
+        or not isinstance(exact_bars, list)
+        or not exact_bars
+    ):
+        return payload, []
+    bar_count = source.get("bar_count")
+    if type(bar_count) is not int or bar_count != len(exact_bars):
+        raise ResultArtifactIntegrityError(
+            "exact bar count does not match its source manifest"
+        )
+
+    chunks: list[dict[str, Any]] = []
+    descriptors: list[dict[str, Any]] = []
+    total_payload_bytes = 0
+    for chunk_index, start in enumerate(range(0, bar_count, EXACT_BAR_CHUNK_SIZE)):
+        values = exact_bars[start : start + EXACT_BAR_CHUNK_SIZE]
+        raw = canonical_json(values)
+        if len(raw) > EXACT_BAR_CHUNK_RAW_BYTE_BUDGET:
+            unavailable = {
+                "status": "unavailable",
+                "reason_code": "exact_source_storage_budget_exceeded",
+                "detail": (
+                    "An exact-bar chunk exceeds the declared 1 MiB uncompressed chunk budget."
+                ),
+            }
+            return {
+                **payload,
+                "exact_source": unavailable,
+                "exact_bars": [],
+            }, []
+        compressed = stream_compressed_json(values)
+        if len(compressed) > EXACT_BAR_CHUNK_COMPRESSED_BYTE_BUDGET:
+            return {
+                **payload,
+                "exact_source": {
+                    "status": "unavailable",
+                    "reason_code": "exact_source_storage_budget_exceeded",
+                    "detail": "An exact-bar chunk exceeds the declared 1 MiB compressed chunk budget.",
+                },
+                "exact_bars": [],
+            }, []
+        total_payload_bytes += len(compressed)
+        if total_payload_bytes > EXACT_BAR_TOTAL_COMPRESSED_BYTE_BUDGET:
+            unavailable = {
+                "status": "unavailable",
+                "reason_code": "exact_source_storage_budget_exceeded",
+                "detail": (
+                    "Exact bars exceed the declared 64 MiB compressed artifact budget."
+                ),
+            }
+            return {
+                **payload,
+                "exact_source": unavailable,
+                "exact_bars": [],
+            }, []
+        content_digest = hashlib.sha256(raw).hexdigest()
+        payload_digest = hashlib.sha256(compressed).hexdigest()
+        descriptor = {
+            "chunk_index": chunk_index,
+            "start_bar_index": start,
+            "end_bar_index": start + len(values) - 1,
+            "bar_count": len(values),
+            "content_digest": content_digest,
+            "content_byte_length": len(raw),
+            "payload_digest": payload_digest,
+            "payload_byte_length": len(compressed),
+        }
+        descriptors.append(descriptor)
+        chunks.append({**descriptor, "payload_blob": compressed})
+
+    source = {
+        **source,
+        "chunk_size_bars": EXACT_BAR_CHUNK_SIZE,
+        "manifest_identity": exact_bar_manifest_identity(
+            identity=payload.get("identity", {}),
+            bar_count=bar_count,
+            chunk_size_bars=EXACT_BAR_CHUNK_SIZE,
+            chunks=descriptors,
+        ),
+        "chunks": descriptors,
+    }
+    if len(canonical_json(source)) > EXACT_BAR_MANIFEST_BYTE_BUDGET:
+        return {
+            **payload,
+            "exact_source": {
+                "status": "unavailable",
+                "reason_code": "exact_source_storage_budget_exceeded",
+                "detail": "The exact-bar manifest exceeds its declared 256 KiB budget.",
+            },
+            "exact_bars": [],
+        }, []
+    prepared = {**payload, "exact_source": source, "exact_bars": []}
+    if len(canonical_json(prepared)) > GRID_TRADE_INITIAL_SECTION_BYTE_BUDGET:
+        return {
+            "status": "unavailable",
+            "schema_version": GRID_TRADE_EVIDENCE_SCHEMA_VERSION,
+            "reason_code": "serialization_budget_exceeded",
+            "detail": (
+                "The initial grid and trade section exceeds its declared 1 MiB JSON budget."
+            ),
+        }, []
+    return prepared, chunks
+
+
+def _verify_exact_bar_chunks(
+    payload: Mapping[str, Any], chunks: list[Mapping[str, Any]]
+) -> None:
+    source = payload.get("exact_source")
+    if not isinstance(source, Mapping) or source.get("status") != "computed":
+        if chunks:
+            raise ResultArtifactIntegrityError(
+                "exact bar chunks exist without a computed source manifest"
+            )
+        return
+    descriptors = source.get("chunks")
+    if not isinstance(descriptors, list):
+        raise ResultArtifactIntegrityError("exact bar chunk manifest is invalid")
+    persisted_descriptors = [
+        {key: chunk[key] for key in chunk if key != "payload_blob"}
+        for chunk in chunks
+    ]
+    if descriptors != persisted_descriptors:
+        raise ResultArtifactIntegrityError(
+            "exact bar chunk manifest disagrees with its immutable payloads"
+        )
+    if not chunks:
+        if source.get("bar_count", 0) != 0:
+            raise ResultArtifactIntegrityError(
+                "computed exact source has no persisted chunks"
+            )
+        return
+    expected_manifest = exact_bar_manifest_identity(
+        identity=payload.get("identity", {}),
+        bar_count=int(source.get("bar_count", -1)),
+        chunk_size_bars=int(source.get("chunk_size_bars", -1)),
+        chunks=descriptors,
+    )
+    if source.get("manifest_identity") != expected_manifest:
+        raise ResultArtifactIntegrityError(
+            "exact bar chunk manifest identity failed integrity check"
+        )
+    expected_start = 0
+    for chunk in chunks:
+        compressed = chunk.get("payload_blob")
+        if (
+            not isinstance(compressed, bytes)
+            or len(compressed) != chunk.get("payload_byte_length")
+            or hashlib.sha256(compressed).hexdigest() != chunk.get("payload_digest")
+        ):
+            raise ResultArtifactIntegrityError("exact bar chunk payload is corrupt")
+        try:
+            raw = gzip.decompress(compressed)
+            values = json.loads(raw.decode("utf-8"))
+        except (OSError, EOFError, ValueError, json.JSONDecodeError) as exc:
+            raise ResultArtifactIntegrityError(
+                "exact bar chunk payload cannot be decoded"
+            ) from exc
+        if (
+            len(raw) != chunk.get("content_byte_length")
+            or hashlib.sha256(raw).hexdigest() != chunk.get("content_digest")
+            or not isinstance(values, list)
+            or len(values) != chunk.get("bar_count")
+            or chunk.get("start_bar_index") != expected_start
+            or chunk.get("end_bar_index")
+            != expected_start + len(values) - 1
+            or any(
+                not isinstance(value, Mapping)
+                or value.get("bar_index") != expected_start + offset
+                for offset, value in enumerate(values)
+            )
+        ):
+            raise ResultArtifactIntegrityError(
+                "exact bar chunk content failed integrity check"
+            )
+        expected_start += len(values)
+    if expected_start != source.get("bar_count"):
+        raise ResultArtifactIntegrityError(
+            "exact bar chunks do not cover the declared source range"
+        )
+
+
 def artifact_manifest_identity(record: Mapping[str, Any]) -> tuple[str, int]:
     """Hash the stable identity envelope without including mutable payloads."""
     encoded = canonical_json(artifact_manifest_identity_payload(record))
@@ -628,22 +842,6 @@ def build_artifact_record(
     job: Any, trial: Any, result: dict[str, Any], *, verify: bool = True
 ) -> dict[str, Any]:
     """Build immutable metadata and compressed section bytes for one trial."""
-    section_records: dict[str, dict[str, Any]] = {}
-    section_bytes: dict[str, bytes] = {}
-    summary: dict[str, Any] | None = None
-    for section, payload in iter_partition_payloads(result):
-        data = stream_compressed_json(payload)
-        section_bytes[section] = data
-        section_records[section] = {
-            "digest": hashlib.sha256(data).hexdigest(),
-            "byte_length": len(data),
-        }
-        if section == "overview":
-            summary = payload
-    if summary is None:
-        raise ResultArtifactIntegrityError(
-            "research artifact overview was not constructed"
-        )
     result_digest, result_byte_length, result_id = result_digest_length_and_identity(
         project_id=job.project_id,
         job_id=job.id,
@@ -658,9 +856,34 @@ def build_artifact_record(
         raise ResultArtifactIntegrityError(
             f"trial result identity does not match its result: {job.id}:{trial.ordinal}"
         )
+    section_records: dict[str, dict[str, Any]] = {}
+    section_bytes: dict[str, bytes] = {}
+    exact_bar_chunks: list[dict[str, Any]] = []
+    summary: dict[str, Any] | None = None
+    for section, payload in iter_partition_payloads(result):
+        if section == "grid_and_trades":
+            payload, exact_bar_chunks = _externalize_grid_trade_exact_bars(payload)
+        data = stream_compressed_json(payload)
+        section_bytes[section] = data
+        section_records[section] = {
+            "digest": hashlib.sha256(data).hexdigest(),
+            "byte_length": len(data),
+        }
+        if section == "overview":
+            summary = payload
+    if summary is None:
+        raise ResultArtifactIntegrityError(
+            "research artifact overview was not constructed"
+        )
     manifest = canonical_json(section_records)
     manifest_digest = hashlib.sha256(manifest).hexdigest()
-    artifact_byte_length = sum(len(data) for data in section_bytes.values())
+    exact_bar_chunk_byte_length = sum(
+        int(chunk["payload_byte_length"]) for chunk in exact_bar_chunks
+    )
+    artifact_byte_length = (
+        sum(len(data) for data in section_bytes.values())
+        + exact_bar_chunk_byte_length
+    )
     artifact_id = artifact_identity(result_id, result_digest, result_byte_length)
     build_provenance = getattr(job.identity, "build_provenance", None)
     if build_provenance is not None and hasattr(build_provenance, "model_dump"):
@@ -677,6 +900,8 @@ def build_artifact_record(
         "manifest_byte_length": len(manifest),
         "sections": section_records,
         "section_bytes": section_bytes,
+        "exact_bar_chunks": exact_bar_chunks,
+        "exact_bar_chunk_byte_length": exact_bar_chunk_byte_length,
         "summary": summary,
         "project_id": job.project_id,
         "source_job_id": job.id,
@@ -755,6 +980,7 @@ def verify_artifact_record(
         )
 
     overview_payload: dict[str, Any] | None = None
+    grid_trade_payload: dict[str, Any] | None = None
     audit_payload: dict[str, Any] | None = None
     for section in ARTIFACT_SECTIONS:
         descriptor = sections.get(section)
@@ -795,6 +1021,8 @@ def verify_artifact_record(
             )
         if section == "overview":
             overview_payload = decoded_payload
+        elif section == "grid_and_trades":
+            grid_trade_payload = decoded_payload
         elif section == "evidence_and_audit":
             audit_payload = decoded_payload
 
@@ -806,6 +1034,17 @@ def verify_artifact_record(
         fail(
             f"research artifact audit section is incomplete: {record.get('artifact_id')}"
         )
+
+    exact_bar_chunks = record.get("exact_bar_chunks")
+    if exact_bar_chunks is not None and "grid_and_trades" in requested_sections:
+        if grid_trade_payload is None or not isinstance(exact_bar_chunks, list):
+            fail(
+                f"research artifact exact-bar chunks are incomplete: {record.get('artifact_id')}"
+            )
+        try:
+            _verify_exact_bar_chunks(grid_trade_payload, exact_bar_chunks)
+        except ResultArtifactIntegrityError as exc:
+            fail(f"research artifact exact-bar manifest failed integrity: {exc}")
 
     summary = record.get("summary")
     if (
@@ -887,8 +1126,17 @@ def verify_artifact_record(
         int(descriptor["byte_length"])
         for descriptor in sections.values()
         if isinstance(descriptor, dict) and type(descriptor.get("byte_length")) is int
-    )
+    ) + int(record.get("exact_bar_chunk_byte_length", 0))
     loaded_artifact_bytes = sum(len(payload) for payload in section_bytes.values())
+    loaded_exact_chunk_bytes = (
+        sum(
+            int(chunk.get("payload_byte_length", 0))
+            for chunk in exact_bar_chunks
+            if isinstance(chunk, Mapping)
+        )
+        if isinstance(exact_bar_chunks, list)
+        else None
+    )
     manifest_identity_digest = record.get("manifest_identity_digest")
     manifest_identity_byte_length = record.get("manifest_identity_byte_length")
     if manifest_identity_digest is not None:
@@ -922,6 +1170,12 @@ def verify_artifact_record(
         or len(manifest) != record.get("manifest_byte_length")
         or declared_artifact_bytes != record.get("artifact_byte_length")
         or requested_sections == set(ARTIFACT_SECTIONS)
+        and loaded_exact_chunk_bytes is not None
+        and loaded_artifact_bytes + loaded_exact_chunk_bytes
+        != record.get("artifact_byte_length")
+        or requested_sections == set(ARTIFACT_SECTIONS)
+        and loaded_exact_chunk_bytes is None
+        and record.get("exact_bar_chunk_byte_length", 0) == 0
         and loaded_artifact_bytes != record.get("artifact_byte_length")
         or artifact_identity(
             str(record.get("result_id")),

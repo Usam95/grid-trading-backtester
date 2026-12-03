@@ -180,7 +180,13 @@ export function ResultsWorkspace({
         ordinal: selection.ordinal,
         resultId: selection.resultId,
         artifact: gridLoaded.artifact_id,
+        dataset: gridLoaded.payload.identity.dataset_identity,
+        range: gridLoaded.payload.identity.range_identity,
+        execution: gridLoaded.payload.identity.execution_identity,
         trace: gridLoaded.payload.identity.source_trace_identity,
+        manifest: gridLoaded.payload.exact_source?.status === "computed"
+          ? gridLoaded.payload.exact_source.manifest_identity
+          : null,
       };
       setExpansion({ status: "loading", start: range.start, end: range.end });
       try {
@@ -199,8 +205,14 @@ export function ResultsWorkspace({
           response.job_id === expected.job &&
           response.candidate_ordinal === expected.ordinal &&
           response.result_id === expected.resultId &&
-          response.artifact_id === expected.artifact &&
-          (response.status === "unavailable" || response.source_trace_identity === expected.trace);
+          (response.status === "unavailable" || (
+            response.artifact_id === expected.artifact &&
+            response.dataset_identity === expected.dataset &&
+            response.range_identity === expected.range &&
+            response.execution_identity === expected.execution &&
+            response.source_trace_identity === expected.trace &&
+            (response.manifest_identity ?? null) === (expected.manifest ?? null)
+          ));
         if (!identityMatches) {
           throw new Error("The backend returned exact bars for a different immutable result. They were not displayed.");
         }
@@ -208,8 +220,8 @@ export function ResultsWorkspace({
           setExpansion({ status: "unavailable", message: explainReason(response.reason_code, response.detail) });
           return;
         }
-        const bars = response.bars ?? [];
-        const end = response.end_bar_index ?? range.end;
+        const bars = response.bars;
+        const end = response.end_bar_index;
         if (!exactBarsMatchRange(bars, range.start, end)) {
           throw new Error("The backend returned an incomplete exact bar range. It was not displayed.");
         }

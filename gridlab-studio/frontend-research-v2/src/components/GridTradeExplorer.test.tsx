@@ -33,7 +33,7 @@ describe("GridTradeEvidence explorer", () => {
 
     expect(chart().getByRole("button", { name: /Buy fill 2 of order o1/ }).getAttribute("aria-pressed")).toBe("true");
     const inspector = screen.getByRole("complementary", { name: "Evidence inspector" });
-    expect(within(inspector).getByText("Unavailable: the canonical fill does not record the asset, so it is not assumed", { selector: "dd" })).toBeTruthy();
+    expect(within(inspector).getByText(/Unavailable: The canonical fill records a fee amount without an asset/, { selector: "dd" })).toBeTruthy();
     expect(within(inspector).getByText("Withheld without a proven fee asset", { selector: "dd" })).toBeTruthy();
     expect(within(inspector).getByText("fill-event:2", { selector: "dd" })).toBeTruthy();
   });
@@ -100,7 +100,7 @@ describe("GridTradeEvidence explorer", () => {
     fireEvent.keyDown(marker, { key: "Enter" });
 
     const inspector = screen.getByRole("complementary", { name: "Evidence inspector" });
-    expect(within(inspector).getByText(/This engine fill could not be matched one-to-one/, { selector: "dd" })).toBeTruthy();
+    expect(within(inspector).getAllByText(/This engine fill could not be matched one-to-one/, { selector: "dd" })).toHaveLength(2);
     expect(within(inspector).getByText(/Fill kind unknown: no placement record binds the order quantity\./, { selector: "dd" })).toBeTruthy();
   });
 

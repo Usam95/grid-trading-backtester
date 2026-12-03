@@ -7,17 +7,20 @@ historical search is required.
 
 from __future__ import annotations
 
+import copy
 import random
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from pydantic import TypeAdapter
 
 from gridlab.config.config import BacktestConfig
-from gridlab.config.models import FeeConfig, FillConfig, SlippageConfig
-from gridlab.core.enums import FillMode, Liquidity, Side
+from gridlab.config.models import FeeConfig, FillConfig, MarginConfig, SlippageConfig
+from gridlab.core.actions import EngineAction
+from gridlab.core.enums import FillMode, Liquidity, MarketType, Side
 from gridlab.core.events import OrderFilledEvent
 from gridlab.core.models import Candle, Fill
 from gridlab.data.source import InMemoryDataSource
@@ -27,6 +30,7 @@ from gridlab.engine.projection_accounting import (
     GridProjectionAccountingContext,
 )
 from gridlab.strategy.grid import GridStrategy
+from gridlab.strategy.base import Strategy
 from gridlab.strategy.policies.range import RollingRange, StaticRange
 from gridlab.strategy.policies.recenter import DriftRecenter
 from gridlab.strategy.policies.sizing import FixedBaseSizing
@@ -45,16 +49,24 @@ from backend.research_grid_trade_evidence import (
     grid_trade_source_from_engine,
     plan_candle_segments,
 )
-from backend.research_results import _section_response
+from backend.research_results import (
+    _section_response,
+    build_search_trial_bar_range,
+    build_search_trial_section,
+)
 from backend.schemas import (
     GridTradeEvidenceSection,
     GridTradeFeeComputed,
     GridTradeFeeUnavailable,
     GridTradeSectionPayload,
     GridTradeSectionUnavailable,
+    ResearchGridTradeBarsComputed,
     ResearchGridTradeSectionResponse,
     ResearchResultSectionAnyResponse,
 )
+from backend.studio_runs import SqliteStudioRunStore
+from test_ticket57_results_workspace import _completed_trial, _project
+from test_ticket88_research_artifacts import _artifact_job
 
 _PAYLOAD_ADAPTER: TypeAdapter[GridTradeSectionPayload] = TypeAdapter(
     GridTradeSectionPayload
@@ -237,8 +249,8 @@ def test_same_candle_fills_stay_distinct_and_resolve_to_engine_and_ledger_identi
     bound = [fill for fill in fills if fill.ledger_entry_id is not None]
     assert bound, "expected allocation-projection ledger identities for grid fills"
     for fill in bound:
-        assert fill.fee.status == "unavailable"
-        assert fill.fee.reason_code == "fee_asset_not_recorded_by_canonical_source"
+        assert fill.fee.status == "computed"
+        assert fill.fee.asset == "EUR"
         assert fill.grid_plan_epoch_id is not None
         assert fill.rung_id is not None
         assert fill.fill_kind in {"complete", "partial", "unknown"}
@@ -558,18 +570,25 @@ def test_fee_union_rejects_contradictory_states_and_withholds_unproven_assets() 
         )
 
     result, candles = _engine_run([100.0, 100.0, 60.0, 110.0, 110.0, 70.0, 110.0])
-    unproven = build_grid_trade_evidence(_source(result, candles))
+    computed = build_grid_trade_evidence(_source(result, candles))
+    assert all(
+        fill.fee.status == "computed" and fill.fee.asset == "EUR"
+        for fill in computed.fills.items
+    )
+    source = _source(result, candles)
+    missing_asset_events = [
+        replace(event, fill=replace(event.fill, fee_asset=None))
+        if isinstance(event, OrderFilledEvent)
+        else event
+        for event in source.events
+    ]
+    unproven = build_grid_trade_evidence(
+        replace(source, events=missing_asset_events)
+    )
     assert all(
         fill.fee.status == "unavailable"
         and fill.fee.reason_code == "fee_asset_not_recorded_by_canonical_source"
         for fill in unproven.fills.items
-    )
-    declared = build_grid_trade_evidence(
-        replace(_source(result, candles), fee_asset_recorded_by_source=True)
-    )
-    bound = [fill for fill in declared.fills.items if fill.ledger_entry_id is not None]
-    assert bound and all(
-        fill.fee.status == "computed" and fill.fee.asset == "EUR" for fill in bound
     )
 
 
@@ -617,3 +636,177 @@ def test_exact_source_beyond_its_budget_is_explicitly_unavailable(
     assert section.exact_source.status == "unavailable"
     assert section.exact_source.reason_code == "exact_source_budget_exceeded"
     assert section.exact_bars == []
+
+
+def test_exact_history_is_chunked_and_range_read_is_identity_bound(
+    tmp_path: Path,
+) -> None:
+    """Exact history is external to the section and read from bounded chunks."""
+    from backend.research_artifacts import ResultArtifactIntegrityError
+
+    result, candles = _engine_run([100.0] * 2_105)
+    source = _source(result, candles)
+    section = build_grid_trade_evidence(source)
+    assert isinstance(section, GridTradeEvidenceSection)
+    assert len(section.exact_bars) == len(candles)
+
+    project = _project("project-ticket58-chunks")
+    job = _artifact_job(project.id, "ticket58-chunks-job")
+    trial = _completed_trial(0)
+    trial_result = copy.deepcopy(trial.result)
+    trial_result["grid_trade_evidence"] = section.model_dump(mode="json")
+    trial = trial.model_copy(
+        update={
+            "result": trial_result,
+            "result_id": None,
+            "execution_identity": source.execution_identity,
+        }
+    )
+    job = job.model_copy(update={"trials": [trial, *job.trials[1:]]})
+
+    with SqliteStudioRunStore(tmp_path / "ticket58-chunks.sqlite3") as store:
+        store.save_project(project)
+        store.save_research_search_job(job)
+        persisted = store.get_research_search_job_status(job.id)
+        assert persisted is not None
+        persisted_trial = persisted.trials[0]
+        assert persisted_trial.result_id is not None
+
+        envelope = store.get_research_search_trial_artifact(
+            project.id,
+            job.id,
+            0,
+            "grid_and_trades",
+            expected_result_id=persisted_trial.result_id,
+        )
+        payload = envelope["payload"]
+        assert payload["exact_bars"] == []
+        assert payload["exact_source"]["bar_count"] == len(candles)
+        assert payload["exact_source"]["chunks"]
+        assert len(payload["exact_source"]["chunks"]) == 3
+
+        trace: list[str] = []
+        store._connection.set_trace_callback(trace.append)
+        response = build_search_trial_bar_range(
+            project.id,
+            job.id,
+            0,
+            1_020,
+            1_030,
+            store,
+            expected_result_id=persisted_trial.result_id,
+        )
+        store._connection.set_trace_callback(None)
+        assert response.status == "computed"
+        assert response.dataset_identity == source.dataset_identity
+        assert response.range_identity == source.range_identity
+        assert response.execution_identity == source.execution_identity
+        assert response.manifest_identity == payload["exact_source"]["manifest_identity"]
+        assert [bar.bar_index for bar in response.bars] == list(range(1_020, 1_031))
+        with pytest.raises(ValueError):
+            ResearchGridTradeBarsComputed.model_validate(
+                {key: value for key, value in response.model_dump().items() if key != "bars"}
+            )
+        section_blob_queries = [
+            statement
+            for statement in trace
+            if "payload_blob" in statement
+            and "studio_research_trial_artifact_sections" in statement
+        ]
+        assert len(section_blob_queries) == 1, "range reads should load the section once"
+
+        artifact_id = persisted_trial.artifact_id
+        assert artifact_id is not None
+        store._connection.execute(
+            "UPDATE studio_research_trial_artifact_exact_chunks SET payload_blob = ? "
+            "WHERE artifact_id = ? AND chunk_index = 1",
+            (b"corrupt", artifact_id),
+        )
+        store._connection.commit()
+        with pytest.raises(ResultArtifactIntegrityError):
+            build_search_trial_bar_range(
+                project.id,
+                job.id,
+                0,
+                1_020,
+                1_030,
+                store,
+                expected_result_id=persisted_trial.result_id,
+            )
+
+
+def test_canonical_liquidation_is_preserved_by_selected_result_section_route(
+    tmp_path: Path,
+) -> None:
+    class OneShotLong(Strategy):
+        def on_start(self, _context):
+            return [EngineAction.place_market(Side.BUY, 5.0)]
+
+        def on_bar(self, _context):
+            return []
+
+    candles = _candles([100.0, 100.0, 50.0])
+    config = BacktestConfig(
+        symbol="BTCEUR",
+        quote_currency="EUR",
+        initial_cash=100.0,
+        market_type=MarketType.FUTURES,
+        fees=FeeConfig(0.0, 0.0),
+        slippage=SlippageConfig(0.0, 0.0),
+        margin=MarginConfig(leverage=10.0, maintenance_margin_frac=0.005),
+    )
+    engine_result = BacktestEngine(config).run(
+        InMemoryDataSource(symbol="BTCEUR", _candles=candles), OneShotLong()
+    )
+    assert engine_result.liquidated
+    source = grid_trade_source_from_engine(
+        engine_result,
+        candles,
+        symbol="BTCEUR",
+        base_asset="BTC",
+        quote_asset="EUR",
+        dataset_identity="dataset:ticket58-liquidation",
+        range_identity="range:ticket58-liquidation",
+        execution_identity="execution:ticket58-liquidation",
+        epoch_records=[],
+        transition_records=[],
+        posture_evidence=None,
+    )
+    canonical = build_grid_trade_evidence(source)
+    assert isinstance(canonical, GridTradeEvidenceSection)
+    liquidation_events = [
+        item for item in canonical.safety_events.items if item.kind == "liquidation"
+    ]
+    assert liquidation_events
+    assert liquidation_events[0].bar_index == 2
+
+    project = _project("project-ticket58-liquidation")
+    job = _artifact_job(project.id, "ticket58-liquidation-job")
+    trial = _completed_trial(0)
+    trial_result = copy.deepcopy(trial.result)
+    trial_result["grid_trade_evidence"] = canonical.model_dump(mode="json")
+    trial = trial.model_copy(
+        update={
+            "result": trial_result,
+            "result_id": None,
+            "execution_identity": source.execution_identity,
+        }
+    )
+    job = job.model_copy(update={"trials": [trial, *job.trials[1:]]})
+    with SqliteStudioRunStore(tmp_path / "ticket58-liquidation.sqlite3") as store:
+        store.save_project(project)
+        store.save_research_search_job(job)
+        persisted = store.get_research_search_job_status(job.id)
+        assert persisted is not None
+        response = build_search_trial_section(
+            project.id,
+            job.id,
+            0,
+            "grid_and_trades",
+            store,
+            expected_result_id=persisted.trials[0].result_id,
+        )
+        assert isinstance(response, ResearchGridTradeSectionResponse)
+        assert [item.event_id for item in response.payload.safety_events.items] == [
+            item.event_id for item in liquidation_events
+        ]

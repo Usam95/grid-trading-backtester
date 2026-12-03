@@ -703,7 +703,12 @@ function Inspector({ section, entry, order }: { section: GridTradeSection; entry
     rows.push(["Lot", fill.lot_id ?? "Not recorded"]);
     rows.push(["Fill kind", fillKindLabel(fill.fill_kind)]);
     rows.push(["Engine reason", fillReasonLabel(fill.reason)]);
-    rows.push(["Fee asset", fill.fee.status === "computed" ? fill.fee.asset : "Unavailable: the canonical fill does not record the asset, so it is not assumed"]);
+    rows.push([
+      "Fee asset",
+      fill.fee.status === "computed"
+        ? `${fill.fee.asset} (simulated quote denomination)`
+        : `Unavailable: ${explainReason(fill.fee.reason_code, fill.fee.detail)}`,
+    ]);
     rows.push(["Fee amount", fill.fee.status === "computed" ? fill.fee.amount : "Withheld without a proven fee asset"]);
     if (fill.fee.status === "unavailable") rows.push(["Fee reason", explainReason(fill.fee.reason_code, fill.fee.detail)]);
     const obligation = fill.paired_obligation_id ? itemsOf(section.obligations).find((item) => item.obligation_id === fill.paired_obligation_id) : undefined;

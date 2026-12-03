@@ -71,6 +71,8 @@ export const REASON_EXPLANATIONS: Record<string, string> = {
   source_identity_mismatch: "The canonical source records disagree about identity, so this dimension is withheld.",
   fee_asset_not_recorded_by_canonical_source:
     "The canonical fill records a fee amount without an asset. The fee asset is withheld rather than assumed to be the quote asset.",
+  non_quote_fee_asset_not_supported_by_canonical_engine:
+    "The canonical simulator currently charges fees in the quote asset; non-quote fee accounting is unavailable.",
   exact_source_budget_exceeded:
     "This result has more source bars than the exact-source budget, so aggregate points cannot be expanded.",
 };
@@ -292,7 +294,7 @@ export function nearestAdaptationState(
   return best;
 }
 
-export type ExactBar = NonNullable<ResearchGridTradeBarsResponse["bars"]>[number];
+export type ExactBar = Extract<ResearchGridTradeBarsResponse, { status: "computed" }>["bars"][number];
 
 /** Aggregate points may be expanded only within the backend's per-request bar budget. */
 export const MAX_EXPANSION_BARS = 4096;

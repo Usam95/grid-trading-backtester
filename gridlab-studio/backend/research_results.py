@@ -19,8 +19,11 @@ from backend.research_grid_trade_evidence import (
     exact_bar_slice,
 )
 from backend.schemas import (
+    GridTradeExactBar,
     GridTradeSectionUnavailable,
     GridTradeUnavailable,
+    ResearchGridTradeBarsComputed,
+    ResearchGridTradeBarsUnavailable,
     ResearchGridTradeBarsResponse,
 )
 from urllib.parse import quote
@@ -71,6 +74,7 @@ RESULT_SECTIONS = list(ARTIFACT_SECTIONS)
 _GRID_TRADE_PAYLOAD_ADAPTER: TypeAdapter[GridTradeSectionPayload] = TypeAdapter(
     GridTradeSectionPayload
 )
+GRID_TRADE_EXACT_RANGE_RESPONSE_BYTE_BUDGET = 1024 * 1024
 SUPPORTED_JOB_FAMILIES = [
     "selected_configuration_run",
     "parameter_search_family",
@@ -1489,25 +1493,21 @@ def build_search_trial_bar_range(
         "result_id": section.result_id,
         "project_id": section.project_id,
         "job_id": section.job_id,
-        "candidate_ordinal": section.candidate_ordinal,
+        "candidate_ordinal": section.candidate_ordinal or ordinal,
         "section": "grid_and_trades",
-        "artifact_id": section.artifact_id,
-        "artifact_digest": section.artifact_digest,
         "requested_start_bar_index": start_bar_index,
         "requested_end_bar_index": end_bar_index,
         "max_bars_per_request": MAX_EXACT_BARS_PER_REQUEST,
     }
     if isinstance(typed, GridTradeSectionUnavailable):
-        return ResearchGridTradeBarsResponse(
+        return ResearchGridTradeBarsUnavailable(
             **base,
-            status="unavailable",
             reason_code=typed.reason_code,
             detail=typed.detail,
         )
     if isinstance(typed.exact_source, GridTradeUnavailable):
-        return ResearchGridTradeBarsResponse(
+        return ResearchGridTradeBarsUnavailable(
             **base,
-            status="unavailable",
             reason_code=typed.exact_source.reason_code,
             detail=typed.exact_source.detail,
         )
@@ -1515,29 +1515,54 @@ def build_search_trial_bar_range(
     if start_bar_index >= bar_count:
         raise ValueError("the requested exact bar range starts beyond the source bars")
     end = min(end_bar_index, bar_count - 1)
-    envelope = store.get_research_search_trial_artifact(
-        project_id,
-        job_id,
-        ordinal,
-        "grid_and_trades",
-        expected_result_id=section.result_id,
-    )
-    if (
-        envelope["artifact_id"] != section.artifact_id
-        or envelope["manifest_digest"] != section.artifact_digest
-    ):
-        raise ResultArtifactIntegrityError(
-            "exact bars are not bound to the immutable artifact of the selected section"
+    if typed.exact_source.chunks:
+        stored = store.get_research_search_trial_exact_bar_range(
+            project_id,
+            job_id,
+            ordinal,
+            expected_result_id=section.result_id,
+            expected_artifact_id=section.artifact_id or "",
+            expected_artifact_digest=section.artifact_digest or "",
+            exact_source=typed.exact_source.model_dump(mode="json"),
+            identity=typed.identity.model_dump(mode="json"),
+            start_bar_index=start_bar_index,
+            end_bar_index=end,
         )
-    stored = envelope["payload"].get("exact_bars", [])
-    return ResearchGridTradeBarsResponse(
+        bars = [GridTradeExactBar.model_validate(bar) for bar in stored]
+    else:
+        # Read-only compatibility for artifacts created before exact bars were
+        # split into immutable chunks. Newly published artifacts never take this path.
+        stored = [bar.model_dump(mode="json") for bar in typed.exact_bars]
+        if not stored:
+            return ResearchGridTradeBarsUnavailable(
+                **base,
+                reason_code="exact_source_budget_exceeded",
+                detail="The immutable result has no persisted exact-bar chunks.",
+            )
+        bars = exact_bar_slice(stored, start_bar_index, end)
+    computed = ResearchGridTradeBarsComputed(
         **base,
-        status="computed",
+        artifact_id=section.artifact_id or "",
+        artifact_digest=section.artifact_digest or "",
+        dataset_identity=typed.identity.dataset_identity,
+        range_identity=typed.identity.range_identity,
+        execution_identity=typed.identity.execution_identity,
         source_trace_identity=typed.identity.source_trace_identity,
+        manifest_identity=typed.exact_source.manifest_identity,
         start_bar_index=start_bar_index,
         end_bar_index=end,
-        bars=exact_bar_slice(stored, start_bar_index, end),
+        bars=bars,
     )
+    if len(computed.model_dump_json().encode("utf-8")) > GRID_TRADE_EXACT_RANGE_RESPONSE_BYTE_BUDGET:
+        return ResearchGridTradeBarsUnavailable(
+            **base,
+            reason_code="exact_source_storage_budget_exceeded",
+            detail=(
+                "The requested exact-bar range exceeds the declared 1 MiB response budget; "
+                "request a smaller range."
+            ),
+        )
+    return computed
 
 
 def _grid_trade_state(summary: dict[str, Any]) -> tuple[str, str]:

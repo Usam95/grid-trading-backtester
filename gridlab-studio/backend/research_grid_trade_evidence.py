@@ -62,11 +62,11 @@ from backend.schemas import (
     GridTradeUnavailable,
 )
 
-DEFAULT_GRID_TRADE_POINT_BUDGET = 4096
+DEFAULT_GRID_TRADE_POINT_BUDGET = 2048
 GRID_TRADE_EVENT_REFERENCE_BUDGET = 50_000
-GRID_TRADE_SECTION_BYTE_BUDGET = 8 * 1024 * 1024
-# Declared representative full-history size; exact bars are persisted only up to this bound.
-EXACT_SOURCE_BAR_BUDGET = 100_000
+GRID_TRADE_SECTION_BYTE_BUDGET = 1 * 1024 * 1024
+# Declared full-history cap for a one-minute, one-year result.
+EXACT_SOURCE_BAR_BUDGET = 525_600
 MAX_EXACT_BARS_PER_REQUEST = 4096
 _QUANTITY_TOLERANCE = 1e-9
 _DISPOSAL_FILL_REASONS = frozenset({"flatten", "liquidation"})
@@ -95,9 +95,6 @@ class GridTradeSourceEvidence:
     epoch_records: Sequence[GridLabEpochEvidence] | None
     transition_records: Sequence[GridLabEpochEvidence] | None
     posture_evidence: GridLabTransitionPostureEvidence | None
-    # The engine Fill records no fee asset.  The allocation projection's asset is a
-    # projection default, so fee assets are presented only when a source declares them.
-    fee_asset_recorded_by_source: bool
     # A regime adaptation policy produced adaptation states and transitions.
     adaptation_policy_present: bool
 
@@ -139,7 +136,6 @@ def grid_trade_source_from_engine(
         epoch_records=epoch_records,
         transition_records=transition_records,
         posture_evidence=posture_evidence,
-        fee_asset_recorded_by_source=False,
         adaptation_policy_present=adaptation_policy_present,
     )
 
@@ -363,18 +359,36 @@ def build_grid_trade_evidence(
                     detail="The allocation ledger fee disagrees with the canonical engine fill fee.",
                 )
                 continue
-            if not source.fee_asset_recorded_by_source:
+            if event.fill.fee_asset is None:
                 fee_by_fill_event[index] = GridTradeFeeUnavailable(
                     reason_code="fee_asset_not_recorded_by_canonical_source",
                     detail=(
-                        "The canonical fill records a fee amount without an asset. The allocation "
-                        "ledger asset is a projection default and is not presented as observed."
+                        "The canonical fill records a fee amount without an asset, so the "
+                        "allocation-ledger denomination is not presented as observed."
+                    ),
+                )
+                continue
+            if event.fill.fee_asset != source.quote_asset:
+                fee_by_fill_event[index] = GridTradeFeeUnavailable(
+                    reason_code="non_quote_fee_asset_not_supported_by_canonical_engine",
+                    detail=(
+                        "The canonical simulator currently computes and charges fees in the "
+                        "quote asset. Non-quote fee economics are not implemented."
+                    ),
+                )
+                continue
+            if record.fee_asset != event.fill.fee_asset:
+                fee_by_fill_event[index] = GridTradeFeeUnavailable(
+                    reason_code="fee_source_mismatch",
+                    detail=(
+                        "The canonical fill fee asset disagrees with its allocation-ledger "
+                        "fee asset."
                     ),
                 )
                 continue
             fee_by_fill_event[index] = GridTradeFeeComputed(
-                asset=record.fee_asset,
-                amount=_text(record.fee_quantity),
+                asset=event.fill.fee_asset,
+                amount=_text(event.fill.fee),
             )
 
     order_quantity = {

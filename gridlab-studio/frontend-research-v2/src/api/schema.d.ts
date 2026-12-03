@@ -4281,10 +4281,35 @@ export interface components {
             /** Volume */
             volume: number;
         };
+        /** GridTradeExactChunkDescriptor */
+        GridTradeExactChunkDescriptor: {
+            /** Bar Count */
+            bar_count: number;
+            /** Chunk Index */
+            chunk_index: number;
+            /** Content Byte Length */
+            content_byte_length: number;
+            /** Content Digest */
+            content_digest: string;
+            /** End Bar Index */
+            end_bar_index: number;
+            /** Payload Byte Length */
+            payload_byte_length: number;
+            /** Payload Digest */
+            payload_digest: string;
+            /** Start Bar Index */
+            start_bar_index: number;
+        };
         /** GridTradeExactSourceComputed */
         GridTradeExactSourceComputed: {
             /** Bar Count */
             bar_count: number;
+            /** Chunk Size Bars */
+            chunk_size_bars?: number | null;
+            /** Chunks */
+            chunks?: components["schemas"]["GridTradeExactChunkDescriptor"][];
+            /** Manifest Identity */
+            manifest_identity?: string | null;
             /** Max Bars Per Request */
             max_bars_per_request: number;
             /**
@@ -4313,7 +4338,7 @@ export interface components {
              * Reason Code
              * @enum {string}
              */
-            reason_code: "legacy_artifact_without_grid_trade_trace" | "run_incomplete_trace" | "accounting_projection_unavailable" | "not_recorded_by_canonical_source" | "fill_not_bound_to_allocation_projection" | "fee_source_mismatch" | "order_not_managed_by_grid_projection" | "per_bar_balance_checkpoints_not_recorded" | "event_budget_exceeded" | "serialization_budget_exceeded" | "source_identity_mismatch" | "fee_asset_not_recorded_by_canonical_source" | "exact_source_budget_exceeded";
+            reason_code: "legacy_artifact_without_grid_trade_trace" | "run_incomplete_trace" | "accounting_projection_unavailable" | "not_recorded_by_canonical_source" | "fill_not_bound_to_allocation_projection" | "fee_source_mismatch" | "order_not_managed_by_grid_projection" | "per_bar_balance_checkpoints_not_recorded" | "event_budget_exceeded" | "serialization_budget_exceeded" | "source_identity_mismatch" | "fee_asset_not_recorded_by_canonical_source" | "non_quote_fee_asset_not_supported_by_canonical_engine" | "exact_source_budget_exceeded" | "exact_source_storage_budget_exceeded";
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -4564,7 +4589,7 @@ export interface components {
              * Reason Code
              * @enum {string}
              */
-            reason_code: "legacy_artifact_without_grid_trade_trace" | "run_incomplete_trace" | "accounting_projection_unavailable" | "not_recorded_by_canonical_source" | "fill_not_bound_to_allocation_projection" | "fee_source_mismatch" | "order_not_managed_by_grid_projection" | "per_bar_balance_checkpoints_not_recorded" | "event_budget_exceeded" | "serialization_budget_exceeded" | "source_identity_mismatch" | "fee_asset_not_recorded_by_canonical_source" | "exact_source_budget_exceeded";
+            reason_code: "legacy_artifact_without_grid_trade_trace" | "run_incomplete_trace" | "accounting_projection_unavailable" | "not_recorded_by_canonical_source" | "fill_not_bound_to_allocation_projection" | "fee_source_mismatch" | "order_not_managed_by_grid_projection" | "per_bar_balance_checkpoints_not_recorded" | "event_budget_exceeded" | "serialization_budget_exceeded" | "source_identity_mismatch" | "fee_asset_not_recorded_by_canonical_source" | "non_quote_fee_asset_not_supported_by_canonical_engine" | "exact_source_budget_exceeded" | "exact_source_storage_budget_exceeded";
             /**
              * Schema Version
              * @default grid-trade-evidence/v1
@@ -4627,7 +4652,7 @@ export interface components {
              * Reason Code
              * @enum {string}
              */
-            reason_code: "legacy_artifact_without_grid_trade_trace" | "run_incomplete_trace" | "accounting_projection_unavailable" | "not_recorded_by_canonical_source" | "fill_not_bound_to_allocation_projection" | "fee_source_mismatch" | "order_not_managed_by_grid_projection" | "per_bar_balance_checkpoints_not_recorded" | "event_budget_exceeded" | "serialization_budget_exceeded" | "source_identity_mismatch" | "fee_asset_not_recorded_by_canonical_source" | "exact_source_budget_exceeded";
+            reason_code: "legacy_artifact_without_grid_trade_trace" | "run_incomplete_trace" | "accounting_projection_unavailable" | "not_recorded_by_canonical_source" | "fill_not_bound_to_allocation_projection" | "fee_source_mismatch" | "order_not_managed_by_grid_projection" | "per_bar_balance_checkpoints_not_recorded" | "event_budget_exceeded" | "serialization_budget_exceeded" | "source_identity_mismatch" | "fee_asset_not_recorded_by_canonical_source" | "non_quote_fee_asset_not_supported_by_canonical_engine" | "exact_source_budget_exceeded" | "exact_source_storage_budget_exceeded";
             /** Source Identity */
             source_identity?: string | null;
             /**
@@ -6529,30 +6554,34 @@ export interface components {
             truncated: boolean;
         };
         /**
-         * ResearchGridTradeBarsResponse
-         * @description One bounded, identity-checked range of exact source bars from an immutable result.
+         * ResearchGridTradeBarsComputed
+         * @description A bounded, verified range of exact source bars from an immutable result.
          */
-        ResearchGridTradeBarsResponse: {
+        ResearchGridTradeBarsComputed: {
             /** Artifact Digest */
-            artifact_digest?: string | null;
+            artifact_digest: string;
             /** Artifact Id */
-            artifact_id?: string | null;
+            artifact_id: string;
             /** Bars */
-            bars?: components["schemas"]["GridTradeExactBar"][];
+            bars: components["schemas"]["GridTradeExactBar"][];
             /** Candidate Ordinal */
-            candidate_ordinal?: number | null;
-            /** Detail */
-            detail?: string | null;
+            candidate_ordinal: number;
+            /** Dataset Identity */
+            dataset_identity: string;
             /** End Bar Index */
-            end_bar_index?: number | null;
+            end_bar_index: number;
+            /** Execution Identity */
+            execution_identity: string;
             /** Job Id */
             job_id: string;
+            /** Manifest Identity */
+            manifest_identity?: string | null;
             /** Max Bars Per Request */
             max_bars_per_request: number;
             /** Project Id */
             project_id: string;
-            /** Reason Code */
-            reason_code?: ("legacy_artifact_without_grid_trade_trace" | "run_incomplete_trace" | "accounting_projection_unavailable" | "not_recorded_by_canonical_source" | "fill_not_bound_to_allocation_projection" | "fee_source_mismatch" | "order_not_managed_by_grid_projection" | "per_bar_balance_checkpoints_not_recorded" | "event_budget_exceeded" | "serialization_budget_exceeded" | "source_identity_mismatch" | "fee_asset_not_recorded_by_canonical_source" | "exact_source_budget_exceeded") | null;
+            /** Range Identity */
+            range_identity: string;
             /** Requested End Bar Index */
             requested_end_bar_index: number;
             /** Requested Start Bar Index */
@@ -6565,14 +6594,51 @@ export interface components {
              */
             section: "grid_and_trades";
             /** Source Trace Identity */
-            source_trace_identity?: string | null;
+            source_trace_identity: string;
             /** Start Bar Index */
-            start_bar_index?: number | null;
+            start_bar_index: number;
             /**
-             * Status
+             * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            status: "computed" | "unavailable";
+            status: "computed";
+        };
+        /**
+         * ResearchGridTradeBarsUnavailable
+         * @description Exact source bars could not be returned for the declared request.
+         */
+        ResearchGridTradeBarsUnavailable: {
+            /** Candidate Ordinal */
+            candidate_ordinal: number;
+            /** Detail */
+            detail: string;
+            /** Job Id */
+            job_id: string;
+            /** Max Bars Per Request */
+            max_bars_per_request: number;
+            /** Project Id */
+            project_id: string;
+            /**
+             * Reason Code
+             * @enum {string}
+             */
+            reason_code: "legacy_artifact_without_grid_trade_trace" | "run_incomplete_trace" | "accounting_projection_unavailable" | "not_recorded_by_canonical_source" | "fill_not_bound_to_allocation_projection" | "fee_source_mismatch" | "order_not_managed_by_grid_projection" | "per_bar_balance_checkpoints_not_recorded" | "event_budget_exceeded" | "serialization_budget_exceeded" | "source_identity_mismatch" | "fee_asset_not_recorded_by_canonical_source" | "non_quote_fee_asset_not_supported_by_canonical_engine" | "exact_source_budget_exceeded" | "exact_source_storage_budget_exceeded";
+            /** Requested End Bar Index */
+            requested_end_bar_index: number;
+            /** Requested Start Bar Index */
+            requested_start_bar_index: number;
+            /** Result Id */
+            result_id: string;
+            /**
+             * Section
+             * @constant
+             */
+            section: "grid_and_trades";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "unavailable";
         };
         /**
          * ResearchGridTradeSectionResponse
@@ -11014,7 +11080,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ResearchGridTradeBarsResponse"];
+                    "application/json": components["schemas"]["ResearchGridTradeBarsComputed"] | components["schemas"]["ResearchGridTradeBarsUnavailable"];
                 };
             };
             /** @description Validation Error */

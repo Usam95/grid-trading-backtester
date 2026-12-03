@@ -196,7 +196,8 @@ class Ledger:
         return new_trades
 
     def force_flatten_fill(self, price: float, fee_rate: float, timestamp: datetime,
-                           bar_index: int, reason: str) -> Optional[Fill]:
+                           bar_index: int, reason: str,
+                           fee_asset: str | None = None) -> Optional[Fill]:
         """Build (but do not apply) a fill that closes the entire net position."""
         net = self.net_qty
         if abs(net) <= 1e-15:
@@ -206,7 +207,7 @@ class Ledger:
         fee = qty * price * fee_rate
         return Fill(order_id="flatten", symbol=self.symbol, side=side, price=price,
                     qty=qty, fee=fee, liquidity=_taker(), timestamp=timestamp,
-                    bar_index=bar_index, reason=reason)
+                    bar_index=bar_index, reason=reason, fee_asset=fee_asset)
 
 
 def _epoch() -> datetime:

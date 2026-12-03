@@ -120,6 +120,9 @@ class Fill:
     client_tag: Optional[str] = None
     reason: str = "limit"   # limit | market | stop | liquidation | flatten | bootstrap
     grid_provenance: GridOrderProvenance | None = None
+    # The simulator computes fees from quote notional and charges them to the
+    # quote wallet; legacy or external fills may omit the denomination.
+    fee_asset: str | None = None
 
     @property
     def notional(self) -> float:

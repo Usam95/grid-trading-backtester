@@ -10,9 +10,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "gridlab" / "src"), str(ROOT / "gridlab-studio")]
-os.environ["GRIDLAB_STUDIO_DATABASE"] = str(
+os.environ.setdefault("GRIDLAB_STUDIO_DATABASE", str(
     ROOT / "gridlab-studio" / ".studio" / "playwright.sqlite3"
-)
+))
 
 
 def main() -> None:
