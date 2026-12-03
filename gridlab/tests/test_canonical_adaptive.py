@@ -749,7 +749,7 @@ def test_epoch_rejects_inconsistent_material_and_supports_arithmetic_spacing() -
     )
     epoch = result.epoch
     plan = epoch.plan
-    with pytest.raises(ValueError, match="unsupported grid-plan-epoch"):
+    with pytest.raises(ValueError, match="grid plan and epoch schema versions must match"):
         replace(epoch, schema_version="grid-plan-epoch/v2")
     with pytest.raises(ValueError, match="derivation causation"):
         replace(epoch, derivation_causation_id="")

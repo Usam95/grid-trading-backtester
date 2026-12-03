@@ -24,11 +24,37 @@ from gridlab.strategy.base import StrategyContext
 
 @dataclass(slots=True)
 class GridPlan:
-    """The concrete rung layout produced by range + spacing policies."""
+    """Concrete rung targets and side prices produced by range + spacing policies."""
     lower: float
     upper: float
     levels: list[float]   # ascending rung prices
     activation_rung_index: int | None = None
+    logical_levels: tuple[float, ...] = ()
+    buy_prices: tuple[float, ...] = ()
+    sell_prices: tuple[float, ...] = ()
+    schema_version: str = "grid-plan/v1"
+
+    def __post_init__(self) -> None:
+        if self.schema_version not in {"grid-plan/v1", "grid-plan/v2"}:
+            raise ValueError("unsupported historical grid-plan schema")
+        if self.schema_version == "grid-plan/v2":
+            if not (
+                len(self.levels)
+                == len(self.logical_levels)
+                == len(self.buy_prices)
+                == len(self.sell_prices)
+            ):
+                raise ValueError("grid plan v2 requires one logical and directional price per rung")
+            if any(
+                buy > logical or logical > sell
+                for buy, logical, sell in zip(
+                    self.buy_prices,
+                    self.logical_levels,
+                    self.sell_prices,
+                    strict=True,
+                )
+            ):
+                raise ValueError("directional rung prices cannot cross the logical target")
 
     @property
     def center(self) -> float:

@@ -5,7 +5,7 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from gridlab.canonical._identity import content_identity
+from gridlab.canonical._identity import content_identity, identity_payload
 from gridlab.canonical.adaptation import (
     AdaptationDecision,
     AdaptationObservation,
@@ -18,9 +18,20 @@ from gridlab.canonical.values import ExactDecimal
 
 @dataclass(frozen=True, slots=True)
 class QuantizedRung:
+    """One logical rung with exact side-specific executable prices in plan v2.
+
+    ``DerivedGridPlan.unquantized_rungs`` retains the logical target. The side
+    becomes authoritative when an order is constructed: BUY uses
+    ``buy_price`` and SELL uses ``sell_price``. An INACTIVE rung has no
+    bootstrap obligation; its scalar ``price`` remains the BUY-side
+    compatibility value and is not an executable order price.
+    """
+
     index: int
     price: ExactDecimal
     role: str
+    buy_price: ExactDecimal | None = None
+    sell_price: ExactDecimal | None = None
 
     def __post_init__(self) -> None:
         if self.index < 0 or self.price.decimal <= 0:
@@ -29,6 +40,14 @@ class QuantizedRung:
             raise ValueError("quantized rung must use a price value")
         if self.role not in {"BUY", "SELL", "INACTIVE"}:
             raise ValueError("quantized rung role must be BUY, SELL, or INACTIVE")
+        if (self.buy_price is None) != (self.sell_price is None):
+            raise ValueError("directional rung prices must be supplied together")
+        if self.buy_price is not None and self.sell_price is not None:
+            if any(
+                value.kind != "price" or value.decimal <= 0
+                for value in (self.buy_price, self.sell_price)
+            ):
+                raise ValueError("directional rung prices must be positive exact prices")
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +67,7 @@ class DerivedGridPlan:
     maximum_planned_inventory: ExactDecimal | None = None
 
     def __post_init__(self) -> None:
-        if self.schema_version != "grid-plan/v1" or not self.derivation_semantics:
+        if self.schema_version not in {"grid-plan/v1", "grid-plan/v2"} or not self.derivation_semantics:
             raise ValueError("unsupported grid plan schema or missing derivation semantics")
         object.__setattr__(self, "unquantized_rungs", tuple(self.unquantized_rungs))
         object.__setattr__(self, "rungs", tuple(self.rungs))
@@ -77,6 +96,27 @@ class DerivedGridPlan:
             raise ValueError("unquantized rungs must include both exact bounds")
         if tuple(rung.index for rung in self.rungs) != tuple(range(len(self.rungs))):
             raise ValueError("grid plan rung indices must be contiguous")
+        if self.schema_version == "grid-plan/v2" and any(
+            rung.buy_price is None or rung.sell_price is None for rung in self.rungs
+        ):
+            raise ValueError("grid plan v2 requires exact BUY and SELL prices for every rung")
+        if self.schema_version == "grid-plan/v1" and any(
+            rung.buy_price is not None or rung.sell_price is not None for rung in self.rungs
+        ):
+            raise ValueError("grid plan v1 cannot contain directional rung prices")
+        if self.schema_version == "grid-plan/v2":
+            for rung, logical_price in zip(self.rungs, self.unquantized_rungs, strict=True):
+                assert rung.buy_price is not None and rung.sell_price is not None
+                if (
+                    rung.buy_price.decimal > logical_price.decimal
+                    or rung.sell_price.decimal < logical_price.decimal
+                ):
+                    raise ValueError("directional rung prices cannot cross the logical target")
+                expected_price = (
+                    rung.sell_price if rung.role == "SELL" else rung.buy_price
+                )
+                if rung.price != expected_price:
+                    raise ValueError("rung price must match its authoritative side")
         prices = tuple(rung.price.decimal for rung in self.rungs)
         if prices != tuple(sorted(prices)) or len(set(prices)) != len(prices):
             raise ValueError("grid plan rung prices must be unique and ordered")
@@ -116,6 +156,38 @@ class DerivedGridPlan:
             )
             if self.bootstrap_obligation.net_base_required.decimal != sell_quantity:
                 raise ValueError("bootstrap obligation must cover every initial sell quantity")
+
+    def identity_payload(self) -> dict[str, Any]:
+        """Keep v1 identities byte-for-byte stable while v2 binds directional prices."""
+        payload: dict[str, Any] = {
+            "schema_version": self.schema_version,
+            "lower": self.lower,
+            "upper": self.upper,
+            "reference_price": self.reference_price,
+            "unquantized_rungs": self.unquantized_rungs,
+            "rungs": tuple(
+                (
+                    {"index": rung.index, "price": rung.price, "role": rung.role}
+                    if self.schema_version == "grid-plan/v1"
+                    else {
+                        "index": rung.index,
+                        "price": rung.price,
+                        "role": rung.role,
+                        "buy_price": rung.buy_price,
+                        "sell_price": rung.sell_price,
+                    }
+                )
+                for rung in self.rungs
+            ),
+            "fixed_quote_principal": self.fixed_quote_principal,
+            "obligations": self.obligations,
+            "allocation_assumptions": self.allocation_assumptions,
+            "derivation_semantics": self.derivation_semantics,
+            "activation_price": self.activation_price,
+            "bootstrap_obligation": self.bootstrap_obligation,
+            "maximum_planned_inventory": self.maximum_planned_inventory,
+        }
+        return identity_payload(payload)
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,8 +359,13 @@ class GridPlanEpoch:
             "presentation",
             MappingProxyType(dict(self.presentation)),
         )
-        if self.schema_version != "grid-plan-epoch/v1":
+        if self.schema_version not in {"grid-plan-epoch/v1", "grid-plan-epoch/v2"}:
             raise ValueError("unsupported grid-plan-epoch schema version")
+        if (self.schema_version, self.plan.schema_version) not in {
+            ("grid-plan-epoch/v1", "grid-plan/v1"),
+            ("grid-plan-epoch/v2", "grid-plan/v2"),
+        }:
+            raise ValueError("grid plan and epoch schema versions must match")
         if not self.derivation_causation_id:
             raise ValueError("grid plan epoch derivation causation is required")
         if self.decision.policy_id != self.configuration.adaptation_policy.policy_id:
@@ -322,8 +399,16 @@ class GridPlanEpoch:
             for obligation in self.plan.obligations
         ):
             raise ValueError("grid obligations are below venue minimum notional")
+        executable_prices = (
+            (rung.price,)
+            if self.plan.schema_version == "grid-plan/v1"
+            else (rung.buy_price, rung.sell_price)
+            for rung in self.plan.rungs
+        )
         if any(
-            rung.price.decimal % self.venue_rules.tick_size.decimal != 0 for rung in self.plan.rungs
+            price is None or price.decimal % self.venue_rules.tick_size.decimal != 0
+            for rung_prices in executable_prices
+            for price in rung_prices
         ):
             raise ValueError("grid plan prices are not venue-quantized")
         if self.configuration.spacing is Spacing.GEOMETRIC:
@@ -364,7 +449,8 @@ class GridPlanEpoch:
             "venue_rules": self.venue_rules,
             "plan": self.plan,
         }
-        return content_identity("grid-plan-epoch/v1", material)
+        namespace = self.schema_version
+        return content_identity(namespace, material)
 
     @classmethod
     def derive(
@@ -380,7 +466,9 @@ class GridPlanEpoch:
         presentation: Mapping[str, Any] | None = None,
     ) -> GridPlanEpoch:
         return cls(
-            schema_version="grid-plan-epoch/v1",
+            schema_version=(
+                "grid-plan-epoch/v2" if plan.schema_version == "grid-plan/v2" else "grid-plan-epoch/v1"
+            ),
             configuration=configuration,
             observation=observation,
             decision=decision,

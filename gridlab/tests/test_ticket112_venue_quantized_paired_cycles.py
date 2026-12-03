@@ -30,6 +30,7 @@ from gridlab.engine.projection_accounting import (
 )
 from gridlab.execution.exchange_rules import ExchangeQuantizer
 from gridlab.strategy.grid import GridStrategy
+from gridlab.strategy.policies.base import GridPlan
 from gridlab.strategy.policies.range import StaticRange
 from gridlab.strategy.policies.sizing import FixedBaseSizing
 from gridlab.strategy.policies.spacing import ArithmeticSpacing
@@ -64,7 +65,7 @@ def _three_candle_run(
             candles = [
                 Candle(start, 100.2, 100.2, 100.2, 100.2, 1000.0, index=0),
                 Candle(start + timedelta(hours=1), 100.2, 100.2, 90.0, 90.0, 1000.0, index=1),
-                Candle(start + timedelta(hours=2), 90.0, 100.3, 90.0, 100.0, 1000.0, index=2),
+                Candle(start + timedelta(hours=2), 90.0, 101.0, 90.0, 100.0, 1000.0, index=2),
             ]
     lower, upper = (90.0, 110.0) if aligned else (90.13, 110.27)
     config = BacktestConfig(
@@ -109,7 +110,16 @@ def _three_candle_run(
 
 
 def test_venue_quantized_rungs_bind_paired_cycle_obligations_exactly():
-    result, accounting, strategy = _three_candle_run(exchange_rules_enabled=True)
+    start = datetime(2025, 6, 1, tzinfo=timezone.utc)
+    candles = [
+        Candle(start, 100.2, 100.2, 100.2, 100.2, 1000.0, index=0),
+        Candle(start + timedelta(hours=1), 100.2, 100.2, 90.0, 90.0, 1000.0, index=1),
+        Candle(start + timedelta(hours=2), 90.0, 101.0, 90.0, 100.0, 1000.0, index=2),
+    ]
+    result, accounting, strategy = _three_candle_run(
+        exchange_rules_enabled=True,
+        candles=candles,
+    )
 
     assert result.allocation_projection is not None
     assert accounting.available is True
@@ -119,16 +129,36 @@ def test_venue_quantized_rungs_bind_paired_cycle_obligations_exactly():
     assert strategy.plan.activation_rung_index == 1
     assert len(result.allocation_projection.completed_cycles) == 1
     cycle = result.allocation_projection.completed_cycles[0]
-    assert cycle.realized_quote_result == pytest.approx(5.0)
+    assert float(cycle.realized_quote_result) == pytest.approx(5.5)
     origin_fill = next(fill for fill in result.fills if fill.grid_provenance.role == "origin_buy")
     paired_fill = next(fill for fill in result.fills if fill.grid_provenance.role == "paired_sell")
     assert origin_fill.grid_provenance.rung_id == "rung:0"
     assert paired_fill.grid_provenance.rung_id == "rung:1"
     assert origin_fill.grid_provenance.grid_plan_epoch_id == paired_fill.grid_provenance.grid_plan_epoch_id
-    assert origin_fill.grid_provenance.paired_price == 100.0
-    assert paired_fill.price == 100.0
+    assert origin_fill.grid_provenance.paired_price == 101.0
+    assert paired_fill.price == 101.0
     assert paired_fill.grid_provenance.origin_order_id == origin_fill.order_id
     assert paired_fill.grid_provenance.paired_obligation_id == cycle.pair_obligation_id
+
+
+def test_activation_rung_sell_does_not_fill_below_its_side_specific_tick_price():
+    start = datetime(2025, 6, 1, tzinfo=timezone.utc)
+    candles = [
+        Candle(start, 100.2, 100.2, 100.2, 100.2, 1000.0, index=0),
+        Candle(start + timedelta(hours=1), 100.2, 100.2, 90.0, 90.0, 1000.0, index=1),
+    ]
+    result, accounting, strategy = _three_candle_run(
+        exchange_rules_enabled=True,
+        candles=candles,
+    )
+
+    assert strategy.plan is not None
+    assert strategy.plan.levels[1] == 100.0
+    assert result.paired_cycle_evidence_available is True
+    assert result.allocation_projection is not None
+    assert result.allocation_projection.completed_cycles == ()
+    assert not any(fill.grid_provenance.role == "paired_sell" for fill in result.fills)
+    assert accounting.available is True
 
 
 def test_high_price_tick_aligned_paired_rung_survives_execution_requantization():
@@ -210,7 +240,7 @@ def test_high_price_tick_aligned_paired_rung_survives_execution_requantization()
         (False, True, 5.0),
         (True, True, 5.0),
         (False, False, 5.035),
-        (True, False, 5.0),
+        (True, False, 5.5),
     ],
 )
 def test_tick_aligned_and_unaligned_plans_with_rules_enabled_and_disabled(
@@ -249,6 +279,15 @@ def test_side_specific_quantization_is_owned_by_exchange_quantizer() -> None:
     assert high_price_quantizer.quantize_price(aligned_price, side=Side.BUY) == aligned_price
     assert high_price_quantizer.quantize_price(aligned_price, side=Side.SELL) == aligned_price
     assert high_price_quantizer.quantize_price(aligned_price) == aligned_price
+
+
+def test_legacy_grid_plan_constructor_remains_v1_compatible() -> None:
+    plan = GridPlan(lower=90.0, upper=110.0, levels=[90.0, 100.0, 110.0])
+
+    assert plan.schema_version == "grid-plan/v1"
+    assert plan.logical_levels == ()
+    assert plan.buy_prices == ()
+    assert plan.sell_prices == ()
 
 
 def test_deliberately_wrong_accepted_paired_price_remains_unavailable():
@@ -364,9 +403,9 @@ def test_quote_fees_reconcile_cycle_result_to_filled_order_ledger():
     ledger_result = Decimal(str(paired_fill.notional - origin_fill.notional)) - quote_fees
 
     assert cycle.acquisition_quote_quantity == Decimal("45.0")
-    assert cycle.proceeds_quote_quantity == Decimal("50.0")
+    assert cycle.proceeds_quote_quantity == Decimal("50.5")
     assert dict(cycle.attributable_fees) == {"USDT": quote_fees}
-    assert cycle.realized_quote_result == ledger_result == Decimal("4.90500")
+    assert cycle.realized_quote_result == ledger_result == Decimal("5.4045")
 
 
 def test_venue_quantized_canonical_cycle_retains_native_asset_fee_and_quote_ledger():

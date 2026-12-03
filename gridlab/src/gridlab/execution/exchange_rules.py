@@ -80,6 +80,30 @@ class ExchangeQuantizer:
             return _ceil_to_increment(price, self._cfg.tick_size)
         return _round_to_increment(price, self._cfg.tick_size)
 
+    @staticmethod
+    def quantize_exact_price(
+        price: Decimal,
+        tick_size: Decimal,
+        *,
+        side: Side | None = None,
+    ) -> Decimal:
+        """Quantize an exact canonical price with the same directional rule."""
+        if tick_size <= 0:
+            raise ValueError("tick size must be positive")
+        if price <= 0:
+            return price
+        rounding = (
+            ROUND_FLOOR
+            if side is Side.BUY
+            else ROUND_CEILING
+            if side is Side.SELL
+            else ROUND_FLOOR
+        )
+        units = price / tick_size
+        if side is None:
+            units += Decimal("0.5")
+        return units.to_integral_value(rounding=rounding) * tick_size
+
     def quantize_qty(self, qty: float) -> float:
         return _floor_to_increment(qty, self._cfg.step_size)
 

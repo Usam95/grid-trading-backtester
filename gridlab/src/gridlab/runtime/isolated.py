@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import json
@@ -512,6 +512,35 @@ class RuntimeProjection:
     @property
     def fingerprint(self) -> str:
         return self.replay_fingerprint
+
+
+def _effective_runtime_projection(
+    seed: RuntimeSeed,
+    projection: RuntimeProjection,
+) -> RuntimeProjection:
+    """Expose persisted v1 active epochs as frozen without rewriting history."""
+    if seed.active_epoch.schema_version != "grid-plan-epoch/v1":
+        return projection
+    if (
+        projection.runtime_phase is RuntimePhase.FROZEN_READY
+        and projection.decision_readiness is DecisionReadiness.FROZEN_STARTUP
+        and projection.dispatch_interlock_active
+    ):
+        return projection
+    return replace(
+        projection,
+        runtime_phase=RuntimePhase.FROZEN_READY,
+        decision_readiness=DecisionReadiness.FROZEN_STARTUP,
+        dispatch_interlock_active=True,
+        replay_fingerprint=content_identity(
+            "mode-isolated-runtime-history/v2",
+            {
+                "prior_fingerprint": projection.fingerprint,
+                "active_epoch_id": seed.active_epoch.epoch_id,
+                "reason": "legacy_grid_plan_requires_reconciliation",
+            },
+        ),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1447,19 +1476,20 @@ class SQLiteModeIsolatedRuntime:
                 """,
                 (_json(_encode_projection(initial)), initial.fingerprint),
             )
-
     def projection(self) -> RuntimeProjection:
         with self._connect() as connection:
             return self._projection(connection)
 
-    @staticmethod
-    def _projection(connection: sqlite3.Connection) -> RuntimeProjection:
+    def _projection(self, connection: sqlite3.Connection) -> RuntimeProjection:
         row = connection.execute(
             "SELECT projection_json FROM runtime_projection WHERE singleton = 1"
         ).fetchone()
         if row is None:
             raise RuntimeError("runtime projection is not initialized")
-        return _decode_projection(json.loads(row[0]))
+        return _effective_runtime_projection(
+            self._seed,
+            _decode_projection(json.loads(row[0])),
+        )
 
     @staticmethod
     def _write_projection(
