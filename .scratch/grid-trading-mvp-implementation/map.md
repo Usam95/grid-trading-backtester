@@ -10,6 +10,13 @@ active branches, and worktrees before reserving a number.
 
 ## Decisions so far
 
+- Ticket 58 — resolved and locally integrated at `13f859b` on
+  `codex/regime-aware-research-studio-migration` on 2026-12-03. Canonical
+  fills, native base-asset buy fees, exact evidence, paired-cycle availability,
+  and full-history V2 drill-down passed focused validation. Ticket 60 is the
+  next Research Studio implementation ticket; Ticket 61 remains blocked by 60.
+  See [Ticket 58](issues/58-grid-trade-evidence-explorer.md).
+
 - Ticket 100 — resolved on `codex/ticket-100-causal-research-execution`, based
   on the integration head containing Ticket 99. Conservative on-start resting
   orders now wait until a later candle, and latency/combined transforms preserve
@@ -495,9 +502,9 @@ status snapshot above are authoritative for today’s frontier.
 - [Ticket 67 — Qualify Ticket 56 end to end](issues/67-qualify-ticket56-end-to-end.md) — `wontfix`; user declined a separate qualification effort.
 - [Ticket 57 — Consolidate completed work in Results](issues/57-unified-results-workspace.md) — resolved on `codex/ticket-57-results-workspace` and merged into the Ticket 68 integration branch.
 - [Ticket 68 — Surface live research progress and runtime estimates](issues/68-live-research-progress-feedback.md) — resolved; durable replay heartbeats, range-scaled estimates, and truthful V2 activity states verified.
-- [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — ready-for-agent; start dependency is 57. Ticket 112's canonical paired-price correction is integrated and no longer blocks Ticket 58; actual partial fills and explicit unavailable-cycle states, including `unbound_paired_order_obligation` and `partial_grid_fills_are_not_supported`, remain Ticket 58 acceptance work.
+- [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — resolved and locally integrated at `13f859b`; canonical partial fills and explicit unavailable-cycle states passed focused backend and V2 verification.
 - [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — **resolved** on `codex/ticket-59-robustness-evidence`; archive-derived calendar readiness, current-workstation bounded Search, two actual candidate-bound computed Ticket 17 artifacts, durable reconnect/exact reuse, gate presentation, and per-summary-cell upstream audit navigation passed focused and real-backend browser verification. Both candidates correctly failed economic gates; Search comparison explicitly excluded summaries whose paired-cycle provenance was unverified. See the latest Ticket 59 Answer and the appended research workflow audit.
-- [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — future; blocked by Ticket 58. Tickets 59, 112, and 113 are resolved and integrated. Ticket 60 must resolve the complete Search family and full standalone Ticket 16 evidence for the exact candidate before handoff.
+- [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — ready-for-agent; Tickets 58, 59, 112, and 113 are resolved and integrated. Ticket 60 must resolve the complete Search family and full standalone Ticket 16 evidence for the exact candidate before handoff.
 - Ticket 59 follow-up: the two bounded Search results were excluded from Compare
   for both unavailable paired-cycle evidence and dirty-source provenance. The
   full identities and reproduction are in the [follow-up report](../../analysis-reports/ticket-59-follow-up-paired-cycle-provenance.md);

@@ -14,7 +14,7 @@ computed cycles and unavailable states, including
 `unbound_paired_order_obligation` and `partial_grid_fills_are_not_supported`.
 Visualization work may proceed after Ticket 57.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Frontend target (Research Studio V2)
 
@@ -272,3 +272,10 @@ Ticket 58 module passed 20 tests. V2 explorer, Results, and client tests passed
 desktop and 390 px cases passed on the canonical 5,000-bar synthetic seed.
 The legacy production archive remains absent, so archive-dependent Ticket 53
 tests were not repeated. The complete baseline gate was not requested.
+
+## Answer (integrated, 2026-12-03)
+
+Ticket 58 is resolved and locally integrated into
+`codex/regime-aware-research-studio-migration` at merge commit `13f859b`.
+Ticket 60 is the next research-studio implementation ticket; Ticket 61 remains
+blocked until Ticket 60 is resolved and integrated.
