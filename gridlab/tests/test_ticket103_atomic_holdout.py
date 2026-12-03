@@ -10,7 +10,10 @@ from threading import Event, Thread
 
 import pytest
 
-from test_ticket20_holdout_package import _candidate_handoff_artifacts
+from test_ticket20_holdout_package import (
+    _candidate_handoff_artifacts,
+    synthetic_reviewed_exposure_snapshot,
+)
 from gridlab.research.holdout_package import (
     HoldoutFreeze,
     HoldoutPathResult,
@@ -21,6 +24,17 @@ from gridlab.research.holdout_package import (
     seal_package,
     transfer_package,
 )
+
+
+@pytest.fixture(autouse=True)
+def install_synthetic_exposure_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = SQLiteHoldoutPackageStore.__init__
+
+    def initialize(store: SQLiteHoldoutPackageStore, path: Path) -> None:
+        original(store, path)
+        store.activate_exposure_snapshot(synthetic_reviewed_exposure_snapshot())
+
+    monkeypatch.setattr(SQLiteHoldoutPackageStore, "__init__", initialize)
 
 
 def _identity(value: object, prefix: str) -> str:
@@ -44,8 +58,8 @@ def _handoff(
     return _candidate_handoff_artifacts(
         candidate,
         family,
-        holdout_end="2026-07-01T00:00:00Z",
-        holdout_start="2025-07-01T00:00:00Z",
+        holdout_end="2031-07-01T00:00:00Z",
+        holdout_start="2030-07-01T00:00:00Z",
     )
 
 
@@ -56,6 +70,7 @@ def freeze(candidate: str = "candidate-a", family: str = "family-ticket103") -> 
         ticket17_artifact=ticket17,
         candidate_selection_artifact=selection,
         execution_identities=identities,
+        exposure_snapshot=synthetic_reviewed_exposure_snapshot(),
     )
 
 
@@ -112,9 +127,10 @@ def test_ticket103_binds_freeze_to_recommended_candidate_and_exact_ticket16_hold
         ticket17_artifact=ticket17,
         candidate_selection_artifact=selection,
         execution_identities=identities,
+        exposure_snapshot=synthetic_reviewed_exposure_snapshot(),
     )
 
-    assert frozen.family_id == selection["trial_family_identity"]
+    assert frozen.family_id == selection["methodology"]["independent_oos_evidence"]["source_search"]["family_identity"]
     assert frozen.candidate_id
     assert (
         frozen.identities["candidate_configuration"]
@@ -125,26 +141,27 @@ def test_ticket103_binds_freeze_to_recommended_candidate_and_exact_ticket16_hold
     assert frozen.candidate_id == _domain_identity(
         "ticket20-candidate/v1",
         {
-            "family_id": selection["trial_family_identity"],
+            "family_id": frozen.family_id,
+            "ticket18_trial_family_identity": selection["trial_family_identity"],
             "execution_configuration_identity": frozen.identities["candidate_configuration"],
             "finalist_identity": finalist_id,
         },
     )
     assert frozen.identities["ticket16_evidence"] == ticket16["identity"]["artifact_id"]
     assert frozen.identities["candidate_selection_artifact"] == selection["identity"]["artifact_id"]
-    assert frozen.identities["locked_holdout_dataset"] == "locked-holdout-dataset"
-    assert frozen.holdout_start.isoformat() == "2025-07-01T00:00:00+00:00"
-    assert frozen.holdout_end_exclusive.isoformat() == "2026-07-01T00:00:00+00:00"
+    assert frozen.identities["locked_holdout_dataset"] == ticket16["data_window_contract"]["locked_holdout"]["dataset_identity"]
+    assert frozen.holdout_start.isoformat() == "2030-07-01T00:00:00+00:00"
+    assert frozen.holdout_end_exclusive.isoformat() == "2031-07-01T00:00:00+00:00"
 
     mismatched = copy.deepcopy(selection)
     mismatched["data_window_contract"]["locked_holdout"]["end_exclusive"] = (
-        "2026-06-01T00:00:00+00:00"
+        "2031-06-01T00:00:00+00:00"
     )
     mismatched["identity"]["artifact_id"] = _identity(
         {key: value for key, value in mismatched.items() if key != "identity"},
         "candidate-selection/v1",
     )
-    with pytest.raises(ValueError, match="Ticket 16 holdout boundary"):
+    with pytest.raises(ValueError, match="locked_holdout boundaries do not match"):
         HoldoutFreeze.from_candidate_handoff(
             ticket16_artifact=ticket16,
             ticket17_artifact=ticket17,
@@ -480,9 +497,10 @@ def test_ticket103_migrates_legacy_holdout_rows_and_keeps_packages_readable(
         "history": [{"action": "PREPARE", "action_id": "legacy-action"}],
         "paper_start_authorized": False,
     }
+    legacy_family = freeze("new-candidate", "legacy-family").family_id
     connection.execute(
         "INSERT INTO holdout_consumption VALUES (?, ?, ?)",
-        ("legacy-family", "legacy-candidate", "legacy-bundle"),
+        (legacy_family, "legacy-candidate", "legacy-bundle"),
     )
     connection.execute(
         "INSERT INTO paper_candidate_packages VALUES (?, ?, ?)",
@@ -492,7 +510,7 @@ def test_ticket103_migrates_legacy_holdout_rows_and_keeps_packages_readable(
     connection.close()
 
     store = SQLiteHoldoutPackageStore(database)
-    assert store.consumed_candidate("legacy-family") == "legacy-candidate"
+    assert store.consumed_candidate(legacy_family) == "legacy-candidate"
     assert store.load("legacy-package").candidate_id is None
     calls: list[str] = []
     with pytest.raises(ValueError, match="legacy-candidate"):
