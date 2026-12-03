@@ -3289,6 +3289,78 @@ class DatasetBrowserResponse(_Block):
     datasets: list[StudioDatasetBrowserEntry]
 
 
+class ProductionArchiveInventoryRange(_Block):
+    start: Optional[str] = None
+    end: Optional[str] = None
+    identity: Optional[str] = None
+
+
+class ProductionArchiveInventorySourceCoverage(_Block):
+    first_date: Optional[date] = None
+    last_date: Optional[date] = None
+    intervals: list[str] = Field(default_factory=list)
+    known_gap_dates: list[date] = Field(default_factory=list)
+    evidence_urls: list[str] = Field(default_factory=list)
+
+
+class ProductionArchiveRepairPlanItem(_Block):
+    symbol: str
+    month: str
+    source_kind: Optional[str] = None
+    reason: str
+    operation: str
+    coverage_start: Optional[str] = None
+    coverage_end: Optional[str] = None
+    expected_rows: Optional[int] = None
+    estimated_download_bytes: int = 0
+    estimated_storage_bytes: int = 0
+    source_labels: list[str] = Field(default_factory=list)
+
+
+class ProductionArchiveInventoryDataset(_Block):
+    symbol: str
+    quote_asset: Optional[str] = None
+    interval: str
+    source_coverage: ProductionArchiveInventorySourceCoverage
+    source_duration_seconds: int
+    local_coverage: ProductionArchiveInventoryRange
+    local_duration_seconds: int
+    local_ranges: list[ProductionArchiveInventoryRange]
+    verified_coverage: ProductionArchiveInventoryRange
+    verified_duration_seconds: int
+    verified_ranges: list[ProductionArchiveInventoryRange]
+    actual_admitted_bytes: int
+    estimated_pending_download_bytes: int
+    estimated_pending_storage_bytes: int
+    pending_partitions: list[str]
+    quality_findings: list[str]
+    analysis_readiness: Literal["ready", "unavailable"]
+    strict_replay_readiness: Literal["ready", "partial", "pending", "blocked", "unavailable"]
+    strict_replay_blockers: list[str]
+    metadata_state: Literal["current", "stale", "conflicting"]
+    dataset_identity: str
+    partition_identities: list[str]
+    partition_checksums: list[str]
+    manifest_identities: list[str]
+    source_identities: list[str]
+    partition_source_identities: list[str]
+    preview_identity: Optional[str] = None
+    repair_plan: list[ProductionArchiveRepairPlanItem] = Field(default_factory=list)
+
+
+class ProductionArchiveInventoryResponse(_Block):
+    """Read-only per-symbol archive readiness and metadata repair plan."""
+
+    archive_id: str
+    metadata_identity: str
+    retrieved_at: AwareDatetime
+    observed_at: AwareDatetime
+    metadata_state: Literal["current", "stale", "conflicting"]
+    metadata_findings: list[str]
+    inventory_identity: str
+    datasets: list[ProductionArchiveInventoryDataset]
+
+
 class GridLabDatasetSelectionRequest(_Block):
     catalog_id: Optional[str] = Field(
         default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"

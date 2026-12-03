@@ -30,6 +30,7 @@ from starlette.types import Scope
 
 from backend import __version__
 from backend import service
+from backend.archive_inventory import ArchiveInventoryError, production_archive_inventory
 from backend.presets import (
     ECONOMICS_METRICS,
     GUIDE,
@@ -50,6 +51,7 @@ from backend.schemas import (
     DatasetAnalysisRequest,
     DatasetAnalysisResponse,
     DatasetBrowserResponse,
+    ProductionArchiveInventoryResponse,
     StudioDatasetBrowserEntry,
     EpochTransitionPresentation,
     ExperimentsJob,
@@ -924,6 +926,24 @@ def list_studio_datasets(
     return DatasetBrowserResponse.model_validate(
         _guard(DatasetAnalysisService(repository.root).datasets)
     )
+
+
+@app.get(
+    "/api/studio/production-archive/inventory",
+    response_model=ProductionArchiveInventoryResponse,
+)
+def get_production_archive_inventory(
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+) -> ProductionArchiveInventoryResponse:
+    """Return metadata-only archive readiness without scanning partition data."""
+    try:
+        return ProductionArchiveInventoryResponse.model_validate(
+            production_archive_inventory(repository.root)
+        )
+    except ArchiveInventoryError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post(

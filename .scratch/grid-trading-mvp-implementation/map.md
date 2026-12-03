@@ -4,7 +4,8 @@
 
 Ticket numbers are globally unique across the Backtester and
 backtester-azure-infra repositories. Azure occupies Tickets 108–111; this
-Backtester follow-up uses 112–114. Future allocations must follow
+Backtester follow-up uses 112–114 and 116. Ticket 115 is occupied by the active
+`codex/ticket-115-side-specific-activation` branch. Future allocations must follow
 `docs/agents/issue-tracker.md` and inspect both repositories' maps, issue files,
 active branches, and worktrees before reserving a number.
 
@@ -105,6 +106,13 @@ active branches, and worktrees before reserving a number.
   exposure check. No holdout values were accessed; no replacement interval is
   selected. This proposal is separate from Tickets 112 and 113 and is not
   approved for implementation.
+
+- Ticket 116 — claimed: inventory available production archive metadata per symbol,
+  distinguish admitted bytes from pending estimates, report descriptive and
+  strict-replay readiness, and produce a deterministic non-mutating repair plan
+  before research restarts. Historical research records remain unchanged; the
+  user chooses the new research decision process after integration and review.
+  See [Ticket 116](issues/116-inventory-production-archive-readiness-before-research-restart.md).
 
 - Ticket 104 — resolved on `codex/ticket-104-research-e2e-validation`, based on
   integration commit `c8ba39dfd985421bead655fae315dc2ff29f888a`; feature branch
@@ -573,6 +581,8 @@ current checkout, the ticket files and this snapshot are authoritative:
   decision workflow and exact evidence lookup. Ticket 114 is a
   ready-for-human proposal only; it blocks no current ticket and must not be
   implemented before approval.
+  Ticket 116 is open for metadata-only production-archive readiness and repair
+  planning; it performs no acquisition or research restart.
 - Tickets 62–66, 68–92 are resolved; Ticket 67 is `wontfix` by user decision.
 - Ticket 79's three-sample raw capacity run was refreshed against the current
   workstation/source/dependency identities for Ticket 59; Ticket 92 remains
