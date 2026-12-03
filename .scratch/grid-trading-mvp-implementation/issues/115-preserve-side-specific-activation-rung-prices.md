@@ -8,7 +8,7 @@
 
 **Blocks:** 108 — Implement isolated ENGINEERING_PAPER runtime, specifically accepted-order and Paper economic effects. Independent no-op ingress and context work may continue.
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 ## Evidence
 
@@ -18,15 +18,15 @@ Historical `GridPlan` uses float levels and an epoch identity distinct from `can
 
 ## Acceptance criteria
 
-- [ ] Specify whether the canonical plan retains the unquantized logical activation target with derived directional executable prices or stores exact BUY and SELL prices. State when side becomes authoritative; an inactive rung creates no executable bootstrap order.
-- [ ] Reuse `ExchangeQuantizer` as the sole tick-rounding authority. Prove plan admission and order construction do not independently round or substitute prices.
-- [ ] A `100.2` logical target on tick `1` yields paired SELL `101`, not `100`; high `100.3` leaves it unfilled. Cover BUY target `100.8` rounding to `100`, aligned ticks, and rules-disabled behavior.
-- [ ] Preserve exact epoch, rung, origin-order, lot, paired-obligation, accepted-order, and completed-cycle provenance. Retain accounting's strict accepted-price checks; no tolerances or price-derived identities.
-- [ ] Version any changed `GridPlanEpoch`/`DerivedGridPlan` schema and content identity. Existing v1 plans, journal entries and historical artifacts remain immutable; no silent v1-to-v2 conversion.
-- [ ] Inspect all `RuntimeSeed`, journal, snapshot and recovery codecs before deciding migration. A persisted v1 active run that cannot safely execute under the revised contract starts frozen pending explicit reconciliation.
-- [ ] Prove deterministic serialization/replay and identity changes for directional prices, including epoch transition and restart cases.
-- [ ] Preserve Ticket 112 accepted-price mismatch, computed-zero, native-fee and ledger regressions. Unsupported partial-fill paired-cycle evidence stays explicitly unavailable.
-- [ ] Run focused engine/canonical/accounting tests and bounded pre-holdout verification only where the existing acceptance contract requires it. Do not inspect holdout values, rewrite historical artifacts, or claim broad requalification.
+- [x] Specify whether the canonical plan retains the unquantized logical activation target with derived directional executable prices or stores exact BUY and SELL prices. State when side becomes authoritative; an inactive rung creates no executable bootstrap order.
+- [x] Reuse `ExchangeQuantizer` as the sole tick-rounding authority. Prove plan admission and order construction do not independently round or substitute prices.
+- [x] A `100.2` logical target on tick `1` yields paired SELL `101`, not `100`; high `100.3` leaves it unfilled. Cover BUY target `100.8` rounding to `100`, aligned ticks, and rules-disabled behavior.
+- [x] Preserve exact epoch, rung, origin-order, lot, paired-obligation, accepted-order, and completed-cycle provenance. Retain accounting's strict accepted-price checks; no tolerances or price-derived identities.
+- [x] Version any changed `GridPlanEpoch`/`DerivedGridPlan` schema and content identity. Existing v1 plans, journal entries and historical artifacts remain immutable; no silent v1-to-v2 conversion.
+- [x] Inspect all `RuntimeSeed`, journal, snapshot and recovery codecs before deciding migration. A persisted v1 active run that cannot safely execute under the revised contract starts frozen pending explicit reconciliation.
+- [x] Prove deterministic serialization/replay and identity changes for directional prices, including epoch transition and restart cases.
+- [x] Preserve Ticket 112 accepted-price mismatch, computed-zero, native-fee and ledger regressions. Unsupported partial-fill paired-cycle evidence stays explicitly unavailable.
+- [x] Run focused engine/canonical/accounting tests and bounded pre-holdout verification only where the existing acceptance contract requires it. Do not inspect holdout values, rewrite historical artifacts, or claim broad requalification.
 
 ## Ownership
 
@@ -37,3 +37,31 @@ Ticket 108 consumes the corrected contract after integration and separately owns
 ## Completion evidence
 
 Record the schema/identity compatibility matrix, source and test diff, focused commands/results, bounded before/after reproduction, affected historical evidence identities, and integration commit. A strategy-only correction that leaves the canonical exact plan inconsistent does not resolve this ticket.
+
+### Implementation evidence (pending human review)
+
+- Compatibility: `grid-plan/v1` and `grid-plan-epoch/v1` retain their original scalar-price payload and identity namespace. New canonical plans use v2 and bind exact BUY and SELL rung prices alongside each logical target; the active order side selects the executable price. Historical strategy plans retain their v1 default-construction behavior.
+- Runtime recovery: persisted active v1 epochs preserve the original initial projection, fingerprint, and seed identity. Reads expose a frozen/interlocked overlay, and dispatch stays blocked pending explicit reconciliation; no implicit v1-to-v2 migration is written.
+- Regression: logical target `100.2` at tick `1` resolves to paired SELL `101`; a high of `100.3` leaves it unfilled. Directional BUY rounding, aligned ticks, disabled venue rules, exact accepted-price/accounting checks, and v2 identity/replay/epoch-transition behavior are covered by focused tests. Historical evidence artifacts were not rewritten or requalified; no holdout values were accessed.
+- Latest verification after the v1 replay correction: `gridlab/tests/test_ticket21_online_runtime.py` passed (14 tests); Ruff passed for every changed Python source/test file; `git diff --check` passed. The focused canonical, strategy, Ticket 112 accounting, and dependent runtime regression modules also passed earlier in this implementation pass. Integration base: `e2dba3af9e13aa627b6985c7d6a7d958e867d46f`; implementation remains uncommitted pending human review.
+
+### Answer
+
+Ticket 115 is implemented with canonical directional prices and versioned identities. The accepted SELL price for a logical activation target of `100.2` with tick size `1` is `101`; the inactive rung has no bootstrap order, and a high of `100.3` does not fill that SELL. V1 plan/epoch identity remains unchanged. Persisted v1 active runtimes retain the original initial projection and fingerprint while the effective projection freezes dispatch pending reconciliation.
+
+Focused recovery verification used the shared repository Python environment because this isolated worktree has no local `.venv`:
+
+```powershell
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD='1'
+$env:PYTHONPATH='C:\Users\W4TV5V8\PROJECTS\Codex\.codex-home\worktrees\ticket-115-activation-prices\backtester\gridlab\src'
+& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' -m pytest gridlab/tests/test_ticket21_online_runtime.py -q --tb=short -p no:cacheprovider
+```
+
+Result: 14 passed. Ruff and whitespace verification used:
+
+```powershell
+& 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe' -m ruff check gridlab/src/gridlab/canonical/initial_epoch.py gridlab/src/gridlab/canonical/plan.py gridlab/src/gridlab/execution/exchange_rules.py gridlab/src/gridlab/runtime/isolated.py gridlab/src/gridlab/strategy/grid.py gridlab/src/gridlab/strategy/policies/base.py gridlab/tests/_ticket22_fixtures.py gridlab/tests/test_canonical_adaptive.py gridlab/tests/test_initial_epoch.py gridlab/tests/test_ticket112_venue_quantized_paired_cycles.py gridlab/tests/test_ticket21_online_runtime.py
+git diff --check
+```
+
+Earlier focused regression runs passed for canonical adaptive/initial-epoch behavior, Ticket 112 accepted-price/accounting behavior, epoch transitions, and dependent Ticket 21/22/23/24/27/30 runtime behavior. Verification was bounded to these affected modules; no broad baseline, historical artifact requalification, or holdout inspection was performed. Implementation base: `e2dba3af9e13aa627b6985c7d6a7d958e867d46f`.
