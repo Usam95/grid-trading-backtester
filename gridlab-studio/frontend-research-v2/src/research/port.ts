@@ -72,7 +72,14 @@ export type ResearchResultCandidateSummary = components["schemas"]["ResearchResu
 export type ResearchResultProvenance = components["schemas"]["ResearchResultProvenance"];
 export type ResearchSelectedResult = components["schemas"]["ResearchSelectedResult"];
 export type ResearchResultSectionState = components["schemas"]["ResearchResultSectionState"];
-export type ResearchResultSectionResponse = components["schemas"]["ResearchResultSectionResponse"];
+export type ResearchResultSectionResponse =
+  | components["schemas"]["ResearchGridTradeSectionResponse"]
+  | components["schemas"]["ResearchResultSectionResponse"];
+export type ResearchGridTradeSectionResponse = components["schemas"]["ResearchGridTradeSectionResponse"];
+export type ResearchGridTradeSectionPayload = ResearchGridTradeSectionResponse["payload"];
+export type ResearchGridTradeBarsResponse =
+  | components["schemas"]["ResearchGridTradeBarsComputed"]
+  | components["schemas"]["ResearchGridTradeBarsUnavailable"];
 export type ResearchCandidateEvidence = components["schemas"]["ResearchCandidateEvidence"];
 export type ResearchEvidenceAuditRecord = components["schemas"]["ResearchEvidenceAuditRecord"];
 export type ResearchCandidateRobustnessEvidence = components["schemas"]["ResearchCandidateRobustnessEvidence"];
@@ -194,6 +201,15 @@ export interface ResearchResultsPort {
     resultId: string,
     section: ResearchResultSectionResponse["section"],
   ): Promise<ResearchResultSectionResponse>;
+  /** Bounded exact source bars of one immutable grid trace; never the whole history. */
+  getSearchResultBars(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+    startBarIndex: number,
+    endBarIndex: number,
+  ): Promise<ResearchGridTradeBarsResponse>;
   /** Backend-composed Ticket 17 evidence bound to one exact Search candidate. */
   getCandidateEvidence(
     projectId: string,
@@ -263,6 +279,8 @@ export function isResearchResultsPort(port: ResearchProjectPort): port is Resear
   return typeof candidate.loadResultsCatalogue === "function" &&
     typeof candidate.getSelectedSearchResult === "function" &&
     typeof candidate.getBenchmarkResult === "function" &&
+    typeof candidate.getSearchResultSection === "function" &&
+    typeof candidate.getSearchResultBars === "function" &&
     typeof candidate.getCandidateEvidence === "function" &&
     typeof candidate.submitCandidateRobustnessJob === "function" &&
     typeof candidate.compareSearchCandidates === "function";

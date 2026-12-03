@@ -33,6 +33,8 @@ import {
   type ResultSectionKey,
   type ResultSelectionRoute,
 } from "../routing";
+import { explainReason, exactBarsMatchRange } from "../research/gridTradeModel";
+import { GridTradeEvidence, type GridTradeExpansion } from "./GridTradeExplorer";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -97,11 +99,17 @@ export function ResultsWorkspace({
   const sectionCache = useRef(new Map<string, ResearchResultSectionResponse>());
   // The selected result is compact metadata. Heavy partitions are requested
   // only for the active section and remain cached by immutable result identity.
+  // Every key is scoped by Research project so repeated job/result identifiers
+  // in another project can never reuse this browser memory.
   const selectionKey = selection
     ? selection.kind === "search_candidate"
-      ? `search:${selection.jobId}:${selection.ordinal}:${selection.resultId}`
-      : `benchmark:${selection.jobId}:${selection.artifactId}`
+      ? `search:${project.id}:${selection.jobId}:${selection.ordinal}:${selection.resultId}`
+      : `benchmark:${project.id}:${selection.jobId}:${selection.artifactId}`
     : undefined;
+
+  useEffect(() => {
+    sectionCache.current.clear();
+  }, [project.id]);
 
   const loadCatalogue = useCallback(async () => {
     const generation = ++requestGeneration.current;
@@ -140,6 +148,13 @@ export function ResultsWorkspace({
             selection.jobId,
             selection.artifactId,
           );
+      if (
+        value.project_id !== project.id ||
+        value.job_id !== selection.jobId ||
+        (selection.kind === "search_candidate" && value.result_id !== selection.resultId)
+      ) {
+        throw new Error("The backend returned a different immutable result than the one requested.");
+      }
       if (generation !== requestGeneration.current) return;
       setSelected(value);
       onResultsAvailable?.();
@@ -168,6 +183,88 @@ export function ResultsWorkspace({
   }, [selectionKey, loadExactResult, loadCatalogue]);
 
   const activeSection = section ?? "overview";
+  const [expansion, setExpansion] = useState<GridTradeExpansion>({ status: "idle" });
+  const expansionGeneration = useRef(0);
+  useEffect(() => {
+    expansionGeneration.current += 1;
+    setExpansion({ status: "idle" });
+  }, [selectionKey, activeSection, project.id]);
+
+  const onExpandRange = useCallback(
+    async (range: { start: number; end: number }) => {
+      if (!selection || selection.kind !== "search_candidate") return;
+      const gridLoaded = loadedSection?.section === "grid_and_trades" ? loadedSection : undefined;
+      if (!gridLoaded || gridLoaded.payload.status !== "computed") return;
+      const generation = ++expansionGeneration.current;
+      const expected = {
+        project: project.id,
+        job: selection.jobId,
+        ordinal: selection.ordinal,
+        resultId: selection.resultId,
+        artifact: gridLoaded.artifact_id,
+        dataset: gridLoaded.payload.identity.dataset_identity,
+        range: gridLoaded.payload.identity.range_identity,
+        execution: gridLoaded.payload.identity.execution_identity,
+        trace: gridLoaded.payload.identity.source_trace_identity,
+        manifest: gridLoaded.payload.exact_source?.status === "computed"
+          ? gridLoaded.payload.exact_source.manifest_identity
+          : null,
+      };
+      setExpansion({ status: "loading", start: range.start, end: range.end });
+      try {
+        const response = await port.getSearchResultBars(
+          project.id,
+          selection.jobId,
+          selection.ordinal,
+          selection.resultId,
+          range.start,
+          range.end,
+        );
+        if (generation !== expansionGeneration.current) return;
+        const identityMatches =
+          response.section === "grid_and_trades" &&
+          response.project_id === expected.project &&
+          response.job_id === expected.job &&
+          response.candidate_ordinal === expected.ordinal &&
+          response.result_id === expected.resultId &&
+          (response.status === "unavailable" || (
+            response.artifact_id === expected.artifact &&
+            response.dataset_identity === expected.dataset &&
+            response.range_identity === expected.range &&
+            response.execution_identity === expected.execution &&
+            response.source_trace_identity === expected.trace &&
+            (response.manifest_identity ?? null) === (expected.manifest ?? null)
+          ));
+        if (!identityMatches) {
+          throw new Error("The backend returned exact bars for a different immutable result. They were not displayed.");
+        }
+        if (response.status === "unavailable") {
+          setExpansion({ status: "unavailable", message: explainReason(response.reason_code, response.detail) });
+          return;
+        }
+        const bars = response.bars;
+        const end = response.end_bar_index;
+        if (!exactBarsMatchRange(bars, range.start, end)) {
+          throw new Error("The backend returned an incomplete exact bar range. It was not displayed.");
+        }
+        setExpansion({ status: "ready", start: range.start, end, bars });
+      } catch (reason) {
+        if (generation !== expansionGeneration.current) return;
+        setExpansion({
+          status: "error",
+          start: range.start,
+          end: range.end,
+          message: errorMessage(reason, "The exact source bars are unavailable."),
+        });
+      }
+    },
+    [loadedSection, port, project.id, selection],
+  );
+
+  const onCollapseExpansion = useCallback(() => {
+    expansionGeneration.current += 1;
+    setExpansion({ status: "idle" });
+  }, []);
   useEffect(() => {
     if (
       !selected ||
@@ -200,6 +297,13 @@ export function ResultsWorkspace({
     setLoadedSection(undefined);
     setSectionLoading(true);
     setSectionError(undefined);
+    const expected = {
+      project: project.id,
+      job: selection.jobId,
+      ordinal: selection.ordinal,
+      resultId: selection.resultId,
+      section: activeSection,
+    };
     void port.getSearchResultSection(
       project.id,
       selection.jobId,
@@ -208,6 +312,17 @@ export function ResultsWorkspace({
       activeSection,
     ).then((value) => {
       if (cancelled) return;
+      const identityMatches =
+        value.project_id === expected.project &&
+        value.job_id === expected.job &&
+        value.candidate_ordinal === expected.ordinal &&
+        value.result_id === expected.resultId &&
+        value.section === expected.section;
+      if (!identityMatches) {
+        setSectionError("The backend returned a section for a different immutable result. It was not displayed.");
+        setSectionLoading(false);
+        return;
+      }
       sectionCache.current.set(cacheKey, value);
       setLoadedSection(value);
       setSectionLoading(false);
@@ -365,6 +480,9 @@ export function ResultsWorkspace({
         loadedSection={loadedSection}
         sectionLoading={sectionLoading}
         sectionError={sectionError}
+        expansion={expansion}
+        onExpand={onExpandRange}
+        onCollapse={onCollapseExpansion}
         evidence={displayedEvidence}
         evidenceError={displayedEvidenceError}
         evidenceBusy={evidenceBusy}
@@ -605,6 +723,9 @@ function SelectedResultView({
   loadedSection,
   sectionLoading,
   sectionError,
+  expansion,
+  onExpand,
+  onCollapse,
   evidence,
   evidenceError,
   evidenceBusy,
@@ -619,6 +740,9 @@ function SelectedResultView({
   loadedSection?: ResearchResultSectionResponse;
   sectionLoading: boolean;
   sectionError?: string;
+  expansion: GridTradeExpansion;
+  onExpand: (range: { start: number; end: number }) => void;
+  onCollapse: () => void;
   evidence?: ResearchCandidateEvidence;
   evidenceError?: string;
   evidenceBusy: boolean;
@@ -706,7 +830,15 @@ function SelectedResultView({
       )}
 
       {activeKey === "grid_and_trades" && (
-        <LazyResultSection state={stateByKey.get("grid_and_trades")} loaded={loadedSection} loading={sectionLoading} error={sectionError} />
+        <GridTradeSectionView
+          state={stateByKey.get("grid_and_trades")}
+          loaded={loadedSection}
+          loading={sectionLoading}
+          error={sectionError}
+          expansion={expansion}
+          onExpand={onExpand}
+          onCollapse={onCollapse}
+        />
       )}
 
       {activeKey === "performance" && (
@@ -1348,6 +1480,47 @@ function ResultAvailabilitySection({
       <h3 id={`result-${state.key}-heading`}>{state.label}</h3>
       <p className="result-section__status">{state.status.replaceAll("_", " ")}</p>
       <p>{state.reason}</p>
+    </section>
+  );
+}
+
+function GridTradeSectionView({
+  state,
+  loaded,
+  loading,
+  error,
+  expansion,
+  onExpand,
+  onCollapse,
+}: {
+  state: ResearchSelectedResult["section_states"][number] | undefined;
+  loaded?: ResearchResultSectionResponse;
+  loading: boolean;
+  error?: string;
+  expansion: GridTradeExpansion;
+  onExpand: (range: { start: number; end: number }) => void;
+  onCollapse: () => void;
+}) {
+  if (!state) return null;
+  const gridLoaded = loaded?.section === "grid_and_trades" ? loaded : undefined;
+  return (
+    <section
+      id={`result-section-${state.key}`}
+      className={`result-section result-section--grid card result-section--${state.status}`}
+      aria-labelledby={`result-${state.key}-heading`}
+    >
+      <h3 id={`result-${state.key}-heading`}>{state.label}</h3>
+      {loading && <p role="status" className="muted">Loading the canonical grid and trade trace…</p>}
+      {error && <p role="alert" className="blocker">{error}</p>}
+      {!loading && !error && gridLoaded?.payload.status === "computed" && (
+        <GridTradeEvidence section={gridLoaded.payload} expansion={expansion} onExpand={onExpand} onCollapse={onCollapse} />
+      )}
+      {!loading && !error && gridLoaded?.payload.status === "unavailable" && (
+        <p role="status" className="blocker">
+          Unavailable: {explainReason(gridLoaded.payload.reason_code, gridLoaded.payload.detail)}
+        </p>
+      )}
+      {!loading && !error && !gridLoaded && <p>{state.reason}</p>}
     </section>
   );
 }

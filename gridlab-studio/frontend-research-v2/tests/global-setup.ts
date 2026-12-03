@@ -8,6 +8,7 @@ const ROOT = resolve(HERE, "..", "..", "..");
 const CLASSIC_DIR = resolve(HERE, "..", "..", "frontend-typed");
 const CLASSIC_DIST = resolve(HERE, "..", "..", "frontend-typed-dist", "index.html");
 const TICKET57_SEED = resolve(HERE, "seed-ticket57-results.py");
+const TICKET58_SEED = resolve(HERE, "seed-ticket58-grid-trades.py");
 
 /**
  * The V2 browser flow probes that both `/research-v2/` and the unchanged
@@ -28,4 +29,7 @@ export default function globalSetup(): void {
     execSync(`node "${vite}" build`, { cwd: CLASSIC_DIR, stdio: "inherit" });
   }
   execSync(`python "${TICKET57_SEED}"`, { cwd: ROOT, stdio: "inherit" });
+  if (process.env.TICKET58_REUSE_SEED !== "1") {
+    execSync(`python "${TICKET58_SEED}"`, { cwd: ROOT, stdio: "inherit" });
+  }
 }

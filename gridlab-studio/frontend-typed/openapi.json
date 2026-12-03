@@ -4101,6 +4101,21 @@
       },
       "FeesSpec": {
         "properties": {
+          "buy_fee_asset": {
+            "anyOf": [
+              {
+                "enum": [
+                  "quote",
+                  "base"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Buy Fee Asset"
+          },
           "maker": {
             "anyOf": [
               {
@@ -6295,6 +6310,31 @@
             "title": "Epochs",
             "type": "array"
           },
+          "grid_trade_evidence": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "computed": "#/components/schemas/GridTradeEvidenceSection",
+                    "unavailable": "#/components/schemas/GridTradeSectionUnavailable"
+                  },
+                  "propertyName": "status"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/GridTradeEvidenceSection"
+                  },
+                  {
+                    "$ref": "#/components/schemas/GridTradeSectionUnavailable"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Trade Evidence"
+          },
           "paired_cycles": {
             "anyOf": [
               {
@@ -7122,6 +7162,2637 @@
           }
         },
         "title": "GridSpec",
+        "type": "object"
+      },
+      "GridTradeAccountingCheckpoint": {
+        "properties": {
+          "bar_index": {
+            "minimum": 0.0,
+            "title": "Bar Index",
+            "type": "integer"
+          },
+          "checkpoint_id": {
+            "title": "Checkpoint Id",
+            "type": "string"
+          },
+          "processing_position": {
+            "minimum": 0.0,
+            "title": "Processing Position",
+            "type": "integer"
+          },
+          "replay_fingerprint": {
+            "title": "Replay Fingerprint",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkpoint_id",
+          "bar_index",
+          "timestamp",
+          "processing_position",
+          "replay_fingerprint"
+        ],
+        "title": "GridTradeAccountingCheckpoint",
+        "type": "object"
+      },
+      "GridTradeAdaptationState": {
+        "properties": {
+          "bar_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bar Index"
+          },
+          "candidate_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate State"
+          },
+          "confirmed_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed State"
+          },
+          "decision_outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Outcome"
+          },
+          "epoch_record_id": {
+            "title": "Epoch Record Id",
+            "type": "string"
+          },
+          "regime_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regime State"
+          },
+          "requested_action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Action"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          }
+        },
+        "required": [
+          "epoch_record_id"
+        ],
+        "title": "GridTradeAdaptationState",
+        "type": "object"
+      },
+      "GridTradeAmount": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "asset": {
+            "title": "Asset",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset",
+          "amount"
+        ],
+        "title": "GridTradeAmount",
+        "type": "object"
+      },
+      "GridTradeBalance": {
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "native_asset": {
+            "title": "Native Asset",
+            "type": "string"
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "native_asset",
+          "account",
+          "quantity"
+        ],
+        "title": "GridTradeBalance",
+        "type": "object"
+      },
+      "GridTradeCandlePoint": {
+        "properties": {
+          "bar_count": {
+            "minimum": 1.0,
+            "title": "Bar Count",
+            "type": "integer"
+          },
+          "close": {
+            "title": "Close",
+            "type": "number"
+          },
+          "end_bar_index": {
+            "minimum": 0.0,
+            "title": "End Bar Index",
+            "type": "integer"
+          },
+          "end_timestamp": {
+            "format": "date-time",
+            "title": "End Timestamp",
+            "type": "string"
+          },
+          "equity_at_end": {
+            "title": "Equity At End",
+            "type": "number"
+          },
+          "event_anchor_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Event Anchor Ids",
+            "type": "array"
+          },
+          "high": {
+            "title": "High",
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "exact",
+              "aggregate"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "low": {
+            "title": "Low",
+            "type": "number"
+          },
+          "open": {
+            "title": "Open",
+            "type": "number"
+          },
+          "point_id": {
+            "title": "Point Id",
+            "type": "string"
+          },
+          "start_bar_index": {
+            "minimum": 0.0,
+            "title": "Start Bar Index",
+            "type": "integer"
+          },
+          "start_timestamp": {
+            "format": "date-time",
+            "title": "Start Timestamp",
+            "type": "string"
+          },
+          "volume": {
+            "title": "Volume",
+            "type": "number"
+          }
+        },
+        "required": [
+          "point_id",
+          "kind",
+          "start_bar_index",
+          "end_bar_index",
+          "bar_count",
+          "start_timestamp",
+          "end_timestamp",
+          "open",
+          "high",
+          "low",
+          "close",
+          "volume",
+          "equity_at_end"
+        ],
+        "title": "GridTradeCandlePoint",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeAccountingCheckpoint_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeAccountingCheckpoint"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeAccountingCheckpoint]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeAdaptationState_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeAdaptationState"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeAdaptationState]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeCandlePoint_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeCandlePoint"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeCandlePoint]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeCycle_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeCycle"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeCycle]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeEpochRecord_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeEpochRecord"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeEpochRecord]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeFill_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeFill"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeFill]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeInventoryCheckpoint_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeInventoryCheckpoint"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeInventoryCheckpoint]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeObligation_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeObligation"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeObligation]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeOrder_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeOrder"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeOrder]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradePerformanceLink_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradePerformanceLink"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradePerformanceLink]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeRung_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeRung"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeRung]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeSafetyEvent_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeSafetyEvent"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeSafetyEvent]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeTerminalDisposal_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeTerminalDisposal"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeTerminalDisposal]",
+        "type": "object"
+      },
+      "GridTradeComputed_GridTradeTransition_": {
+        "properties": {
+          "coverage": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeTransition"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity"
+        ],
+        "title": "GridTradeComputed[GridTradeTransition]",
+        "type": "object"
+      },
+      "GridTradeCycle": {
+        "properties": {
+          "acquisition_quote_quantity": {
+            "title": "Acquisition Quote Quantity",
+            "type": "string"
+          },
+          "attributable_fees": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeAmount"
+            },
+            "title": "Attributable Fees",
+            "type": "array"
+          },
+          "closing_fill_event_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Closing Fill Event Ids",
+            "type": "array"
+          },
+          "cycle_id": {
+            "title": "Cycle Id",
+            "type": "string"
+          },
+          "fixed_quote_principal": {
+            "title": "Fixed Quote Principal",
+            "type": "string"
+          },
+          "lot_id": {
+            "title": "Lot Id",
+            "type": "string"
+          },
+          "origin_epoch_id": {
+            "title": "Origin Epoch Id",
+            "type": "string"
+          },
+          "origin_fill_event_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Origin Fill Event Ids",
+            "type": "array"
+          },
+          "origin_order_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Order Id"
+          },
+          "pair_obligation_id": {
+            "title": "Pair Obligation Id",
+            "type": "string"
+          },
+          "proceeds_quote_quantity": {
+            "title": "Proceeds Quote Quantity",
+            "type": "string"
+          },
+          "realized_quote_result": {
+            "title": "Realized Quote Result",
+            "type": "string"
+          },
+          "replacement_order_id": {
+            "title": "Replacement Order Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cycle_id",
+          "pair_obligation_id",
+          "origin_epoch_id",
+          "replacement_order_id",
+          "lot_id",
+          "acquisition_quote_quantity",
+          "proceeds_quote_quantity",
+          "realized_quote_result",
+          "fixed_quote_principal"
+        ],
+        "title": "GridTradeCycle",
+        "type": "object"
+      },
+      "GridTradeEpochRecord": {
+        "properties": {
+          "bar_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bar Index"
+          },
+          "epoch_index": {
+            "title": "Epoch Index",
+            "type": "integer"
+          },
+          "epoch_record_id": {
+            "title": "Epoch Record Id",
+            "type": "string"
+          },
+          "grid_plan_epoch_id": {
+            "title": "Grid Plan Epoch Id",
+            "type": "string"
+          },
+          "levels": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Levels"
+          },
+          "lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lower"
+          },
+          "previous_epoch_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Epoch Index"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          },
+          "upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper"
+          }
+        },
+        "required": [
+          "epoch_record_id",
+          "grid_plan_epoch_id",
+          "epoch_index"
+        ],
+        "title": "GridTradeEpochRecord",
+        "type": "object"
+      },
+      "GridTradeEvidenceSection": {
+        "description": "Computed Ticket 58 evidence; every dimension is computed or explicitly unavailable.",
+        "properties": {
+          "accounting_checkpoints": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeAccountingCheckpoint_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeAccountingCheckpoint_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Accounting Checkpoints"
+          },
+          "adaptation_states": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeAdaptationState_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeAdaptationState_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Adaptation States"
+          },
+          "adaptation_transitions": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeTransition_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeTransition_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Adaptation Transitions"
+          },
+          "candles": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeCandlePoint_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeCandlePoint_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Candles"
+          },
+          "cycles": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeCycle_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeCycle_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Cycles"
+          },
+          "epochs": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeEpochRecord_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeEpochRecord_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Epochs"
+          },
+          "exact_bars": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeExactBar"
+            },
+            "title": "Exact Bars",
+            "type": "array"
+          },
+          "exact_source": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeExactSourceComputed",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeExactSourceComputed"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Exact Source"
+          },
+          "fills": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeFill_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeFill_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Fills"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/GridTradeIdentity"
+          },
+          "inventory_checkpoints": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeInventoryCheckpoint_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeInventoryCheckpoint_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Inventory Checkpoints"
+          },
+          "obligations": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeObligation_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeObligation_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Obligations"
+          },
+          "orders": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeOrder_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeOrder_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Orders"
+          },
+          "performance": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradePerformanceLink_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradePerformanceLink_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Performance"
+          },
+          "rungs": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeRung_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeRung_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Rungs"
+          },
+          "safety_events": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeSafetyEvent_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeSafetyEvent_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Safety Events"
+          },
+          "sampling": {
+            "$ref": "#/components/schemas/GridTradeSampling"
+          },
+          "schema_version": {
+            "const": "grid-trade-evidence/v1",
+            "default": "grid-trade-evidence/v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          },
+          "terminal_disposal": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeComputed_GridTradeTerminalDisposal_",
+                "unavailable": "#/components/schemas/GridTradeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeComputed_GridTradeTerminalDisposal_"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeUnavailable"
+              }
+            ],
+            "title": "Terminal Disposal"
+          }
+        },
+        "required": [
+          "identity",
+          "sampling",
+          "candles",
+          "epochs",
+          "rungs",
+          "orders",
+          "fills",
+          "cycles",
+          "obligations",
+          "terminal_disposal",
+          "inventory_checkpoints",
+          "accounting_checkpoints",
+          "adaptation_states",
+          "adaptation_transitions",
+          "safety_events",
+          "performance",
+          "exact_source"
+        ],
+        "title": "GridTradeEvidenceSection",
+        "type": "object"
+      },
+      "GridTradeExactBar": {
+        "properties": {
+          "bar_index": {
+            "minimum": 0.0,
+            "title": "Bar Index",
+            "type": "integer"
+          },
+          "close": {
+            "title": "Close",
+            "type": "number"
+          },
+          "equity_at_end": {
+            "title": "Equity At End",
+            "type": "number"
+          },
+          "event_anchor_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Event Anchor Ids",
+            "type": "array"
+          },
+          "high": {
+            "title": "High",
+            "type": "number"
+          },
+          "low": {
+            "title": "Low",
+            "type": "number"
+          },
+          "open": {
+            "title": "Open",
+            "type": "number"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "volume": {
+            "title": "Volume",
+            "type": "number"
+          }
+        },
+        "required": [
+          "bar_index",
+          "timestamp",
+          "open",
+          "high",
+          "low",
+          "close",
+          "volume",
+          "equity_at_end"
+        ],
+        "title": "GridTradeExactBar",
+        "type": "object"
+      },
+      "GridTradeExactChunkDescriptor": {
+        "properties": {
+          "bar_count": {
+            "minimum": 1.0,
+            "title": "Bar Count",
+            "type": "integer"
+          },
+          "chunk_index": {
+            "minimum": 0.0,
+            "title": "Chunk Index",
+            "type": "integer"
+          },
+          "content_byte_length": {
+            "minimum": 0.0,
+            "title": "Content Byte Length",
+            "type": "integer"
+          },
+          "content_digest": {
+            "title": "Content Digest",
+            "type": "string"
+          },
+          "end_bar_index": {
+            "minimum": 0.0,
+            "title": "End Bar Index",
+            "type": "integer"
+          },
+          "payload_byte_length": {
+            "minimum": 0.0,
+            "title": "Payload Byte Length",
+            "type": "integer"
+          },
+          "payload_digest": {
+            "title": "Payload Digest",
+            "type": "string"
+          },
+          "start_bar_index": {
+            "minimum": 0.0,
+            "title": "Start Bar Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chunk_index",
+          "start_bar_index",
+          "end_bar_index",
+          "bar_count",
+          "content_digest",
+          "content_byte_length",
+          "payload_digest",
+          "payload_byte_length"
+        ],
+        "title": "GridTradeExactChunkDescriptor",
+        "type": "object"
+      },
+      "GridTradeExactSourceComputed": {
+        "properties": {
+          "bar_count": {
+            "minimum": 0.0,
+            "title": "Bar Count",
+            "type": "integer"
+          },
+          "chunk_size_bars": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Size Bars"
+          },
+          "chunks": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeExactChunkDescriptor"
+            },
+            "title": "Chunks",
+            "type": "array"
+          },
+          "manifest_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Identity"
+          },
+          "max_bars_per_request": {
+            "minimum": 1.0,
+            "title": "Max Bars Per Request",
+            "type": "integer"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bar_count",
+          "max_bars_per_request"
+        ],
+        "title": "GridTradeExactSourceComputed",
+        "type": "object"
+      },
+      "GridTradeFeeComputed": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "asset": {
+            "title": "Asset",
+            "type": "string"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset",
+          "amount"
+        ],
+        "title": "GridTradeFeeComputed",
+        "type": "object"
+      },
+      "GridTradeFeeUnavailable": {
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "reason_code": {
+            "enum": [
+              "legacy_artifact_without_grid_trade_trace",
+              "run_incomplete_trace",
+              "accounting_projection_unavailable",
+              "not_recorded_by_canonical_source",
+              "fill_not_bound_to_allocation_projection",
+              "fee_source_mismatch",
+              "order_not_managed_by_grid_projection",
+              "per_bar_balance_checkpoints_not_recorded",
+              "event_budget_exceeded",
+              "serialization_budget_exceeded",
+              "source_identity_mismatch",
+              "fee_asset_not_recorded_by_canonical_source",
+              "non_quote_fee_asset_not_supported_by_canonical_engine",
+              "exact_source_budget_exceeded",
+              "exact_source_storage_budget_exceeded"
+            ],
+            "title": "Reason Code",
+            "type": "string"
+          },
+          "status": {
+            "const": "unavailable",
+            "default": "unavailable",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason_code",
+          "detail"
+        ],
+        "title": "GridTradeFeeUnavailable",
+        "type": "object"
+      },
+      "GridTradeFill": {
+        "properties": {
+          "bar_index": {
+            "minimum": 0.0,
+            "title": "Bar Index",
+            "type": "integer"
+          },
+          "base_quantity": {
+            "title": "Base Quantity",
+            "type": "string"
+          },
+          "fee": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeFeeComputed",
+                "unavailable": "#/components/schemas/GridTradeFeeUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeFeeComputed"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeFeeUnavailable"
+              }
+            ],
+            "title": "Fee"
+          },
+          "fill_event_id": {
+            "title": "Fill Event Id",
+            "type": "string"
+          },
+          "fill_kind": {
+            "enum": [
+              "partial",
+              "complete",
+              "unknown"
+            ],
+            "title": "Fill Kind",
+            "type": "string"
+          },
+          "grid_plan_epoch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Plan Epoch Id"
+          },
+          "ledger_entry_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Entry Id"
+          },
+          "lot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lot Id"
+          },
+          "order_id": {
+            "title": "Order Id",
+            "type": "string"
+          },
+          "paired_obligation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paired Obligation Id"
+          },
+          "price": {
+            "title": "Price",
+            "type": "string"
+          },
+          "quote_quantity": {
+            "title": "Quote Quantity",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "rung_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rung Id"
+          },
+          "sequence_in_order": {
+            "minimum": 1.0,
+            "title": "Sequence In Order",
+            "type": "integer"
+          },
+          "side": {
+            "title": "Side",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fill_event_id",
+          "order_id",
+          "sequence_in_order",
+          "bar_index",
+          "timestamp",
+          "side",
+          "price",
+          "base_quantity",
+          "quote_quantity",
+          "fill_kind",
+          "reason",
+          "fee"
+        ],
+        "title": "GridTradeFill",
+        "type": "object"
+      },
+      "GridTradeIdentity": {
+        "properties": {
+          "admitted_end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admitted End"
+          },
+          "admitted_start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admitted Start"
+          },
+          "base_asset": {
+            "title": "Base Asset",
+            "type": "string"
+          },
+          "dataset_identity": {
+            "title": "Dataset Identity",
+            "type": "string"
+          },
+          "execution_identity": {
+            "title": "Execution Identity",
+            "type": "string"
+          },
+          "quote_asset": {
+            "title": "Quote Asset",
+            "type": "string"
+          },
+          "range_identity": {
+            "title": "Range Identity",
+            "type": "string"
+          },
+          "source_trace_identity": {
+            "title": "Source Trace Identity",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol",
+          "base_asset",
+          "quote_asset",
+          "dataset_identity",
+          "range_identity",
+          "execution_identity",
+          "source_trace_identity"
+        ],
+        "title": "GridTradeIdentity",
+        "type": "object"
+      },
+      "GridTradeInventoryCheckpoint": {
+        "properties": {
+          "balances": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeBalance"
+            },
+            "title": "Balances",
+            "type": "array"
+          },
+          "bar_index": {
+            "minimum": 0.0,
+            "title": "Bar Index",
+            "type": "integer"
+          },
+          "checkpoint_id": {
+            "title": "Checkpoint Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkpoint_id",
+          "bar_index",
+          "timestamp"
+        ],
+        "title": "GridTradeInventoryCheckpoint",
+        "type": "object"
+      },
+      "GridTradeObligation": {
+        "properties": {
+          "acquisition_quote_quantity": {
+            "title": "Acquisition Quote Quantity",
+            "type": "string"
+          },
+          "attributable_fees": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeAmount"
+            },
+            "title": "Attributable Fees",
+            "type": "array"
+          },
+          "cumulative_net_base_quantity": {
+            "title": "Cumulative Net Base Quantity",
+            "type": "string"
+          },
+          "cumulative_sold_base_quantity": {
+            "title": "Cumulative Sold Base Quantity",
+            "type": "string"
+          },
+          "fixed_quote_principal": {
+            "title": "Fixed Quote Principal",
+            "type": "string"
+          },
+          "lot_id": {
+            "title": "Lot Id",
+            "type": "string"
+          },
+          "obligation_id": {
+            "title": "Obligation Id",
+            "type": "string"
+          },
+          "origin_epoch_id": {
+            "title": "Origin Epoch Id",
+            "type": "string"
+          },
+          "origin_order_id": {
+            "title": "Origin Order Id",
+            "type": "string"
+          },
+          "origin_rung_id": {
+            "title": "Origin Rung Id",
+            "type": "string"
+          },
+          "paired_base_quantity": {
+            "title": "Paired Base Quantity",
+            "type": "string"
+          },
+          "paired_order_id": {
+            "title": "Paired Order Id",
+            "type": "string"
+          },
+          "paired_rung_id": {
+            "title": "Paired Rung Id",
+            "type": "string"
+          },
+          "proceeds_quote_quantity": {
+            "title": "Proceeds Quote Quantity",
+            "type": "string"
+          },
+          "residual_base_quantity": {
+            "title": "Residual Base Quantity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "obligation_id",
+          "origin_order_id",
+          "origin_epoch_id",
+          "origin_rung_id",
+          "paired_rung_id",
+          "paired_order_id",
+          "lot_id",
+          "fixed_quote_principal",
+          "paired_base_quantity",
+          "cumulative_net_base_quantity",
+          "cumulative_sold_base_quantity",
+          "residual_base_quantity",
+          "acquisition_quote_quantity",
+          "proceeds_quote_quantity"
+        ],
+        "title": "GridTradeObligation",
+        "type": "object"
+      },
+      "GridTradeOrder": {
+        "properties": {
+          "cancel_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancel Reason"
+          },
+          "cancelled_bar_index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancelled Bar Index"
+          },
+          "cancelled_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancelled Event Id"
+          },
+          "fill_event_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fill Event Ids",
+            "type": "array"
+          },
+          "final_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final State"
+          },
+          "grid_plan_epoch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Plan Epoch Id"
+          },
+          "lot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lot Id"
+          },
+          "managed": {
+            "title": "Managed",
+            "type": "boolean"
+          },
+          "order_id": {
+            "title": "Order Id",
+            "type": "string"
+          },
+          "paired_obligation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paired Obligation Id"
+          },
+          "paired_rung_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paired Rung Id"
+          },
+          "placed_bar_index": {
+            "minimum": 0.0,
+            "title": "Placed Bar Index",
+            "type": "integer"
+          },
+          "placed_event_id": {
+            "title": "Placed Event Id",
+            "type": "string"
+          },
+          "placed_timestamp": {
+            "format": "date-time",
+            "title": "Placed Timestamp",
+            "type": "string"
+          },
+          "price": {
+            "title": "Price",
+            "type": "string"
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "string"
+          },
+          "rung_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rung Id"
+          },
+          "side": {
+            "title": "Side",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "managed",
+          "side",
+          "price",
+          "quantity",
+          "placed_event_id",
+          "placed_bar_index",
+          "placed_timestamp"
+        ],
+        "title": "GridTradeOrder",
+        "type": "object"
+      },
+      "GridTradePerformanceLink": {
+        "properties": {
+          "bar_count": {
+            "minimum": 0.0,
+            "title": "Bar Count",
+            "type": "integer"
+          },
+          "final_equity": {
+            "title": "Final Equity",
+            "type": "string"
+          },
+          "linked_section": {
+            "const": "performance",
+            "title": "Linked Section",
+            "type": "string"
+          },
+          "series_channel": {
+            "const": "equity_at_end",
+            "title": "Series Channel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "linked_section",
+          "series_channel",
+          "bar_count",
+          "final_equity"
+        ],
+        "title": "GridTradePerformanceLink",
+        "type": "object"
+      },
+      "GridTradeRung": {
+        "properties": {
+          "fixed_quote_principals": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fixed Quote Principals",
+            "type": "array"
+          },
+          "grid_plan_epoch_id": {
+            "title": "Grid Plan Epoch Id",
+            "type": "string"
+          },
+          "managed_order_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Managed Order Ids",
+            "type": "array"
+          },
+          "paired_rung_id": {
+            "title": "Paired Rung Id",
+            "type": "string"
+          },
+          "placed_prices": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Placed Prices",
+            "type": "array"
+          },
+          "requested_base_quantities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requested Base Quantities",
+            "type": "array"
+          },
+          "rung_id": {
+            "title": "Rung Id",
+            "type": "string"
+          },
+          "side": {
+            "title": "Side",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rung_id",
+          "grid_plan_epoch_id",
+          "side",
+          "paired_rung_id"
+        ],
+        "title": "GridTradeRung",
+        "type": "object"
+      },
+      "GridTradeSafetyEvent": {
+        "properties": {
+          "bar_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bar Index"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "liquidation",
+              "blocked_exposure_interval",
+              "late_fill_during_cancellation"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_bar_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Bar Index"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "source_reference": {
+            "title": "Source Reference",
+            "type": "string"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          }
+        },
+        "required": [
+          "event_id",
+          "kind",
+          "source_reference"
+        ],
+        "title": "GridTradeSafetyEvent",
+        "type": "object"
+      },
+      "GridTradeSampling": {
+        "properties": {
+          "aggregate_point_count": {
+            "minimum": 0.0,
+            "title": "Aggregate Point Count",
+            "type": "integer"
+          },
+          "aggregation": {
+            "title": "Aggregation",
+            "type": "string"
+          },
+          "bucket_size_bars": {
+            "minimum": 1.0,
+            "title": "Bucket Size Bars",
+            "type": "integer"
+          },
+          "event_anchor_bar_count": {
+            "minimum": 0.0,
+            "title": "Event Anchor Bar Count",
+            "type": "integer"
+          },
+          "exact_point_count": {
+            "minimum": 0.0,
+            "title": "Exact Point Count",
+            "type": "integer"
+          },
+          "point_budget": {
+            "minimum": 1.0,
+            "title": "Point Budget",
+            "type": "integer"
+          },
+          "policy": {
+            "const": "event-anchored-ohlcv-buckets/v1",
+            "title": "Policy",
+            "type": "string"
+          },
+          "retained_point_count": {
+            "minimum": 0.0,
+            "title": "Retained Point Count",
+            "type": "integer"
+          },
+          "source_bar_count": {
+            "minimum": 0.0,
+            "title": "Source Bar Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "policy",
+          "point_budget",
+          "source_bar_count",
+          "retained_point_count",
+          "exact_point_count",
+          "aggregate_point_count",
+          "event_anchor_bar_count",
+          "bucket_size_bars",
+          "aggregation"
+        ],
+        "title": "GridTradeSampling",
+        "type": "object"
+      },
+      "GridTradeSectionUnavailable": {
+        "description": "Section-wide unavailability, for example legacy artifacts or exceeded budgets.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "reason_code": {
+            "enum": [
+              "legacy_artifact_without_grid_trade_trace",
+              "run_incomplete_trace",
+              "accounting_projection_unavailable",
+              "not_recorded_by_canonical_source",
+              "fill_not_bound_to_allocation_projection",
+              "fee_source_mismatch",
+              "order_not_managed_by_grid_projection",
+              "per_bar_balance_checkpoints_not_recorded",
+              "event_budget_exceeded",
+              "serialization_budget_exceeded",
+              "source_identity_mismatch",
+              "fee_asset_not_recorded_by_canonical_source",
+              "non_quote_fee_asset_not_supported_by_canonical_engine",
+              "exact_source_budget_exceeded",
+              "exact_source_storage_budget_exceeded"
+            ],
+            "title": "Reason Code",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "grid-trade-evidence/v1",
+            "default": "grid-trade-evidence/v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "status": {
+            "const": "unavailable",
+            "default": "unavailable",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason_code",
+          "detail"
+        ],
+        "title": "GridTradeSectionUnavailable",
+        "type": "object"
+      },
+      "GridTradeTerminalDisposal": {
+        "properties": {
+          "final_base_holdings": {
+            "title": "Final Base Holdings",
+            "type": "string"
+          },
+          "final_base_holdings_status": {
+            "title": "Final Base Holdings Status",
+            "type": "string"
+          },
+          "residual_classifications": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Residual Classifications"
+          },
+          "status": {
+            "enum": [
+              "triggered",
+              "not_triggered"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "triggering_event_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Triggering Event Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "final_base_holdings",
+          "final_base_holdings_status"
+        ],
+        "title": "GridTradeTerminalDisposal",
+        "type": "object"
+      },
+      "GridTradeTransition": {
+        "properties": {
+          "bar_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bar Index"
+          },
+          "decision_outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Outcome"
+          },
+          "from_epoch_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Epoch Index"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "regime_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regime State"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          },
+          "to_epoch_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Epoch Index"
+          },
+          "transition_id": {
+            "title": "Transition Id",
+            "type": "string"
+          },
+          "validation_passed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validation Passed"
+          }
+        },
+        "required": [
+          "transition_id"
+        ],
+        "title": "GridTradeTransition",
+        "type": "object"
+      },
+      "GridTradeUnavailable": {
+        "description": "Explicit absence of one evidence dimension, never an empty stand-in.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "reason_code": {
+            "enum": [
+              "legacy_artifact_without_grid_trade_trace",
+              "run_incomplete_trace",
+              "accounting_projection_unavailable",
+              "not_recorded_by_canonical_source",
+              "fill_not_bound_to_allocation_projection",
+              "fee_source_mismatch",
+              "order_not_managed_by_grid_projection",
+              "per_bar_balance_checkpoints_not_recorded",
+              "event_budget_exceeded",
+              "serialization_budget_exceeded",
+              "source_identity_mismatch",
+              "fee_asset_not_recorded_by_canonical_source",
+              "non_quote_fee_asset_not_supported_by_canonical_engine",
+              "exact_source_budget_exceeded",
+              "exact_source_storage_budget_exceeded"
+            ],
+            "title": "Reason Code",
+            "type": "string"
+          },
+          "source_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Identity"
+          },
+          "status": {
+            "const": "unavailable",
+            "default": "unavailable",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason_code",
+          "detail"
+        ],
+        "title": "GridTradeUnavailable",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -12801,6 +15472,17 @@
             "title": "Archive Id",
             "type": "string"
           },
+          "base_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Asset"
+          },
           "blocking_reasons": {
             "items": {
               "type": "string"
@@ -13496,6 +16178,309 @@
           "computation_status"
         ],
         "title": "ResearchEvidenceAuditRecord",
+        "type": "object"
+      },
+      "ResearchGridTradeBarsComputed": {
+        "description": "A bounded, verified range of exact source bars from an immutable result.",
+        "properties": {
+          "artifact_digest": {
+            "title": "Artifact Digest",
+            "type": "string"
+          },
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "bars": {
+            "items": {
+              "$ref": "#/components/schemas/GridTradeExactBar"
+            },
+            "title": "Bars",
+            "type": "array"
+          },
+          "candidate_ordinal": {
+            "minimum": 0.0,
+            "title": "Candidate Ordinal",
+            "type": "integer"
+          },
+          "dataset_identity": {
+            "title": "Dataset Identity",
+            "type": "string"
+          },
+          "end_bar_index": {
+            "minimum": 0.0,
+            "title": "End Bar Index",
+            "type": "integer"
+          },
+          "execution_identity": {
+            "title": "Execution Identity",
+            "type": "string"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "manifest_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Identity"
+          },
+          "max_bars_per_request": {
+            "minimum": 1.0,
+            "title": "Max Bars Per Request",
+            "type": "integer"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "range_identity": {
+            "title": "Range Identity",
+            "type": "string"
+          },
+          "requested_end_bar_index": {
+            "minimum": 0.0,
+            "title": "Requested End Bar Index",
+            "type": "integer"
+          },
+          "requested_start_bar_index": {
+            "minimum": 0.0,
+            "title": "Requested Start Bar Index",
+            "type": "integer"
+          },
+          "result_id": {
+            "title": "Result Id",
+            "type": "string"
+          },
+          "section": {
+            "const": "grid_and_trades",
+            "title": "Section",
+            "type": "string"
+          },
+          "source_trace_identity": {
+            "title": "Source Trace Identity",
+            "type": "string"
+          },
+          "start_bar_index": {
+            "minimum": 0.0,
+            "title": "Start Bar Index",
+            "type": "integer"
+          },
+          "status": {
+            "const": "computed",
+            "default": "computed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result_id",
+          "project_id",
+          "job_id",
+          "candidate_ordinal",
+          "section",
+          "artifact_id",
+          "artifact_digest",
+          "dataset_identity",
+          "range_identity",
+          "execution_identity",
+          "source_trace_identity",
+          "requested_start_bar_index",
+          "requested_end_bar_index",
+          "start_bar_index",
+          "end_bar_index",
+          "max_bars_per_request",
+          "bars"
+        ],
+        "title": "ResearchGridTradeBarsComputed",
+        "type": "object"
+      },
+      "ResearchGridTradeBarsUnavailable": {
+        "description": "Exact source bars could not be returned for the declared request.",
+        "properties": {
+          "candidate_ordinal": {
+            "minimum": 0.0,
+            "title": "Candidate Ordinal",
+            "type": "integer"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "max_bars_per_request": {
+            "minimum": 1.0,
+            "title": "Max Bars Per Request",
+            "type": "integer"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "reason_code": {
+            "enum": [
+              "legacy_artifact_without_grid_trade_trace",
+              "run_incomplete_trace",
+              "accounting_projection_unavailable",
+              "not_recorded_by_canonical_source",
+              "fill_not_bound_to_allocation_projection",
+              "fee_source_mismatch",
+              "order_not_managed_by_grid_projection",
+              "per_bar_balance_checkpoints_not_recorded",
+              "event_budget_exceeded",
+              "serialization_budget_exceeded",
+              "source_identity_mismatch",
+              "fee_asset_not_recorded_by_canonical_source",
+              "non_quote_fee_asset_not_supported_by_canonical_engine",
+              "exact_source_budget_exceeded",
+              "exact_source_storage_budget_exceeded"
+            ],
+            "title": "Reason Code",
+            "type": "string"
+          },
+          "requested_end_bar_index": {
+            "minimum": 0.0,
+            "title": "Requested End Bar Index",
+            "type": "integer"
+          },
+          "requested_start_bar_index": {
+            "minimum": 0.0,
+            "title": "Requested Start Bar Index",
+            "type": "integer"
+          },
+          "result_id": {
+            "title": "Result Id",
+            "type": "string"
+          },
+          "section": {
+            "const": "grid_and_trades",
+            "title": "Section",
+            "type": "string"
+          },
+          "status": {
+            "const": "unavailable",
+            "default": "unavailable",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result_id",
+          "project_id",
+          "job_id",
+          "candidate_ordinal",
+          "section",
+          "reason_code",
+          "detail",
+          "requested_start_bar_index",
+          "requested_end_bar_index",
+          "max_bars_per_request"
+        ],
+        "title": "ResearchGridTradeBarsUnavailable",
+        "type": "object"
+      },
+      "ResearchGridTradeSectionResponse": {
+        "description": "The typed Ticket 58 section envelope; the payload is never an untyped dict.",
+        "properties": {
+          "artifact_byte_length": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Byte Length"
+          },
+          "artifact_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Digest"
+          },
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
+          "candidate_ordinal": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Ordinal"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "payload": {
+            "discriminator": {
+              "mapping": {
+                "computed": "#/components/schemas/GridTradeEvidenceSection",
+                "unavailable": "#/components/schemas/GridTradeSectionUnavailable"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GridTradeEvidenceSection"
+              },
+              {
+                "$ref": "#/components/schemas/GridTradeSectionUnavailable"
+              }
+            ],
+            "title": "Payload"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "result_id": {
+            "title": "Result Id",
+            "type": "string"
+          },
+          "section": {
+            "const": "grid_and_trades",
+            "title": "Section",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result_id",
+          "project_id",
+          "job_id",
+          "section",
+          "payload"
+        ],
+        "title": "ResearchGridTradeSectionResponse",
         "type": "object"
       },
       "ResearchJob": {
@@ -15277,7 +18262,6 @@
           "section": {
             "enum": [
               "overview",
-              "grid_and_trades",
               "performance",
               "regimes_and_adaptation",
               "robustness",
@@ -23035,6 +26019,130 @@
         "summary": "Submit Research Candidate Robustness Job"
       }
     },
+    "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/sections/grid_and_trades/bars": {
+      "get": {
+        "operationId": "get_research_grid_trade_bars_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__sections_grid_and_trades_bars_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start_bar",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Start Bar",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end_bar",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "End Bar",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "result_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "computed": "#/components/schemas/ResearchGridTradeBarsComputed",
+                      "unavailable": "#/components/schemas/ResearchGridTradeBarsUnavailable"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ResearchGridTradeBarsComputed"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ResearchGridTradeBarsUnavailable"
+                    }
+                  ],
+                  "title": "Response Get Research Grid Trade Bars Api Studio Research Projects  Project Id  Results Search Jobs  Job Id  Trials  Ordinal  Sections Grid And Trades Bars Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Grid Trade Bars"
+      }
+    },
     "/api/studio/research/projects/{project_id}/results/search-jobs/{job_id}/trials/{ordinal}/sections/{section}": {
       "get": {
         "operationId": "get_research_selected_result_section_api_studio_research_projects__project_id__results_search_jobs__job_id__trials__ordinal__sections__section__get",
@@ -23113,7 +26221,27 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ResearchResultSectionResponse"
+                  "discriminator": {
+                    "mapping": {
+                      "compare": "#/components/schemas/ResearchResultSectionResponse",
+                      "evidence_and_audit": "#/components/schemas/ResearchResultSectionResponse",
+                      "grid_and_trades": "#/components/schemas/ResearchGridTradeSectionResponse",
+                      "overview": "#/components/schemas/ResearchResultSectionResponse",
+                      "performance": "#/components/schemas/ResearchResultSectionResponse",
+                      "regimes_and_adaptation": "#/components/schemas/ResearchResultSectionResponse",
+                      "robustness": "#/components/schemas/ResearchResultSectionResponse"
+                    },
+                    "propertyName": "section"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ResearchGridTradeSectionResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ResearchResultSectionResponse"
+                    }
+                  ],
+                  "title": "Response Get Research Selected Result Section Api Studio Research Projects  Project Id  Results Search Jobs  Job Id  Trials  Ordinal  Sections  Section  Get"
                 }
               }
             },

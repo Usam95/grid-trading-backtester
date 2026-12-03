@@ -51,6 +51,8 @@ from gridlab.strategy.policies.sizing import (
 class BacktestSpec:
     """Declarative description of a run. All nested config is plain dicts."""
     symbol: str = "BTCUSDT"
+    base_asset: str | None = None
+    quote_asset: str = "USDT"
     market_type: str = "spot"          # spot | futures
     initial_cash: float = 10_000.0
     grid: dict = field(default_factory=dict)
@@ -102,6 +104,7 @@ def _build_config(spec: BacktestSpec) -> BacktestConfig:
         boot["side"] = PositionSide[boot["side"].upper()]
     return BacktestConfig(
         symbol=spec.symbol, market_type=market, initial_cash=spec.initial_cash,
+        base_asset=spec.base_asset, quote_currency=spec.quote_asset,
         fees=FeeConfig(**spec.fees), slippage=SlippageConfig(**spec.slippage),
         fill=FillConfig(**fill), margin=MarginConfig(**spec.margin),
         bootstrap=BootstrapConfig(**boot), constraints=ConstraintConfig(**spec.constraints),

@@ -6,10 +6,10 @@ the research layer (grid search / walk-forward).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Optional
+from dataclasses import dataclass
+from typing import Literal, Optional
 
-from gridlab.core.enums import FillMode, MarketType, PositionSide
+from gridlab.core.enums import FillMode, PositionSide
 from gridlab.canonical._identity import content_identity
 from gridlab.config.regime import RegimeAdaptationConfig
 
@@ -28,10 +28,17 @@ class FeeConfig:
     """
     maker: float = 0.0002
     taker: float = 0.0005
+    # A received-base fee is supported for buys. Sells remain quote-denominated;
+    # debiting extra base on a sell needs a separately funded obligation.
+    buy_fee_asset: Literal["quote", "base"] = "quote"
 
     def __post_init__(self) -> None:
         if self.maker < 0 or self.taker < 0:
             raise ValueError("fees must be non-negative")
+        if self.buy_fee_asset not in {"quote", "base"}:
+            raise ValueError("buy fee asset must be quote or base")
+        if self.buy_fee_asset == "base" and (self.maker >= 1 or self.taker >= 1):
+            raise ValueError("base-denominated buy fee rate must be below one")
 
 
 # ---------------------------------------------------------------------------

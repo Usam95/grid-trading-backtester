@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     PlainTextResponse,
@@ -119,7 +119,8 @@ from backend.schemas import (
     ResearchCandidateComparison,
     ResearchCandidateComparisonRequest,
     ResearchResultsCatalogue,
-    ResearchResultSectionResponse,
+    ResearchResultSectionAnyResponse,
+    ResearchGridTradeBarsResponse,
     ResearchSelectedResult,
     PanelRobustnessJobIdentity,
 )
@@ -185,6 +186,7 @@ from backend.research_results import (
     build_results_catalogue,
     compare_search_candidates,
     build_search_trial_result,
+    build_search_trial_bar_range,
     build_search_trial_section,
 )
 from backend.research_data_selection import (
@@ -3093,7 +3095,7 @@ def compare_research_candidate_results(
 @app.get(
     "/api/studio/research/projects/{project_id}/results/"
     "search-jobs/{job_id}/trials/{ordinal}/sections/{section}",
-    response_model=ResearchResultSectionResponse,
+    response_model=ResearchResultSectionAnyResponse,
 )
 def get_research_selected_result_section(
     project_id: str,
@@ -3102,7 +3104,7 @@ def get_research_selected_result_section(
     section: str,
     result_id: str | None = None,
     store: SqliteStudioRunStore = Depends(studio_run_store),
-) -> ResearchResultSectionResponse:
+) -> ResearchResultSectionAnyResponse:
     try:
         return build_search_trial_section(
             project_id,
@@ -3265,6 +3267,42 @@ def submit_research_candidate_robustness_job(
         panel_cache_key=bound.identity.cache_key,
         job=job,
     )
+
+
+@app.get(
+    "/api/studio/research/projects/{project_id}/results/"
+    "search-jobs/{job_id}/trials/{ordinal}/sections/grid_and_trades/bars",
+    response_model=ResearchGridTradeBarsResponse,
+)
+def get_research_grid_trade_bars(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    start_bar: int = Query(ge=0),
+    end_bar: int = Query(ge=0),
+    result_id: str | None = None,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchGridTradeBarsResponse:
+    try:
+        return build_search_trial_bar_range(
+            project_id,
+            job_id,
+            ordinal,
+            start_bar,
+            end_bar,
+            store,
+            expected_result_id=result_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ResultIdentityMismatchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ResultArtifactIntegrityError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except StaleResultError as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
 
 
 @app.get(

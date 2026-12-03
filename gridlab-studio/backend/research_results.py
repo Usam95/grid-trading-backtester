@@ -12,6 +12,21 @@ import json
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
+
+from pydantic import TypeAdapter
+
+from backend.research_grid_trade_evidence import (
+    MAX_EXACT_BARS_PER_REQUEST,
+    exact_bar_slice,
+)
+from backend.schemas import (
+    GridTradeExactBar,
+    GridTradeSectionUnavailable,
+    GridTradeUnavailable,
+    ResearchGridTradeBarsComputed,
+    ResearchGridTradeBarsUnavailable,
+    ResearchGridTradeBarsResponse,
+)
 from urllib.parse import quote
 
 from backend.benchmark_registry import compare_artifacts
@@ -43,11 +58,16 @@ from backend.schemas import (
     ResearchSearchTrial,
     ResearchSelectedResult,
     ResearchResultSectionResponse,
+    ResearchGridTradeSectionResponse,
+    ResearchResultSectionAnyResponse,
+    GridTradeEvidenceSection,
+    GridTradeSectionPayload,
 )
 from gridlab.data.derived_interval import classify_interval_evidence
 from backend.research_artifacts import (
     ARTIFACT_SECTIONS,
     ResultArtifactIntegrityError,
+    _compact_mapping,
     partition_payloads,
     trial_result_id,
 )
@@ -59,6 +79,10 @@ from backend.studio_runs import SqliteStudioRunStore
 
 
 RESULT_SECTIONS = list(ARTIFACT_SECTIONS)
+_GRID_TRADE_PAYLOAD_ADAPTER: TypeAdapter[GridTradeSectionPayload] = TypeAdapter(
+    GridTradeSectionPayload
+)
+GRID_TRADE_EXACT_RANGE_RESPONSE_BYTE_BUDGET = 1024 * 1024
 SUPPORTED_JOB_FAMILIES = [
     "selected_configuration_run",
     "parameter_search_family",
@@ -1292,8 +1316,10 @@ def build_search_trial_result(
         ResearchResultSectionState(
             key="grid_and_trades",
             label="Grid & trades",
-            status="unavailable",
-            reason="The interactive evidence explorer is intentionally deferred to Ticket 58.",
+            status="available"
+            if _grid_trade_state(trial.result_summary)[0] == "computed"
+            else "unavailable",
+            reason=_grid_trade_state(trial.result_summary)[1],
         ),
         ResearchResultSectionState(
             key="performance",
@@ -1452,6 +1478,158 @@ def build_search_trial_result(
     return selected
 
 
+def build_search_trial_bar_range(
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    start_bar_index: int,
+    end_bar_index: int,
+    store: SqliteStudioRunStore,
+    *,
+    expected_result_id: str | None = None,
+) -> ResearchGridTradeBarsResponse:
+    """Return one bounded exact-bar range from the same immutable artifact as the section.
+
+    Identity is checked by the section boundary first; the stored partition's digest and
+    artifact identity must still match before any bar is returned.
+    """
+    section = build_search_trial_section(
+        project_id,
+        job_id,
+        ordinal,
+        "grid_and_trades",
+        store,
+        expected_result_id=expected_result_id,
+    )
+    typed = section.payload
+    base: dict[str, Any] = {
+        "result_id": section.result_id,
+        "project_id": section.project_id,
+        "job_id": section.job_id,
+        "candidate_ordinal": section.candidate_ordinal or ordinal,
+        "section": "grid_and_trades",
+        "requested_start_bar_index": start_bar_index,
+        "requested_end_bar_index": end_bar_index,
+        "max_bars_per_request": MAX_EXACT_BARS_PER_REQUEST,
+    }
+    if isinstance(typed, GridTradeSectionUnavailable):
+        return ResearchGridTradeBarsUnavailable(
+            **base,
+            reason_code=typed.reason_code,
+            detail=typed.detail,
+        )
+    if isinstance(typed.exact_source, GridTradeUnavailable):
+        return ResearchGridTradeBarsUnavailable(
+            **base,
+            reason_code=typed.exact_source.reason_code,
+            detail=typed.exact_source.detail,
+        )
+    bar_count = typed.exact_source.bar_count
+    if start_bar_index >= bar_count:
+        raise ValueError("the requested exact bar range starts beyond the source bars")
+    end = min(end_bar_index, bar_count - 1)
+    if typed.exact_source.chunks:
+        stored = store.get_research_search_trial_exact_bar_range(
+            project_id,
+            job_id,
+            ordinal,
+            expected_result_id=section.result_id,
+            expected_artifact_id=section.artifact_id or "",
+            expected_artifact_digest=section.artifact_digest or "",
+            exact_source=typed.exact_source.model_dump(mode="json"),
+            identity=typed.identity.model_dump(mode="json"),
+            start_bar_index=start_bar_index,
+            end_bar_index=end,
+        )
+        bars = [GridTradeExactBar.model_validate(bar) for bar in stored]
+    else:
+        # Read-only compatibility for artifacts created before exact bars were
+        # split into immutable chunks. Newly published artifacts never take this path.
+        stored = [bar.model_dump(mode="json") for bar in typed.exact_bars]
+        if not stored:
+            return ResearchGridTradeBarsUnavailable(
+                **base,
+                reason_code="exact_source_budget_exceeded",
+                detail="The immutable result has no persisted exact-bar chunks.",
+            )
+        bars = exact_bar_slice(stored, start_bar_index, end)
+    computed = ResearchGridTradeBarsComputed(
+        **base,
+        artifact_id=section.artifact_id or "",
+        artifact_digest=section.artifact_digest or "",
+        dataset_identity=typed.identity.dataset_identity,
+        range_identity=typed.identity.range_identity,
+        execution_identity=typed.identity.execution_identity,
+        source_trace_identity=typed.identity.source_trace_identity,
+        manifest_identity=typed.exact_source.manifest_identity,
+        start_bar_index=start_bar_index,
+        end_bar_index=end,
+        bars=bars,
+    )
+    if len(computed.model_dump_json().encode("utf-8")) > GRID_TRADE_EXACT_RANGE_RESPONSE_BYTE_BUDGET:
+        return ResearchGridTradeBarsUnavailable(
+            **base,
+            reason_code="exact_source_storage_budget_exceeded",
+            detail=(
+                "The requested exact-bar range exceeds the declared 1 MiB response budget; "
+                "request a smaller range."
+            ),
+        )
+    return computed
+
+
+def _grid_trade_state(summary: dict[str, Any]) -> tuple[str, str]:
+    """The catalogue state is backend-owned; the browser never infers it from a payload."""
+    grid = _mapping(summary.get("grid_and_trades"))
+    if grid.get("status") == "computed":
+        return (
+            "computed",
+            "Canonical grid and trade evidence is an immutable artifact partition loaded on demand.",
+        )
+    code = str(grid.get("reason_code") or "grid_trade_trace_not_recorded")
+    return "unavailable", f"Unavailable: {code.replace('_', ' ')}."
+
+
+def _section_response(
+    *,
+    section: str,
+    payload: dict[str, Any],
+    project_id: str,
+    job_id: str,
+    ordinal: int,
+    result_id: str,
+    execution_identity: str | None,
+    artifact_id: str | None = None,
+    artifact_digest: str | None = None,
+    artifact_byte_length: int | None = None,
+) -> ResearchResultSectionAnyResponse:
+    """Type the one section whose payload is a Ticket 58 evidence contract."""
+    common: dict[str, Any] = {
+        "result_id": result_id,
+        "project_id": project_id,
+        "job_id": job_id,
+        "candidate_ordinal": ordinal,
+        "artifact_id": artifact_id,
+        "artifact_digest": artifact_digest,
+        "artifact_byte_length": artifact_byte_length,
+    }
+    if section != "grid_and_trades":
+        return ResearchResultSectionResponse(section=section, payload=payload, **common)
+    typed = _GRID_TRADE_PAYLOAD_ADAPTER.validate_python(
+        {key: value for key, value in payload.items() if key != "exact_bars"}
+    )
+    if (
+        isinstance(typed, GridTradeEvidenceSection)
+        and typed.identity.execution_identity != execution_identity
+    ):
+        raise ResultArtifactIntegrityError(
+            "grid and trade trace execution identity does not match the search trial"
+        )
+    return ResearchGridTradeSectionResponse(
+        section="grid_and_trades", payload=typed, **common
+    )
+
+
 def build_search_trial_section(
     project_id: str,
     job_id: str,
@@ -1461,7 +1639,7 @@ def build_search_trial_section(
     *,
     expected_result_id: str | None = None,
     allow_legacy_compatibility: bool = False,
-) -> ResearchResultSectionResponse:
+) -> ResearchResultSectionAnyResponse:
     """Return one exact section, loading only its artifact partition.
 
     Production callers migrate a terminal legacy row before reading it.  The
@@ -1531,16 +1709,17 @@ def build_search_trial_section(
             raise ResultArtifactIntegrityError(
                 "immutable result artifact summary does not match its manifest"
             )
-        return ResearchResultSectionResponse(
-            result_id=result_id,
+        return _section_response(
+            section=section,
+            payload=envelope["payload"],
             project_id=project.id,
             job_id=job.id,
-            candidate_ordinal=ordinal,
-            section=section,
+            ordinal=ordinal,
+            result_id=result_id,
+            execution_identity=trial.execution_identity,
             artifact_id=envelope["artifact_id"],
             artifact_digest=envelope["manifest_digest"],
             artifact_byte_length=envelope["artifact_byte_length"],
-            payload=envelope["payload"],
         )
 
     # Compatibility adapter for an explicitly opted-in direct caller.
@@ -1548,13 +1727,14 @@ def build_search_trial_section(
         raise StaleResultError("the exact search trial evidence is unavailable")
     _detailed, detailed_trial = compatibility_detail
     payload = partition_payloads(detailed_trial.result).get(section, {})
-    return ResearchResultSectionResponse(
-        result_id=result_id,
-        project_id=project.id,
-        job_id=job.id,
-        candidate_ordinal=ordinal,
+    return _section_response(
         section=section,
         payload=payload,
+        project_id=project.id,
+        job_id=job.id,
+        ordinal=ordinal,
+        result_id=result_id,
+        execution_identity=trial.execution_identity,
     )
 
 

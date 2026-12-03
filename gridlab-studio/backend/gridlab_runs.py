@@ -35,6 +35,8 @@ from backend.schemas import (
     GridLabTerminalDispositionEvidence,
     GridLabTransitionPostureEvidence,
     GridLabTurnoverEvidence,
+    GridTradeSectionPayload,
+    GridTradeSectionUnavailable,
     RegimeConfigurationPresentation,
     StudioConfiguration,
     StudioVerifiedRange,
@@ -77,6 +79,10 @@ from backend.research_cache import (
     raw_market_identity,
 )
 from backend.research_timing import ResearchTimingRecorder
+from backend.research_grid_trade_evidence import (
+    build_grid_trade_evidence,
+    grid_trade_source_from_engine,
+)
 
 
 GRIDLAB_RUN_EVIDENCE_SCHEMA_VERSION = "gridlab-run-evidence/v4"
@@ -754,11 +760,17 @@ def build_gridlab_execution_provenance(
     request: GridLabRunRequest,
     configuration: StudioConfiguration,
     symbol: str | None = None,
+    base_asset: str | None = None,
+    quote_asset: str | None = None,
 ) -> ExecutionProvenance:
     """Resolve the selected canonical implementation for a reviewed run."""
     effective = _effective_grid_config(request, configuration)
     if symbol is not None:
         effective = {**effective, "symbol": symbol}
+    if base_asset is not None:
+        effective = {**effective, "base_asset": base_asset}
+    if quote_asset is not None:
+        effective = {**effective, "quote_asset": quote_asset}
     spec = BacktestSpec.from_dict(effective)
     return select_execution(_build_config(spec), spec.execution).provenance
 
@@ -1064,6 +1076,8 @@ def _run_engine(
     submitted = request.model_dump(exclude_none=True)
     effective = _effective_grid_config(request, configuration)
     effective["symbol"] = cast(str, dataset["symbol"])
+    effective["base_asset"] = _authoritative_base_asset(dataset, {})
+    effective["quote_asset"] = cast(str, dataset["quote_asset"])
 
     # The canonical run receives a fresh strategy/engine, while its market
     # array and past-only indicator traces are immutable process-scope values.
@@ -1228,6 +1242,23 @@ def _run_engine(
             if regime_contract is not None
             else None
         )
+    regime_present = bool(raw_snapshots)
+    grid_trade_evidence = _grid_trade_evidence_for_run(
+        result=result,
+        candles=data.as_list(),
+        dataset=dataset,
+        snapshot=snapshot,
+        dataset_identity=selection.dataset_identity,
+        range_identity=selection.range_identity,
+        epoch_records=(epochs if run_completed else None)
+        if regime_present
+        else grid_plan_epoch_records(raw_epoch_records),
+        transition_records=(transition_records if run_completed else None)
+        if regime_present
+        else None,
+        posture_evidence=posture_evidence,
+        adaptation_policy_present=regime_present,
+    )
     warnings: list[str] = []
     if result.liquidated:
         warnings.append("liquidated")
@@ -1318,6 +1349,7 @@ def _run_engine(
             paired_cycles=ticket48.paired_cycles,
             terminal_disposal=ticket48.terminal_disposal,
             warnings=warnings,
+            grid_trade_evidence=grid_trade_evidence,
         )
     if timing is not None:
         timing.update_counts(
@@ -1331,6 +1363,66 @@ def _run_engine(
             ),
         )
     return evidence
+
+
+def grid_plan_epoch_records(
+    raw_records: list[dict[str, Any]],
+) -> list[GridLabEpochEvidence]:
+    """Typed plan-epoch records from the canonical strategy trace (non-regime grids).
+
+    Records are appended once per plan build, so the immediate predecessor is the
+    preceding index; no other fact is derived.
+    """
+    records: list[GridLabEpochEvidence] = []
+    for record in raw_records:
+        if record.get("grid_plan_epoch_id") is None:
+            continue
+        index = int(record["epoch_index"])
+        records.append(
+            GridLabEpochEvidence.model_validate(
+                {**record, "previous_epoch_index": index - 1 if index > 0 else None}
+            )
+        )
+    return records
+
+
+def _grid_trade_evidence_for_run(
+    *,
+    result: Any,
+    candles: list[Any],
+    dataset: dict[str, Any],
+    snapshot: dict[str, Any],
+    dataset_identity: str,
+    range_identity: str,
+    epoch_records: list[GridLabEpochEvidence] | None,
+    transition_records: list[GridLabEpochEvidence] | None,
+    posture_evidence: GridLabTransitionPostureEvidence | None,
+    adaptation_policy_present: bool = False,
+) -> GridTradeSectionPayload:
+    """Project the canonical run trace; the browser never receives reconstructed facts."""
+    base_asset = _authoritative_base_asset(dataset, snapshot)
+    quote_asset = dataset.get("quote_asset")
+    if base_asset is None or not quote_asset:
+        return GridTradeSectionUnavailable(
+            reason_code="accounting_projection_unavailable",
+            detail="The authoritative base or quote asset is unavailable, so the canonical trace has no asset identity.",
+        )
+    return build_grid_trade_evidence(
+        grid_trade_source_from_engine(
+            result,
+            candles,
+            symbol=result.symbol,
+            base_asset=base_asset,
+            quote_asset=str(quote_asset),
+            dataset_identity=dataset_identity,
+            range_identity=range_identity,
+            execution_identity=result.execution_provenance.identity,
+            epoch_records=epoch_records,
+            transition_records=transition_records,
+            posture_evidence=posture_evidence,
+            adaptation_policy_present=adaptation_policy_present,
+        )
+    )
 
 
 def compute_gridlab_run_evidence(

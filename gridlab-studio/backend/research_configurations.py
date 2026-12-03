@@ -602,6 +602,17 @@ _DEFINITIONS += (
             decrease="Decreases modeled taker costs.",
         ),
         _field(
+            "fees.buy_fee_asset",
+            "Costs and execution",
+            "Buy fee asset",
+            "Charge Spot buy fees in quote asset or deduct them from received base holdings.",
+            "asset",
+            "quote or base",
+            allowed_values=["quote", "base"],
+            search_eligible=False,
+            interactions=["fees.maker", "fees.taker"],
+        ),
+        _field(
             "slippage.spread_frac",
             "Costs and execution",
             "Spread slippage",

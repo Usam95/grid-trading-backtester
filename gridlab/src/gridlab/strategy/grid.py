@@ -1021,7 +1021,14 @@ class GridStrategy(Strategy):
                 if j <= top and f"grid:{j}" not in active_tags:
                     if self.filter_policy.allow(Side.SELL, ctx):
                         price = self._level_price(j)
-                        qty = fill.qty
+                        qty = (
+                            fill.qty - fill.fee
+                            if self._backtest_config is not None
+                            and fill.fee_asset == self._backtest_config.base_asset
+                            else fill.qty
+                        )
+                        if qty <= 0:
+                            continue
                         provenance = fill.grid_provenance
                         epoch_id = (
                             provenance.grid_plan_epoch_id

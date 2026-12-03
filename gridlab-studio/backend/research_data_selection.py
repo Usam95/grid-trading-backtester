@@ -88,6 +88,7 @@ def build_data_selection(
         dataset_identity=resolved.dataset_identity,
         symbol=resolved.dataset.symbol,
         quote_asset=resolved.dataset.quote_asset,
+        base_asset=resolved.dataset.base_asset,
         interval=entry.interval,
         role=role,
         requested_start=resolved.selected_range.start,

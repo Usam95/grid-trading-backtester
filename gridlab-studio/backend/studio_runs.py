@@ -50,6 +50,7 @@ from backend.research_artifacts import (
     canonical_json,
     compact_result_summary,
     decompress_json,
+    exact_bar_manifest_identity,
     result_identity,
     verify_artifact_record,
 )
@@ -623,6 +624,23 @@ class SqliteStudioRunStore:
         )
         self._connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS studio_research_trial_artifact_exact_chunks (
+                artifact_id TEXT NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                start_bar_index INTEGER NOT NULL,
+                end_bar_index INTEGER NOT NULL,
+                bar_count INTEGER NOT NULL,
+                content_digest TEXT NOT NULL,
+                content_byte_length INTEGER NOT NULL,
+                payload_digest TEXT NOT NULL,
+                payload_byte_length INTEGER NOT NULL,
+                payload_blob BLOB NOT NULL,
+                PRIMARY KEY (artifact_id, chunk_index)
+            )
+            """
+        )
+        self._connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS studio_research_trial_artifact_bindings (
                 job_id TEXT NOT NULL,
                 trial_ordinal INTEGER NOT NULL,
@@ -696,6 +714,10 @@ class SqliteStudioRunStore:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'studio_research_trial_artifact_sections'"
         ).fetchone()
+        artifact_exact_chunks = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_trial_artifact_exact_chunks'"
+        ).fetchone()
         artifact_bindings = self._connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'studio_research_trial_artifact_bindings'"
@@ -719,6 +741,7 @@ class SqliteStudioRunStore:
         if (
             artifacts is None
             or artifact_sections is None
+            or artifact_exact_chunks is None
             or artifact_bindings is None
             or legacy_payloads is None
             or result_migrations is None
@@ -3869,6 +3892,55 @@ class SqliteStudioRunStore:
                     f"immutable artifact section changed: {record['artifact_id']}:{section}"
                 )
 
+        exact_chunks = record.get("exact_bar_chunks", [])
+        for chunk in exact_chunks:
+            expected_chunk = (
+                chunk["start_bar_index"],
+                chunk["end_bar_index"],
+                chunk["bar_count"],
+                chunk["content_digest"],
+                chunk["content_byte_length"],
+                chunk["payload_digest"],
+                chunk["payload_byte_length"],
+                chunk["payload_blob"],
+            )
+            existing_chunk = self._connection.execute(
+                "SELECT start_bar_index, end_bar_index, bar_count, content_digest, "
+                "content_byte_length, payload_digest, payload_byte_length, payload_blob "
+                "FROM studio_research_trial_artifact_exact_chunks "
+                "WHERE artifact_id = ? AND chunk_index = ?",
+                (record["artifact_id"], chunk["chunk_index"]),
+            ).fetchone()
+            if existing_chunk is None:
+                self._connection.execute(
+                    "INSERT INTO studio_research_trial_artifact_exact_chunks ("
+                    "artifact_id, chunk_index, start_bar_index, end_bar_index, "
+                    "bar_count, content_digest, content_byte_length, payload_digest, "
+                    "payload_byte_length, payload_blob) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        record["artifact_id"],
+                        chunk["chunk_index"],
+                        *expected_chunk,
+                    ),
+                )
+                if self._artifact_write_hook is not None:
+                    self._artifact_write_hook(f"exact-chunk:{chunk['chunk_index']}")
+            elif tuple(existing_chunk) != expected_chunk:
+                raise ResultArtifactIntegrityError(
+                    "immutable exact bar chunk changed: "
+                    f"{record['artifact_id']}:{chunk['chunk_index']}"
+                )
+        exact_chunk_count = self._connection.execute(
+            "SELECT COUNT(*) FROM studio_research_trial_artifact_exact_chunks "
+            "WHERE artifact_id = ?",
+            (record["artifact_id"],),
+        ).fetchone()[0]
+        if int(exact_chunk_count) != len(exact_chunks):
+            raise ResultArtifactIntegrityError(
+                f"immutable exact bar chunk manifest changed: {record['artifact_id']}"
+            )
+
         binding = (
             job.id,
             trial.ordinal,
@@ -4135,6 +4207,9 @@ class SqliteStudioRunStore:
                    b.build_identity, a.source_job_id, a.source_trial_ordinal,
                    a.result_id, a.schema_version, a.result_schema_identity,
                    a.result_digest, a.result_byte_length, a.artifact_byte_length,
+                   (SELECT COALESCE(SUM(payload_byte_length), 0)
+                    FROM studio_research_trial_artifact_exact_chunks AS c
+                    WHERE c.artifact_id = a.artifact_id),
                    a.manifest_digest,
                    a.manifest_byte_length, a.manifest_identity_digest,
                    a.manifest_identity_byte_length, a.sections_json
@@ -4170,6 +4245,7 @@ class SqliteStudioRunStore:
             result_digest,
             result_byte_length,
             artifact_byte_length,
+            exact_bar_chunk_byte_length,
             manifest_digest,
             manifest_byte_length,
             manifest_identity_digest,
@@ -4258,6 +4334,7 @@ class SqliteStudioRunStore:
             "result_digest": result_digest,
             "result_byte_length": int(result_byte_length),
             "artifact_byte_length": int(artifact_byte_length),
+            "exact_bar_chunk_byte_length": int(exact_bar_chunk_byte_length),
             "manifest_digest": manifest_digest,
             "manifest_byte_length": int(manifest_byte_length),
             "manifest_identity_digest": manifest_identity_digest,
@@ -4423,6 +4500,184 @@ class SqliteStudioRunStore:
                 "execution_identity": record.get("execution_identity"),
             },
         }
+
+    def get_research_search_trial_exact_bar_range(
+        self,
+        project_id: str,
+        job_id: str,
+        ordinal: int,
+        *,
+        expected_result_id: str,
+        expected_artifact_id: str,
+        expected_artifact_digest: str,
+        exact_source: dict[str, Any],
+        identity: dict[str, Any],
+        start_bar_index: int,
+        end_bar_index: int,
+    ) -> list[dict[str, Any]]:
+        """Read only the verified immutable chunks intersecting an exact range."""
+        from backend.research_grid_trade_evidence import MAX_EXACT_BARS_PER_REQUEST
+
+        if (
+            start_bar_index < 0
+            or end_bar_index < start_bar_index
+            or end_bar_index - start_bar_index + 1 > MAX_EXACT_BARS_PER_REQUEST
+        ):
+            raise ValueError("the exact bar range is outside its request budget")
+        source_bar_count = exact_source.get("bar_count")
+        chunk_size = exact_source.get("chunk_size_bars")
+        descriptors = exact_source.get("chunks")
+        manifest_identity = exact_source.get("manifest_identity")
+        if (
+            exact_source.get("status") != "computed"
+            or type(source_bar_count) is not int
+            or type(chunk_size) is not int
+            or chunk_size < 1
+            or not isinstance(descriptors, list)
+            or not isinstance(manifest_identity, str)
+            or start_bar_index >= source_bar_count
+        ):
+            raise ResultArtifactIntegrityError(
+                "exact bar source manifest is incomplete or unavailable"
+            )
+        end_bar_index = min(end_bar_index, source_bar_count - 1)
+        expected_manifest = exact_bar_manifest_identity(
+            identity=identity,
+            bar_count=source_bar_count,
+            chunk_size_bars=chunk_size,
+            chunks=descriptors,
+        )
+        if manifest_identity != expected_manifest:
+            raise ResultArtifactIntegrityError(
+                "exact bar source manifest identity does not match its evidence"
+            )
+
+        artifact_row = self._connection.execute(
+            "SELECT b.artifact_id, b.result_id, a.manifest_digest, "
+            "a.manifest_byte_length, a.sections_json "
+            "FROM studio_research_trial_artifact_bindings AS b "
+            "JOIN studio_research_trial_artifacts AS a ON a.artifact_id = b.artifact_id "
+            "WHERE b.project_id = ? AND b.job_id = ? AND b.trial_ordinal = ?",
+            (project_id, job_id, ordinal),
+        ).fetchone()
+        if (
+            artifact_row is None
+            or artifact_row[0] != expected_artifact_id
+            or artifact_row[1] != expected_result_id
+            or artifact_row[2] != expected_artifact_digest
+        ):
+            raise ResultArtifactIntegrityError(
+                "exact bars are not bound to the selected immutable artifact"
+            )
+        sections = json.loads(artifact_row[4])
+        encoded_sections = canonical_json(sections)
+        if (
+            hashlib.sha256(encoded_sections).hexdigest() != artifact_row[2]
+            or len(encoded_sections) != artifact_row[3]
+            or not isinstance(sections.get("grid_and_trades"), dict)
+        ):
+            raise ResultArtifactIntegrityError(
+                "exact bar parent artifact manifest failed integrity check"
+            )
+        expected_chunk_count = len(descriptors)
+        actual_chunk_count = self._connection.execute(
+            "SELECT COUNT(*) FROM studio_research_trial_artifact_exact_chunks "
+            "WHERE artifact_id = ?",
+            (expected_artifact_id,),
+        ).fetchone()[0]
+        if int(actual_chunk_count) != expected_chunk_count:
+            raise ResultArtifactIntegrityError(
+                "exact bar chunk rows do not match the immutable source manifest"
+            )
+
+        first_chunk = start_bar_index // chunk_size
+        last_chunk = end_bar_index // chunk_size
+        selected_descriptors = descriptors[first_chunk : last_chunk + 1]
+        if len(selected_descriptors) != last_chunk - first_chunk + 1:
+            raise ResultArtifactIntegrityError(
+                "exact bar source manifest does not cover the requested range"
+            )
+        placeholders = ",".join("?" for _ in range(first_chunk, last_chunk + 1))
+        rows = self._connection.execute(
+            "SELECT chunk_index, start_bar_index, end_bar_index, bar_count, "
+            "content_digest, content_byte_length, payload_digest, payload_byte_length, "
+            "payload_blob FROM studio_research_trial_artifact_exact_chunks "
+            f"WHERE artifact_id = ? AND chunk_index IN ({placeholders}) "
+            "ORDER BY chunk_index",
+            (expected_artifact_id, *range(first_chunk, last_chunk + 1)),
+        ).fetchall()
+        if len(rows) != len(selected_descriptors):
+            raise ResultArtifactIntegrityError("an exact bar chunk is missing")
+
+        selected_bars: list[dict[str, Any]] = []
+        for row, descriptor in zip(rows, selected_descriptors, strict=True):
+            (
+                chunk_index,
+                chunk_start,
+                chunk_end,
+                chunk_bar_count,
+                content_digest,
+                content_byte_length,
+                payload_digest,
+                payload_byte_length,
+                payload_blob,
+            ) = row
+            metadata = {
+                "chunk_index": int(chunk_index),
+                "start_bar_index": int(chunk_start),
+                "end_bar_index": int(chunk_end),
+                "bar_count": int(chunk_bar_count),
+                "content_digest": str(content_digest),
+                "content_byte_length": int(content_byte_length),
+                "payload_digest": str(payload_digest),
+                "payload_byte_length": int(payload_byte_length),
+            }
+            if metadata != descriptor:
+                raise ResultArtifactIntegrityError(
+                    f"exact bar chunk metadata disagrees with its manifest: {chunk_index}"
+                )
+            compressed = bytes(payload_blob)
+            if (
+                len(compressed) != int(payload_byte_length)
+                or hashlib.sha256(compressed).hexdigest() != str(payload_digest)
+            ):
+                raise ResultArtifactIntegrityError(
+                    f"exact bar chunk payload failed integrity check: {chunk_index}"
+                )
+            try:
+                bars = decompress_json(compressed)
+            except (OSError, EOFError, ValueError, json.JSONDecodeError) as exc:
+                raise ResultArtifactIntegrityError(
+                    f"exact bar chunk cannot be decoded: {chunk_index}"
+                ) from exc
+            raw = canonical_json(bars)
+            if (
+                hashlib.sha256(raw).hexdigest() != str(content_digest)
+                or len(raw) != int(content_byte_length)
+                or not isinstance(bars, list)
+                or len(bars) != int(chunk_bar_count)
+                or any(
+                    not isinstance(bar, dict)
+                    or bar.get("bar_index") != int(chunk_start) + offset
+                    for offset, bar in enumerate(bars)
+                )
+            ):
+                raise ResultArtifactIntegrityError(
+                    f"exact bar chunk content failed integrity check: {chunk_index}"
+                )
+            selected_bars.extend(bars)
+
+        local_start = start_bar_index - int(selected_descriptors[0]["start_bar_index"])
+        local_end = end_bar_index - int(selected_descriptors[0]["start_bar_index"])
+        selected_bars = selected_bars[local_start : local_end + 1]
+        if len(selected_bars) != end_bar_index - start_bar_index + 1 or any(
+            bar.get("bar_index") != start_bar_index + offset
+            for offset, bar in enumerate(selected_bars)
+        ):
+            raise ResultArtifactIntegrityError(
+                "exact bars are not contiguous at the requested range"
+            )
+        return selected_bars
 
     def find_reusable_research_trial(
         self,
@@ -4657,6 +4912,17 @@ class SqliteStudioRunStore:
             ),
             params,
         ).fetchone()[0]
+        exact_bar_chunks = self._connection.execute(
+            "SELECT COALESCE(SUM(length(payload_blob)), 0) "
+            "FROM studio_research_trial_artifact_exact_chunks "
+            + (
+                " WHERE artifact_id IN (SELECT DISTINCT artifact_id "
+                "FROM studio_research_trial_artifact_bindings WHERE job_id = ?)"
+                if job_id is not None
+                else ""
+            ),
+            params,
+        ).fetchone()[0]
         legacy_source = self._connection.execute(
             "SELECT COALESCE(SUM(length(payload_json)), 0) "
             "FROM studio_research_legacy_job_payloads"
@@ -4714,7 +4980,7 @@ class SqliteStudioRunStore:
             "database": str(self.database),
             "job_row_bytes": int(job_row or 0),
             "summary_bytes": int(summary or 0),
-            "detailed_artifact_bytes": int(detailed or 0),
+            "detailed_artifact_bytes": int(detailed or 0) + int(exact_bar_chunks or 0),
             "preserved_legacy_source_bytes": int(legacy_source or 0),
             "index_bytes": int(index or 0),
         }
