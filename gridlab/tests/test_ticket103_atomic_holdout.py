@@ -10,6 +10,7 @@ from threading import Event, Thread
 
 import pytest
 
+from test_ticket20_holdout_package import _candidate_handoff_artifacts
 from gridlab.research.holdout_package import (
     HoldoutFreeze,
     HoldoutPathResult,
@@ -39,107 +40,20 @@ def _domain_identity(schema: str, value: object) -> str:
 
 def _handoff(
     candidate: str = "candidate-a", family: str = "family-ticket103"
-) -> tuple[dict, dict, dict[str, str]]:
-    execution_identity = (
-        "execution-configuration/v1:sha256:" + hashlib.sha256(candidate.encode()).hexdigest()
+) -> tuple[dict, dict, dict, dict[str, str]]:
+    return _candidate_handoff_artifacts(
+        candidate,
+        family,
+        holdout_end="2026-07-01T00:00:00Z",
+        holdout_start="2025-07-01T00:00:00Z",
     )
-    data_window = {
-        "development_only": True,
-        "holdout_exposed": False,
-        "development": {
-            "status": "READY",
-            "dataset_identity": "development-dataset",
-            "start": "2021-07-01T00:00:00+00:00",
-            "end_exclusive": "2025-07-01T00:00:00+00:00",
-        },
-        "locked_holdout": {
-            "status": "READY",
-            "dataset_identity": "locked-holdout-dataset",
-            "start": "2025-07-01T00:00:00+00:00",
-            "end_exclusive": "2026-07-01T00:00:00+00:00",
-            "values_exposed": False,
-        },
-    }
-    ticket16: dict = {
-        "schema": "walk-forward-return-activity-evidence/v1",
-        "provenance": {
-            "computed": True,
-            "unverified_sections": [],
-            "development_only": True,
-            "holdout_exposed": False,
-        },
-        "data_window_contract": copy.deepcopy(data_window),
-        "summary": {"gates": {"all_required": {"passed": True}}},
-    }
-    ticket16["identity"] = {
-        "artifact_id": "sha256:"
-        + hashlib.sha256(
-            json.dumps(ticket16, sort_keys=True, separators=(",", ":"), default=str).encode()
-        ).hexdigest(),
-        "execution_configuration_identity": execution_identity,
-        "development_dataset_identity": "development-dataset",
-    }
-    ticket17_identity = f"ticket17-{candidate}"
-    finalist = {
-        "outcome": "ELIGIBLE",
-        "failure_reasons": [],
-        "execution_configuration_identity": execution_identity,
-        "development_dataset_identity": "development-dataset",
-        "upstream_evidence": {
-            "ticket16_artifact_id": ticket16["identity"]["artifact_id"],
-            "ticket17_artifact_id": ticket17_identity,
-            "execution_configuration_identity": execution_identity,
-            "development_dataset_identity": "development-dataset",
-        },
-        "gates": [{"name": "all_required", "passed": True}],
-        "parameters": {"grid.levels": 8},
-    }
-    selection: dict = {
-        "schema": "candidate-selection-artifact/v1",
-        "status": "ELIGIBLE_FOR_TICKET_20_HANDOFF",
-        "development_only": True,
-        "holdout_exposed": False,
-        "data_window_contract": copy.deepcopy(data_window),
-        "promotion_allowed": False,
-        "selection_profile_identity": "search-profile-identity",
-        "trial_family_identity": family,
-        "seed": 18018,
-        "dataset_identities": ["development-dataset"],
-        "upstream": {
-            "ticket16_artifact_id": ticket16["identity"]["artifact_id"],
-            "ticket17_artifact_id": ticket17_identity,
-        },
-        "trials": [copy.deepcopy(finalist)],
-        "recommended_candidate": finalist,
-        "rejected_candidates": [],
-        "ticket20_handoff_eligible": True,
-    }
-    selection["identity"] = {
-        "artifact_id": _identity(selection, "candidate-selection/v1"),
-        "report_id": "candidate-selection-report-id",
-    }
-    execution_identities = {
-        "adaptation_policy": "adaptation-policy",
-        "grid_epoch_semantics": "grid-epoch-semantics",
-        "selection_procedure": "search-profile-identity",
-        "code": "source-build",
-        "schemas": "schema-set",
-        "minute_dataset": "minute-holdout-dataset",
-        "event_dataset": "event-holdout-dataset",
-        "costs": "cost-model",
-        "venue_rules": "venue-rules",
-        "minute_execution": "minute-execution",
-        "event_execution": "event-execution",
-        "thresholds": "promotion-thresholds",
-        "seeds": "holdout-seeds",
-    }
-    return ticket16, selection, execution_identities
 
 
 def freeze(candidate: str = "candidate-a", family: str = "family-ticket103") -> HoldoutFreeze:
-    ticket16, selection, identities = _handoff(candidate, family)
+    ticket16, ticket17, selection, identities = _handoff(candidate, family)
     return HoldoutFreeze.from_candidate_handoff(
         ticket16_artifact=ticket16,
+        ticket17_artifact=ticket17,
         candidate_selection_artifact=selection,
         execution_identities=identities,
     )
@@ -192,9 +106,10 @@ def _prepared(tmp_path: Path, name: str = "holdout.sqlite3"):
 
 
 def test_ticket103_binds_freeze_to_recommended_candidate_and_exact_ticket16_holdout() -> None:
-    ticket16, selection, identities = _handoff()
+    ticket16, ticket17, selection, identities = _handoff()
     frozen = HoldoutFreeze.from_candidate_handoff(
         ticket16_artifact=ticket16,
+        ticket17_artifact=ticket17,
         candidate_selection_artifact=selection,
         execution_identities=identities,
     )
@@ -232,15 +147,20 @@ def test_ticket103_binds_freeze_to_recommended_candidate_and_exact_ticket16_hold
     with pytest.raises(ValueError, match="Ticket 16 holdout boundary"):
         HoldoutFreeze.from_candidate_handoff(
             ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
             candidate_selection_artifact=mismatched,
             execution_identities=identities,
         )
 
     mismatched_development = copy.deepcopy(ticket16)
     mismatched_development["identity"]["development_dataset_identity"] = "wrong-development-data"
-    with pytest.raises(ValueError, match="Ticket 16 evidence is not bound"):
+    with pytest.raises(
+        ValueError,
+        match="Ticket 16 candidate and development identities are not bound",
+    ):
         HoldoutFreeze.from_candidate_handoff(
             ticket16_artifact=mismatched_development,
+            ticket17_artifact=ticket17,
             candidate_selection_artifact=selection,
             execution_identities=identities,
         )

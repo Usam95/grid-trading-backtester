@@ -8,6 +8,7 @@ from importlib import import_module
 import pytest
 
 from gridlab.api.facade import run_backtest
+from gridlab.canonical._identity import content_identity
 from gridlab.research.candidate_selection import select_candidates
 from gridlab.research.panel_robustness import (
     PANEL_SYMBOLS,
@@ -59,9 +60,18 @@ def _records(seed: int = 0) -> list[dict[str, object]]:
     return records
 
 
+def _synthetic_source_identity(records: list[dict[str, object]]) -> str:
+    """Model the immutable identity supplied by a synthetic backend archive."""
+    return content_identity("ticket101-synthetic-source/v1", records)
+
+
 def _panel_base() -> dict[str, object]:
     panel_data = {
-        symbol: {"kind": "dataframe", "records": _records(index)}
+        symbol: {
+            "kind": "dataframe",
+            "records": _records(index),
+            "dataset_identity": _synthetic_source_identity(_records(index)),
+        }
         for index, symbol in enumerate(PANEL_SYMBOLS)
     }
     return {
@@ -97,6 +107,9 @@ def _with_holdout_shock(base: dict[str, object]) -> dict[str, object]:
             }
             for record in records
         ]
+        # This identity is synthetic backend metadata. The research producer
+        # binds it and does not calculate a holdout identity from candle values.
+        series["dataset_identity"] = _synthetic_source_identity(series["records"])
     altered["data"] = panel_data[PANEL_SYMBOLS[0]]
     return altered
 
@@ -135,14 +148,17 @@ def test_ticket101_holdout_only_mutation_preserves_ticket17_development_evidence
         baseline_contract["development"]["dataset_identity"]
         == shocked_contract["development"]["dataset_identity"]
     )
-    assert (
-        baseline_contract["source_dataset_identity"]
-        != shocked_contract["source_dataset_identity"]
+    # The test supplies immutable synthetic source identities. The producer
+    # binds the range to that metadata without hashing holdout OHLC values.
+    assert baseline_contract["source_dataset_identity"] != shocked_contract["source_dataset_identity"]
+    assert baseline_contract["locked_holdout"]["dataset_identity"] != (
+        shocked_contract["locked_holdout"]["dataset_identity"]
     )
-    assert (
-        baseline_contract["locked_holdout"]["dataset_identity"]
-        != shocked_contract["locked_holdout"]["dataset_identity"]
-    )
+    assert baseline_contract["locked_holdout"]["status"] == "READY"
+    assert baseline_contract["locked_holdout"]["observed_months"] == 12
+    assert baseline_contract["locked_holdout"]["values_read"] is False
+    assert baseline_contract["locked_holdout"]["identity_kind"] == "SOURCE_RANGE_REFERENCE"
+    assert baseline_contract["source_range_identity"] == shocked_contract["source_range_identity"]
 
 
 def _candidate_base() -> dict[str, object]:
@@ -151,7 +167,11 @@ def _candidate_base() -> dict[str, object]:
         "initial_cash": 250.0,
         "grid": {"levels": 8, "lower": 80.0, "upper": 120.0},
         "sizing": {"mode": "fixed_quote", "value": 20.0},
-        "data": {"kind": "dataframe", "records": _records()},
+        "data": {
+            "kind": "dataframe",
+            "records": _records(),
+            "dataset_identity": _synthetic_source_identity(_records()),
+        },
     }
 
 
@@ -210,10 +230,12 @@ def test_ticket101_holdout_only_mutation_preserves_ticket18_evaluation() -> None
         baseline["data_window_contract"]["development"]["dataset_identity"]
         == shocked["data_window_contract"]["development"]["dataset_identity"]
     )
-    assert (
-        baseline["data_window_contract"]["locked_holdout"]["dataset_identity"]
-        != shocked["data_window_contract"]["locked_holdout"]["dataset_identity"]
+    assert baseline["data_window_contract"]["locked_holdout"]["dataset_identity"] != (
+        shocked["data_window_contract"]["locked_holdout"]["dataset_identity"]
     )
+    assert baseline["data_window_contract"]["locked_holdout"]["status"] == "READY"
+    assert baseline["data_window_contract"]["locked_holdout"]["observed_months"] == 12
+    assert baseline["data_window_contract"]["locked_holdout"]["values_read"] is False
 
 
 def test_ticket101_fold_geometry_derives_exact_half_open_boundary_and_distinct_identities() -> None:
@@ -224,6 +246,7 @@ def test_ticket101_fold_geometry_derives_exact_half_open_boundary_and_distinct_i
         test_months=TEST_MONTHS,
         source_start=START,
         source_end=SOURCE_END,
+        source_dataset_identity="ticket101-source-dataset",
         symbol="BTCEUR",
         interval="1mo",
     )
@@ -235,13 +258,48 @@ def test_ticket101_fold_geometry_derives_exact_half_open_boundary_and_distinct_i
     assert contract["locked_holdout"]["start"] == DEVELOPMENT_END.isoformat()
     assert contract["locked_holdout"]["end_exclusive"] == SOURCE_END.isoformat()
     assert max(datetime.fromisoformat(str(row["timestamp"])) for row in split.development_records) < DEVELOPMENT_END
-    assert min(datetime.fromisoformat(str(row["timestamp"])) for row in split.holdout_records) == DEVELOPMENT_END
+    assert split.holdout_records == []
+    assert contract["locked_holdout"]["observed_months"] == 12
+    assert contract["locked_holdout"]["values_read"] is False
     identities = {
         contract["source_dataset_identity"],
         contract["development"]["dataset_identity"],
         contract["locked_holdout"]["dataset_identity"],
     }
     assert len(identities) == 3
+
+
+def test_ticket113_split_does_not_read_or_return_locked_holdout_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    development_holdout_module = import_module("gridlab.research.development_holdout")
+    read_record_value = development_holdout_module._record_value
+
+    def reject_holdout_values(record: dict[str, object], name: str) -> object:
+        timestamp = datetime.fromisoformat(str(record["timestamp"]))
+        if timestamp >= DEVELOPMENT_END:
+            pytest.fail("locked holdout candle value was read")
+        return read_record_value(record, name)
+
+    monkeypatch.setattr(
+        development_holdout_module, "_record_value", reject_holdout_values
+    )
+    split = split_records(
+        _records(),
+        training_months=TRAIN_MONTHS,
+        rolling_folds=ROLLING_FOLDS,
+        test_months=TEST_MONTHS,
+        source_start=START,
+        source_end=SOURCE_END,
+        source_dataset_identity="ticket113-source-dataset",
+        symbol="BTCEUR",
+        interval="1mo",
+    )
+
+    assert split.holdout_records == []
+    assert split.contract["locked_holdout"]["status"] == "READY"
+    assert split.contract["locked_holdout"]["dataset_identity"] is not None
+    assert split.contract["locked_holdout"]["values_read"] is False
 
 
 def test_ticket101_development_mutation_changes_ticket18_evaluation() -> None:

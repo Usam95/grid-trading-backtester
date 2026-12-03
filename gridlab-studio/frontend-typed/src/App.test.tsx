@@ -660,6 +660,27 @@ const ticket16Evidence = {
   schema: "walk-forward-return-activity-evidence/v1",
   summary: { fold_count: 8, linked_annualized_return: 0.071, drawdown: -0.018 },
   selection: { primary_path: "rolling_primary", expanding_influences_primary: false },
+  methodology: {
+    classifications: {
+      frozen_configuration_historical_evaluation: "COMPUTED",
+      genuine_fold_local_parameter_selection: "NOT_QUALIFIED",
+      rolling_walk_forward_evaluation: "COMPUTED",
+      expanding_window_sensitivity: "COMPUTED",
+      development_search: "NOT_BOUND",
+      independent_out_of_sample_evidence: "INELIGIBLE",
+      locked_promotion_holdout: "SEALED_NOT_EVALUATED",
+    },
+    independent_oos_evidence: {
+      classification: "not_independent_out_of_sample_evidence",
+      eligible: false,
+      evidence_path: "rolling_primary",
+      selection_exposed: null,
+      reason: "Ticket 16 parameter space has one frozen configuration.",
+    },
+    development_search: { status: "NOT_BOUND" },
+    locked_promotion_holdout: { values_read: false, values_exposed: false },
+    frozen_candidate_exposure: { direct_interval_overlap_count: 1, retrospective_selection_exposure_count: 8, unverified_fold_count: 0 },
+  },
   folds: [{ fold: 1, training: { start: "2021-01-01", end_exclusive: "2023-01-01" }, test: { start: "2023-01-01", end_exclusive: "2023-04-01" }, results: { flow_adjusted_return: 0.01, completed_cycles: 4 }, reset_proof: { cross_fold_state_carried: false } }],
   identity: { artifact_id: identity("w"), report_id: identity("w") },
 };
@@ -735,6 +756,7 @@ const evidenceReadyConfiguration: StudioConfiguration = {
 // is how the previous provenance rename went unnoticed.
 const ticket17RequiredSections = [
   "panel.symbol_results",
+  "methodology",
   "regimes.cells",
   "adaptation",
   "economics",
@@ -758,6 +780,33 @@ const ticket17Evidence = {
     execution_budget: { measured_seconds: 61.2, synchronous_budget_seconds: 5, mode: "durable_job_required" },
   },
   identity: { artifact_id: identity("p"), report_id: identity("p") },
+  methodology: {
+    classifications: {
+      frozen_configuration_historical_evaluation: "COMPUTED",
+      genuine_fold_local_parameter_selection: "NOT_QUALIFIED",
+      rolling_walk_forward_evaluation: "COMPUTED",
+      expanding_window_sensitivity: "COMPUTED",
+      development_search: "NOT_BOUND",
+      independent_out_of_sample_evidence: "INELIGIBLE",
+      locked_promotion_holdout: "SEALED_NOT_EVALUATED",
+    },
+    independent_oos_evidence: {
+      classification: "not_independent_out_of_sample_evidence",
+      eligible: false,
+      evidence_path: "rolling_primary",
+      selection_exposed: null,
+      proposed_symbol: "BTCEUR",
+      reason: "Ticket 17 has no backend-bound fold-local candidate pool.",
+    },
+    development_search: { status: "NOT_BOUND" },
+    locked_promotion_holdout: { values_read: false, values_exposed: false },
+    frozen_candidate_exposure: {
+      BTCEUR: {
+        direct_interval_overlap_count: 1,
+        retrospective_selection_exposure_count: 8,
+      },
+    },
+  },
   panel: { proposed_symbol: "BTCEUR", symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR"], breadth_rule: { passed: true, symbols_passing: 4, required_symbols: 4 } },
   regimes: {
     cells: Array.from({ length: 9 }, (_, index) => (index < 7
@@ -1336,6 +1385,13 @@ function researchPort(): ResearchPort {
       status: "NO_ELIGIBLE_CANDIDATE",
       development_only: true,
       holdout_exposed: false,
+      methodology: {
+        independent_oos_evidence: {
+          classification: "not_independent_out_of_sample_evidence",
+          eligible: false,
+          reason: "Ticket 16 and Ticket 17 methodology gates did not pass.",
+        },
+      },
       seed: 18018,
       trial_budget: 32,
       trial_family_identity: "trial-family-fixture",
@@ -1550,6 +1606,7 @@ describe("typed Studio shell", () => {
     // denominator, so the Studio must state it rather than inherit the preset's 10,000.
     const [body] = vi.mocked(research.runWalkForwardEvidence).mock.calls[0];
     expect(body.base?.initial_cash).toBe(250);
+    expect(body.space?.["grid.levels"]).toHaveLength(3);
   });
 
   it("does not warn when Ticket 16 and Ticket 17 evidence are both fully computed", async () => {
@@ -1650,8 +1707,12 @@ describe("typed Studio shell", () => {
     expect(screen.queryByText("Move through the research record without mixing setup controls, result interpretation, and long-running jobs.")).toBeNull();
     expect(screen.getByText("READ-ONLY · NO PROMOTION AUTHORITY")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Back to experiments" })).toBeTruthy();
+    expect(screen.getByText("Ticket 16 parameter space has one frozen configuration.")).toBeTruthy();
+    expect(screen.getByText("Ticket 17 has no backend-bound fold-local candidate pool.")).toBeTruthy();
+    expect(screen.getAllByText("Frozen candidate direct interval overlaps")).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Run bounded search" }));
     expect(await screen.findByText("NO_ELIGIBLE_CANDIDATE")).toBeTruthy();
+    expect(screen.getByText("Ticket 16 and Ticket 17 methodology gates did not pass.")).toBeTruthy();
     expect(screen.getByText("READ-ONLY · NO PROMOTION AUTHORITY")).toBeTruthy();
     expect(research.runCandidateSelection).toHaveBeenCalledOnce();
     expect(research.runCandidateSelection).toHaveBeenCalledWith(expect.objectContaining({

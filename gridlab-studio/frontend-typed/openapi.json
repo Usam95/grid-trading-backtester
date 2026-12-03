@@ -807,6 +807,18 @@
             "title": "Identity",
             "type": "object"
           },
+          "methodology": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Methodology"
+          },
           "promotion_allowed": {
             "const": false,
             "title": "Promotion Allowed",
@@ -7929,6 +7941,16 @@
             "title": "Engine Configuration Identity",
             "type": "string"
           },
+          "fold_selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PanelRobustnessFoldSelectionContract"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "job_id": {
             "minLength": 1,
             "title": "Job Id",
@@ -7984,6 +8006,119 @@
           }
         },
         "title": "PanelRobustnessEvidenceBody",
+        "type": "object"
+      },
+      "PanelRobustnessFoldSelectionContract": {
+        "description": "Immutable, pre-outcome candidate pool for Ticket 113 fold selection.",
+        "properties": {
+          "candidate_configuration_identity": {
+            "minLength": 1,
+            "title": "Candidate Configuration Identity",
+            "type": "string"
+          },
+          "candidate_configurations": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Candidate Configurations",
+            "type": "array"
+          },
+          "candidate_configurations_identity": {
+            "minLength": 1,
+            "title": "Candidate Configurations Identity",
+            "type": "string"
+          },
+          "candidate_pool_result_independent": {
+            "default": true,
+            "title": "Candidate Pool Result Independent",
+            "type": "boolean"
+          },
+          "candidate_pool_source": {
+            "default": "normalized_search_parameter_space/v1",
+            "enum": [
+              "normalized_search_parameter_space/v1",
+              "frozen_configuration/v1"
+            ],
+            "title": "Candidate Pool Source",
+            "type": "string"
+          },
+          "parameter_space": {
+            "additionalProperties": {
+              "items": {},
+              "type": "array"
+            },
+            "title": "Parameter Space",
+            "type": "object"
+          },
+          "parameter_space_identity": {
+            "minLength": 1,
+            "title": "Parameter Space Identity",
+            "type": "string"
+          },
+          "schema": {
+            "const": "ticket113-fold-selection-contract/v1",
+            "default": "ticket113-fold-selection-contract/v1",
+            "title": "Schema",
+            "type": "string"
+          },
+          "search_dataset_identity": {
+            "minLength": 1,
+            "title": "Search Dataset Identity",
+            "type": "string"
+          },
+          "search_family_identity": {
+            "minLength": 1,
+            "title": "Search Family Identity",
+            "type": "string"
+          },
+          "search_range_end_exclusive": {
+            "format": "date-time",
+            "title": "Search Range End Exclusive",
+            "type": "string"
+          },
+          "search_range_identity": {
+            "minLength": 1,
+            "title": "Search Range Identity",
+            "type": "string"
+          },
+          "search_range_start": {
+            "format": "date-time",
+            "title": "Search Range Start",
+            "type": "string"
+          },
+          "search_request_identity": {
+            "minLength": 1,
+            "title": "Search Request Identity",
+            "type": "string"
+          },
+          "selection_policy": {
+            "additionalProperties": true,
+            "title": "Selection Policy",
+            "type": "object"
+          },
+          "selection_policy_identity": {
+            "minLength": 1,
+            "title": "Selection Policy Identity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "search_family_identity",
+          "search_request_identity",
+          "search_dataset_identity",
+          "search_range_identity",
+          "search_range_start",
+          "search_range_end_exclusive",
+          "parameter_space",
+          "parameter_space_identity",
+          "candidate_configurations",
+          "candidate_configurations_identity",
+          "candidate_configuration_identity",
+          "selection_policy",
+          "selection_policy_identity"
+        ],
+        "title": "PanelRobustnessFoldSelectionContract",
         "type": "object"
       },
       "PanelRobustnessJob": {
@@ -11407,6 +11542,11 @@
               }
             ],
             "title": "Job Status"
+          },
+          "methodology": {
+            "additionalProperties": true,
+            "title": "Methodology",
+            "type": "object"
           },
           "panel_symbols": {
             "items": {

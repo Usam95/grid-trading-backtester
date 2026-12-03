@@ -13,6 +13,8 @@ rejected, and every submitted value must survive the round trip unchanged.
 from __future__ import annotations
 
 import copy
+import json
+import math
 import types
 import typing
 from dataclasses import dataclass
@@ -34,10 +36,12 @@ from backend.schemas import (
     PanelRobustnessJobIdentity,
     PanelRobustnessJobRequest,
     ResearchDataSelection,
+    ResearchSearchJob,
 )
 from gridlab.api.facade import BacktestSpec
 from gridlab.canonical._identity import content_identity
 from gridlab.research.execution_identity import execution_configuration_identity
+from gridlab.research.parameter_space import APPROVED_RESEARCH_PARAMETER_PATHS
 
 
 class CandidateBindingError(ValueError):
@@ -58,6 +62,9 @@ class EngineIdentityMismatchError(CandidateBindingError):
 
 class EngineParityError(CandidateBindingError):
     """The two request forms would execute different engine specifications."""
+
+
+MAX_FOLD_LOCAL_CANDIDATES = 32
 
 
 @dataclass(frozen=True)
@@ -149,6 +156,164 @@ def assert_engine_parity(effective: dict[str, Any], request: BacktestRequest) ->
         )
 
 
+def _fold_selection_contract(
+    *,
+    search_job: ResearchSearchJob | None,
+    project_id: str,
+    candidate_ordinal: int,
+    candidate_configuration_identity: str,
+    selection: ResearchDataSelection,
+    selected_trial: Any | None = None,
+) -> dict[str, Any]:
+    """Bind Search space separately from its frozen selected configuration."""
+    if search_job is None:
+        raise CandidateBindingError(
+            "backend Search plan is unavailable; independent fold-local candidates cannot be bound"
+        )
+    preview = search_job.preview
+    identity = search_job.identity
+    if search_job.project_id != project_id or identity.project != project_id:
+        raise CandidateBindingError("Search family belongs to a different project")
+    if (
+        preview.dataset_identity != selection.dataset_identity
+        or preview.range_identity != selection.range_identity
+        or identity.dataset != selection.dataset_identity
+        or identity.range != selection.range_identity
+    ):
+        raise CandidateBindingError(
+            "Search data identities no longer match the project's current selection"
+        )
+    if not preview.family_identity or not identity.request:
+        raise CandidateBindingError("Search family or request identity is missing")
+    parameter_space = {
+        domain.path: copy.deepcopy(domain.values)
+        for domain in preview.normalized_domains
+    }
+    if any(not isinstance(values, list) or not values for values in parameter_space.values()):
+        raise CandidateBindingError("Search plan contains an empty normalized parameter domain")
+    fixed_assumption_paths = sorted(
+        set(parameter_space) - set(APPROVED_RESEARCH_PARAMETER_PATHS)
+    )
+    if fixed_assumption_paths:
+        raise CandidateBindingError(
+            "Search plan varies fixed evidence assumptions or operational ceilings: "
+            + ", ".join(fixed_assumption_paths)
+        )
+    selected_trial = selected_trial or next(
+        (trial for trial in search_job.trials if trial.ordinal == candidate_ordinal), None
+    )
+    if (
+        selected_trial is None
+        or selected_trial.configuration_identity != candidate_configuration_identity
+    ):
+        raise CandidateBindingError(
+            "selected candidate does not match the backend Search trial ledger"
+        )
+    selected_parameters = getattr(selected_trial, "parameters", {})
+    if not isinstance(selected_parameters, dict) or set(selected_parameters) != set(parameter_space):
+        raise CandidateBindingError(
+            "selected candidate parameters do not match the normalized Search plan"
+        )
+    if any(value not in parameter_space[path] for path, value in selected_parameters.items()):
+        raise CandidateBindingError(
+            "selected candidate parameters fall outside the normalized Search plan"
+        )
+
+    normalized_domains = [
+        (
+            path,
+            sorted(
+                values,
+                key=lambda value: json.dumps(
+                    value, sort_keys=True, default=str, separators=(",", ":")
+                ),
+            ),
+        )
+        for path, values in sorted(parameter_space.items())
+    ]
+    total_candidates = math.prod(len(values) for _, values in normalized_domains)
+    sample_count = min(total_candidates, MAX_FOLD_LOCAL_CANDIDATES)
+    sample_indexes = (
+        [
+            round(index * (total_candidates - 1) / (sample_count - 1))
+            for index in range(sample_count)
+        ]
+        if sample_count > 1
+        else list(range(sample_count))
+    )
+    candidates: list[dict[str, Any]] = []
+    for flat_index in sample_indexes:
+        remainder = flat_index
+        candidate: dict[str, Any] = {}
+        for path, values in reversed(normalized_domains):
+            candidate[path] = values[remainder % len(values)]
+            remainder //= len(values)
+        candidates.append({path: candidate[path] for path, _ in normalized_domains})
+    independent_pool = (
+        preview.execution_mode == "parameter_search" and total_candidates >= 2
+    )
+
+    parameter_space_identity = content_identity(
+        "ticket113-parameter-space/v1", parameter_space
+    )
+    selection_policy = {
+        "name": "fold-local-grid-search/v1",
+        "objective": "deflated_sharpe",
+        "maximize": True,
+        "candidate_source": (
+            "normalized_search_parameter_space/v1"
+            if preview.execution_mode == "parameter_search"
+            else "selected_search_candidate/v1"
+        ),
+        "candidate_limit": MAX_FOLD_LOCAL_CANDIDATES,
+        "candidate_sampling": "evenly-spaced-canonical-parameter-product/v1",
+        "training_boundary": "training_end_at_test_start_exclusive/v1",
+        "tie_break": "canonical-parameter-json-ascending/v1",
+        "search_results_used_for_candidate_pool": False,
+        "static_feasibility_used_for_candidate_pool": False,
+        "candidate_count": len(candidates),
+        "candidate_pool_result_independent": independent_pool,
+    }
+    candidates_identity = content_identity(
+        "ticket113-candidate-configurations/v1",
+        {
+            "parameter_space_identity": parameter_space_identity,
+            "selection_policy": selection_policy,
+            "candidate_configurations": candidates,
+        },
+    )
+    selection_policy_identity = content_identity(
+        "ticket113-selection-policy/v1",
+        {
+            "selection_policy": selection_policy,
+            "parameter_space_identity": parameter_space_identity,
+            "candidate_configurations_identity": candidates_identity,
+        },
+    )
+    return {
+        "schema": "ticket113-fold-selection-contract/v1",
+        "search_family_identity": preview.family_identity,
+        "search_request_identity": identity.request,
+        "search_dataset_identity": preview.dataset_identity,
+        "search_range_identity": preview.range_identity,
+        "search_range_start": selection.requested_start,
+        "search_range_end_exclusive": selection.requested_end,
+        "parameter_space": parameter_space,
+        "parameter_space_identity": parameter_space_identity,
+        "candidate_configurations": candidates,
+        "candidate_configurations_identity": candidates_identity,
+        "candidate_configuration_identity": candidate_configuration_identity,
+        "selection_policy": selection_policy,
+        "selection_policy_identity": selection_policy_identity,
+        "candidate_pool_source": (
+            "normalized_search_parameter_space/v1"
+            if independent_pool
+            else "frozen_configuration/v1"
+        ),
+        "candidate_pool_result_independent": independent_pool,
+    }
+
+
 def bind_candidate_panel_job(
     *,
     project_id: str,
@@ -161,6 +326,8 @@ def bind_candidate_panel_job(
     configuration_defaults: Any,
     selection: ResearchDataSelection,
     archive: dict[str, Any],
+    search_job: ResearchSearchJob | None = None,
+    selected_trial: Any | None = None,
 ) -> CandidatePanelBinding:
     """Derive the exact Ticket 17 request and identity for one Search candidate."""
     if (
@@ -179,6 +346,14 @@ def bind_candidate_panel_job(
         )
     base = effective_spec_to_backtest_request(preview.effective)
     assert_engine_parity(preview.effective, base)
+    fold_selection = _fold_selection_contract(
+        search_job=search_job,
+        project_id=project_id,
+        candidate_ordinal=candidate_ordinal,
+        candidate_configuration_identity=trial_configuration_identity,
+        selection=selection,
+        selected_trial=selected_trial,
+    )
 
     window_request = PanelRobustnessJobRequest(
         base=base,
@@ -229,6 +404,7 @@ def bind_candidate_panel_job(
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
         producer_identity=PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+        fold_selection=fold_selection,
     )
     request = window_request.model_copy(update={"candidate_binding": binding})
     return CandidatePanelBinding(

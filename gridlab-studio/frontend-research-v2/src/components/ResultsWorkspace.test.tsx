@@ -705,7 +705,7 @@ describe("ResultsWorkspace", () => {
       .toContain("audit=walk_forward_BTCEUR_rolling_primary");
     expect(screen.getByRole("link", { name: "Audit development coverage range" }).getAttribute("href"))
       .toContain("audit=walk_forward_BTCEUR_rolling_primary");
-    expect(screen.getByRole("link", { name: "Audit walk-forward artifact identity" }).getAttribute("href"))
+    expect(screen.getByRole("link", { name: "Audit source walk-forward artifact identity" }).getAttribute("href"))
       .toContain("audit=walk_forward_BTCEUR_rolling_primary");
     expect(screen.getByRole("link", { name: "Review fold 1 evidence" }).getAttribute("href"))
       .toContain("audit=walk_forward_BTCEUR_rolling_primary_fold_1");
@@ -1203,6 +1203,73 @@ describe("ResultsWorkspace", () => {
     expect(screen.getByText("21.5000")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Cross-symbol panel breadth" })).toBeTruthy();
     expect(screen.getByText("Failure reasons: linked_annualized_return: required 0.03, actual 0.01")).toBeTruthy();
+  });
+
+  it("renders the backend methodology classification and ineligibility reason", async () => {
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => candidateEvidence({
+        ...completedRobustness(),
+        methodology: {
+          classifications: {
+            frozen_configuration_historical_evaluation: "COMPUTED",
+            genuine_fold_local_parameter_selection: "NOT_QUALIFIED",
+            rolling_walk_forward_evaluation: "COMPUTED",
+            expanding_window_sensitivity: "COMPUTED",
+            development_search: "BOUND",
+            independent_out_of_sample_evidence: "INELIGIBLE",
+            locked_promotion_holdout: "SEALED_NOT_EVALUATED",
+          },
+          independent_oos_evidence: {
+            classification: "not_independent_out_of_sample_evidence",
+            eligible: false,
+            proposed_symbol: "BTCEUR",
+            reason: "The frozen candidate was selected using data that overlaps fold 8 and later folds.",
+          },
+          frozen_candidate_exposure: {
+            BTCEUR: {
+              direct_interval_overlap_count: 1,
+              retrospective_selection_exposure_count: 8,
+            },
+          },
+          panel_candidate_eligibility: {
+            passed: false,
+            proposed_symbol: "BTCEUR",
+            reason: "The selected method is frozen and has retrospective exposure across all eight folds.",
+          },
+          development_search: {
+            family_identity: "search-family-2025-06",
+            range_start: "2025-06-01T00:00:00Z",
+            range_end_exclusive: "2025-07-01T00:00:00Z",
+          },
+          locked_promotion_holdout: { values_read: false },
+        },
+      })),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    const methodology = await screen.findByRole("region", {
+      name: "Walk-forward methodology and eligibility",
+    });
+    expect(within(methodology).getByText("NOT_QUALIFIED")).toBeTruthy();
+    expect(within(methodology).getByText("INELIGIBLE")).toBeTruthy();
+    expect(within(methodology).getByText(
+      "The frozen candidate was selected using data that overlaps fold 8 and later folds.",
+    )).toBeTruthy();
+    expect(within(methodology).getByText(
+      "The selected method is frozen and has retrospective exposure across all eight folds.",
+    )).toBeTruthy();
+    expect(within(methodology).getByText("1")).toBeTruthy();
+    expect(within(methodology).getByText("8")).toBeTruthy();
+    expect(within(methodology).getByText("search-family-2025-06")).toBeTruthy();
+    expect(within(methodology).getByText("Independent evidence eligibility").parentElement?.textContent)
+      .toContain("false");
+    expect(within(methodology).getByText("Locked holdout values read").parentElement?.textContent)
+      .toContain("false");
   });
 
   it("shows an unavailable binding with its exact reason and offers no submission", async () => {

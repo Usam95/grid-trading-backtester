@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import warnings
 from datetime import datetime, timedelta, timezone
+from importlib import import_module
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from backend.research_candidate_binding import (
     LosslessConversionError,
     UnmappedFieldError,
     assert_engine_parity,
+    _fold_selection_contract,
     bind_candidate_panel_job,
     effective_spec_to_backtest_request,
 )
@@ -39,6 +41,8 @@ from backend.schemas import (
     ResearchBuildProvenance,
     ResearchConfigurationPreviewRequest,
     ResearchDataSelection,
+    ResearchSearchDomain,
+    ResearchStaticFeasibility,
 )
 from backend.research_configurations import build_review
 from gridlab.research.panel_robustness import (
@@ -46,8 +50,18 @@ from gridlab.research.panel_robustness import (
     REQUIRED_HARD_GATE_MANIFEST,
     REQUIRED_SECTIONS,
 )
+from gridlab.research.development_holdout import add_months, split_records
+from gridlab.research.methodology import (
+    fold_selection_decision_identity,
+    independent_fold_local_evidence,
+    _valid_rolling_folds,
+    stable_identity,
+)
 
 warnings.filterwarnings("ignore", message="Field name")
+
+panel_robustness_module = import_module("gridlab.research.panel_robustness")
+walk_forward_module = import_module("gridlab.research.walk_forward")
 
 UTC = timezone.utc
 SELECTION_START = datetime(2025, 1, 1, tzinfo=UTC)
@@ -149,6 +163,8 @@ def _bind(
     project_id: str = "project-59",
     job_id: str = "search-59",
     result_id: str | None = None,
+    search_job_override=None,
+    selected_trial=None,
 ):
     configuration = build_gridlab_studio_configuration()
     trial_request = _trial_request(values)
@@ -156,6 +172,48 @@ def _bind(
     expected_engine = build_gridlab_run_job_identity(
         trial_request, configuration, symbol=selection.symbol
     ).configuration
+    search_job = search_job_override
+    if search_job is None:
+        broad_trials = [
+            _completed_trial(index).model_copy(
+                update={
+                    "parameters": {"grid.levels": 12 + index},
+                    "configuration_identity": f"candidate-{index}",
+                    "stage": "BROAD_EXPLORATION",
+                    "static_feasibility": ResearchStaticFeasibility(
+                        checked=True, feasible=True
+                    ),
+                }
+            )
+            for index in range(2)
+        ]
+        search_job = _search_job(
+            project_id,
+            job_id=job_id,
+            trials=broad_trials,
+        )
+        preview = search_job.preview.model_copy(
+            update={
+                "dataset_identity": selection.dataset_identity,
+                "range_identity": selection.range_identity,
+                "normalized_domains": [
+                    ResearchSearchDomain(path="grid.levels", values=[12, 13])
+                ],
+                "search_parameters": {"grid.levels": [12, 13]},
+                "stage_budgets": {"broad_exploration": 2},
+                "generated_trial_count": 2,
+                "evaluated_trial_budget": 2,
+            }
+        )
+        identity = search_job.identity.model_copy(
+            update={
+                "dataset": selection.dataset_identity,
+                "range": selection.range_identity,
+            }
+        )
+        search_job = search_job.model_copy(
+            update={"preview": preview, "identity": identity}
+        )
     return bind_candidate_panel_job(
         project_id=project_id,
         job_id=job_id,
@@ -167,6 +225,8 @@ def _bind(
         configuration_defaults=configuration,
         selection=selection,
         archive=archive or _archive(),
+        search_job=search_job,
+        selected_trial=selected_trial,
     )
 
 
@@ -244,6 +304,18 @@ def test_binding_is_exact_and_materially_different_candidates_are_not_conflated(
     assert first.identity.configuration != other.identity.configuration
     assert first.binding.dataset_identity == "d" * 64
     assert first.binding.range_identity == "r" * 64
+    fold_selection = first.binding.fold_selection
+    assert fold_selection is not None
+    assert fold_selection.search_family_identity
+    assert fold_selection.search_request_identity
+    assert fold_selection.search_dataset_identity == "d" * 64
+    assert fold_selection.search_range_identity == "r" * 64
+    assert fold_selection.parameter_space == {"grid.levels": [12, 13]}
+    assert fold_selection.candidate_configurations == [
+        {"grid.levels": 12},
+        {"grid.levels": 13},
+    ]
+    assert fold_selection.candidate_pool_result_independent is True
 
 
 def test_binding_changes_request_identity_only_when_present() -> None:
@@ -425,6 +497,217 @@ def test_binding_refuses_archive_symbol_that_differs_from_the_bound_selection() 
         _bind(archive=archive)
 
 
+def test_candidate_binding_uses_bound_search_domains_when_operator_status_omits_trial_rows() -> None:
+    base = _search_job(
+        "project-59",
+        job_id="search-operator-projection",
+        trials=[
+            _completed_trial(0).model_copy(
+                update={
+                    "parameters": {"grid.levels": 12},
+                    "configuration_identity": "candidate-0",
+                    "static_feasibility": None,
+                }
+            )
+        ],
+    )
+    selection = _selection()
+    preview = base.preview.model_copy(
+        update={
+            "dataset_identity": selection.dataset_identity,
+            "range_identity": selection.range_identity,
+            "execution_mode": "parameter_search",
+            "normalized_domains": [
+                ResearchSearchDomain(path="grid.levels", values=[12, 13])
+            ],
+        }
+    )
+    identity = base.identity.model_copy(
+        update={"dataset": selection.dataset_identity, "range": selection.range_identity}
+    )
+    backend_job = base.model_copy(update={"preview": preview, "identity": identity})
+    operator_projection = backend_job.model_copy(update={"trials": []})
+    selected_trial = backend_job.trials[0].model_copy(update={"static_feasibility": None})
+
+    bound = _bind(
+        search_job_override=operator_projection,
+        selected_trial=selected_trial,
+    )
+
+    contract = bound.binding.fold_selection
+    assert contract.candidate_pool_result_independent is True
+    assert contract.candidate_pool_source == "normalized_search_parameter_space/v1"
+    assert contract.candidate_configurations == [
+        {"grid.levels": 12},
+        {"grid.levels": 13},
+    ]
+
+
+def test_search_bound_ticket17_request_reaches_real_fold_local_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bound = _bind()
+    fold_selection = bound.binding.fold_selection.model_dump(mode="json")
+    assert fold_selection["candidate_pool_source"] == "normalized_search_parameter_space/v1"
+    assert fold_selection["parameter_space"] == {"grid.levels": [12, 13]}
+
+    start = datetime(2021, 7, 1, tzinfo=UTC)
+    records = []
+    for index in range(48):
+        month_index = start.year * 12 + start.month - 1 + index
+        timestamp = datetime(
+            month_index // 12,
+            month_index % 12 + 1,
+            1,
+            tzinfo=UTC,
+        )
+        price = 100.0 + index % 4
+        records.append(
+            {
+                "timestamp": timestamp.isoformat(),
+                "open": price,
+                "high": price + 1.0,
+                "low": price - 1.0,
+                "close": price,
+                "volume": 10.0,
+            }
+        )
+    base = {
+        "symbol": _selection().symbol,
+        "initial_cash": 250.0,
+        "grid": {
+            "levels": 12,
+            "lower": 85.0,
+            "upper": 115.0,
+            "direction": "neutral",
+        },
+        "sizing": {"mode": "fixed_quote", "value": 50.0},
+        "data": {
+            "kind": "dataframe",
+            "start": start.isoformat(),
+            "end_exclusive": datetime(2025, 7, 1, tzinfo=UTC).isoformat(),
+            "interval": "1mo",
+            "dataset_identity": "synthetic-development-source:ticket113",
+            "records": records,
+        },
+    }
+    base["panel_candidate_configurations"] = fold_selection["candidate_configurations"]
+    base["panel_fold_selection_contract"] = fold_selection
+    development_contract = split_records(
+        records,
+        training_months=24,
+        rolling_folds=8,
+        test_months=3,
+        source_start=start,
+        source_end=datetime(2026, 7, 1, tzinfo=UTC),
+        source_origin_identity="synthetic-source-origin:ticket113",
+        source_dataset_identity="synthetic-backend-source-dataset:ticket113",
+        symbol=_selection().symbol,
+        interval="1mo",
+        derivation_policy="calendar-slice-from-walk-forward-fold-geometry/v1",
+    ).contract
+    development_contract["development_only"] = True
+    development_contract["holdout_exposed"] = False
+    development_contract["source"]["records_scope"] = "development_only"
+    base["development_holdout_contracts"] = {
+        _selection().symbol: development_contract
+    }
+
+    def deterministic_run(spec, *, include_trades=True, **_kwargs):
+        level = spec.get("grid", {}).get("levels", 12)
+        score = 1.0 if level == 13 else 0.0
+        return {
+            "metrics": {
+                "deflated_sharpe": score,
+                "max_drawdown": -0.01,
+                "total_return": 0.01,
+                "n_trades": 1,
+            },
+            "final_equity": 250.0 + level,
+            "trades": [],
+        }
+
+    monkeypatch.setattr(walk_forward_module, "run_backtest", deterministic_run)
+    result = panel_robustness_module._panel_symbol_result(
+        base,
+        _selection().symbol,
+        records,
+        fold_selection["parameter_space"],
+    )
+
+    assert "walk_forward" in result, result.get("reason") or result
+    evidence = result["walk_forward"]
+    methodology = evidence["methodology"]
+    assert methodology["development_search"]["family_identity"] == fold_selection[
+        "search_family_identity"
+    ]
+    assert methodology["parameter_space"]["identity"]
+    assert methodology["selection_policy"]["identity"]
+    assert methodology["independent_oos_evidence"]["eligible"] is True
+    independently_eligible, methodology_reason = _valid_rolling_folds(
+        evidence["rolling_primary"]["folds"],
+        methodology,
+        evidence["data_window_contract"],
+    )
+    assert independently_eligible is True, methodology_reason
+    rolling_folds = evidence["rolling_primary"]["folds"]
+    assert all(fold["selection"]["candidate_count"] == 2 for fold in rolling_folds)
+    assert all(fold["selected_params"] == {"grid.levels": 13} for fold in rolling_folds)
+
+
+@pytest.mark.parametrize(
+    ("path", "values"),
+    [
+        ("bootstrap.base_fraction", [0.2, 0.3]),
+        ("constraints.max_open_orders", [20, 30]),
+        ("fees.taker", [0.001, 0.002]),
+        ("fill.mode", ["conservative", "optimistic"]),
+        ("slippage.spread_frac", [0.0, 0.001]),
+    ],
+)
+def test_search_binding_rejects_fixed_assumption_and_ceiling_domains(
+    path: str,
+    values: list[Any],
+) -> None:
+    search_job = _search_job(
+        "project-59",
+        job_id=f"search-fixed-{path}",
+        trials=[
+            _completed_trial(0).model_copy(
+                update={
+                    "parameters": {path: values[0]},
+                    "configuration_identity": "candidate-0",
+                }
+            )
+        ],
+    )
+    preview = search_job.preview.model_copy(
+        update={
+            "dataset_identity": _selection().dataset_identity,
+            "range_identity": _selection().range_identity,
+            "execution_mode": "parameter_search",
+            "normalized_domains": [ResearchSearchDomain(path=path, values=values)],
+        }
+    )
+    identity = search_job.identity.model_copy(
+        update={
+            "dataset": _selection().dataset_identity,
+            "range": _selection().range_identity,
+        }
+    )
+    backend_job = search_job.model_copy(update={"preview": preview, "identity": identity})
+
+    with pytest.raises(CandidateBindingError, match="fixed evidence assumptions or operational ceilings"):
+        _fold_selection_contract(
+            search_job=backend_job,
+            project_id="project-59",
+            candidate_ordinal=0,
+            candidate_configuration_identity="candidate-0",
+            selection=_selection(),
+            selected_trial=backend_job.trials[0],
+        )
+
+
 def _artifact_value(gate: dict[str, Any]) -> Any:
     check = gate["check"]
     if check == "true":
@@ -443,6 +726,14 @@ def _artifact_value(gate: dict[str, Any]) -> Any:
             "cycles": 4,
             "cycle_provenance": {"computed": True, "matches_trade_ledger": True},
         }
+    if check == "independent_fold_local":
+        return {
+            "classification": "independent_out_of_sample_evidence",
+            "eligible": True,
+            "evidence_path": "rolling_primary",
+            "selection_exposed": False,
+            "reason": "synthetic complete independent evidence",
+        }
     raise AssertionError(f"unexpected check {check}")
 
 
@@ -454,9 +745,290 @@ def _put(artifact: dict[str, Any], path: str, value: Any) -> None:
     current[parts[-1]] = value
 
 
+def _synthetic_walk_forward_contract(symbol: str) -> dict[str, Any]:
+    start = datetime(2020, 1, 1, tzinfo=UTC)
+    development_end = add_months(start, 48)
+    source_end = add_months(development_end, 12)
+    development_identity = f"{symbol}-development-data"
+    range_identity = f"{symbol}-development-range"
+    return {
+        "source_origin_identity": f"synthetic-source-origin:{symbol}",
+        "source_dataset_identity": development_identity,
+        "source_range_identity": f"{symbol}-source-range",
+        "interval": "1mo",
+        "source": {
+            "start": start.isoformat(),
+            "end_exclusive": source_end.isoformat(),
+            "records_scope": "development_only",
+        },
+        "development_snapshot": {
+            "start": start.isoformat(),
+            "end_exclusive": development_end.isoformat(),
+            "dataset_identity": development_identity,
+            "range_identity": range_identity,
+            "sequence_identity": None,
+        },
+        "development": {
+            "status": "READY",
+            "start": start.isoformat(),
+            "end_exclusive": development_end.isoformat(),
+            "dataset_identity": development_identity,
+            "range_identity": range_identity,
+        },
+        "locked_holdout": {
+            "status": "NOT_EVALUATED",
+            "required_months": 12,
+            "start": development_end.isoformat(),
+            "end_exclusive": source_end.isoformat(),
+            "values_read": False,
+            "values_exposed": False,
+        },
+    }
+
+
+def _valid_walk_forward(symbol: str) -> dict[str, Any]:
+    parameter_values = {"grid.levels": [8, 12]}
+    candidate_configurations = [{"grid.levels": 12}, {"grid.levels": 8}]
+    parameter_space_identity = stable_identity(
+        "candidate-space/v2",
+        {"parameter_space": parameter_values, "candidate_configurations": candidate_configurations},
+    )
+    selection_policy = {
+        "name": "fold-local-grid-search/v1",
+        "objective": "deflated_sharpe",
+        "maximize": True,
+        "training_boundary": "training_end_at_test_start_exclusive/v1",
+        "candidate_source": "declared-parameter-space/v1",
+        "tie_break": "canonical-parameter-json-ascending/v1",
+        "candidate_count": 2,
+    }
+    selection_policy_identity = stable_identity("fold-selection-policy/v1", selection_policy)
+    configuration = {
+        "symbol": symbol,
+        "grid": {"levels": 12, "lower": 80.0, "upper": 120.0},
+    }
+    folds = []
+    window_contract = _synthetic_walk_forward_contract(symbol)
+    development_start = datetime(2020, 1, 1, tzinfo=UTC)
+    source_origin_identity = window_contract["source_origin_identity"]
+    for fold_number in range(1, 9):
+        training_start = add_months(development_start, (fold_number - 1) * 3)
+        training_end = add_months(training_start, 24)
+        test_end = add_months(training_end, 3)
+        training_identity = f"{symbol}-training-dataset-{fold_number}"
+        test_identity = f"{symbol}-test-dataset-{fold_number}"
+        training_range_identity = stable_identity(
+            "walk-forward-training-range/v1",
+            {
+                "source_origin_identity": source_origin_identity,
+                "start": training_start.isoformat(),
+                "end_exclusive": training_end.isoformat(),
+            },
+        )
+        test_range_identity = stable_identity(
+            "walk-forward-test-range/v1",
+            {
+                "source_origin_identity": source_origin_identity,
+                "start": training_end.isoformat(),
+                "end_exclusive": test_end.isoformat(),
+            },
+        )
+        evaluations = [
+            {"parameters": {"grid.levels": 12}, "score": 0.8, "status": "COMPLETED"},
+            {"parameters": {"grid.levels": 8}, "score": 0.4, "status": "COMPLETED"},
+        ]
+        selected_params = {"grid.levels": 12}
+        folds.append(
+            {
+                "fold": fold_number,
+                "path": "rolling_primary",
+                "selected_params": selected_params,
+                "training": {
+                    "start": training_start.isoformat(),
+                    "end_exclusive": training_end.isoformat(),
+                    "months": 24,
+                },
+                "test": {
+                    "start": training_end.isoformat(),
+                    "end_exclusive": test_end.isoformat(),
+                    "months": 3,
+                },
+                "data_identities": {
+                    "training": {
+                        "dataset_identity": training_identity,
+                        "range_identity": training_range_identity,
+                    },
+                    "test": {
+                        "dataset_identity": test_identity,
+                        "range_identity": test_range_identity,
+                    },
+                },
+                "selection": {
+                    "classification": "genuine_fold_local_parameter_selection",
+                    "selection_exposed": False,
+                    "qualified_for_independent_oos": True,
+                    "candidate_pool_result_independent": True,
+                    "candidate_count": 2,
+                    "objective": "deflated_sharpe",
+                    "parameter_space_identity": parameter_space_identity,
+                    "candidate_configuration_set_identity": parameter_space_identity,
+                    "selection_policy_identity": selection_policy_identity,
+                    "candidate_evaluations": evaluations,
+                    "selected_configuration_identity": stable_identity(
+                        "fold-selected-configuration/v1",
+                        {"base": configuration, "params": selected_params},
+                    ),
+                    "decision_identity": fold_selection_decision_identity(
+                        training_data_identity=training_identity,
+                        parameter_space_identity=parameter_space_identity,
+                        selection_policy_identity=selection_policy_identity,
+                        candidate_evaluations=evaluations,
+                        selected_params=selected_params,
+                    ),
+                    "training_data_identity": training_identity,
+                    "test_data_identity": test_identity,
+                },
+            }
+        )
+    methodology = {
+        "schema": "walk-forward-methodology/v1",
+        "classifications": {
+            "frozen_configuration_historical_evaluation": "COMPUTED",
+            "genuine_fold_local_parameter_selection": "COMPUTED",
+            "rolling_walk_forward_evaluation": "COMPUTED",
+            "expanding_window_sensitivity": "COMPUTED",
+            "development_search": "NOT_BOUND",
+            "independent_out_of_sample_evidence": "ELIGIBLE",
+            "locked_promotion_holdout": "SEALED_NOT_EVALUATED",
+        },
+        "candidate_configuration": {"identity": f"frozen-{symbol}", "configuration": configuration},
+        "parameter_space": {
+            "values": parameter_values,
+            "identity": parameter_space_identity,
+            "candidate_configurations": candidate_configurations,
+        },
+        "selection_policy": {**selection_policy, "identity": selection_policy_identity},
+        "development_search": {"status": "NOT_BOUND"},
+        "independent_oos_evidence": {
+            "classification": "independent_out_of_sample_evidence",
+            "eligible": True,
+            "evidence_path": "rolling_primary",
+            "selection_exposed": False,
+            "reason": "synthetic complete independent evidence",
+            "fold_count": 8,
+            "candidate_count": 2,
+            "candidate_space_identity": parameter_space_identity,
+            "selection_policy_identity": selection_policy_identity,
+        },
+        "locked_promotion_holdout": {
+            "classification": "locked_promotion_holdout",
+            "status": "SEALED_NOT_EVALUATED",
+            "values_read": False,
+            "values_exposed": False,
+        },
+        "frozen_candidate_exposure": {
+            "direct_interval_overlap_count": None,
+            "retrospective_selection_exposure_count": None,
+            "unverified_fold_count": 8,
+            "folds": [],
+        },
+        "path_identities": {
+            "rolling_primary": f"rolling-{symbol}",
+            "expanding_sensitivity": f"expanding-{symbol}",
+            "frozen_candidate_sensitivity": f"frozen-{symbol}",
+        },
+    }
+    methodology["identity"] = stable_identity("walk-forward-methodology/v1", methodology)
+    return {
+        "identity": {"artifact_id": f"walk-{symbol}"},
+        "methodology": methodology,
+        "data_window_contract": window_contract,
+        "rolling_primary": {"folds": folds},
+    }
+
+
 def _passing_artifact() -> dict[str, Any]:
+    symbols = list(PANEL_SYMBOLS)
+    proposed_execution_identity = "synthetic-ticket17-execution:BTCEUR"
+    proposed_development_identity = "BTCEUR-development-data"
+    symbol_results = [
+        {
+            "symbol": symbol,
+            "status": "VERIFIED",
+            "rolling_passed": True,
+            "expanding_passed": True,
+            "walk_forward": _valid_walk_forward(symbol),
+        }
+        for symbol in symbols
+    ]
+    nested_ids = {
+        item["symbol"]: item["walk_forward"]["identity"]["artifact_id"]
+        for item in symbol_results
+    }
+    nested_independent = {
+        "classification": "independent_out_of_sample_evidence",
+        "eligible": True,
+        "evidence_path": "rolling_primary",
+        "selection_exposed": False,
+        "required_symbol_count": 4,
+        "eligible_symbol_count": 5,
+        "proposed_symbol": "BTCEUR",
+        "proposed_symbol_eligible": True,
+        "reason": "synthetic complete independent evidence",
+    }
+    methodology = {
+        "schema": "ticket113-panel-methodology/v1",
+        "panel_candidate_eligibility": {
+            "classification": "independent_fold_local_and_economic_panel_breadth",
+            "passed": True,
+            "required_symbol_count": 4,
+            "eligible_symbol_count": 5,
+            "eligible_symbols": symbols,
+            "proposed_symbol": "BTCEUR",
+            "proposed_symbol_eligible": True,
+            "reason": "synthetic joint breadth evidence",
+        },
+        "symbol_results": [
+            {
+                "symbol": symbol,
+                "classification": "independent_out_of_sample_evidence",
+                "eligible": True,
+                "reason": "synthetic complete independent evidence",
+                "walk_forward_artifact_identity": nested_ids[symbol],
+                "candidate_space_identity": stable_identity(
+                    "candidate-space/v2",
+                    {
+                        "parameter_space": {"grid.levels": [8, 12]},
+                        "candidate_configurations": [
+                            {"grid.levels": 12}, {"grid.levels": 8}
+                        ],
+                    },
+                ),
+                "selection_policy_identity": stable_identity(
+                    "fold-selection-policy/v1",
+                    {
+                        key: value
+                        for key, value in _valid_walk_forward(symbol)["methodology"][
+                            "selection_policy"
+                        ].items()
+                        if key != "identity"
+                    },
+                ),
+            }
+            for symbol in symbols
+        ],
+        "evidence_binding": {
+            "execution_configuration_identity": proposed_execution_identity,
+            "development_dataset_identity": proposed_development_identity,
+        },
+        "independent_oos_evidence": nested_independent,
+    }
+    methodology["identity"] = stable_identity("ticket113-panel-methodology/v1", methodology)
     artifact: dict[str, Any] = {
         "schema": "panel-regime-adverse-evidence/v1",
+        "data_window_contracts": {
+            symbol: _synthetic_walk_forward_contract(symbol) for symbol in symbols
+        },
         "provenance": {
             "computed": True,
             "kind": "COMPUTED",
@@ -464,7 +1036,21 @@ def _passing_artifact() -> dict[str, Any]:
             "required_sections": list(REQUIRED_SECTIONS),
             "computed_sections": list(REQUIRED_SECTIONS),
         },
-        "identity": {"artifact_id": "artifact-59"},
+        "identity": {},
+        "panel": {
+            "symbols": symbols,
+            "evaluation_symbols": symbols,
+            "canonical_panel_symbols": list(PANEL_SYMBOLS),
+            "proposed_symbol": "BTCEUR",
+            "breadth_rule": {
+                "symbols_passing": 5,
+                "required_symbols": 4,
+                "proposed_symbol_passing": True,
+                "passed": True,
+            },
+            "symbol_results": symbol_results,
+        },
+        "methodology": methodology,
         "regimes": {
             "cells": [
                 {"cell": f"{trend}:{vol}", "trend": trend, "volatility": vol,
@@ -478,10 +1064,140 @@ def _passing_artifact() -> dict[str, Any]:
         },
     }
     for gate in REQUIRED_HARD_GATE_MANIFEST:
-        if gate["path"] == "provenance":
+        if gate["path"] in {"provenance", "methodology.independent_oos_evidence"}:
             continue
         _put(artifact, gate["path"], _artifact_value(gate))
+    artifact["methodology"]["independent_oos_evidence"] = nested_independent
+    artifact["methodology"]["identity"] = stable_identity(
+        "ticket113-panel-methodology/v1",
+        {key: value for key, value in artifact["methodology"].items() if key != "identity"},
+    )
+    payload = {key: value for key, value in artifact.items() if key != "identity"}
+    artifact["identity"] = {
+        "artifact_id": stable_identity("sha256:sha256", payload),
+        "report_id": stable_identity("sha256:sha256", payload),
+        "execution_configuration_identity": proposed_execution_identity,
+        "development_dataset_identity": proposed_development_identity,
+    }
     return artifact
+
+
+def _rehash_panel_artifact(artifact: dict[str, Any]) -> None:
+    methodology = artifact.get("methodology")
+    if isinstance(methodology, dict):
+        methodology["identity"] = stable_identity(
+            "ticket113-panel-methodology/v1",
+            {key: value for key, value in methodology.items() if key != "identity"},
+        )
+    payload = {key: value for key, value in artifact.items() if key != "identity"}
+    prior_identity = artifact.get("identity")
+    prior_identity = prior_identity if isinstance(prior_identity, dict) else {}
+    artifact["identity"] = {
+        "artifact_id": stable_identity("sha256:sha256", payload),
+        "report_id": stable_identity("sha256:sha256", payload),
+        "execution_configuration_identity": prior_identity.get(
+            "execution_configuration_identity"
+        ),
+        "development_dataset_identity": prior_identity.get(
+            "development_dataset_identity"
+        ),
+    }
+
+
+def test_ticket17_independent_evidence_accepts_an_external_proposed_symbol() -> None:
+    artifact = _passing_artifact()
+    proposed = "DOGEEUR"
+    symbols = [*PANEL_SYMBOLS, proposed]
+    walk_forward = _valid_walk_forward(proposed)
+    artifact["panel"].update(
+        {
+            "symbols": symbols,
+            "evaluation_symbols": symbols,
+            "proposed_symbol": proposed,
+            "symbol_results": [*artifact["panel"]["symbol_results"], {
+                "symbol": proposed,
+                "status": "VERIFIED",
+                "rolling_passed": True,
+                "expanding_passed": True,
+                "walk_forward": walk_forward,
+            }],
+        }
+    )
+    artifact["data_window_contracts"][proposed] = _synthetic_walk_forward_contract(
+        proposed
+    )
+    artifact["data_window_contracts"][proposed] = _synthetic_walk_forward_contract(
+        proposed
+    )
+    artifact["methodology"]["symbol_results"].append(
+        {
+            "symbol": proposed,
+            "classification": "independent_out_of_sample_evidence",
+            "eligible": True,
+            "reason": "synthetic complete independent evidence",
+            "walk_forward_artifact_identity": walk_forward["identity"]["artifact_id"],
+            "candidate_space_identity": walk_forward["methodology"][
+                "independent_oos_evidence"
+            ]["candidate_space_identity"],
+            "selection_policy_identity": walk_forward["methodology"][
+                "independent_oos_evidence"
+            ]["selection_policy_identity"],
+        }
+    )
+    artifact["methodology"]["independent_oos_evidence"]["proposed_symbol"] = proposed
+    artifact["methodology"]["panel_candidate_eligibility"]["proposed_symbol"] = proposed
+    artifact["methodology"]["evidence_binding"] = {
+        "execution_configuration_identity": f"synthetic-ticket17-execution:{proposed}",
+        "development_dataset_identity": f"{proposed}-development-data",
+    }
+    artifact["identity"]["execution_configuration_identity"] = (
+        f"synthetic-ticket17-execution:{proposed}"
+    )
+    artifact["identity"]["development_dataset_identity"] = (
+        f"{proposed}-development-data"
+    )
+    artifact["methodology"]["evidence_binding"] = {
+        "execution_configuration_identity": f"synthetic-ticket17-execution:{proposed}",
+        "development_dataset_identity": f"{proposed}-development-data",
+    }
+    artifact["identity"]["execution_configuration_identity"] = (
+        f"synthetic-ticket17-execution:{proposed}"
+    )
+    artifact["identity"]["development_dataset_identity"] = (
+        f"{proposed}-development-data"
+    )
+    _rehash_panel_artifact(artifact)
+
+    assert independent_fold_local_evidence(artifact)[0] is True
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_reason"),
+    [
+        ("frozen", "genuine fold-local selection"),
+        ("exposed", "selection exposure"),
+    ],
+)
+def test_methodology_gate_rejects_frozen_or_exposed_ticket17_folds(
+    mutation: str, expected_reason: str
+) -> None:
+    artifact = _passing_artifact()
+    fold = artifact["panel"]["symbol_results"][0]["walk_forward"][
+        "rolling_primary"
+    ]["folds"][0]
+    if mutation == "frozen":
+        fold["selection"]["classification"] = "frozen_configuration_historical_evaluation"
+    else:
+        fold["selection"]["selection_exposed"] = True
+    _rehash_panel_artifact(artifact)
+
+    method_gate = next(
+        gate
+        for gate in evaluate_gate_matrix(artifact)
+        if gate.name == "independent_fold_local_selection"
+    )
+    assert method_gate.status == "FAILED"
+    assert expected_reason in method_gate.reason
 
 
 def _job(artifact: dict[str, Any] | None, *, status: str = "COMPLETED") -> PanelRobustnessJob:
@@ -538,6 +1254,7 @@ def test_a_failed_gate_is_not_offset_by_passing_gates_or_superior_return() -> No
     artifact = _passing_artifact()
     artifact["concentration"] = {"passed": False, "max_symbol_share": 0.9}
     artifact["economics"]["flow_adjusted_total_result"] = {"value": 9.9e9}
+    _rehash_panel_artifact(artifact)
     evidence = _compose(_job(artifact)).robustness
     failed = [gate.name for gate in evidence.gates if gate.status == "FAILED"]
     assert failed == ["concentration"]
@@ -548,6 +1265,7 @@ def test_a_failed_gate_is_not_offset_by_passing_gates_or_superior_return() -> No
 def test_a_missing_gate_path_stays_visible_and_is_not_a_pass() -> None:
     artifact = _passing_artifact()
     artifact["gates"].pop("positive_regime_cells")
+    _rehash_panel_artifact(artifact)
     gates = {gate.name: gate for gate in evaluate_gate_matrix(artifact)}
     assert gates["positive_regime_cells"].status == "MISSING"
     evidence = _compose(_job(artifact)).robustness
@@ -559,6 +1277,7 @@ def test_unverified_artifact_is_not_presented_as_robustness_evidence() -> None:
     artifact["provenance"]["computed"] = False
     artifact["provenance"]["kind"] = "INCOMPLETE"
     artifact["provenance"]["unverified_sections"] = ["stress"]
+    _rehash_panel_artifact(artifact)
     evidence = _compose(_job(artifact)).robustness
     assert evidence.computed is False
     assert evidence.gate_outcome == "NOT_EVALUATED"
@@ -581,6 +1300,7 @@ def test_audit_record_computation_status_is_section_specific_under_incomplete_pr
             "unverified_sections": ["stress"],
         }
     )
+    _rehash_panel_artifact(artifact)
 
     evidence = _compose(_job(artifact)).robustness
     records = {record.key: record for record in evidence.audit_records}
@@ -597,6 +1317,7 @@ def test_audit_record_computation_status_is_section_specific_under_incomplete_pr
 def test_aggregate_computed_does_not_mark_undeclared_audit_sections_as_computed() -> None:
     artifact = _passing_artifact()
     artifact["provenance"]["computed_sections"].remove("stress")
+    _rehash_panel_artifact(artifact)
 
     evidence = _compose(_job(artifact)).robustness
     records = {record.key: record for record in evidence.audit_records}
@@ -678,6 +1399,7 @@ def test_candidate_evidence_projects_separate_walk_forward_paths_and_attribution
             },
         },
     }
+    _rehash_panel_artifact(artifact)
 
     evidence = _compose(_job(artifact)).robustness
 
@@ -693,17 +1415,38 @@ def test_candidate_evidence_projects_separate_walk_forward_paths_and_attribution
     assert evidence.panel_symbols[0]["expanding_passed"] is False
     records = {record.key: record for record in evidence.audit_records}
     panel_record = records["panel_breadth"]
-    assert panel_record.artifact_identity == "artifact-59"
+    assert panel_record.artifact_identity == artifact["identity"]["artifact_id"]
     assert panel_record.artifact_path == "panel"
     assert panel_record.upstream_identities["candidate_configuration"] == "candidate-0"
-    assert panel_record.upstream_identities["development_dataset"] is None
+    assert panel_record.upstream_identities["development_dataset"] == (
+        "BTCEUR-development-data"
+    )
     assert panel_record.evidence_kind == "COMPUTED"
     assert panel_record.provenance["computed"] is True
+    development_coverage = {
+        symbol: {
+            field: contract["development"].get(field)
+            for field in (
+                "dataset_identity",
+                "range_identity",
+                "start",
+                "end_exclusive",
+                "status",
+                "calendar_complete",
+                "missing_months",
+            )
+            if field in contract.get("development", {})
+        }
+        for symbol, contract in artifact["data_window_contracts"].items()
+        if isinstance(contract, dict)
+        and isinstance(contract.get("development"), dict)
+    }
     assert panel_record.dimensions == {
         "symbols": ["BTCEUR"],
         "calendar_months": {"BTCEUR": 48},
         "required_months": {"BTCEUR": 48},
         "calendar_coverage": {"BTCEUR": None},
+        "development_coverage": development_coverage,
     }
     assert panel_record.freshness == "current"
     assert panel_record.computation_status == "computed"
@@ -716,6 +1459,7 @@ def test_candidate_evidence_projects_separate_walk_forward_paths_and_attribution
         "calendar_months": {"BTCEUR": 48},
         "required_months": {"BTCEUR": 48},
         "calendar_coverage": {"BTCEUR": None},
+        "development_coverage": development_coverage,
     }
     cycle_record = records["economics_positive_realized_paired_cycle_evidence"]
     assert [gate.name for gate in cycle_record.gates] == [
@@ -1005,7 +1749,7 @@ def test_http_candidate_evidence_retrieves_prior_artifact_as_stale(tmp_path: Pat
     assert body["robustness"]["status"] == "stale"
     assert body["robustness"]["freshness"] == "stale"
     assert body["robustness"]["gate_outcome"] == "NOT_EVALUATED"
-    assert body["robustness"]["identities"]["artifact"] == "artifact-59"
+    assert body["robustness"]["identities"]["artifact"] == _passing_artifact()["identity"]["artifact_id"]
 
 
 def test_http_candidate_comparison_excludes_uncomputed_results_with_reasons(

@@ -24,6 +24,15 @@ from gridlab.research.execution_policy import (
     declared_fill_mode,
     require_conservative_fill_mode,
 )
+from gridlab.research.development_holdout import (
+    DERIVATION_POLICY,
+    content_identity,
+    derive_window_contract,
+)
+from gridlab.research.methodology import (
+    development_search_binding_identity,
+    independent_fold_local_evidence,
+)
 
 
 REQUIRED_FREEZE_IDENTITIES = frozenset(
@@ -45,6 +54,8 @@ REQUIRED_FREEZE_IDENTITIES = frozenset(
         "candidate_selection_artifact",
         "ticket16_evidence",
         "ticket17_evidence",
+        "ticket18_trial_family",
+        "development_search_binding",
         "development_dataset",
         "locked_holdout_dataset",
         "finalist",
@@ -57,12 +68,15 @@ _HANDOFF_DERIVED_IDENTITIES = frozenset(
         "candidate_selection_artifact",
         "ticket16_evidence",
         "ticket17_evidence",
+        "ticket18_trial_family",
+        "development_search_binding",
         "development_dataset",
         "locked_holdout_dataset",
         "finalist",
     }
 )
 _EXECUTION_IDENTITIES = REQUIRED_FREEZE_IDENTITIES - _HANDOFF_DERIVED_IDENTITIES
+TICKET113_HANDOFF_VERIFICATION_VERSION = "ticket113-independent-fold-local/v1"
 
 
 def _identity(schema: str, value: object) -> str:
@@ -116,6 +130,71 @@ def _time(value: str, field: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+def _validate_handoff_window_contract(contract: Mapping[str, object], field: str) -> None:
+    source = _as_mapping(contract.get("source"), f"{field} source range")
+    source_start = source.get("start")
+    if not isinstance(source_start, str):
+        raise ValueError(f"{field} source start is missing")
+    expected = derive_window_contract(
+        source_start,
+        training_months=24,
+        rolling_folds=8,
+        test_months=3,
+        holdout_months=12,
+    )
+    for section in ("source", "development", "locked_holdout"):
+        actual = _as_mapping(contract.get(section), f"{field} {section} range")
+        for boundary in ("start", "end_exclusive"):
+            if actual.get(boundary) != expected[section][boundary]:
+                raise ValueError(
+                    f"{field} {section} boundaries do not match the fixed development/holdout geometry"
+                )
+    if contract.get("geometry") != expected["geometry"]:
+        raise ValueError(f"{field} geometry does not match the fixed development/holdout contract")
+
+    source_origin = contract.get("source_origin_identity")
+    source_dataset = contract.get("source_dataset_identity")
+    source_range = contract.get("source_range_identity")
+    interval = str(contract.get("interval") or "unknown")
+    derivation_policy = str(contract.get("derivation_policy") or DERIVATION_POLICY)
+    if not all(isinstance(value, str) and value for value in (source_origin, source_dataset)):
+        raise ValueError(f"{field} source dataset identity is missing")
+    expected_source_range = content_identity(
+        "development-holdout-source-range/v1",
+        {
+            "source_origin_identity": source_origin,
+            "start": expected["source"]["start"],
+            "end_exclusive": expected["source"]["end_exclusive"],
+            "interval": interval,
+            "derivation_policy": derivation_policy,
+        },
+    )
+    if (
+        source_range != expected_source_range
+        or source.get("range_identity") != expected_source_range
+    ):
+        raise ValueError(f"{field} source range identity does not match its boundaries")
+    holdout = _as_mapping(contract.get("locked_holdout"), f"{field} locked holdout")
+    holdout_reference = {
+        "source_dataset_identity": source_dataset,
+        "source_range_identity": expected_source_range,
+        "start": expected["locked_holdout"]["start"],
+        "end_exclusive": expected["locked_holdout"]["end_exclusive"],
+        "interval": interval,
+        "derivation_policy": derivation_policy,
+    }
+    if (
+        holdout.get("required_months") != 12
+        or holdout.get("dataset_identity")
+        != content_identity("locked-holdout-range-reference/v1", holdout_reference)
+        or holdout.get("range_identity")
+        != content_identity("locked-holdout-range/v1", holdout_reference)
+        or holdout.get("identity_kind") != "SOURCE_RANGE_REFERENCE"
+        or holdout.get("sequence_identity") is not None
+    ):
+        raise ValueError(f"{field} locked-holdout identity does not match its derived range")
+
+
 @dataclass(frozen=True, slots=True)
 class HoldoutFreeze:
     schema: str
@@ -128,6 +207,7 @@ class HoldoutFreeze:
     holdout_end_exclusive: datetime
     candidate_handoff_id: str | None = None
     _handoff_verified: bool = False
+    methodology_verification_version: str | None = None
 
     @classmethod
     def _create(
@@ -141,6 +221,7 @@ class HoldoutFreeze:
         holdout_end_exclusive: str,
         candidate_handoff_id: str | None = None,
         _handoff_verified: bool = False,
+        methodology_verification_version: str | None = None,
     ) -> HoldoutFreeze:
         if not family_id or not candidate_id:
             raise ValueError("family and candidate identities are required")
@@ -172,9 +253,16 @@ class HoldoutFreeze:
             "candidate_handoff_id": candidate_handoff_id,
             "handoff_verified": _handoff_verified,
         }
+        freeze_schema = (
+            "holdout-freeze/v2"
+            if methodology_verification_version == TICKET113_HANDOFF_VERIFICATION_VERSION
+            else "holdout-freeze/v1"
+        )
+        if freeze_schema == "holdout-freeze/v2":
+            payload["methodology_verification_version"] = methodology_verification_version
         return cls(
-            schema="holdout-freeze/v1",
-            freeze_id=_identity("holdout-freeze/v1", payload),
+            schema=freeze_schema,
+            freeze_id=_identity(freeze_schema, payload),
             family_id=family_id,
             candidate_id=candidate_id,
             identities=MappingProxyType(dict(sorted(identities.items()))),
@@ -183,6 +271,7 @@ class HoldoutFreeze:
             holdout_end_exclusive=end,
             candidate_handoff_id=candidate_handoff_id,
             _handoff_verified=_handoff_verified,
+            methodology_verification_version=methodology_verification_version,
         )
 
     @classmethod
@@ -190,6 +279,7 @@ class HoldoutFreeze:
         cls,
         *,
         ticket16_artifact: Mapping[str, object],
+        ticket17_artifact: Mapping[str, object],
         candidate_selection_artifact: Mapping[str, object],
         execution_identities: Mapping[str, str],
         fill_mode: str = CONSERVATIVE_FILL_MODE,
@@ -212,6 +302,11 @@ class HoldoutFreeze:
             schema="walk-forward-return-activity-evidence/v1",
             prefix="sha256",
         )
+        ticket17_id = _verified_artifact_id(
+            ticket17_artifact,
+            schema="panel-regime-adverse-evidence/v1",
+            prefix="sha256:sha256",
+        )
         selection_id = _verified_artifact_id(
             selection,
             schema="candidate-selection-artifact/v1",
@@ -220,6 +315,64 @@ class HoldoutFreeze:
         provenance = _as_mapping(ticket16.get("provenance"), "Ticket 16 provenance")
         if provenance.get("computed") is not True or provenance.get("unverified_sections") != []:
             raise ValueError("Ticket 16 handoff evidence must be computed and verified")
+        independent, methodology_reason = independent_fold_local_evidence(ticket16)
+        if not independent:
+            raise ValueError(
+                "Ticket 16 handoff evidence is not independent fold-local evidence: "
+                + methodology_reason
+            )
+        ticket17_independent, ticket17_reason = independent_fold_local_evidence(
+            dict(ticket17_artifact)
+        )
+        if not ticket17_independent:
+            raise ValueError(
+                "Ticket 17 handoff evidence is not independent fold-local evidence: "
+                + ticket17_reason
+            )
+
+        selection_methodology = _as_mapping(
+            selection.get("methodology"), "Ticket 18 methodology"
+        )
+        independent_handoff = _as_mapping(
+            selection_methodology.get("independent_oos_evidence"),
+            "Ticket 18 independent out-of-sample evidence",
+        )
+        if (
+            independent_handoff.get("classification")
+            != "independent_out_of_sample_evidence"
+            or independent_handoff.get("eligible") is not True
+            or independent_handoff.get("evidence_path")
+            != "ticket16_and_ticket17_rolling_primary"
+            or independent_handoff.get("selection_exposed") is not False
+            or independent_handoff.get("ticket16_artifact_id") != ticket16_id
+            or independent_handoff.get("ticket17_artifact_id") != ticket17_id
+        ):
+            raise ValueError(
+                "Ticket 18 handoff does not bind independent fold-local Ticket 16 and Ticket 17 evidence"
+            )
+        source_search = _as_mapping(
+            independent_handoff.get("source_search"),
+            "Ticket 18 source Search family",
+        )
+        source_search_identity = development_search_binding_identity(
+            dict(source_search)
+        )
+        ticket17_methodology = _as_mapping(
+            ticket17_artifact.get("methodology"), "Ticket 17 methodology"
+        )
+        ticket17_search = _as_mapping(
+            ticket17_methodology.get("development_search"),
+            "Ticket 17 development Search",
+        )
+        if (
+            source_search_identity is None
+            or source_search.get("identity") != source_search_identity
+            or development_search_binding_identity(dict(ticket17_search))
+            != source_search_identity
+        ):
+            raise ValueError(
+                "Ticket 18 handoff does not bind the exact Ticket 17 Search family and candidate set"
+            )
 
         ticket16_contract = _as_mapping(
             ticket16.get("data_window_contract"), "Ticket 16 data-window contract"
@@ -233,6 +386,8 @@ class HoldoutFreeze:
                 or contract.get("holdout_exposed") is not False
             ):
                 raise ValueError("candidate handoff must preserve the development-only boundary")
+        _validate_handoff_window_contract(ticket16_contract, "Ticket 16")
+        _validate_handoff_window_contract(selection_contract, "Ticket 18")
         ticket16_development = _as_mapping(
             ticket16_contract.get("development"), "Ticket 16 development range"
         )
@@ -250,10 +405,14 @@ class HoldoutFreeze:
             or selection_development.get("status") != "READY"
             or ticket16_holdout.get("status") != "READY"
             or selection_holdout.get("status") != "READY"
+            or ticket16_holdout.get("values_read") is not False
+            or selection_holdout.get("values_read") is not False
             or ticket16_holdout.get("values_exposed") is not False
             or selection_holdout.get("values_exposed") is not False
         ):
-            raise ValueError("Ticket 16 holdout and Ticket 18 development evidence must be ready")
+            raise ValueError(
+                "Ticket 16 holdout and Ticket 18 development evidence must be ready, unread, and unexposed"
+            )
         boundary_fields = ("start", "end_exclusive", "dataset_identity")
         if any(
             ticket16_holdout.get(field) != selection_holdout.get(field) for field in boundary_fields
@@ -276,20 +435,76 @@ class HoldoutFreeze:
             raise ValueError("Ticket 18 recommended candidate is not an eligible family finalist")
         configuration_id = finalist.get("execution_configuration_identity")
         ticket16_identity = _as_mapping(ticket16.get("identity"), "Ticket 16 identity")
+        ticket16_methodology = _as_mapping(
+            ticket16.get("methodology"), "Ticket 16 methodology"
+        )
+        ticket16_binding = _as_mapping(
+            ticket16_methodology.get("evidence_binding"),
+            "Ticket 16 evidence binding",
+        )
         upstream = _as_mapping(finalist.get("upstream_evidence"), "finalist upstream evidence")
         if (
             not isinstance(configuration_id, str)
             or not configuration_id
             or ticket16_identity.get("execution_configuration_identity") != configuration_id
             or ticket16_identity.get("development_dataset_identity") != development_dataset
+            or ticket16_binding.get("execution_configuration_identity")
+            != configuration_id
+            or ticket16_binding.get("development_dataset_identity")
+            != development_dataset
             or upstream.get("execution_configuration_identity") != configuration_id
             or upstream.get("ticket16_artifact_id") != ticket16_id
             or upstream.get("development_dataset_identity") != development_dataset
+            or upstream.get("development_search_identity") != source_search_identity
         ):
             raise ValueError("Ticket 16 evidence is not bound to the exact Ticket 18 finalist")
-        ticket17_id = upstream.get("ticket17_artifact_id")
-        if not isinstance(ticket17_id, str) or not ticket17_id:
-            raise ValueError("Ticket 18 finalist is missing its exact Ticket 17 evidence identity")
+        if upstream.get("ticket17_artifact_id") != ticket17_id:
+            raise ValueError("Ticket 18 finalist does not bind the exact Ticket 17 artifact")
+        ticket17_binding = _as_mapping(
+            ticket17_methodology.get("evidence_binding"),
+            "Ticket 17 evidence binding",
+        )
+        joint_candidate_gate = _as_mapping(
+            ticket17_methodology.get("panel_candidate_eligibility"),
+            "Ticket 17 joint candidate eligibility",
+        )
+        if (
+            ticket17_binding.get("execution_configuration_identity")
+            != configuration_id
+            or ticket17_binding.get("development_dataset_identity")
+            != development_dataset
+        ):
+            raise ValueError(
+                "Ticket 17 evidence is not bound to the exact Ticket 18 finalist and development data"
+            )
+        if joint_candidate_gate.get("passed") is not True:
+            raise ValueError(
+                "Ticket 17 joint methodology and economic candidate gate did not pass"
+            )
+        if independent_handoff.get("ticket17_artifact_id") != ticket17_id:
+            raise ValueError(
+                "Ticket 18 independent methodology does not match the finalist's Ticket 17 evidence identity"
+            )
+        finalist_methodology = _as_mapping(
+            finalist.get("methodology"), "Ticket 18 finalist methodology"
+        )
+        finalist_independent = _as_mapping(
+            finalist_methodology.get("independent_oos_evidence"),
+            "Ticket 18 finalist independent evidence",
+        )
+        if (
+            finalist_independent.get("classification")
+            != "independent_out_of_sample_evidence"
+            or finalist_independent.get("eligible") is not True
+            or finalist_independent.get("evidence_path")
+            != "ticket16_and_ticket17_rolling_primary"
+            or finalist_independent.get("selection_exposed") is not False
+            or finalist_independent.get("ticket16", {}).get("artifact_id") != ticket16_id
+            or finalist_independent.get("ticket17", {}).get("artifact_id") != ticket17_id
+        ):
+            raise ValueError(
+                "Ticket 18 finalist methodology does not bind independent Ticket 16 and Ticket 17 evidence"
+            )
 
         if set(execution_identities) != _EXECUTION_IDENTITIES:
             missing = sorted(_EXECUTION_IDENTITIES - set(execution_identities))
@@ -303,15 +518,23 @@ class HoldoutFreeze:
         if execution_identities.get("selection_procedure") != selection_profile:
             raise ValueError("freeze selection procedure differs from the Ticket 18 profile")
 
-        family_id = selection.get("trial_family_identity")
+        family_id = source_search.get("family_identity")
+        trial_family_identity = selection.get("trial_family_identity")
         locked_dataset = ticket16_holdout.get("dataset_identity")
-        if not isinstance(family_id, str) or not family_id or not isinstance(locked_dataset, str):
-            raise ValueError("Ticket 18 family and Ticket 16 holdout identities are required")
+        if (
+            not isinstance(family_id, str)
+            or not family_id
+            or not isinstance(trial_family_identity, str)
+            or not trial_family_identity
+            or not isinstance(locked_dataset, str)
+        ):
+            raise ValueError("Ticket 17 Search family, Ticket 18 trial family, and Ticket 16 holdout identities are required")
         finalist_id = _identity("ticket20-finalist/v1", finalist)
         candidate_id = _identity(
             "ticket20-candidate/v1",
             {
                 "family_id": family_id,
+                "ticket18_trial_family_identity": trial_family_identity,
                 "execution_configuration_identity": configuration_id,
                 "finalist_identity": finalist_id,
             },
@@ -323,6 +546,8 @@ class HoldoutFreeze:
                 "candidate_selection_artifact": selection_id,
                 "ticket16_evidence": ticket16_id,
                 "ticket17_evidence": ticket17_id,
+                "ticket18_trial_family": trial_family_identity,
+                "development_search_binding": source_search_identity,
                 "development_dataset": development_dataset,
                 "locked_holdout_dataset": locked_dataset,
                 "finalist": finalist_id,
@@ -335,12 +560,13 @@ class HoldoutFreeze:
         holdout_start = _time(raw_holdout_start, "holdout_start").isoformat()
         holdout_end = _time(raw_holdout_end, "holdout_end_exclusive").isoformat()
         handoff_id = _identity(
-            "ticket20-candidate-handoff/v1",
+            "ticket20-candidate-handoff/v2",
             {
                 "candidate_id": candidate_id,
                 "selection_artifact_id": selection_id,
                 "ticket16_artifact_id": ticket16_id,
                 "ticket17_artifact_id": ticket17_id,
+                "methodology_verification_version": TICKET113_HANDOFF_VERIFICATION_VERSION,
                 "holdout_start": holdout_start,
                 "holdout_end_exclusive": holdout_end,
                 "holdout_dataset_identity": locked_dataset,
@@ -355,6 +581,7 @@ class HoldoutFreeze:
             holdout_end_exclusive=holdout_end,
             candidate_handoff_id=handoff_id,
             _handoff_verified=True,
+            methodology_verification_version=TICKET113_HANDOFF_VERIFICATION_VERSION,
         )
 
 
@@ -523,6 +750,7 @@ class PaperCandidatePackage:
     holdout_start: str | None = None
     holdout_end_exclusive: str | None = None
     candidate_handoff_id: str | None = None
+    methodology_verification_version: str | None = None
     holdout_identities: Mapping[str, str] | None = None
     transfer_receipt_id: str | None = None
     verifier_id: str | None = None
@@ -545,6 +773,20 @@ def _action(action: str, package_id: str, ordinal: int, evidence: object) -> Pac
     )
 
 
+def _require_current_package_methodology(package: PaperCandidatePackage) -> None:
+    if (
+        package.methodology_verification_version
+        != TICKET113_HANDOFF_VERIFICATION_VERSION
+        or not isinstance(package.candidate_handoff_id, str)
+        or not package.candidate_handoff_id
+        or not isinstance(package.freeze_id, str)
+        or not package.freeze_id
+    ):
+        raise ValueError(
+            "historical package methodology requires Ticket 113 requalification before a new lifecycle transition"
+        )
+
+
 def _prepare_package(
     bundle: HoldoutBundle,
     *,
@@ -552,6 +794,7 @@ def _prepare_package(
     incidents: tuple[str, ...] = (),
     warnings: tuple[str, ...] = (),
 ) -> PaperCandidatePackage:
+    _validate_freeze_facts(bundle.freeze)
     if bundle.unresolved_gates or not all(bundle.gate_matrix.values()):
         raise ValueError(f"cannot prepare package with unresolved gates: {bundle.unresolved_gates}")
     if not artifacts or any(
@@ -572,6 +815,7 @@ def _prepare_package(
         "family_id": freeze.family_id,
         "candidate_id": freeze.candidate_id,
         "candidate_handoff_id": freeze.candidate_handoff_id,
+        "methodology_verification_version": freeze.methodology_verification_version,
         "freeze_id": freeze.freeze_id,
         "holdout_range": {
             "start": freeze.holdout_start.isoformat(),
@@ -609,11 +853,13 @@ def _prepare_package(
         holdout_start=freeze.holdout_start.isoformat(),
         holdout_end_exclusive=freeze.holdout_end_exclusive.isoformat(),
         candidate_handoff_id=freeze.candidate_handoff_id,
+        methodology_verification_version=freeze.methodology_verification_version,
         holdout_identities=MappingProxyType(dict(freeze.identities)),
     )
 
 
 def seal_package(package: PaperCandidatePackage) -> PaperCandidatePackage:
+    _require_current_package_methodology(package)
     if package.state != "PREPARED" or len(package.history) != 1:
         raise ValueError("only a PREPARED package can be sealed")
     action = _action("SEAL", package.package_id, len(package.history) + 1, package.manifest_hash)
@@ -621,6 +867,7 @@ def seal_package(package: PaperCandidatePackage) -> PaperCandidatePackage:
 
 
 def transfer_package(package: PaperCandidatePackage, *, receipt_id: str) -> PaperCandidatePackage:
+    _require_current_package_methodology(package)
     if package.state != "SEALED" or len(package.history) != 2:
         raise ValueError("package must be SEALED before transfer")
     if not receipt_id or package.transfer_receipt_id is not None:
@@ -641,6 +888,7 @@ def admit_package(
     observed_artifact_hashes: Mapping[str, str] | None = None,
     observed_artifact_bytes: Mapping[str, bytes] | None = None,
 ) -> PaperCandidatePackage:
+    _require_current_package_methodology(package)
     if package.state != "TRANSFERRED" or len(package.history) != 3:
         raise ValueError("package must be TRANSFERRED before verification")
     if not verifier_id:
@@ -693,7 +941,7 @@ def _json_payload(value: object) -> str:
 
 
 def _package_payload(package: PaperCandidatePackage) -> dict[str, object]:
-    return {
+    payload = {
         "schema": package.schema,
         "package_id": package.package_id,
         "state": package.state,
@@ -724,6 +972,11 @@ def _package_payload(package: PaperCandidatePackage) -> dict[str, object]:
         ),
         "paper_start_authorized": package.paper_start_authorized,
     }
+    if package.methodology_verification_version is not None:
+        payload["methodology_verification_version"] = (
+            package.methodology_verification_version
+        )
+    return payload
 
 
 def _package_from_payload(payload: Mapping[str, object]) -> PaperCandidatePackage:
@@ -758,6 +1011,11 @@ def _package_from_payload(payload: Mapping[str, object]) -> PaperCandidatePackag
         candidate_handoff_id=(
             str(payload["candidate_handoff_id"]) if payload.get("candidate_handoff_id") else None
         ),
+        methodology_verification_version=(
+            str(payload["methodology_verification_version"])
+            if payload.get("methodology_verification_version") is not None
+            else None
+        ),
         holdout_identities=(
             MappingProxyType(
                 {str(key): str(value) for key, value in dict(payload["holdout_identities"]).items()}  # type: ignore[call-overload]
@@ -788,7 +1046,7 @@ def _package_from_payload(payload: Mapping[str, object]) -> PaperCandidatePackag
 
 
 def _freeze_identity_payload(freeze: HoldoutFreeze) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "family_id": freeze.family_id,
         "candidate_id": freeze.candidate_id,
         "identities": dict(sorted(freeze.identities.items())),
@@ -798,12 +1056,19 @@ def _freeze_identity_payload(freeze: HoldoutFreeze) -> dict[str, object]:
         "candidate_handoff_id": freeze.candidate_handoff_id,
         "handoff_verified": freeze._handoff_verified,
     }
+    if freeze.schema == "holdout-freeze/v2":
+        payload["methodology_verification_version"] = (
+            freeze.methodology_verification_version
+        )
+    return payload
 
 
 def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
     if (
-        freeze.schema != "holdout-freeze/v1"
+        freeze.schema != "holdout-freeze/v2"
         or not freeze._handoff_verified
+        or freeze.methodology_verification_version
+        != TICKET113_HANDOFF_VERIFICATION_VERSION
         or not isinstance(freeze.candidate_handoff_id, str)
         or not freeze.candidate_handoff_id
         or not isinstance(freeze.family_id, str)
@@ -829,6 +1094,9 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
         "ticket20-candidate/v1",
         {
             "family_id": freeze.family_id,
+                "ticket18_trial_family_identity": freeze.identities[
+                    "ticket18_trial_family"
+                ],
             "execution_configuration_identity": freeze.identities["candidate_configuration"],
             "finalist_identity": freeze.identities["finalist"],
         },
@@ -836,12 +1104,13 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
     if expected_candidate != freeze.candidate_id:
         raise ValueError("candidate freeze does not bind the exact Ticket 18 finalist")
     expected_handoff = _identity(
-        "ticket20-candidate-handoff/v1",
+        "ticket20-candidate-handoff/v2",
         {
             "candidate_id": freeze.candidate_id,
             "selection_artifact_id": freeze.identities["candidate_selection_artifact"],
             "ticket16_artifact_id": freeze.identities["ticket16_evidence"],
             "ticket17_artifact_id": freeze.identities["ticket17_evidence"],
+            "methodology_verification_version": TICKET113_HANDOFF_VERIFICATION_VERSION,
             "holdout_start": start.isoformat(),
             "holdout_end_exclusive": end.isoformat(),
             "holdout_dataset_identity": freeze.identities["locked_holdout_dataset"],
@@ -849,12 +1118,12 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
     )
     if expected_handoff != freeze.candidate_handoff_id:
         raise ValueError("candidate freeze does not bind the exact Ticket 16 holdout boundary")
-    if freeze.freeze_id != _identity("holdout-freeze/v1", _freeze_identity_payload(freeze)):
+    if freeze.freeze_id != _identity("holdout-freeze/v2", _freeze_identity_payload(freeze)):
         raise ValueError("candidate freeze identity does not match its bound facts")
 
 
 def _freeze_payload(freeze: HoldoutFreeze) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "schema": freeze.schema,
         "freeze_id": freeze.freeze_id,
         "family_id": freeze.family_id,
@@ -866,6 +1135,11 @@ def _freeze_payload(freeze: HoldoutFreeze) -> dict[str, object]:
         "candidate_handoff_id": freeze.candidate_handoff_id,
         "handoff_verified": freeze._handoff_verified,
     }
+    if freeze.schema == "holdout-freeze/v2":
+        payload["methodology_verification_version"] = (
+            freeze.methodology_verification_version
+        )
+    return payload
 
 
 def _freeze_from_payload(payload: Mapping[str, object]) -> HoldoutFreeze:
@@ -885,8 +1159,17 @@ def _freeze_from_payload(payload: Mapping[str, object]) -> HoldoutFreeze:
             else None
         ),
         _handoff_verified=payload.get("handoff_verified") is True,
+        methodology_verification_version=(
+            str(payload["methodology_verification_version"])
+            if payload.get("methodology_verification_version") is not None
+            else None
+        ),
     )
-    _validate_freeze_facts(freeze)
+    if freeze.schema == "holdout-freeze/v1":
+        if freeze.freeze_id != _identity("holdout-freeze/v1", _freeze_identity_payload(freeze)):
+            raise ValueError("persisted historical holdout freeze identity is invalid")
+    else:
+        _validate_freeze_facts(freeze)
     return freeze
 
 
@@ -960,11 +1243,12 @@ def _package_manifest(package: PaperCandidatePackage) -> dict[str, object]:
         or package.holdout_identities is None
     ):
         raise ValueError("legacy package is readable but cannot enter a new lifecycle write")
-    return {
+    manifest = {
         "bundle_id": package.holdout_bundle_id,
         "family_id": package.family_id,
         "candidate_id": package.candidate_id,
         "candidate_handoff_id": package.candidate_handoff_id,
+        "methodology_verification_version": package.methodology_verification_version,
         "freeze_id": package.freeze_id,
         "holdout_range": {
             "start": package.holdout_start,
@@ -978,6 +1262,9 @@ def _package_manifest(package: PaperCandidatePackage) -> dict[str, object]:
         "warnings": package.warnings,
         "replay_fingerprints": package.replay_fingerprints,
     }
+    if package.methodology_verification_version is None:
+        manifest.pop("methodology_verification_version")
+    return manifest
 
 
 def _expected_package_history(package: PaperCandidatePackage) -> tuple[PackageAction, ...]:
@@ -1015,7 +1302,11 @@ def _expected_package_history(package: PaperCandidatePackage) -> tuple[PackageAc
     return tuple(actions)
 
 
-def _validate_package(package: PaperCandidatePackage) -> None:
+def _validate_package(
+    package: PaperCandidatePackage, *, require_current_methodology: bool = True
+) -> None:
+    if require_current_methodology:
+        _require_current_package_methodology(package)
     if package.paper_start_authorized is not False:
         raise ValueError("paper start authority is never part of package admission")
     if package.schema != "paper-candidate-package/v1" or package.unresolved_gates:
@@ -1430,7 +1721,7 @@ class SQLiteHoldoutPackageStore:
             raise KeyError(package_id)
         package = _package_from_payload(json.loads(str(row["payload"])))
         if package.candidate_id is not None:
-            _validate_package(package)
+            _validate_package(package, require_current_methodology=False)
         return package
 
 
