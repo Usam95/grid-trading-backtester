@@ -52,6 +52,7 @@ from backend.schemas import (
     DatasetAnalysisResponse,
     DatasetBrowserResponse,
     ProductionArchiveInventoryResponse,
+    ProductionArchiveRepairRequest,
     StudioDatasetBrowserEntry,
     EpochTransitionPresentation,
     ExperimentsJob,
@@ -944,6 +945,38 @@ def get_production_archive_inventory(
         )
     except ArchiveInventoryError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/studio/production-archive/repair")
+def execute_production_archive_repair(
+    body: ProductionArchiveRepairRequest,
+    repository: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ArchiveSyncJob:
+    """Execute explicitly selected symbols from the current inventory plan."""
+    try:
+        current = production_archive_inventory(repository.root)
+    except ArchiveInventoryError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if current["inventory_identity"] != body.inventory_identity:
+        raise HTTPException(status_code=409, detail="repair plan is stale")
+    requested = body.symbol.upper()
+    rows = {item["symbol"]: item for item in current["datasets"]}
+    row = rows.get(requested)
+    if row is None:
+        raise HTTPException(
+            status_code=422, detail=f"unknown archive symbol: {requested}"
+        )
+    if not row["repair_plan"]:
+        raise HTTPException(
+            status_code=409, detail=f"no current repair is planned for {requested}"
+        )
+    # Dispatch through the existing durable, bounded archive-sync job boundary.
+    # The worker refreshes official source metadata and atomically publishes
+    # verified results while preserving reusable admitted partitions.
+    return create_archive_sync_job(symbol=requested, repository=repository, store=store)
 
 
 @app.post(

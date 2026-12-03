@@ -809,6 +809,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/production-archive/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Execute Production Archive Repair
+         * @description Execute explicitly selected symbols from the current inventory plan.
+         */
+        post: operations["execute_production_archive_repair_api_studio_production_archive_repair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/benchmarks/jobs": {
         parameters: {
             query?: never;
@@ -5476,12 +5496,27 @@ export interface components {
             month: string;
             /** Operation */
             operation: string;
+            /**
+             * Preserves Admitted Partition
+             * @default false
+             */
+            preserves_admitted_partition: boolean;
             /** Reason */
             reason: string;
             /** Source Kind */
             source_kind?: string | null;
             /** Source Labels */
             source_labels?: string[];
+            /** Symbol */
+            symbol: string;
+        };
+        /**
+         * ProductionArchiveRepairRequest
+         * @description Explicit execution of a reviewed, identity-bound archive repair plan.
+         */
+        ProductionArchiveRepairRequest: {
+            /** Inventory Identity */
+            inventory_identity: string;
             /** Symbol */
             symbol: string;
         };
@@ -10832,6 +10867,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProductionArchiveInventoryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execute_production_archive_repair_api_studio_production_archive_repair_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductionArchiveRepairRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveSyncJob"];
                 };
             };
             /** @description Validation Error */

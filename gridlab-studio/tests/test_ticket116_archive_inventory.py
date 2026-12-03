@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
+from fastapi import HTTPException
 from backend.app import get_production_archive_inventory
 from backend.archive_inventory import (
     ArchiveInventoryError,
@@ -153,7 +154,90 @@ def test_archive_inventory_reads_index_without_market_value_loaders(
 
     assert result["datasets"][0]["symbol"] == "BTCEUR"
     assert result["datasets"][0]["analysis_readiness"] == "ready"
-    assert result["datasets"][0]["strict_replay_readiness"] == "partial"
+    assert result["datasets"][0]["strict_replay_readiness"] == "blocked"
+
+
+def test_disk_manifest_mismatch_blocks_readiness_and_plans_safe_reverification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = _index()
+    index["datasets"][0]["partitions"][0].update(
+        {
+            "path": "BTCEUR/2025-01/data.parquet",
+            "manifest_path": "BTCEUR/2025-01/manifest.json",
+        }
+    )
+    partition_root = tmp_path / "BTCEUR" / "2025-01"
+    partition_root.mkdir(parents=True)
+    (partition_root / "data.parquet").write_bytes(b"fixture payload")
+    (partition_root / "manifest.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "index.json").write_text(json.dumps(index), encoding="utf-8")
+
+    def reject_manifest(*_args: object, **_kwargs: object) -> None:
+        raise ValueError("partition manifest checksum mismatch")
+
+    monkeypatch.setattr(
+        "backend.archive_inventory._read_verified_partition_manifest", reject_manifest
+    )
+    result = production_archive_inventory(tmp_path)
+    row = result["datasets"][0]
+
+    assert row["strict_replay_readiness"] == "blocked"
+    assert any(
+        value.startswith(
+            "2025-01: on-disk verification failed: partition manifest checksum mismatch"
+        )
+        for value in row["quality_findings"]
+    )
+    repair = next(item for item in row["repair_plan"] if item["month"] == "2025-01")
+    assert repair["operation"] == "reverify_existing_partition"
+    assert repair["reason"] == "disk_verification_failed"
+    assert repair["estimated_download_bytes"] == 0
+    assert repair["preserves_admitted_partition"] is True
+
+
+def test_repair_action_rejects_stale_identity_and_dispatches_selected_symbol(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.app import execute_production_archive_repair
+    from backend.schemas import ProductionArchiveRepairRequest
+
+    class Repository:
+        root = tmp_path
+        calls: list[str] = []
+
+    repository = Repository()
+    (tmp_path / "index.json").write_text(json.dumps(_index()), encoding="utf-8")
+    current = production_archive_inventory(tmp_path)
+
+    with pytest.raises(HTTPException, match="repair plan is stale"):
+        execute_production_archive_repair(
+            ProductionArchiveRepairRequest(
+                inventory_identity="0" * 64, symbol="BTCEUR"
+            ),
+            repository,
+            object(),
+        )
+    assert repository.calls == []
+
+    from backend import app as app_module
+
+    monkeypatch.setattr(
+        app_module,
+        "create_archive_sync_job",
+        lambda *, symbol, repository, store: (
+            repository.calls.append(symbol) or {"symbol": symbol}
+        ),
+    )
+    execute_production_archive_repair(
+        ProductionArchiveRepairRequest(
+            inventory_identity=current["inventory_identity"], symbol="BTCEUR"
+        ),
+        repository,
+        object(),
+    )
+    assert repository.calls == ["BTCEUR"]
 
 
 def test_archive_index_metadata_size_is_bounded(
@@ -181,9 +265,10 @@ def test_disjoint_verified_segments_are_reported_as_partial() -> None:
     dataset = result["datasets"][0]
 
     assert dataset["strict_replay_readiness"] == "partial"
-    assert "verified coverage is partial or split into disjoint ranges" in dataset[
-        "strict_replay_blockers"
-    ]
+    assert (
+        "verified coverage is partial or split into disjoint ranges"
+        in dataset["strict_replay_blockers"]
+    )
     assert dataset["verified_duration_seconds"] == 31 * 86_400 + 5 * 86_400
 
 
@@ -216,9 +301,11 @@ def test_inventory_route_returns_typed_metadata_only_contract(tmp_path: Path) ->
     body = response.model_dump(mode="json")
 
     assert isinstance(response.datasets[0], ProductionArchiveInventoryDataset)
-    assert isinstance(response.datasets[0].repair_plan[0], ProductionArchiveRepairPlanItem)
+    assert isinstance(
+        response.datasets[0].repair_plan[0], ProductionArchiveRepairPlanItem
+    )
     assert body["archive_id"] == "gridlab.production-eur.v1"
     assert len(body["inventory_identity"]) == 64
     assert body["datasets"][0]["actual_admitted_bytes"] == 100
-    assert body["datasets"][0]["strict_replay_readiness"] == "partial"
+    assert body["datasets"][0]["strict_replay_readiness"] == "blocked"
     assert body["datasets"][0]["verified_ranges"][0]["identity"]

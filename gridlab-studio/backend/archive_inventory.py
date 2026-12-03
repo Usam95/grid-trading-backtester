@@ -8,6 +8,12 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from gridlab.data.binance_panel import (
+    ProductionArchiveError,
+    _hash_file,
+    _read_verified_partition_manifest,
+)
+
 
 class ArchiveInventoryError(ValueError):
     """The persisted production archive metadata cannot be inventoried safely."""
@@ -128,7 +134,8 @@ def _quality_findings(dataset: dict[str, Any]) -> list[str]:
 
 
 def _plan_for_symbol(
-    dataset: dict[str, Any], preview_symbol: dict[str, Any], symbol: str
+    dataset: dict[str, Any], preview_symbol: dict[str, Any], symbol: str,
+    disk_findings: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     pending = {str(value) for value in dataset.get("pending_partition_months", [])}
     plans = preview_symbol.get("plans", [])
@@ -171,8 +178,12 @@ def _plan_for_symbol(
         has_quality_failure = has_quality_failure or bool(
             partition.get("gap_findings") or partition.get("correction_findings")
         )
-        if partition.get("verification_status") == "verified" and not has_quality_failure:
-            continue
+        if (
+            partition.get("verification_status") == "verified"
+            and not has_quality_failure
+        ):
+            if month not in (disk_findings or {}):
+                continue
         if month in pending:
             continue
         repair.append(
@@ -181,11 +192,18 @@ def _plan_for_symbol(
                 "month": month,
                 "source_kind": partition.get("source_kind"),
                 "reason": (
-                    "quality_findings"
+                    "disk_verification_failed"
+                    if month in (disk_findings or {})
+                    else "quality_findings"
                     if has_quality_failure
                     else f"verification_{partition.get('verification_status', 'missing')}"
                 ),
-                "operation": "reconcile_metadata_and_reverify_source",
+                "operation": (
+                    "reverify_existing_partition"
+                    if month in (disk_findings or {})
+                    else "reconcile_metadata_and_reverify_source"
+                ),
+                "preserves_admitted_partition": True,
                 "coverage_start": partition.get("coverage_start"),
                 "coverage_end": partition.get("coverage_end"),
                 "expected_rows": partition.get("row_count"),
@@ -224,7 +242,8 @@ def _plan_for_symbol(
 
 
 def build_archive_inventory(
-    index: dict[str, Any], *, observed_at: datetime | None = None
+    index: dict[str, Any], *, observed_at: datetime | None = None,
+    disk_findings_by_symbol: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Build deterministic readiness and repair evidence from persisted metadata."""
     datasets = index.get("datasets")
@@ -294,7 +313,13 @@ def build_archive_inventory(
             verified_ranges = []
         local_start, local_end, local_seconds = _ranges_duration(analysis_ranges)
         verified_start, verified_end, verified_seconds = _ranges_duration(verified_ranges)
+        disk_findings = (disk_findings_by_symbol or {}).get(symbol, {})
         quality = _quality_findings(dataset)
+        quality.extend(
+            f"{month}: on-disk verification failed: {reason}"
+            for month, reason in sorted(disk_findings.items())
+        )
+        quality = sorted(set(quality))
         pending_months = sorted(str(value) for value in dataset.get("pending_partition_months", []))
         blockers: list[str] = []
         if not verified_ranges:
@@ -384,7 +409,7 @@ def build_archive_inventory(
                 "source_identities": source_identities,
                 "partition_source_identities": partition_sources,
                 "preview_identity": preview.get("preview_id") if isinstance(preview, dict) else None,
-                "repair_plan": _plan_for_symbol(dataset, preview_symbol, symbol),
+                "repair_plan": _plan_for_symbol(dataset, preview_symbol, symbol, disk_findings),
             }
         )
     payload: dict[str, Any] = {
@@ -404,7 +429,59 @@ def build_archive_inventory(
 
 
 def production_archive_inventory(root: Path) -> dict[str, Any]:
-    return build_archive_inventory(read_archive_metadata(root))
+    index = read_archive_metadata(root)
+    disk_findings: dict[str, dict[str, str]] = {}
+    for dataset in index["datasets"]:
+        if not isinstance(dataset, dict):
+            continue
+        symbol = str(dataset.get("symbol", "unknown"))
+        for partition in dataset.get("partitions", []):
+            if not isinstance(partition, dict) or partition.get("active") is not True:
+                continue
+            month = str(partition.get("month", "unknown"))
+            paths = [partition.get("path"), partition.get("manifest_path")]
+            try:
+                if any(not isinstance(value, str) for value in paths):
+                    raise ProductionArchiveError(
+                        "partition evidence paths are malformed"
+                    )
+                if any(
+                    not (root / value).resolve().is_relative_to(root.resolve())
+                    for value in paths
+                ):
+                    raise ProductionArchiveError(
+                        "partition evidence path escapes archive root"
+                    )
+                _read_verified_partition_manifest(
+                    root,
+                    partition,
+                    expected_dataset_id=str(dataset.get("dataset_id", "")),
+                    expected_symbol=symbol,
+                )
+            except (
+                OSError,
+                ValueError,
+                ProductionArchiveError,
+                json.JSONDecodeError,
+            ) as exc:
+                evidence_hashes: list[str] = []
+                for value in paths:
+                    if isinstance(value, str):
+                        evidence_path = root / value
+                        if (
+                            evidence_path.is_file()
+                            and evidence_path.resolve().is_relative_to(root.resolve())
+                        ):
+                            evidence_hashes.append(
+                                f"{value}={_hash_file(evidence_path)}"
+                            )
+                suffix = (
+                    f"; current file hashes: {', '.join(evidence_hashes)}"
+                    if evidence_hashes
+                    else ""
+                )
+                disk_findings.setdefault(symbol, {})[month] = f"{exc}{suffix}"
+    return build_archive_inventory(index, disk_findings_by_symbol=disk_findings)
 
 
 def _source_is_after_snapshot(source: dict[str, Any], retrieved_at: object) -> bool:

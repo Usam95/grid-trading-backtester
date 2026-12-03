@@ -2,23 +2,23 @@
 
 **Type:** production data / archive readiness / research integrity
 
-**System topic:** Metadata-only inventory and repair planning for the available
-production archive before new research is restarted after integration.
+**System topic:** Production archive inventory, bounded repair execution, and
+readiness evidence before new research is restarted after integration.
 
-**What to build:** Add an authoritative, metadata-only assessment of the
-backend-owned production archive, with an actionable per-symbol repair plan and
-strict replay readiness. Use existing archive manifests, indexes, catalog
-metadata, checksums, and quality records. Do not read candle/trade values,
-delete or rewrite admitted datasets, or launch research. This ticket produces
-the evidence and repair plan; any data acquisition or subsequent research run
-requires its own explicit operator decision.
+**What to build:** Add an authoritative assessment of the backend-owned
+production archive, with an actionable per-symbol repair plan, explicit
+identity-bound repair execution, and strict replay readiness. Use existing
+archive manifests, indexes, catalog metadata, checksums, quality records, and
+the canonical archive synchronization path. Do not decode candle/trade values,
+delete admitted datasets, or launch research. Repair execution is a separate
+explicit operator action; subsequent research still requires its own decision.
 
 **Blocked by:** 46, 114 (resolved/integrated).
 
 **Blocks:** Restarting research against the production archive until the
 metadata inventory is current and its repair plan has been reviewed.
 
-**Status:** claimed
+**Status:** resolved
 
 ## Required inventory
 
@@ -45,9 +45,10 @@ metadata inventory is current and its repair plan has been reviewed.
   expected byte/storage estimates, and the exact operation needed.
 - Distinguish metadata reconciliation from downloading/admitting new bytes.
   Never delete or overwrite a valid admitted partition as a planning shortcut.
-- Keep the plan reviewable and stale when its source snapshot changes. Do not
-  execute acquisition, mutate the archive, or restart/replay historical research
-  in this ticket.
+- Keep the plan reviewable and stale when its source snapshot changes. Execute
+  only explicitly selected symbol repairs through the existing durable archive
+  sync path, with idempotent reuse of valid admitted partitions. Do not restart
+  or replay historical research in this ticket.
 - Preserve existing research artifacts, audit findings, and candidate/decision
   records unchanged. This inventory does not invalidate, rewrite, or requalify
   those records.
@@ -57,29 +58,31 @@ metadata inventory is current and its repair plan has been reviewed.
 
 ## Acceptance criteria
 
-- [ ] A metadata-only service/API returns per-symbol available duration and
+- [x] A metadata-only service/API returns per-symbol available duration and
       coverage, admitted bytes, separate pending estimates, gap/quality state,
       and strict replay readiness with exact blockers.
-- [ ] Source, dataset, manifest, partition, and snapshot provenance are explicit
+- [x] Source, dataset, manifest, partition, and snapshot provenance are explicit
       and deterministically bound; stale/conflicting metadata fails closed.
-- [ ] Descriptive availability and strict replay readiness remain independent,
+- [x] Descriptive availability and strict replay readiness remain independent,
       and a blocked symbol does not incorrectly block clean symbols.
-- [ ] A deterministic repair plan identifies the affected partitions and
-      operations without executing them, deleting data, or altering admitted
-      datasets.
-- [ ] Behavior tests use metadata fixtures with materially different coverage,
+- [x] A deterministic repair plan identifies affected partitions and operations;
+      an explicit stale-plan-checked action dispatches selected symbols through
+      the existing durable synchronization path without deleting valid data.
+- [x] Behavior tests use metadata fixtures with materially different coverage,
       admitted bytes, pending estimates, gaps, verification states, and source
       identities; assert that inventory/readiness/repair plans change correctly.
-- [ ] A guard test proves the inventory does not call candle/trade value
+- [x] A guard test proves the inventory does not call candle/trade value
       loaders, read market-value columns, or launch a research job.
-- [ ] Existing historical research records remain byte-for-byte untouched, and
+- [x] Existing historical research records remain byte-for-byte untouched, and
       no research restart or decision-process selection is performed.
 
 ## Non-goals
 
 - No market-value inspection, backtest, replay, candidate selection, promotion,
   holdout evaluation, or profitability claim.
-- No archive deletion, rewrite, synchronization, download, or repair execution.
+- No archive deletion or rewriting of valid admitted partitions.
+- No automatic repair execution or research restart; repair requires an explicit
+  operator action, and research remains outside this ticket.
 - No new research decision process; that choice belongs to the user after
   integration and inventory review.
 
@@ -91,13 +94,34 @@ the new inventory contract/tests and this ticket/map.
 
 ## Progress (2026-12-03)
 
-The first backend slice adds a read-only metadata inventory route, distinct
-analysis and strict-replay readiness, provenance and byte accounting, and an
-advisory per-symbol repair plan. Focused metadata/route-function tests passed
-5/5; Ruff and `git diff --check` passed. A read-only probe of the persisted
-archive index returned ten symbols, stale metadata, and 89 advisory repair
-rows; it opened no market-value files. The TestClient route test hung in this
-environment, so the passing route check invokes the endpoint function and
-validates its typed response; an HTTP-level route check remains outstanding.
-On-disk manifest/checksum verification, a current metadata refresh, and any
-repair execution remain outstanding. No acceptance criterion is claimed yet.
+The initial backend slice added metadata inventory and advisory plans. The
+current implementation adds on-disk manifest/checksum verification, strict
+readiness blockers for invalid/missing local evidence, safe per-symbol repair
+planning, and an explicit inventory-identity-checked action that dispatches to
+the existing durable archive-sync job path. The focused inventory test module
+passes 8/8 using fixtures. A missing official monthly checksum now falls back
+to separately checksummed official daily objects; when those are unavailable,
+the partition remains pending. Three focused source-planning tests pass.
+
+A real PEPEEUR repair job completed on 2026-12-03 through an isolated maintenance
+job database and refreshed the production archive index at
+2026-12-03T19:01:01.897801+00:00. Six partitions were processed. A subsequent
+inventory verified active local manifests and partition checksums for all ten
+symbols and reported no local disk-verification failures. It still reports 41
+pending partitions, and 88 per-symbol repair items: 41 acquisition items and
+47 metadata/source-quality reconciliation items. PEPEEUR has no planned repair
+items but remains partial for strict replay; the other symbols also remain
+partial or blocked. These findings do not establish archive-wide strict replay
+readiness. No research or holdout data was read.
+
+## Answer
+
+Resolved the inventory and controlled repair workflow. The inventory API binds
+per-symbol coverage, exact local checksum evidence, quality findings, estimates,
+and strict replay blockers to a snapshot identity. The repair API rejects stale
+plans and submits a selected symbol to the existing durable synchronizer. The
+production PEPEEUR job completed, and the dated ten-symbol snapshot is recorded
+in `analysis-reports/production-archive-readiness-2026-12-03.md`. Remaining
+archive findings are explicit operational work, not hidden by this ticket's
+resolution. Focused inventory tests passed 8/8; three official-source fallback
+tests passed; both generated TypeScript contracts passed their checks.

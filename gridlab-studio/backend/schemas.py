@@ -3315,6 +3315,7 @@ class ProductionArchiveRepairPlanItem(_Block):
     estimated_download_bytes: int = 0
     estimated_storage_bytes: int = 0
     source_labels: list[str] = Field(default_factory=list)
+    preserves_admitted_partition: bool = False
 
 
 class ProductionArchiveInventoryDataset(_Block):
@@ -3359,6 +3360,15 @@ class ProductionArchiveInventoryResponse(_Block):
     metadata_findings: list[str]
     inventory_identity: str
     datasets: list[ProductionArchiveInventoryDataset]
+
+
+class ProductionArchiveRepairRequest(_Block):
+    """Explicit execution of a reviewed, identity-bound archive repair plan."""
+
+    inventory_identity: str = Field(
+        min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"
+    )
+    symbol: str = Field(min_length=5, max_length=20, pattern=r"^[A-Za-z0-9]+$")
 
 
 class GridLabDatasetSelectionRequest(_Block):

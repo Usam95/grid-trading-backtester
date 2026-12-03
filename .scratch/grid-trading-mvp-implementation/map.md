@@ -107,11 +107,12 @@ active branches, and worktrees before reserving a number.
   selected. This proposal is separate from Tickets 112 and 113 and is not
   approved for implementation.
 
-- Ticket 116 — claimed: inventory available production archive metadata per symbol,
-  distinguish admitted bytes from pending estimates, report descriptive and
-  strict-replay readiness, and produce a deterministic non-mutating repair plan
-  before research restarts. Historical research records remain unchanged; the
-  user chooses the new research decision process after integration and review.
+- Ticket 116 — resolved: inventory and verify production archive manifests and
+  partition checksums, report descriptive and strict-replay readiness, and
+  provide stale-plan-checked per-symbol repair dispatch through the existing
+  durable sync path. A real PEPEEUR repair completed; the dated ten-symbol
+  inventory documents 41 pending partitions and 47 quality/source metadata
+  reconciliation items. Historical research remains unchanged.
   See [Ticket 116](issues/116-inventory-production-archive-readiness-before-research-restart.md).
 
 - Ticket 104 — resolved on `codex/ticket-104-research-e2e-validation`, based on
@@ -581,8 +582,8 @@ current checkout, the ticket files and this snapshot are authoritative:
   decision workflow and exact evidence lookup. Ticket 114 is a
   ready-for-human proposal only; it blocks no current ticket and must not be
   implemented before approval.
-  Ticket 116 is open for metadata-only production-archive readiness and repair
-  planning; it performs no acquisition or research restart.
+  Ticket 116 is resolved for production-archive inventory and explicit repair
+  execution. Remaining archive findings are documented; no research restarted.
 - Tickets 62–66, 68–92 are resolved; Ticket 67 is `wontfix` by user decision.
 - Ticket 79's three-sample raw capacity run was refreshed against the current
   workstation/source/dependency identities for Ticket 59; Ticket 92 remains

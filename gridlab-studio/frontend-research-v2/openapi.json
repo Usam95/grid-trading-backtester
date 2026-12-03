@@ -11700,6 +11700,11 @@
             "title": "Operation",
             "type": "string"
           },
+          "preserves_admitted_partition": {
+            "default": false,
+            "title": "Preserves Admitted Partition",
+            "type": "boolean"
+          },
           "reason": {
             "title": "Reason",
             "type": "string"
@@ -11734,6 +11739,31 @@
           "operation"
         ],
         "title": "ProductionArchiveRepairPlanItem",
+        "type": "object"
+      },
+      "ProductionArchiveRepairRequest": {
+        "description": "Explicit execution of a reviewed, identity-bound archive repair plan.",
+        "properties": {
+          "inventory_identity": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Inventory Identity",
+            "type": "string"
+          },
+          "symbol": {
+            "maxLength": 20,
+            "minLength": 5,
+            "pattern": "^[A-Za-z0-9]+$",
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "inventory_identity",
+          "symbol"
+        ],
+        "title": "ProductionArchiveRepairRequest",
         "type": "object"
       },
       "ProductionDatasetProvenance": {
@@ -24562,6 +24592,63 @@
           }
         },
         "summary": "Get Production Archive Inventory"
+      }
+    },
+    "/api/studio/production-archive/repair": {
+      "post": {
+        "description": "Execute explicitly selected symbols from the current inventory plan.",
+        "operationId": "execute_production_archive_repair_api_studio_production_archive_repair_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductionArchiveRepairRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveSyncJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Execute Production Archive Repair"
       }
     },
     "/api/studio/research/benchmarks/jobs": {
