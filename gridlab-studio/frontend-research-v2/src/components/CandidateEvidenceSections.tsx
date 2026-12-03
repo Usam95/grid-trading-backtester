@@ -422,6 +422,52 @@ export function RobustnessAuditEvidence({
   );
 }
 
+export function WalkForwardMethodologyEvidence({
+  value,
+}: {
+  value?: Record<string, unknown> | null;
+}) {
+  if (!value) return null;
+  const classifications = recordValue(value.classifications);
+  const independent = recordValue(value.independent_oos_evidence);
+  const candidateEligibility = recordValue(value.panel_candidate_eligibility);
+  const exposureBySymbol = recordValue(value.frozen_candidate_exposure);
+  const proposedSymbol = String(
+    candidateEligibility.proposed_symbol ?? independent.proposed_symbol ?? "",
+  );
+  const exposure = recordValue(exposureBySymbol[proposedSymbol]);
+  const developmentSearch = recordValue(value.development_search);
+  const holdout = recordValue(value.locked_promotion_holdout);
+  const rows = [
+    ["Frozen-configuration historical evaluation", classifications.frozen_configuration_historical_evaluation],
+    ["Genuine fold-local parameter selection", classifications.genuine_fold_local_parameter_selection],
+    ["Rolling walk-forward evaluation", classifications.rolling_walk_forward_evaluation],
+    ["Expanding-window sensitivity", classifications.expanding_window_sensitivity],
+    ["Development Search", classifications.development_search],
+    ["Independent out-of-sample evidence", classifications.independent_out_of_sample_evidence],
+    ["Locked promotion holdout", classifications.locked_promotion_holdout],
+  ] as const;
+  return (
+    <section className="result-section" aria-labelledby="result-walk-forward-methodology-heading">
+      <h4 id="result-walk-forward-methodology-heading">Walk-forward methodology and eligibility</h4>
+      <dl className="identity-grid" aria-label="Backend walk-forward classifications">
+        {rows.map(([label, classification]) => (
+          <div key={label}><dt>{label}</dt><dd>{textValue(classification)}</dd></div>
+        ))}
+        <div><dt>Independent evidence eligibility</dt><dd>{textValue(independent.eligible)}</dd></div>
+        <div><dt>Independent evidence reason</dt><dd>{textValue(independent.reason)}</dd></div>
+        <div><dt>Backend candidate eligibility</dt><dd>{textValue(candidateEligibility.passed)}</dd></div>
+        <div><dt>Candidate ineligibility reason</dt><dd>{textValue(candidateEligibility.reason)}</dd></div>
+        <div><dt>Frozen candidate direct interval overlaps</dt><dd>{textValue(exposure.direct_interval_overlap_count)}</dd></div>
+        <div><dt>Frozen candidate retrospective selection exposures</dt><dd>{textValue(exposure.retrospective_selection_exposure_count)}</dd></div>
+        <div><dt>Development Search family</dt><dd className="tnum">{textValue(developmentSearch.family_identity)}</dd></div>
+        <div><dt>Development Search range</dt><dd className="tnum">{textValue(developmentSearch.range_start)} – {textValue(developmentSearch.range_end_exclusive)}</dd></div>
+        <div><dt>Locked holdout values read</dt><dd>{textValue(holdout.values_read)}</dd></div>
+      </dl>
+    </section>
+  );
+}
+
 export function RegimeAdaptationEvidence({
   evidence,
   error,

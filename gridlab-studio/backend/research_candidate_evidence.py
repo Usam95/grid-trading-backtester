@@ -971,6 +971,7 @@ def _robustness_from_job(
         regime_cells=cells,
         adaptation_states=list((artifact.get("adaptation") or {}).get("states") or []),
         walk_forward=walk_forward,
+        methodology=dict(artifact.get("methodology") or {}),
         attribution=attribution,
         gates=gates,
         gate_outcome=(

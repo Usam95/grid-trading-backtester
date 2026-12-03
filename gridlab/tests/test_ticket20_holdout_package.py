@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+import gridlab.research.holdout_package as holdout_package_module
 from gridlab.research.holdout_package import (
+    HoldoutBundle,
     HoldoutFreeze,
     HoldoutPathResult,
     SQLiteHoldoutPackageStore,
+    _prepare_package,
     admit_package,
     evaluate_holdout,
     prepare_package,
@@ -19,6 +23,11 @@ from gridlab.research.holdout_package import (
     transfer_package,
 )
 from gridlab.research.development_holdout import add_months
+from gridlab.research.methodology import (
+    fold_selection_decision_identity,
+    stable_identity,
+)
+from gridlab.research.panel_robustness import PANEL_SYMBOLS, REQUIRED_PANEL_SYMBOLS
 
 
 def _content_identity(prefix: str, value: object) -> str:
@@ -26,15 +35,97 @@ def _content_identity(prefix: str, value: object) -> str:
     return f"{prefix}:{hashlib.sha256(raw).hexdigest()}"
 
 
-def _independent_ticket16_methodology() -> tuple[list[dict], dict]:
+def _walk_forward_window_contract(
+    symbol: str,
+    source_start: datetime,
+    development_dataset_identity: str,
+    *,
+    holdout_ready: bool,
+) -> dict:
+    development_end = add_months(source_start, 48)
+    source_end = add_months(development_end, 12)
+    return {
+        "source_origin_identity": f"synthetic-source-origin:{symbol}",
+        "interval": "1mo",
+        "source": {
+            "start": source_start.isoformat(),
+            "end_exclusive": source_end.isoformat(),
+            "records_scope": "development_only",
+        },
+        "development": {
+            "status": "READY",
+            "start": source_start.isoformat(),
+            "end_exclusive": development_end.isoformat(),
+            "dataset_identity": development_dataset_identity,
+            "range_identity": f"synthetic-development-range:{symbol}",
+        },
+        "locked_holdout": {
+            "status": "READY" if holdout_ready else "NOT_EVALUATED",
+            "start": development_end.isoformat(),
+            "end_exclusive": source_end.isoformat(),
+            "dataset_identity": "synthetic-locked-holdout" if holdout_ready else None,
+            "values_read": False,
+            "values_exposed": False,
+        },
+    }
+
+
+def _independent_ticket16_methodology(
+    symbol: str = "BTCEUR",
+    *,
+    source_start: datetime = datetime(2021, 1, 1, tzinfo=timezone.utc),
+    execution_configuration_identity: str = "synthetic-execution-configuration:candidate",
+    development_dataset_identity: str = "development-dataset",
+) -> tuple[list[dict], dict]:
+    parameter_values = {"grid.levels": [8, 12]}
+    candidate_configurations = [{"grid.levels": 12}, {"grid.levels": 8}]
+    parameter_space_identity = _content_identity(
+        "candidate-space/v2",
+        {
+            "parameter_space": parameter_values,
+            "candidate_configurations": candidate_configurations,
+        },
+    )
+    selection_policy = {
+        "name": "fold-local-grid-search/v1",
+        "objective": "deflated_sharpe",
+        "maximize": True,
+        "training_boundary": "training_end_at_test_start_exclusive/v1",
+        "candidate_source": "declared-parameter-space/v1",
+        "tie_break": "canonical-parameter-json-ascending/v1",
+        "candidate_count": 2,
+    }
+    selection_policy_identity = _content_identity(
+        "fold-selection-policy/v1", selection_policy
+    )
+    candidate_configuration = {
+        "symbol": symbol,
+        "grid": {"levels": 12, "lower": 80.0, "upper": 120.0},
+    }
     folds = []
-    source_start = datetime(2021, 1, 1, tzinfo=timezone.utc)
+    source_origin_identity = f"synthetic-source-origin:{symbol}"
     for index in range(8):
         train_start = add_months(source_start, index * 3)
         train_end = add_months(train_start, 24)
         test_end = add_months(train_end, 3)
-        train_id = f"development-train-{index + 1}"
-        test_id = f"development-test-{index + 1}"
+        train_id = f"{symbol}-development-train-{index + 1}"
+        test_id = f"{symbol}-development-test-{index + 1}"
+        train_range_id = stable_identity(
+            "walk-forward-training-range/v1",
+            {
+                "source_origin_identity": source_origin_identity,
+                "start": train_start.isoformat(),
+                "end_exclusive": train_end.isoformat(),
+            },
+        )
+        test_range_id = stable_identity(
+            "walk-forward-test-range/v1",
+            {
+                "source_origin_identity": source_origin_identity,
+                "start": train_end.isoformat(),
+                "end_exclusive": test_end.isoformat(),
+            },
+        )
         folds.append(
             {
                 "fold": index + 1,
@@ -51,61 +142,292 @@ def _independent_ticket16_methodology() -> tuple[list[dict], dict]:
                 "data_identities": {
                     "training": {
                         "dataset_identity": train_id,
-                        "range_identity": f"{train_id}-range",
+                        "range_identity": train_range_id,
                     },
                     "test": {
                         "dataset_identity": test_id,
-                        "range_identity": f"{test_id}-range",
+                        "range_identity": test_range_id,
                     },
                 },
-                "selection": {
+                    "selection": {
                     "classification": "genuine_fold_local_parameter_selection",
                     "selection_exposed": False,
                     "qualified_for_independent_oos": True,
+                        "candidate_pool_result_independent": True,
                     "candidate_count": 2,
+                        "parameter_space_identity": parameter_space_identity,
+                        "candidate_configuration_set_identity": parameter_space_identity,
+                        "selection_policy_identity": selection_policy_identity,
                     "objective": "deflated_sharpe",
                     "candidate_evaluations": [
-                        {"parameters": {"grid.levels": 12}, "score": 0.8},
-                        {"parameters": {"grid.levels": 8}, "score": 0.4},
+                        {"parameters": {"grid.levels": 12}, "score": 0.8, "status": "COMPLETED"},
+                        {"parameters": {"grid.levels": 8}, "score": 0.4, "status": "COMPLETED"},
                     ],
-                    "decision_identity": f"selection-decision-{index + 1}",
-                    "parameter_space_identity": "parameter-space",
-                    "selection_policy_identity": "selection-policy",
-                    "selected_configuration_identity": f"selected-configuration-{index + 1}",
+                        "decision_identity": fold_selection_decision_identity(
+                            training_data_identity=train_id,
+                            parameter_space_identity=parameter_space_identity,
+                            selection_policy_identity=selection_policy_identity,
+                            candidate_evaluations=[
+                                {"parameters": {"grid.levels": 12}, "score": 0.8, "status": "COMPLETED"},
+                                {"parameters": {"grid.levels": 8}, "score": 0.4, "status": "COMPLETED"},
+                            ],
+                            selected_params={"grid.levels": 12},
+                        ),
+                        "selected_configuration_identity": _content_identity(
+                            "fold-selected-configuration/v1",
+                            {
+                                "base": candidate_configuration,
+                                "params": {"grid.levels": 12},
+                            },
+                        ),
                     "training_data_identity": train_id,
                     "test_data_identity": test_id,
                 },
             }
         )
-    return folds, {
+    methodology = {
         "schema": "walk-forward-methodology/v1",
+        "classifications": {
+            "frozen_configuration_historical_evaluation": "COMPUTED",
+            "genuine_fold_local_parameter_selection": "COMPUTED",
+            "rolling_walk_forward_evaluation": "COMPUTED",
+            "expanding_window_sensitivity": "COMPUTED",
+            "development_search": "NOT_BOUND",
+            "independent_out_of_sample_evidence": "ELIGIBLE",
+            "locked_promotion_holdout": "SEALED_NOT_EVALUATED",
+        },
+        "candidate_configuration": {
+        "identity": f"synthetic-frozen-candidate:{symbol}",
+            "configuration": candidate_configuration,
+        },
+        "evidence_binding": {
+            "execution_configuration_identity": execution_configuration_identity,
+            "development_dataset_identity": development_dataset_identity,
+        },
+        "parameter_space": {
+            "values": parameter_values,
+            "identity": parameter_space_identity,
+            "candidate_configurations": candidate_configurations,
+        },
+        "selection_policy": {
+            **selection_policy,
+            "identity": selection_policy_identity,
+        },
+        "development_search": {"status": "NOT_BOUND"},
         "independent_oos_evidence": {
             "classification": "independent_out_of_sample_evidence",
             "eligible": True,
             "evidence_path": "rolling_primary",
             "selection_exposed": False,
+            "reason": "synthetic complete independent evidence",
+            "fold_count": 8,
+            "candidate_count": 2,
+            "candidate_space_identity": parameter_space_identity,
+            "selection_policy_identity": selection_policy_identity,
+        },
+        "locked_promotion_holdout": {
+            "classification": "locked_promotion_holdout",
+            "status": "SEALED_NOT_EVALUATED",
+            "values_read": False,
+            "values_exposed": False,
+        },
+        "frozen_candidate_exposure": {
+            "direct_interval_overlap_count": None,
+            "retrospective_selection_exposure_count": None,
+            "unverified_fold_count": 8,
+            "folds": [],
+        },
+        "path_identities": {
+            "rolling_primary": "synthetic-rolling-path",
+            "expanding_sensitivity": "synthetic-expanding-path",
+            "frozen_candidate_sensitivity": "synthetic-frozen-path",
         },
     }
+    methodology["identity"] = _content_identity(
+        "walk-forward-methodology/v1", methodology
+    )
+    return folds, methodology
+
+
+def _independent_ticket17_artifact(
+    execution_configuration_identity: str = "synthetic-execution-configuration:candidate",
+    development_dataset_identity: str = "development-dataset",
+    source_start: datetime = datetime(2021, 1, 1, tzinfo=timezone.utc),
+) -> dict:
+    symbols = list(PANEL_SYMBOLS)
+    rows = []
+    method_rows = []
+    frozen_exposure = {}
+    for symbol in symbols:
+        folds, nested_methodology = _independent_ticket16_methodology(
+            symbol,
+            source_start=source_start,
+            execution_configuration_identity=execution_configuration_identity,
+            development_dataset_identity=development_dataset_identity,
+        )
+        walk_forward_contract = _walk_forward_window_contract(
+            symbol,
+            source_start,
+            development_dataset_identity,
+            holdout_ready=False,
+        )
+        walk_forward = {
+            "schema": "walk-forward-return-activity-evidence/v1",
+            "methodology": nested_methodology,
+            "data_window_contract": walk_forward_contract,
+            "rolling_primary": {"folds": folds},
+        }
+        walk_payload = dict(walk_forward)
+        walk_forward["identity"] = {
+            "artifact_id": _content_identity("sha256", walk_payload),
+        }
+        reason = nested_methodology["independent_oos_evidence"]["reason"]
+        rows.append(
+            {
+                "symbol": symbol,
+                "status": "VERIFIED",
+                "rolling_passed": True,
+                "expanding_passed": True,
+                "walk_forward": walk_forward,
+            }
+        )
+        nested_independent = nested_methodology["independent_oos_evidence"]
+        method_rows.append(
+            {
+                "symbol": symbol,
+                "classification": nested_independent["classification"],
+                "eligible": nested_independent["eligible"],
+                "reason": reason,
+                "walk_forward_artifact_identity": walk_forward["identity"]["artifact_id"],
+                "candidate_space_identity": nested_independent[
+                    "candidate_space_identity"
+                ],
+                "selection_policy_identity": nested_independent[
+                    "selection_policy_identity"
+                ],
+            }
+        )
+        frozen_exposure[symbol] = nested_methodology["frozen_candidate_exposure"]
+
+    proposed = symbols[0]
+    independent = {
+        "classification": "independent_out_of_sample_evidence",
+        "eligible": True,
+        "evidence_path": "rolling_primary",
+        "selection_exposed": False,
+        "required_symbol_count": REQUIRED_PANEL_SYMBOLS,
+        "eligible_symbol_count": len(symbols),
+        "proposed_symbol": proposed,
+        "proposed_symbol_eligible": True,
+        "reason": "synthetic Ticket 17 independent fold-local evidence",
+    }
+    methodology = {
+        "schema": "ticket113-panel-methodology/v1",
+        "classifications": {
+            "frozen_configuration_historical_evaluation": "COMPUTED",
+            "genuine_fold_local_parameter_selection": "COMPUTED",
+            "rolling_walk_forward_evaluation": "COMPUTED",
+            "expanding_window_sensitivity": "COMPUTED",
+            "development_search": "NOT_BOUND",
+            "independent_out_of_sample_evidence": "ELIGIBLE",
+            "locked_promotion_holdout": "SEALED_NOT_EVALUATED",
+        },
+        "panel_candidate_eligibility": {
+            "classification": "independent_fold_local_and_economic_panel_breadth",
+            "passed": True,
+            "required_symbol_count": REQUIRED_PANEL_SYMBOLS,
+            "eligible_symbol_count": len(symbols),
+            "eligible_symbols": symbols,
+            "proposed_symbol": proposed,
+            "proposed_symbol_eligible": True,
+            "reason": "synthetic Ticket 17 independent/economic breadth",
+        },
+        "independent_oos_evidence": independent,
+        "symbol_results": method_rows,
+        "frozen_candidate_exposure": frozen_exposure,
+        "evidence_binding": {
+            "execution_configuration_identity": execution_configuration_identity,
+            "development_dataset_identity": development_dataset_identity,
+        },
+        "development_search": {"status": "NOT_BOUND"},
+        "locked_promotion_holdout": {
+            "classification": "locked_promotion_holdout",
+            "status": "SEALED_NOT_EVALUATED",
+            "values_read": False,
+            "values_exposed": False,
+        },
+    }
+    methodology["identity"] = stable_identity("ticket113-panel-methodology/v1", methodology)
+    artifact = {
+        "schema": "panel-regime-adverse-evidence/v1",
+        "data_window_contracts": {
+            symbol: _walk_forward_window_contract(
+                symbol,
+                source_start,
+                development_dataset_identity,
+                holdout_ready=True,
+            )
+            for symbol in symbols
+        },
+        "provenance": {"computed": True, "unverified_sections": []},
+        "panel": {
+            "symbols": symbols,
+            "evaluation_symbols": symbols,
+            "canonical_panel_symbols": symbols,
+            "proposed_symbol": proposed,
+            "breadth_rule": {
+                "symbols_passing": len(symbols),
+                "required_symbols": REQUIRED_PANEL_SYMBOLS,
+                "proposed_symbol_passing": True,
+                "passed": True,
+            },
+            "symbol_results": rows,
+        },
+        "methodology": methodology,
+    }
+    payload = dict(artifact)
+    artifact["identity"] = {
+        "artifact_id": stable_identity("sha256:sha256", payload),
+        "report_id": stable_identity("sha256:sha256", payload),
+        "execution_configuration_identity": execution_configuration_identity,
+        "development_dataset_identity": development_dataset_identity,
+    }
+    return artifact
 
 
 def _candidate_handoff_artifacts(
     candidate: str = "candidate",
     family: str = "family",
     holdout_end: str = "2026-01-01T00:00:00Z",
-) -> tuple[dict, dict, dict[str, str]]:
+    holdout_start: str = "2025-01-01T00:00:00Z",
+) -> tuple[dict, dict, dict, dict[str, str]]:
     configuration_id = f"synthetic-execution-configuration:{candidate}"
+    holdout_start_at = datetime.fromisoformat(holdout_start.replace("Z", "+00:00"))
+    development_start = add_months(holdout_start_at, -48)
+    source_origin_identity = "synthetic-source-origin:BTCEUR"
     data_window = {
         "development_only": True,
         "holdout_exposed": False,
+        "source_origin_identity": source_origin_identity,
+        "interval": "1mo",
+        "source": {
+            "start": development_start.isoformat(),
+            "end_exclusive": holdout_end,
+            "records_scope": "development_only",
+        },
         "development": {
             "status": "READY",
             "dataset_identity": "development-dataset",
+            "start": development_start.isoformat(),
+            "end_exclusive": holdout_start,
+            "range_identity": "synthetic-development-range:BTCEUR",
         },
         "locked_holdout": {
             "status": "READY",
             "dataset_identity": "locked-holdout-dataset",
-            "start": "2025-01-01T00:00:00Z",
+            "start": holdout_start,
             "end_exclusive": holdout_end,
+            "values_read": False,
             "values_exposed": False,
         },
     }
@@ -114,17 +436,42 @@ def _candidate_handoff_artifacts(
         "provenance": {"computed": True, "unverified_sections": []},
         "data_window_contract": data_window,
     }
-    ticket16["folds"], ticket16["methodology"] = _independent_ticket16_methodology()
+    ticket16["folds"], ticket16["methodology"] = _independent_ticket16_methodology(
+        source_start=development_start,
+        execution_configuration_identity=configuration_id,
+        development_dataset_identity="development-dataset",
+    )
     ticket16["identity"] = {
         "execution_configuration_identity": configuration_id,
         "development_dataset_identity": "development-dataset",
-        "artifact_id": _content_identity("sha256", ticket16),
     }
-    ticket17_id = f"synthetic-ticket17:{candidate}"
+    ticket16["identity"]["artifact_id"] = _content_identity(
+        "sha256", {key: value for key, value in ticket16.items() if key != "identity"}
+    )
+    ticket16["identity"]["report_id"] = _content_identity(
+        "sha256",
+        {"report": {key: value for key, value in ticket16.items() if key != "identity"}},
+    )
+    ticket17 = _independent_ticket17_artifact(
+        execution_configuration_identity=configuration_id,
+        development_dataset_identity="development-dataset",
+        source_start=development_start,
+    )
+    ticket17_id = ticket17["identity"]["artifact_id"]
     finalist = {
         "outcome": "ELIGIBLE",
         "failure_reasons": [],
         "execution_configuration_identity": configuration_id,
+        "methodology": {
+            "independent_oos_evidence": {
+                "classification": "independent_out_of_sample_evidence",
+                "eligible": True,
+                "evidence_path": "ticket16_and_ticket17_rolling_primary",
+                "selection_exposed": False,
+                "ticket16": {"artifact_id": ticket16["identity"]["artifact_id"]},
+                "ticket17": {"artifact_id": ticket17_id},
+            }
+        },
         "upstream_evidence": {
             "ticket16_artifact_id": ticket16["identity"]["artifact_id"],
             "ticket17_artifact_id": ticket17_id,
@@ -173,15 +520,56 @@ def _candidate_handoff_artifacts(
         "thresholds": "synthetic-thresholds",
         "seeds": "synthetic-seeds",
     }
-    return ticket16, selection, execution_identities
+    return ticket16, ticket17, selection, execution_identities
+
+
+def _reseal_ticket17(artifact: dict) -> None:
+    methodology = artifact["methodology"]
+    methodology["identity"] = stable_identity(
+        "ticket113-panel-methodology/v1",
+        {key: value for key, value in methodology.items() if key != "identity"},
+    )
+    payload = {key: value for key, value in artifact.items() if key != "identity"}
+    artifact["identity"]["artifact_id"] = stable_identity("sha256:sha256", payload)
+    artifact["identity"]["report_id"] = artifact["identity"]["artifact_id"]
+
+
+def _rebind_selection_to_ticket17(selection: dict, ticket17_artifact_id: str) -> None:
+    finalist = selection["recommended_candidate"]
+    finalist["upstream_evidence"]["ticket17_artifact_id"] = ticket17_artifact_id
+    finalist["methodology"]["independent_oos_evidence"]["ticket17"][
+        "artifact_id"
+    ] = ticket17_artifact_id
+    selection["methodology"]["independent_oos_evidence"][
+        "ticket17_artifact_id"
+    ] = ticket17_artifact_id
+    payload = {key: value for key, value in selection.items() if key != "identity"}
+    selection["identity"]["artifact_id"] = _content_identity(
+        "candidate-selection/v1:sha256", payload
+    )
 
 
 def freeze(candidate: str = "candidate", family: str = "family") -> HoldoutFreeze:
-    ticket16, selection, execution_identities = _candidate_handoff_artifacts(candidate, family)
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts(candidate, family)
     return HoldoutFreeze.from_candidate_handoff(
         ticket16_artifact=ticket16,
+        ticket17_artifact=ticket17,
         candidate_selection_artifact=selection,
         execution_identities=execution_identities,
+    )
+
+
+def historical_freeze() -> HoldoutFreeze:
+    current = freeze()
+    return HoldoutFreeze._create(
+        family_id=current.family_id,
+        candidate_id=current.candidate_id,
+        identities=current.identities,
+        fill_mode=current.fill_mode,
+        holdout_start=current.holdout_start.isoformat(),
+        holdout_end_exclusive=current.holdout_end_exclusive.isoformat(),
+        candidate_handoff_id="historical-ticket20-handoff/v1",
+        _handoff_verified=True,
     )
 
 
@@ -294,10 +682,11 @@ def test_ticket20_blocks_effective_fill_mode_that_disagrees_with_freeze(tmp_path
 
 
 def test_ticket20_freeze_rejects_optimistic_mode() -> None:
-    ticket16, selection, execution_identities = _candidate_handoff_artifacts()
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts()
     with pytest.raises(ValueError, match="conservative"):
         HoldoutFreeze.from_candidate_handoff(
             ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
             candidate_selection_artifact=selection,
             execution_identities=execution_identities,
             fill_mode="optimistic",
@@ -306,7 +695,7 @@ def test_ticket20_freeze_rejects_optimistic_mode() -> None:
 
 @pytest.mark.parametrize("mutation", ["frozen", "exposed"])
 def test_ticket20_rejects_non_independent_fold_evidence(mutation: str) -> None:
-    ticket16, selection, execution_identities = _candidate_handoff_artifacts()
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts()
     fold = ticket16["folds"][0]
     if mutation == "frozen":
         fold["selection"]["classification"] = "frozen_configuration_historical_evaluation"
@@ -318,9 +707,249 @@ def test_ticket20_rejects_non_independent_fold_evidence(mutation: str) -> None:
     with pytest.raises(ValueError, match="not independent fold-local evidence"):
         HoldoutFreeze.from_candidate_handoff(
             ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
             candidate_selection_artifact=selection,
             execution_identities=execution_identities,
         )
+
+
+def _reseal_ticket16_and_selection(ticket16: dict, selection: dict) -> None:
+    ticket16_payload = {key: value for key, value in ticket16.items() if key != "identity"}
+    ticket16_id = _content_identity("sha256", ticket16_payload)
+    ticket16["identity"]["artifact_id"] = ticket16_id
+    ticket16["identity"]["report_id"] = _content_identity(
+        "sha256", {"report": ticket16_payload}
+    )
+    finalist = selection["recommended_candidate"]
+    finalist["upstream_evidence"]["ticket16_artifact_id"] = ticket16_id
+    finalist["methodology"]["independent_oos_evidence"]["ticket16"][
+        "artifact_id"
+    ] = ticket16_id
+    selection["methodology"]["independent_oos_evidence"][
+        "ticket16_artifact_id"
+    ] = ticket16_id
+    selection_payload = {key: value for key, value in selection.items() if key != "identity"}
+    selection["identity"]["artifact_id"] = _content_identity(
+        "candidate-selection/v1:sha256", selection_payload
+    )
+
+
+def test_ticket20_rejects_holdout_values_read_even_with_valid_artifact_identities() -> None:
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts()
+    ticket16["data_window_contract"]["locked_holdout"]["values_read"] = True
+    _reseal_ticket16_and_selection(ticket16, selection)
+
+    with pytest.raises(ValueError, match="unread"):
+        HoldoutFreeze.from_candidate_handoff(
+            ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
+            candidate_selection_artifact=selection,
+            execution_identities=execution_identities,
+        )
+
+
+def test_ticket20_rejects_misclassified_ticket18_finalist_methodology() -> None:
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts()
+    selection["recommended_candidate"]["methodology"]["independent_oos_evidence"][
+        "classification"
+    ] = "frozen_configuration_historical_evaluation"
+    selection_payload = {key: value for key, value in selection.items() if key != "identity"}
+    selection["identity"]["artifact_id"] = _content_identity(
+        "candidate-selection/v1:sha256", selection_payload
+    )
+
+    with pytest.raises(ValueError, match="finalist methodology"):
+        HoldoutFreeze.from_candidate_handoff(
+            ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
+            candidate_selection_artifact=selection,
+            execution_identities=execution_identities,
+        )
+
+
+def test_ticket20_rejects_a_misclassified_ticket17_artifact() -> None:
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts()
+    nested = ticket17["panel"]["symbol_results"][0]["walk_forward"]
+    nested["rolling_primary"]["folds"][0]["selection"]["selection_exposed"] = True
+    nested_methodology = nested["methodology"]
+    nested_methodology["identity"] = stable_identity(
+        "walk-forward-methodology/v1",
+        {key: value for key, value in nested_methodology.items() if key != "identity"},
+    )
+    nested_payload = {key: value for key, value in nested.items() if key != "identity"}
+    nested["identity"]["artifact_id"] = _content_identity("sha256", nested_payload)
+    summary = ticket17["methodology"]["symbol_results"][0]
+    summary["walk_forward_artifact_identity"] = nested["identity"]["artifact_id"]
+    panel_methodology = ticket17["methodology"]
+    panel_methodology["identity"] = stable_identity(
+        "ticket113-panel-methodology/v1",
+        {key: value for key, value in panel_methodology.items() if key != "identity"},
+    )
+    payload = {key: value for key, value in ticket17.items() if key != "identity"}
+    ticket17["identity"] = {
+        "artifact_id": stable_identity("sha256:sha256", payload),
+        "report_id": stable_identity("sha256:sha256", payload),
+    }
+
+    with pytest.raises(ValueError, match="Ticket 17 handoff evidence is not independent fold-local evidence"):
+        HoldoutFreeze.from_candidate_handoff(
+            ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
+            candidate_selection_artifact=selection,
+            execution_identities=execution_identities,
+        )
+
+
+def test_ticket20_requires_ticket17_configuration_to_match_the_finalist() -> None:
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts()
+    ticket17["methodology"]["evidence_binding"][
+        "execution_configuration_identity"
+    ] = "different-execution-configuration"
+    ticket17["identity"]["execution_configuration_identity"] = (
+        "different-execution-configuration"
+    )
+    _reseal_ticket17(ticket17)
+    _rebind_selection_to_ticket17(selection, ticket17["identity"]["artifact_id"])
+
+    with pytest.raises(ValueError, match="Ticket 17 evidence is not bound to the exact Ticket 18 finalist"):
+        HoldoutFreeze.from_candidate_handoff(
+            ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
+            candidate_selection_artifact=selection,
+            execution_identities=execution_identities,
+        )
+
+
+def test_ticket20_requires_ticket17_joint_methodology_and_economic_gate() -> None:
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts()
+    ticket17["methodology"]["panel_candidate_eligibility"]["passed"] = False
+    _reseal_ticket17(ticket17)
+
+    with pytest.raises(ValueError, match="Ticket 17 handoff evidence is not independent fold-local evidence"):
+        HoldoutFreeze.from_candidate_handoff(
+            ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
+            candidate_selection_artifact=selection,
+            execution_identities=execution_identities,
+        )
+
+
+def test_ticket20_pre_ticket113_freeze_cannot_start_or_resume_evaluation() -> None:
+    legacy = historical_freeze()
+    calls: list[str] = []
+    store = SQLiteHoldoutPackageStore(Path(":memory:"))
+
+    with pytest.raises(ValueError, match="verified candidate freeze"):
+        evaluate_holdout(
+            legacy,
+            store=store,
+            minute_runner=lambda: calls.append("minute") or path(),
+            event_runner=lambda: calls.append("event") or path(fingerprint="b"),
+            resume_after_restart=True,
+        )
+
+    assert calls == []
+    assert store.consumed_candidate(legacy.family_id) is None
+    store.close()
+
+
+def test_ticket20_historical_v1_freeze_cannot_prepare_a_new_package() -> None:
+    legacy = historical_freeze()
+    result = HoldoutPathResult.create(
+        fill_mode="conservative",
+        net_return=0,
+        max_drawdown=0,
+        fills=0,
+        cycles=0,
+        active_months=0,
+        realized_cycle_result=0,
+        ending_inventory=0,
+        costs=0,
+        decisions=0,
+        risk_passed=True,
+        accounting_passed=True,
+        data_passed=True,
+        replay_fingerprint="sha256:historical-test",
+    )
+    bundle = HoldoutBundle(
+        schema="sealed-holdout-bundle/v1",
+        bundle_id="historical-bundle",
+        freeze=legacy,
+        minute_result=result,
+        event_result=result,
+        gate_matrix={"historical": True},
+        unresolved_gates=(),
+        status="SEALED",
+        promotion_eligible=True,
+    )
+
+    with pytest.raises(ValueError, match="verified candidate freeze"):
+        _prepare_package(bundle, artifacts={"bundle": b"historical"})
+
+
+def test_ticket20_historical_v1_package_is_readable_but_cannot_advance(
+    tmp_path: Path,
+) -> None:
+    store = SQLiteHoldoutPackageStore(tmp_path / "historical-package.sqlite3")
+    bundle = evaluate(store, freeze("historical-package"))
+    prepared = prepare_package(bundle, store=store, artifacts={"bundle": b"bundle"})
+    old_handoff = "ticket20-candidate-handoff/v1:sha256:" + "a" * 64
+    old_freeze = "holdout-freeze/v1:sha256:" + "b" * 64
+    historical = replace(
+        prepared,
+        candidate_handoff_id=old_handoff,
+        methodology_verification_version=None,
+        freeze_id=old_freeze,
+    )
+    manifest_hash = holdout_package_module._identity(
+        "paper-candidate-package-manifest/v1",
+        holdout_package_module._package_manifest(historical),
+    )
+    package_id = holdout_package_module._identity(
+        "paper-candidate-package/v1",
+        {"manifest_hash": manifest_hash, "candidate_id": historical.candidate_id},
+    )
+    historical = replace(
+        historical,
+        package_id=package_id,
+        manifest_hash=manifest_hash,
+        history=(
+            holdout_package_module._action("PREPARE", package_id, 1, manifest_hash),
+        ),
+    )
+    store._connection.execute(
+        "INSERT INTO paper_candidate_packages(package_id, state, payload) VALUES (?, ?, ?)",
+        (
+            historical.package_id,
+            historical.state,
+            holdout_package_module._json_payload(
+                holdout_package_module._package_payload(historical)
+            ),
+        ),
+    )
+    store._connection.commit()
+
+    loaded = store.load(historical.package_id)
+    assert loaded == historical
+    with pytest.raises(ValueError, match="historical package methodology"):
+        seal_package(loaded)
+
+    transferred = transfer_package(
+        seal_package(prepared), receipt_id="ticket113-requalification-check"
+    )
+    historical_transfer = replace(
+        transferred,
+        candidate_handoff_id=old_handoff,
+        methodology_verification_version=None,
+        freeze_id=old_freeze,
+    )
+    with pytest.raises(ValueError, match="historical package methodology"):
+        admit_package(
+            historical_transfer,
+            verifier_id="independent-reviewer",
+            observed_artifact_hashes=dict(transferred.artifact_hashes),
+        )
+    store.close()
 
 
 def test_second_candidate_is_rejected_by_durable_family_claim(tmp_path: Path) -> None:
@@ -389,21 +1018,23 @@ def test_admission_rejects_incorrect_independently_observed_hashes(tmp_path: Pat
 
 
 def test_freeze_requires_exactly_twelve_months_and_complete_identities() -> None:
-    ticket16, selection, execution_identities = _candidate_handoff_artifacts(
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts(
         holdout_end="2025-12-01T00:00:00Z"
     )
     with pytest.raises(ValueError, match="12 consecutive months"):
         HoldoutFreeze.from_candidate_handoff(
             ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
             candidate_selection_artifact=selection,
             execution_identities=execution_identities,
         )
 
-    ticket16, selection, execution_identities = _candidate_handoff_artifacts()
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts()
     execution_identities.pop("code")
     with pytest.raises(ValueError, match="incomplete"):
         HoldoutFreeze.from_candidate_handoff(
             ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
             candidate_selection_artifact=selection,
             execution_identities=execution_identities,
         )

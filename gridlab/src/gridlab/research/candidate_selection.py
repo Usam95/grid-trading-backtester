@@ -40,23 +40,6 @@ from gridlab.research.walk_forward import (
 )
 
 
-APPROVED_SEARCH_PARAMETERS = (
-    "grid.initial_width",
-    "grid.levels",
-    "grid.spacing",
-    "sizing.value",
-    "grid.stop_loss_frac",
-    "grid.lookback",
-    "filter.oversold",
-    "filter.overbought",
-    "grid.confirmation",
-    "grid.hysteresis",
-    "grid.residence",
-    "grid.cooldown",
-    "grid.width",
-    "grid.shift_up",
-)
-
 # Bounds are intentionally explicit even where the existing engine has wider
 # bounds. They are a research contract, not a tuning suggestion.
 DEFAULT_BOUNDS: dict[str, tuple[float, float]] = {
@@ -75,6 +58,10 @@ DEFAULT_BOUNDS: dict[str, tuple[float, float]] = {
     "grid.width": (0.0001, 1.0),
     "grid.shift_up": (0.0, 1.0),
 }
+
+# Ticket 18 owns a bounded legacy Search profile. Ticket 113's wider fold-local
+# research catalogue is a separate contract and must not silently expand it.
+APPROVED_SEARCH_PARAMETERS = tuple(DEFAULT_BOUNDS)
 
 DSR_THRESHOLD = 0.95
 
@@ -518,8 +505,16 @@ def _candidate_cycle_provenance_is_valid(result: dict[str, Any]) -> bool:
 
 def _development_input(base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return a candidate base containing only verified development candles."""
-    spec = deepcopy(base)
-    data = spec.get("data") if isinstance(spec.get("data"), dict) else {}
+    source_spec = dict(base)
+    source_data = source_spec.get("data") if isinstance(source_spec.get("data"), dict) else {}
+    source_records = source_data.get("records")
+    normalization_spec = dict(source_spec)
+    normalization_spec["data"] = {
+        key: value for key, value in source_data.items() if key != "records"
+    }
+    spec = normalize_research_spec(normalization_spec)
+    data = {**spec.get("data", {}), "records": source_records}
+    spec["data"] = data
     records = data.get("records")
     if not isinstance(records, list):
         return spec, {
@@ -538,19 +533,15 @@ def _development_input(base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, 
     source_start = data.get("start") or records[0].get("timestamp")
     if source_start is None:
         raise ValueError("candidate source start is missing")
-    development_records, raw_window_contract = slice_development_records(
-        records,
-        source_start=(
-            declared_contract.get("source", {}).get("start")
-            if isinstance(declared_contract, dict)
-            else source_start
-        ),
-        training_months=TRAIN_MONTHS,
-        rolling_folds=ROLLING_FOLDS,
-        test_months=TEST_MONTHS,
-        require_within_development=isinstance(declared_contract, dict),
-    )
     if isinstance(declared_contract, dict):
+        development_records, _ = slice_development_records(
+            records,
+            source_start=declared_contract.get("source", {}).get("start"),
+            training_months=TRAIN_MONTHS,
+            rolling_folds=ROLLING_FOLDS,
+            test_months=TEST_MONTHS,
+            require_within_development=True,
+        )
         split = verify_pre_sliced_development(
             development_records,
             declared_contract,
@@ -560,12 +551,12 @@ def _development_input(base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, 
         )
     else:
         split = split_records(
-            development_records,
+            records,
             training_months=TRAIN_MONTHS,
             rolling_folds=ROLLING_FOLDS,
             test_months=TEST_MONTHS,
             source_start=source_start,
-            source_end=raw_window_contract["source"]["end_exclusive"],
+            source_end=data.get("end_exclusive"),
             source_origin_identity=data.get("source_dataset_id"),
             source_dataset_identity=(
                 data.get("dataset_identity") or data.get("source_dataset_identity")
@@ -602,7 +593,6 @@ def select_candidates(
 ) -> dict[str, Any]:
     """Build the one stable candidate-selection artifact for development evidence."""
     execution_policy = conservative_execution_policy()
-    base = normalize_research_spec(base)
     ticket16 = ticket16 if isinstance(ticket16, dict) else {}
     ticket17 = ticket17 if isinstance(ticket17, dict) else {}
     development_base, data_window_contract = _development_input(base)
@@ -948,15 +938,32 @@ def select_candidates(
     independent_methodology = (
         independent_methodology if isinstance(independent_methodology, dict) else {}
     )
-    independent_handoff_eligible = bool(finalist) and independent_methodology.get(
-        "eligible"
-    ) is True
+    upstream_independent = (
+        independent_methodology.get("classification")
+        == "independent_out_of_sample_evidence"
+        and independent_methodology.get("eligible") is True
+        and independent_methodology.get("selection_exposed") is False
+    )
+    independent_handoff_eligible = bool(finalist) and upstream_independent
     methodology_reason = independent_methodology.get("reason")
-    if not independent_handoff_eligible and not methodology_reason:
-        methodology_reason = (
-            "No candidate passed all backend-owned eligibility gates."
-            if outcomes
-            else "No candidate was evaluated."
+    if not upstream_independent:
+        methodology_reason = methodology_reason or (
+            "Upstream evidence is not independently selected fold-local evidence."
+        )
+    elif not finalist:
+        rejected_reasons = sorted(
+            {
+                str(reason)
+                for outcome in outcomes
+                for reason in outcome.get("failure_reasons", [])
+            }
+        )
+        methodology_reason = "Upstream evidence is independently selected, but no Ticket 18 candidate passed all backend hard gates."
+        if rejected_reasons:
+            methodology_reason += " Reasons: " + "; ".join(rejected_reasons)
+    else:
+        methodology_reason = methodology_reason or (
+            "The candidate uses independent, past-only rolling fold selection."
         )
     artifact = {
         "schema": "candidate-selection-artifact/v1",
@@ -969,7 +976,7 @@ def select_candidates(
             "schema": "candidate-selection-methodology/v1",
             "independent_oos_evidence": {
                 "classification": "independent_out_of_sample_evidence"
-                if independent_handoff_eligible
+                if upstream_independent
                 else "not_independent_out_of_sample_evidence",
                 "eligible": independent_handoff_eligible,
                 "evidence_path": "ticket16_and_ticket17_rolling_primary",

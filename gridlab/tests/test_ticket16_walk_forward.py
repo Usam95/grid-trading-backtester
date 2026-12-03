@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timezone
 from decimal import Decimal
 from importlib import import_module
@@ -7,6 +8,11 @@ from importlib import import_module
 import pytest
 
 from gridlab.research.walk_forward import _fold_windows, walk_forward_evidence
+from gridlab.research.methodology import (
+    fold_selection_decision_identity,
+    independent_fold_local_evidence,
+    stable_identity,
+)
 from gridlab.core.models import Candle
 
 
@@ -198,6 +204,189 @@ def test_ticket113_fold_local_selection_is_past_only_and_methodology_paths_are_b
     assert evidence["methodology"]["locked_promotion_holdout"]["values_exposed"] is False
 
 
+def test_ticket113_accepts_a_search_admitted_regime_dimension_for_fold_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candles = _monthly_candles(60, start=datetime(2021, 7, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr(walk_forward_module, "run_backtest", _deterministic_candidate_backtest)
+    spec = _walk_forward_spec(candles)
+    spec["grid"]["adaptation_mode"] = "regime_aware"
+    candidates = [
+        {"grid.regime.gates.cooldown_bars": 0},
+        {"grid.regime.gates.cooldown_bars": 2},
+    ]
+
+    evidence = walk_forward_evidence(
+        spec,
+        {"grid.regime.gates.cooldown_bars": [0, 2]},
+        candidate_configurations=candidates,
+        methodology_context={"candidate_pool_result_independent": True},
+    )
+
+    assert evidence["methodology"]["independent_oos_evidence"]["eligible"] is True
+    assert evidence["methodology"]["parameter_space"]["candidate_configurations"] == candidates
+
+
+def test_ticket113_invalid_search_combinations_are_recorded_without_aborting_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candles = _monthly_candles(60, start=datetime(2021, 7, 1, tzinfo=timezone.utc))
+    executed_regime_candidates: list[tuple[int, int]] = []
+    spec = _walk_forward_spec(candles)
+    spec["grid"]["adaptation_mode"] = "regime_aware"
+
+    def checked_backtest(spec: dict, **kwargs) -> dict:
+        indicators = spec.get("grid", {}).get("regime", {}).get("indicators", {})
+        fast = int(indicators.get("fast_ema_period", 21))
+        slow = int(indicators.get("slow_ema_period", 42))
+        assert fast < slow
+        executed_regime_candidates.append((fast, slow))
+        return _deterministic_candidate_backtest(spec, **kwargs)
+
+    monkeypatch.setattr(walk_forward_module, "run_backtest", checked_backtest)
+    evidence = walk_forward_evidence(
+        spec,
+        {
+            "grid.regime.indicators.fast_ema_period": [10, 20],
+            "grid.regime.indicators.slow_ema_period": [15, 30],
+        },
+        methodology_context={"candidate_pool_result_independent": True},
+    )
+
+    evaluations = evidence["folds"][0]["selection"]["candidate_evaluations"]
+    invalid = [item for item in evaluations if item["status"] == "INVALID_CONFIGURATION"]
+    assert len(invalid) == 1
+    assert invalid[0]["parameters"] == {
+        "grid.regime.indicators.fast_ema_period": 20,
+        "grid.regime.indicators.slow_ema_period": 15,
+    }
+    assert invalid[0]["score"] is None
+    assert "fast_ema_period must be less than slow_ema_period" in invalid[0][
+        "failure_reasons"
+    ][0]
+    assert (20, 15) not in executed_regime_candidates
+    assert evidence["methodology"]["independent_oos_evidence"]["eligible"] is True
+    assert independent_fold_local_evidence(evidence)[0] is True
+
+    misclassified = deepcopy(evidence)
+    first_fold = misclassified["folds"][0]
+    selection = first_fold["selection"]
+    bad_evaluation = next(
+        item
+        for item in selection["candidate_evaluations"]
+        if item["status"] == "INVALID_CONFIGURATION"
+    )
+    bad_evaluation["status"] = "COMPLETED"
+    bad_evaluation["failure_reasons"] = []
+    bad_evaluation["score"] = -1.0
+    selection["decision_identity"] = fold_selection_decision_identity(
+        training_data_identity=selection["training_data_identity"],
+        parameter_space_identity=selection["parameter_space_identity"],
+        selection_policy_identity=selection["selection_policy_identity"],
+        candidate_evaluations=selection["candidate_evaluations"],
+        selected_params=first_fold["selected_params"],
+    )
+    payload = {key: value for key, value in misclassified.items() if key != "identity"}
+    misclassified["identity"]["artifact_id"] = stable_identity("sha256", payload)
+    misclassified["identity"]["report_id"] = stable_identity(
+        "sha256", {"report": payload}
+    )
+
+    eligible, reason = independent_fold_local_evidence(misclassified)
+
+    assert eligible is False
+    assert "misclassifies an invalid candidate configuration" in reason
+
+
+def test_ticket113_optimistic_fill_candidate_is_recorded_and_cannot_qualify(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candles = _monthly_candles(60, start=datetime(2021, 7, 1, tzinfo=timezone.utc))
+    executed_fill_modes: list[str] = []
+
+    def conservative_backtest(spec: dict, **kwargs) -> dict:
+        mode = spec.get("fill", {}).get("mode", "conservative")
+        assert mode == "conservative"
+        executed_fill_modes.append(mode)
+        return _deterministic_candidate_backtest(spec, **kwargs)
+
+    monkeypatch.setattr(walk_forward_module, "run_backtest", conservative_backtest)
+    evidence = walk_forward_evidence(
+        _walk_forward_spec(candles),
+        {"fill.mode": ["conservative", "optimistic"]},
+        methodology_context={"candidate_pool_result_independent": True},
+    )
+
+    evaluations = evidence["folds"][0]["selection"]["candidate_evaluations"]
+    invalid = next(item for item in evaluations if item["status"] == "INVALID_CONFIGURATION")
+    assert invalid["parameters"] == {"fill.mode": "optimistic"}
+    assert invalid["score"] is None
+    assert "research evidence requires conservative fill mode" in invalid[
+        "failure_reasons"
+    ][0]
+    assert set(executed_fill_modes) == {"conservative"}
+    assert evidence["methodology"]["independent_oos_evidence"]["eligible"] is False
+    assert independent_fold_local_evidence(evidence)[0] is False
+
+
+def test_ticket113_undefined_scores_do_not_select_an_invalid_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candles = _monthly_candles(60, start=datetime(2021, 7, 1, tzinfo=timezone.utc))
+    spec = _walk_forward_spec(candles)
+    spec["grid"]["adaptation_mode"] = "regime_aware"
+    executed: list[tuple[int, int]] = []
+
+    def undefined_score_backtest(candidate_spec: dict, **_kwargs) -> dict:
+        indicators = candidate_spec.get("grid", {}).get("regime", {}).get("indicators", {})
+        fast = int(indicators.get("fast_ema_period", 21))
+        slow = int(indicators.get("slow_ema_period", 42))
+        assert fast < slow
+        executed.append((fast, slow))
+        return {"metrics": {"deflated_sharpe": None}, "trades": []}
+
+    monkeypatch.setattr(walk_forward_module, "run_backtest", undefined_score_backtest)
+    evidence = walk_forward_evidence(
+        spec,
+        {
+            "grid.regime.indicators.fast_ema_period": [10, 20],
+            "grid.regime.indicators.slow_ema_period": [15, 30],
+        },
+        methodology_context={"candidate_pool_result_independent": True},
+    )
+
+    fold = evidence["folds"][0]
+    evaluations = fold["selection"]["candidate_evaluations"]
+    assert evaluations[0]["status"] == "COMPLETED"
+    assert fold["selected_params"] == evaluations[0]["parameters"]
+    assert all(fast < slow for fast, slow in executed)
+    assert fold["selection"]["qualified_for_independent_oos"] is False
+    assert evidence["methodology"]["independent_oos_evidence"]["eligible"] is False
+
+
+def test_ticket113_all_invalid_configurations_fail_before_out_of_sample_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candles = _monthly_candles(60, start=datetime(2021, 7, 1, tzinfo=timezone.utc))
+    spec = _walk_forward_spec(candles)
+    spec["grid"]["adaptation_mode"] = "regime_aware"
+    monkeypatch.setattr(
+        walk_forward_module,
+        "run_backtest",
+        lambda *_args, **_kwargs: pytest.fail("invalid candidates must not be replayed"),
+    )
+
+    with pytest.raises(ValueError, match="no valid fold-local candidate configuration"):
+        walk_forward_evidence(
+            spec,
+            {
+                "grid.regime.indicators.fast_ema_period": [20, 30],
+                "grid.regime.indicators.slow_ema_period": [10, 15],
+            },
+            methodology_context={"candidate_pool_result_independent": True},
+        )
+
+
 def test_ticket113_later_test_data_mutation_cannot_change_earlier_fold_selection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -218,18 +407,58 @@ def test_ticket113_later_test_data_mutation_cannot_change_earlier_fold_selection
     original = walk_forward_evidence(original_spec, {"grid.levels": [8, 12]}, **kwargs)
     mutated = walk_forward_evidence(changed_spec, {"grid.levels": [8, 12]}, **kwargs)
 
-    assert [fold["selected_params"] for fold in original["folds"][:7]] == [
-        fold["selected_params"] for fold in mutated["folds"][:7]
-    ]
-    assert original["folds"][0]["selection"]["training_data_identity"] == (
-        mutated["folds"][0]["selection"]["training_data_identity"]
+    for path in ("folds", "expanding_sensitivity"):
+        assert original[path][:7] == mutated[path][:7]
+        assert original[path][7]["data_identities"]["test"]["dataset_identity"] != (
+            mutated[path][7]["data_identities"]["test"]["dataset_identity"]
+        )
+        assert original[path][7]["results"]["final_equity"] != (
+            mutated[path][7]["results"]["final_equity"]
+        )
+
+
+@pytest.mark.parametrize("mutation", ["range_identity", "outside_development"])
+def test_ticket113_independent_gate_rejects_resealed_fold_boundary_claims(
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: str,
+) -> None:
+    candles = _monthly_candles(60, start=datetime(2021, 7, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr(walk_forward_module, "run_backtest", _deterministic_candidate_backtest)
+    evidence = walk_forward_evidence(
+        _walk_forward_spec(candles),
+        {"grid.levels": [8, 12]},
+        candidate_configurations=[{"grid.levels": 8}, {"grid.levels": 12}],
+        methodology_context={"candidate_pool_result_independent": True},
     )
-    assert original["folds"][7]["data_identities"]["test"]["dataset_identity"] != (
-        mutated["folds"][7]["data_identities"]["test"]["dataset_identity"]
+    if mutation == "range_identity":
+        evidence["folds"][0]["data_identities"]["training"]["range_identity"] = "forged-range"
+        expected_reason = "range identities do not match"
+    else:
+        evidence["folds"][0]["training"]["start"] = "2021-10-01T00:00:00+00:00"
+        expected_reason = "fixed 24-month/3-month calendar geometry"
+    payload = {key: value for key, value in evidence.items() if key != "identity"}
+    evidence["identity"]["artifact_id"] = stable_identity("sha256", payload)
+    evidence["identity"]["report_id"] = stable_identity("sha256", {"report": payload})
+
+    eligible, reason = independent_fold_local_evidence(evidence)
+
+    assert eligible is False
+    assert expected_reason in reason
+
+
+def test_ticket113_rejects_data_or_allocation_parameter_paths_before_loading_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        walk_forward_module,
+        "_build_data",
+        lambda _spec: pytest.fail("unapproved candidate paths must be rejected before data access"),
     )
-    assert original["folds"][7]["results"]["final_equity"] != (
-        mutated["folds"][7]["results"]["final_equity"]
-    )
+    spec = _walk_forward_spec(_monthly_candles(60))
+
+    for path in ("data.records", "initial_cash"):
+        with pytest.raises(ValueError, match="outside the approved research search space"):
+            walk_forward_evidence(spec, {path: ["mutation"]})
 
 
 def test_ticket113_raw_holdout_ohlc_is_not_read_for_fold_evidence(
@@ -237,9 +466,21 @@ def test_ticket113_raw_holdout_ohlc_is_not_read_for_fold_evidence(
 ) -> None:
     candles = _monthly_candles(60, start=datetime(2021, 7, 1, tzinfo=timezone.utc))
     spec = _walk_forward_spec(candles)
+    spec["data"]["dataset_identity"] = "backend-source-dataset:ticket113"
     actual_build_data = walk_forward_module._build_data
     build_lengths: list[int] = []
     holdout_start = datetime(2025, 7, 1, tzinfo=timezone.utc)
+
+    class HoldoutRowMustNotBeCopied(dict):
+        def __deepcopy__(self, _memo):
+            pytest.fail("locked holdout candle was copied")
+
+    spec["data"]["records"] = [
+        HoldoutRowMustNotBeCopied(record)
+        if datetime.fromisoformat(record["timestamp"]) >= holdout_start
+        else record
+        for record in spec["data"]["records"]
+    ]
 
     def checked_build_data(value):
         records = value.data["records"]
@@ -270,6 +511,49 @@ def test_ticket113_raw_holdout_ohlc_is_not_read_for_fold_evidence(
     assert evidence["data_window_contract"]["locked_holdout"]["start"] == "2025-07-01T00:00:00+00:00"
     assert evidence["methodology"]["locked_promotion_holdout"]["status"] == "NOT_EVALUATED"
     assert evidence["methodology"]["locked_promotion_holdout"]["values_read"] is False
+    holdout = evidence["data_window_contract"]["locked_holdout"]
+    assert holdout["dataset_identity"] is not None
+    assert holdout["range_identity"] is not None
+
+
+def test_ticket113_candidate_gate_rejects_misclassified_and_exposed_fold_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candles = _monthly_candles(60, start=datetime(2021, 7, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr(walk_forward_module, "run_backtest", _deterministic_candidate_backtest)
+    evidence = walk_forward_evidence(
+        _walk_forward_spec(candles),
+        {"grid.levels": [8, 12]},
+        candidate_configurations=[{"grid.levels": 8}, {"grid.levels": 12}],
+        methodology_context={"candidate_pool_result_independent": True},
+    )
+    assert independent_fold_local_evidence(evidence)[0] is True
+
+    for mutation, expected in (
+        ("frozen", "genuine fold-local selection"),
+        ("exposed", "selection exposure"),
+    ):
+        changed = {**evidence, "folds": [dict(fold) for fold in evidence["folds"]]}
+        changed["folds"][0] = {
+            **changed["folds"][0],
+            "selection": dict(changed["folds"][0]["selection"]),
+        }
+        if mutation == "frozen":
+            changed["folds"][0]["selection"]["classification"] = (
+                "frozen_configuration_historical_evaluation"
+            )
+        else:
+            changed["folds"][0]["selection"]["selection_exposed"] = True
+        payload = {key: value for key, value in changed.items() if key != "identity"}
+        changed["identity"] = {
+            **evidence["identity"],
+            "artifact_id": stable_identity("sha256", payload),
+            "report_id": stable_identity("sha256", {"report": payload}),
+        }
+
+        eligible, reason = independent_fold_local_evidence(changed)
+        assert eligible is False
+        assert expected in reason
 
 
 def test_ticket16_requires_common_allocation_denominator() -> None:

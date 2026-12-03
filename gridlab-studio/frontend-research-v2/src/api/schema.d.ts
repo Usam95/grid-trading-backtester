@@ -1739,6 +1739,10 @@ export interface components {
             identity: {
                 [key: string]: string;
             };
+            /** Methodology */
+            methodology?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Promotion Allowed
              * @constant
@@ -4121,6 +4125,7 @@ export interface components {
             dataset_identity: string;
             /** Engine Configuration Identity */
             engine_configuration_identity: string;
+            fold_selection?: components["schemas"]["PanelRobustnessFoldSelectionContract"] | null;
             /** Job Id */
             job_id: string;
             /** Panel Execution Identity */
@@ -4140,6 +4145,67 @@ export interface components {
          */
         PanelRobustnessEvidenceBody: {
             base?: components["schemas"]["BacktestRequest"];
+        };
+        /**
+         * PanelRobustnessFoldSelectionContract
+         * @description Immutable, pre-outcome candidate pool for Ticket 113 fold selection.
+         */
+        PanelRobustnessFoldSelectionContract: {
+            /** Candidate Configuration Identity */
+            candidate_configuration_identity: string;
+            /** Candidate Configurations */
+            candidate_configurations: {
+                [key: string]: unknown;
+            }[];
+            /** Candidate Configurations Identity */
+            candidate_configurations_identity: string;
+            /**
+             * Candidate Pool Result Independent
+             * @default true
+             */
+            candidate_pool_result_independent: boolean;
+            /**
+             * Candidate Pool Source
+             * @default normalized_search_parameter_space/v1
+             * @enum {string}
+             */
+            candidate_pool_source: "normalized_search_parameter_space/v1" | "frozen_configuration/v1";
+            /** Parameter Space */
+            parameter_space: {
+                [key: string]: unknown[];
+            };
+            /** Parameter Space Identity */
+            parameter_space_identity: string;
+            /**
+             * Schema
+             * @default ticket113-fold-selection-contract/v1
+             * @constant
+             */
+            schema: "ticket113-fold-selection-contract/v1";
+            /** Search Dataset Identity */
+            search_dataset_identity: string;
+            /** Search Family Identity */
+            search_family_identity: string;
+            /**
+             * Search Range End Exclusive
+             * Format: date-time
+             */
+            search_range_end_exclusive: string;
+            /** Search Range Identity */
+            search_range_identity: string;
+            /**
+             * Search Range Start
+             * Format: date-time
+             */
+            search_range_start: string;
+            /** Search Request Identity */
+            search_request_identity: string;
+            /** Selection Policy */
+            selection_policy: {
+                [key: string]: unknown;
+            };
+            /** Selection Policy Identity */
+            selection_policy_identity: string;
         };
         /** PanelRobustnessJob */
         PanelRobustnessJob: {
@@ -5364,6 +5430,10 @@ export interface components {
             job_id?: string | null;
             /** Job Status */
             job_status?: string | null;
+            /** Methodology */
+            methodology?: {
+                [key: string]: unknown;
+            };
             /** Panel Symbols */
             panel_symbols?: {
                 [key: string]: unknown;

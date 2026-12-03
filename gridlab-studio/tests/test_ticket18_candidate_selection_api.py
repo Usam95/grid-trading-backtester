@@ -103,6 +103,7 @@ def test_ticket103_unverified_candidate_handoff_cannot_create_a_holdout_freeze()
     with pytest.raises(ValueError):
         HoldoutFreeze.from_candidate_handoff(
             ticket16_artifact={},
+            ticket17_artifact={},
             candidate_selection_artifact=payload,
             execution_identities={},
         )

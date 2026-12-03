@@ -138,6 +138,7 @@ def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selectio
         "search_range_end_exclusive": "2020-01-01T00:00:00+00:00",
         "parameter_space_identity": "search-space-59",
         "candidate_configurations_identity": "search-candidates-59",
+        "candidate_pool_source": "normalized_search_parameter_space/v1",
     }
 
     def deterministic_run(spec, *, include_trades=True, **_kwargs):
@@ -163,6 +164,9 @@ def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selectio
     assert result["status"] == "VERIFIED"
     walk_forward = result["walk_forward"]
     assert walk_forward["methodology"]["independent_oos_evidence"]["eligible"] is True
+    assert walk_forward["methodology"]["selection_policy"]["candidate_source"] == (
+        base["panel_fold_selection_contract"]["candidate_pool_source"]
+    )
     assert walk_forward["methodology"]["development_search"]["family_identity"] == "search-family-59"
     assert all(
         fold["selected_params"] == {"grid.levels": 12}
@@ -179,15 +183,18 @@ def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selectio
 
 
 def test_ticket17_supports_progress_and_cancellation() -> None:
-    stages: list[str] = []
+    stages: list[tuple[str, float]] = []
 
     with pytest.raises(EvidenceCancelled):
         panel_regime_adverse_evidence(
             _base(),
-            progress=lambda stage, fraction: stages.append(stage),
+            progress=lambda stage, fraction: stages.append((stage, fraction)),
             should_cancel=lambda: len(stages) >= 2,
         )
     assert stages, "cancellation must not prevent progress being reported"
+    assert any("candidate" in stage for stage, _fraction in stages), (
+        "cancellation should be checked inside fold-local candidate evaluation"
+    )
 
 
 # --- The defect this ticket exists to fix --------------------------------

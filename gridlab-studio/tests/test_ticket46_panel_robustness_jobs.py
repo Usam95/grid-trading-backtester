@@ -949,8 +949,14 @@ def test_ticket59_panel_input_never_snapshots_ready_locked_holdout(
         "sequence_identity": series["resampling"]["sequence_identity"],
     }
     assert locked_holdout["status"] == "NOT_EVALUATED"
+    assert locked_holdout["values_read"] is False
     assert locked_holdout["values_exposed"] is False
     assert "dataset_identity" not in locked_holdout
+
+    from gridlab.research.panel_robustness import _development_panel_data
+
+    _, accepted_contracts = _development_panel_data(base, ("BTCEUR",))
+    assert accepted_contracts["BTCEUR"]["development"]["status"] == "READY"
 
 
 def test_ticket59_panel_identity_cannot_reuse_ticket46_full_window_cache(
@@ -972,7 +978,7 @@ def test_ticket59_panel_identity_cannot_reuse_ticket46_full_window_cache(
     ticket46_identity = identity_for(resolved)
 
     assert development_only_identity.code == (
-        "gridlab/ticket-59/development-only-panel-robustness-job/v4"
+        "gridlab/ticket-59/development-only-panel-robustness-job/v5"
     )
     assert development_only_identity.cache_key != ticket46_identity.cache_key
 

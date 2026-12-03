@@ -20,6 +20,7 @@ import {
   RegimeAdaptationEvidence,
   RobustnessAuditEvidence,
   WalkForwardEvidence,
+  WalkForwardMethodologyEvidence,
 } from "./CandidateEvidenceSections";
 import {
   DEFAULT_RESULTS_QUERY,
@@ -1117,6 +1118,7 @@ function RobustnessEvidence({
         Binding: {evidence.binding_status === "bound" ? "bound to this exact candidate" : "unavailable"} · {evidence.binding_reason}
       </p>
       <CandidateCalendarReadinessEvidence readiness={evidence.calendar_readiness} />
+      <WalkForwardMethodologyEvidence value={robustness.methodology} />
       <dl className="result-card__facts" aria-label="Robustness evidence classification">
         <div><dt>Evidence freshness</dt><dd>{freshness}</dd></div>
         <div><dt>Evidence kind</dt><dd>{textValue(robustness.provenance_kind)}</dd></div>

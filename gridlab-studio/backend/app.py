@@ -3158,6 +3158,7 @@ def _resolve_candidate_panel_binding(
             selection=selection,
             archive=cast(dict[str, Any], archives.get(refresh=False)),
             search_job=job,
+            selected_trial=trial,
         )
     except (CandidateBindingError, ValueError) as exc:
         return selected, None, str(exc)

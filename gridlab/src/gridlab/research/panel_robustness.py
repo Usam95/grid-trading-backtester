@@ -51,11 +51,11 @@ from gridlab.research.execution_policy import (
 from gridlab.research.execution_identity import execution_configuration_identity
 from gridlab.research.development_holdout import (
     DERIVATION_POLICY,
-    slice_development_records,
     split_records,
     verify_pre_sliced_development,
     window_month_counts,
 )
+from gridlab.research.methodology import stable_identity
 from gridlab.research.regime_classifiers import (
     TrendParameters,
     VolatilityParameters,
@@ -119,6 +119,11 @@ REQUIRED_INVARIANTS = (
 )
 REQUIRED_HARD_GATE_MANIFEST = (
     {"name": "panel_breadth", "path": "panel.breadth_rule.passed", "check": "true"},
+    {
+        "name": "independent_fold_local_panel_breadth",
+        "path": "methodology.panel_candidate_eligibility.passed",
+        "check": "true",
+    },
     {
         "name": "positive_regime_cells",
         "path": "gates.positive_regime_cells.passed",
@@ -262,14 +267,18 @@ def _development_panel_data(
     base: dict[str, Any], symbols: tuple[str, ...]
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Split each declared source series once before any Ticket 17 computation."""
-    panel_data = copy.deepcopy(base.get("panel_data") or {})
+    source_panel_data = base.get("panel_data") or {}
+    panel_data = {
+        symbol: dict(series) if isinstance(series, dict) else series
+        for symbol, series in source_panel_data.items()
+    }
     proposed = str(base.get("symbol") or "").upper()
     if (
         proposed not in panel_data
         and isinstance(base.get("data"), dict)
         and base["data"].get("records")
     ):
-        panel_data[proposed] = copy.deepcopy(base["data"])
+        panel_data[proposed] = dict(base["data"])
     panel_contract = base.get("panel_contract") or {}
     coverage_window = panel_contract.get("coverage_window") or {}
     contracts: dict[str, dict[str, Any]] = {}
@@ -308,20 +317,13 @@ def _development_panel_data(
                     source_start = records[0].get("timestamp")
                 if source_start is None:
                     raise ValueError("panel source start is missing")
-                development_records, raw_window_contract = slice_development_records(
-                    records,
-                    source_start=source_start,
-                    training_months=TRAIN_MONTHS,
-                    rolling_folds=ROLLING_FOLDS,
-                    test_months=TEST_MONTHS,
-                )
                 split = split_records(
-                    development_records,
+                    records,
                     training_months=TRAIN_MONTHS,
                     rolling_folds=ROLLING_FOLDS,
                     test_months=TEST_MONTHS,
                     source_start=source_start,
-                    source_end=raw_window_contract["source"]["end_exclusive"],
+                    source_end=source_end,
                     source_origin_identity=(
                         series.get("source_dataset_id") or series.get("source_dataset_identity")
                     ),
@@ -539,6 +541,8 @@ def _panel_symbol_result(
     symbol: str,
     records: Records,
     space: dict[str, Any],
+    *,
+    progress: Callable[[str, float], None] | None = None,
 ) -> dict[str, Any]:
     """Run the real Ticket 16 machinery for one panel symbol, or fail closed."""
     if not records:
@@ -589,6 +593,8 @@ def _panel_symbol_result(
         candidate_configurations = (
             candidate_configurations
             if isinstance(candidate_configurations, list)
+            and len(candidate_configurations) >= 2
+            and (fold_selection or {}).get("candidate_pool_result_independent") is True
             else None
         )
         methodology_context = None
@@ -616,13 +622,18 @@ def _panel_symbol_result(
                     "candidate_configurations_identity": fold_selection.get(
                         "candidate_configurations_identity"
                     ),
+                "candidate_pool_source": fold_selection.get(
+                    "candidate_pool_source"
+                ),
                 },
+            "candidate_source": fold_selection.get("candidate_pool_source"),
             }
         evidence = walk_forward_evidence(
             spec,
             space,
             candidate_configurations=candidate_configurations,
             methodology_context=methodology_context,
+            progress=progress,
         )
     except (ValueError, KeyError) as exc:
         # Recorded, never swallowed: an unexplained gap must be visible.
@@ -774,6 +785,34 @@ def _panel_methodology(
         )
         if missing:
             reason += " Ineligible symbols: " + ", ".join(missing) + "."
+    economic_symbols = {
+        str(item.get("symbol"))
+        for item in symbol_results
+        if item.get("rolling_passed") is True and item.get("expanding_passed") is True
+    }
+    independent_symbols = {
+        str(item.get("symbol"))
+        for item in symbols
+        if item.get("eligible") is True
+    }
+    joint_panel_symbols = sorted(
+        set(canonical_panel_symbols) & economic_symbols & independent_symbols
+    )
+    joint_proposed = (
+        proposed_symbol in economic_symbols and proposed_symbol in independent_symbols
+    )
+    candidate_eligible = len(joint_panel_symbols) >= REQUIRED_PANEL_SYMBOLS and joint_proposed
+    candidate_reason = (
+        "The proposed symbol and required panel breadth pass both independent fold-local "
+        "selection and the existing rolling/expanding economic gates."
+        if candidate_eligible
+        else (
+            f"Candidate handoff requires {REQUIRED_PANEL_SYMBOLS} canonical symbols and the "
+            f"proposed symbol to pass both independent fold-local selection and the existing "
+            f"rolling/expanding economic gates; {len(joint_panel_symbols)} panel symbols and "
+            f"proposed={joint_proposed} qualify."
+        )
+    )
     search_exposure = None
     if fold_contract is not None:
         search_exposure = {
@@ -795,7 +834,14 @@ def _panel_methodology(
         }
     proposed_contract = data_window_contracts.get(proposed_symbol) or {}
     locked_holdout = proposed_contract.get("locked_holdout") or {}
-    return {
+    proposed_development = proposed_contract.get("development") or {}
+    proposed_spec = _spec_for(base, proposed_symbol, _records(base, proposed_symbol))
+    bound_execution_configuration_identity = execution_configuration_identity(
+        proposed_spec,
+        development_dataset_identity=proposed_development.get("dataset_identity"),
+        interval=proposed_contract.get("interval"),
+    )
+    methodology = {
         "schema": "ticket113-panel-methodology/v1",
         "classifications": {
             "frozen_configuration_historical_evaluation": "COMPUTED"
@@ -829,11 +875,29 @@ def _panel_methodology(
             "proposed_symbol": proposed_symbol,
             "proposed_symbol_eligible": proposed_eligible,
         },
+        "panel_candidate_eligibility": {
+            "classification": "independent_fold_local_and_economic_panel_breadth",
+            "passed": candidate_eligible,
+            "required_symbol_count": REQUIRED_PANEL_SYMBOLS,
+            "eligible_symbol_count": len(joint_panel_symbols),
+            "eligible_symbols": joint_panel_symbols,
+            "proposed_symbol": proposed_symbol,
+            "proposed_symbol_eligible": joint_proposed,
+            "reason": candidate_reason,
+        },
         "candidate_configuration_identity": (
             fold_contract.get("candidate_configuration_identity")
             if fold_contract
             else None
         ),
+        "evidence_binding": {
+            "execution_configuration_identity": bound_execution_configuration_identity,
+            "development_dataset_identity": proposed_development.get("dataset_identity"),
+        },
+        "evidence_binding": {
+            "execution_configuration_identity": bound_execution_configuration_identity,
+            "development_dataset_identity": proposed_development.get("dataset_identity"),
+        },
         "development_search": search_exposure
         or {"status": "NOT_BOUND", "reason": "no backend Search identity was supplied"},
         "symbol_results": symbols,
@@ -862,6 +926,10 @@ def _panel_methodology(
             "values_exposed": False,
         },
     }
+    methodology["identity"] = stable_identity(
+        "ticket113-panel-methodology/v1", methodology
+    )
+    return methodology
 
 
 def _execution_budget(
@@ -869,10 +937,15 @@ def _execution_budget(
     *,
     space: dict[str, Any],
     candidate_configurations: Any,
+    candidate_pool_result_independent: bool,
     primary_path_executed: bool,
 ) -> dict[str, Any]:
     """Report the canonical run count added by fold-local candidate scoring."""
-    if isinstance(candidate_configurations, list):
+    if (
+        candidate_pool_result_independent
+        and isinstance(candidate_configurations, list)
+        and len(candidate_configurations) >= 2
+    ):
         candidate_count = len(candidate_configurations)
     else:
         domain_sizes = [
@@ -891,6 +964,8 @@ def _execution_budget(
     producer_runs = 2 + len(STRESS_NAMES) if primary_path_executed else 0
     return {
         "fold_candidate_evaluation_runs": candidate_evaluation_runs,
+        "fold_candidate_count": candidate_count,
+        "candidate_pool_result_independent": candidate_pool_result_independent,
         "fold_test_evaluation_runs": fold_test_runs,
         "producer_evaluation_runs": producer_runs,
         "engine_runs": candidate_evaluation_runs + fold_test_runs + producer_runs,
@@ -924,6 +999,7 @@ def _development_only_walk_forward_contract(
     }
     result["locked_holdout"].update(
         status="NOT_EVALUATED",
+        values_read=False,
         values_exposed=False,
     )
     result["source_dataset_identity"] = development_identity
@@ -1269,7 +1345,17 @@ def panel_regime_adverse_evidence(
     measured cost and says so explicitly.
     """
     started = time.monotonic()
-    base = normalize_research_spec(copy.deepcopy(base or {}))
+    raw_base = dict(base or {})
+    raw_panel_data = raw_base.pop("panel_data", None)
+    raw_data = raw_base.get("data") if isinstance(raw_base.get("data"), dict) else {}
+    raw_records = raw_data.get("records")
+    normalization_base = dict(raw_base)
+    normalization_base["data"] = {
+        key: value for key, value in raw_data.items() if key != "records"
+    }
+    base = normalize_research_spec(normalization_base)
+    base["data"] = {**base.get("data", {}), "records": raw_records}
+    base["panel_data"] = raw_panel_data or {}
     space = base.get("panel_space") or {}
     proposed = str(base.get("symbol") or PANEL_SYMBOLS[0]).upper()
     canonical_panel_symbols = tuple(PANEL_SYMBOLS)
@@ -1288,7 +1374,18 @@ def panel_regime_adverse_evidence(
     symbol_results: list[dict[str, Any]] = []
     for index, symbol in enumerate(symbols):
         _tick(f"panel:{symbol}", 0.6 * index / max(len(symbols), 1))
-        symbol_results.append(_panel_symbol_result(base, symbol, _records(base, symbol), space))
+        symbol_results.append(
+            _panel_symbol_result(
+                base,
+                symbol,
+                _records(base, symbol),
+                space,
+                progress=lambda stage, fraction, index=index: _tick(
+                    stage,
+                    0.6 * (index + fraction) / max(len(symbols), 1),
+                ),
+            )
+        )
 
     methodology = _panel_methodology(
         base,
@@ -1372,6 +1469,9 @@ def panel_regime_adverse_evidence(
                         candidate_configurations=base.get(
                             "panel_candidate_configurations"
                         ),
+                        candidate_pool_result_independent=(base.get(
+                            "panel_fold_selection_contract"
+                        ) or {}).get("candidate_pool_result_independent") is True,
                         primary_path_executed=False,
                     ),
                     "measured_seconds": round(elapsed, 3),
@@ -1399,6 +1499,7 @@ def panel_regime_adverse_evidence(
             "methodology": methodology,
             "panel": {
                 "symbols": list(symbols),
+                "evaluation_symbols": list(symbols),
                 "canonical_panel_symbols": list(canonical_panel_symbols),
                 "proposed_symbol": proposed,
                 "breadth_rule": {
@@ -1706,6 +1807,9 @@ def panel_regime_adverse_evidence(
                     candidate_configurations=base.get(
                         "panel_candidate_configurations"
                     ),
+                    candidate_pool_result_independent=(base.get(
+                        "panel_fold_selection_contract"
+                    ) or {}).get("candidate_pool_result_independent") is True,
                     primary_path_executed=True,
                 ),
                 "measured_seconds": round(elapsed, 3),
@@ -1731,6 +1835,7 @@ def panel_regime_adverse_evidence(
         "methodology": methodology,
         "panel": {
             "symbols": list(symbols),
+            "evaluation_symbols": list(symbols),
             "canonical_panel_symbols": list(canonical_panel_symbols),
             "proposed_symbol": proposed,
             "breadth_rule": {
@@ -1884,11 +1989,11 @@ def panel_regime_adverse_evidence(
         "report_id": _identity("sha256", artifact),
         "schema_identity": _identity("schema", "panel-regime-adverse-evidence/v1"),
         "configuration_identity": _configuration_identity(primary_spec),
-        "execution_configuration_identity": execution_configuration_identity(
-            primary_spec,
-            development_dataset_identity=primary_development.get("dataset_identity"),
-            interval=primary_window_contract.get("interval"),
-        ),
-        "development_dataset_identity": primary_development.get("dataset_identity"),
+        "execution_configuration_identity": methodology["evidence_binding"][
+            "execution_configuration_identity"
+        ],
+        "development_dataset_identity": methodology["evidence_binding"][
+            "development_dataset_identity"
+        ],
     }
     return artifact

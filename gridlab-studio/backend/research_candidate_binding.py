@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import types
 import typing
 from dataclasses import dataclass
@@ -161,8 +162,9 @@ def _fold_selection_contract(
     candidate_ordinal: int,
     candidate_configuration_identity: str,
     selection: ResearchDataSelection,
+    selected_trial: Any | None = None,
 ) -> dict[str, Any]:
-    """Bind only pre-outcome Search broad candidates for fold-local selection."""
+    """Bind Search space separately from its frozen selected configuration."""
     if search_job is None:
         raise CandidateBindingError(
             "backend Search plan is unavailable; independent fold-local candidates cannot be bound"
@@ -171,10 +173,6 @@ def _fold_selection_contract(
     identity = search_job.identity
     if search_job.project_id != project_id or identity.project != project_id:
         raise CandidateBindingError("Search family belongs to a different project")
-    if preview.execution_mode != "parameter_search":
-        raise CandidateBindingError(
-            "selected-configuration Search has no parameter space for fold-local selection"
-        )
     if (
         preview.dataset_identity != selection.dataset_identity
         or preview.range_identity != selection.range_identity
@@ -190,14 +188,10 @@ def _fold_selection_contract(
         domain.path: copy.deepcopy(domain.values)
         for domain in preview.normalized_domains
     }
-    if not parameter_space or any(not values for values in parameter_space.values()):
-        raise CandidateBindingError(
-            "Search plan has no normalized discrete parameter space for fold-local selection"
-        )
-
-    selected_trial = next(
-        (trial for trial in search_job.trials if trial.ordinal == candidate_ordinal),
-        None,
+    if any(not isinstance(values, list) or not values for values in parameter_space.values()):
+        raise CandidateBindingError("Search plan contains an empty normalized parameter domain")
+    selected_trial = selected_trial or next(
+        (trial for trial in search_job.trials if trial.ordinal == candidate_ordinal), None
     )
     if (
         selected_trial is None
@@ -206,42 +200,49 @@ def _fold_selection_contract(
         raise CandidateBindingError(
             "selected candidate does not match the backend Search trial ledger"
         )
-
-    broad_budget = preview.stage_budgets.get(
-        "broad_exploration", preview.generated_trial_count
-    )
-    broad = sorted(
-        (
-            trial
-            for trial in search_job.trials
-            if trial.ordinal < broad_budget
-            and trial.static_feasibility is not None
-            and trial.static_feasibility.feasible is True
-            and set(trial.parameters) == set(parameter_space)
-            and all(
-                value in parameter_space[path]
-                for path, value in trial.parameters.items()
-            )
-        ),
-        key=lambda trial: trial.ordinal,
-    )
-    unique: dict[str, dict[str, Any]] = {}
-    for trial in broad:
-        key = json.dumps(
-            trial.parameters, sort_keys=True, default=str, separators=(",", ":")
-        )
-        unique.setdefault(key, copy.deepcopy(trial.parameters))
-    candidates = list(unique.values())
-    if len(candidates) > MAX_FOLD_LOCAL_CANDIDATES:
-        indexes = [
-            round(index * (len(candidates) - 1) / (MAX_FOLD_LOCAL_CANDIDATES - 1))
-            for index in range(MAX_FOLD_LOCAL_CANDIDATES)
-        ]
-        candidates = [candidates[index] for index in indexes]
-    if len(candidates) < 2:
+    selected_parameters = getattr(selected_trial, "parameters", {})
+    if not isinstance(selected_parameters, dict) or set(selected_parameters) != set(parameter_space):
         raise CandidateBindingError(
-            "Search family has fewer than two statically feasible broad candidates for fold-local selection"
+            "selected candidate parameters do not match the normalized Search plan"
         )
+    if any(value not in parameter_space[path] for path, value in selected_parameters.items()):
+        raise CandidateBindingError(
+            "selected candidate parameters fall outside the normalized Search plan"
+        )
+
+    normalized_domains = [
+        (
+            path,
+            sorted(
+                values,
+                key=lambda value: json.dumps(
+                    value, sort_keys=True, default=str, separators=(",", ":")
+                ),
+            ),
+        )
+        for path, values in sorted(parameter_space.items())
+    ]
+    total_candidates = math.prod(len(values) for _, values in normalized_domains)
+    sample_count = min(total_candidates, MAX_FOLD_LOCAL_CANDIDATES)
+    sample_indexes = (
+        [
+            round(index * (total_candidates - 1) / (sample_count - 1))
+            for index in range(sample_count)
+        ]
+        if sample_count > 1
+        else list(range(sample_count))
+    )
+    candidates: list[dict[str, Any]] = []
+    for flat_index in sample_indexes:
+        remainder = flat_index
+        candidate: dict[str, Any] = {}
+        for path, values in reversed(normalized_domains):
+            candidate[path] = values[remainder % len(values)]
+            remainder //= len(values)
+        candidates.append({path: candidate[path] for path, _ in normalized_domains})
+    independent_pool = (
+        preview.execution_mode == "parameter_search" and total_candidates >= 2
+    )
 
     parameter_space_identity = content_identity(
         "ticket113-parameter-space/v1", parameter_space
@@ -250,18 +251,23 @@ def _fold_selection_contract(
         "name": "fold-local-grid-search/v1",
         "objective": "deflated_sharpe",
         "maximize": True,
-        "candidate_source": "search_broad_exploration_without_outcomes/v1",
+        "candidate_source": (
+            "normalized_search_parameter_space/v1"
+            if preview.execution_mode == "parameter_search"
+            else "selected_search_candidate/v1"
+        ),
         "candidate_limit": MAX_FOLD_LOCAL_CANDIDATES,
-        "candidate_sampling": "evenly-spaced-canonical-ordinal/v1",
+        "candidate_sampling": "evenly-spaced-canonical-parameter-product/v1",
         "training_boundary": "training_end_at_test_start_exclusive/v1",
         "tie_break": "canonical-parameter-json-ascending/v1",
         "search_results_used_for_candidate_pool": False,
-        "static_feasibility_used_for_candidate_pool": True,
+        "static_feasibility_used_for_candidate_pool": False,
+        "candidate_count": len(candidates),
+        "candidate_pool_result_independent": independent_pool,
     }
     candidates_identity = content_identity(
         "ticket113-candidate-configurations/v1",
         {
-            "search_family_identity": preview.family_identity,
             "parameter_space_identity": parameter_space_identity,
             "selection_policy": selection_policy,
             "candidate_configurations": candidates,
@@ -290,7 +296,12 @@ def _fold_selection_contract(
         "candidate_configuration_identity": candidate_configuration_identity,
         "selection_policy": selection_policy,
         "selection_policy_identity": selection_policy_identity,
-        "candidate_pool_result_independent": True,
+        "candidate_pool_source": (
+            "normalized_search_parameter_space/v1"
+            if independent_pool
+            else "frozen_configuration/v1"
+        ),
+        "candidate_pool_result_independent": independent_pool,
     }
 
 
@@ -307,6 +318,7 @@ def bind_candidate_panel_job(
     selection: ResearchDataSelection,
     archive: dict[str, Any],
     search_job: ResearchSearchJob | None = None,
+    selected_trial: Any | None = None,
 ) -> CandidatePanelBinding:
     """Derive the exact Ticket 17 request and identity for one Search candidate."""
     if (
@@ -331,6 +343,7 @@ def bind_candidate_panel_job(
         candidate_ordinal=candidate_ordinal,
         candidate_configuration_identity=trial_configuration_identity,
         selection=selection,
+        selected_trial=selected_trial,
     )
 
     window_request = PanelRobustnessJobRequest(

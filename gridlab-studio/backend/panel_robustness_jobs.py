@@ -35,7 +35,7 @@ from gridlab.research.development_holdout import (
 )
 
 
-PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = "gridlab/ticket-59/development-only-panel-robustness-job/v4"
+PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = "gridlab/ticket-59/development-only-panel-robustness-job/v5"
 TARGET_INTERVAL = "1d"
 SOURCE_INTERVAL = "1m"
 FINAL_PARTIAL_BUCKET_POLICY = "drop"
@@ -857,6 +857,7 @@ def build_panel_robustness_base(
             "required_months": development_contract["locked_holdout"]["required_months"],
             "status": "NOT_EVALUATED",
             "archive_status": item.holdout_status,
+            "values_read": False,
             "values_exposed": False,
         }
         series["development_holdout_contract"] = development_contract

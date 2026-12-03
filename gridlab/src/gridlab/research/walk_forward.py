@@ -9,13 +9,12 @@ scores is the honest signal of robustness.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import math
-from dataclasses import asdict
+from dataclasses import fields
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any
+from typing import Any, Callable
 
 from gridlab.api.facade import BacktestSpec, _build_data, run_backtest
 from gridlab.core.models import Candle
@@ -33,6 +32,13 @@ from gridlab.research.development_holdout import (
     window_month_counts,
 )
 from gridlab.research.execution_identity import execution_configuration_identity
+from gridlab.research.methodology import (
+    candidate_evaluation_key,
+    configuration_validation_failure,
+    fold_selection_decision_identity,
+    stable_identity,
+)
+from gridlab.research.parameter_space import APPROVED_RESEARCH_PARAMETER_PATHS
 
 
 ROLLING_FOLDS = 8
@@ -71,8 +77,7 @@ def _development_month_count() -> int:
 
 
 def _stable_identity(kind: str, value: Any) -> str:
-    payload = json.dumps(value, sort_keys=True, default=str, separators=(",", ":"))
-    return f"{kind}:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
+    return stable_identity(kind, value)
 
 
 def _fold_windows(candles: list[Candle]) -> list[dict[str, Any]]:
@@ -303,19 +308,12 @@ def _fold_result(
         "test_data_identity": test_identity,
     }
     if isinstance(bound_selection.get("candidate_evaluations"), list):
-        bound_selection["decision_identity"] = _stable_identity(
-            "fold-local-selection-decision/v1",
-            {
-                "training_data_identity": training_identity,
-                "parameter_space_identity": bound_selection.get(
-                    "parameter_space_identity"
-                ),
-                "selection_policy_identity": bound_selection.get(
-                    "selection_policy_identity"
-                ),
-                "candidate_evaluations": bound_selection["candidate_evaluations"],
-                "selected_params": params,
-            },
+        bound_selection["decision_identity"] = fold_selection_decision_identity(
+            training_data_identity=training_identity,
+            parameter_space_identity=bound_selection.get("parameter_space_identity"),
+            selection_policy_identity=bound_selection.get("selection_policy_identity"),
+            candidate_evaluations=bound_selection["candidate_evaluations"],
+            selected_params=params,
         )
     return {
         "fold": window["fold"],
@@ -398,6 +396,7 @@ def walk_forward_evidence(
     objective: str = "deflated_sharpe",
     candidate_configurations: list[dict[str, Any]] | None = None,
     methodology_context: dict[str, Any] | None = None,
+    progress: Callable[[str, float], None] | None = None,
 ) -> dict[str, Any]:
     """Produce the Ticket 16 rolling/expanding evidence bundle.
 
@@ -409,6 +408,16 @@ def walk_forward_evidence(
     if isinstance(space, dict):
         space = ParamSpace(space)
     normalized_space = copy.deepcopy(space.space)
+    invalid_paths = sorted(
+        str(path)
+        for path in normalized_space
+        if path not in APPROVED_RESEARCH_PARAMETER_PATHS
+    )
+    if invalid_paths:
+        raise ValueError(
+            "fold-local parameter paths are outside the approved research search space: "
+            + ", ".join(invalid_paths)
+        )
     if candidate_configurations is not None:
         if not normalized_space or len(candidate_configurations) < 2:
             raise ValueError(
@@ -428,7 +437,16 @@ def walk_forward_evidence(
             raise ValueError(
                 "independent fold-local selection requires at least two unique candidates"
             )
-    base = normalize_research_spec(_spec_dict(base_spec))
+    raw_spec = _spec_dict(base_spec)
+    raw_data_input = raw_spec.get("data") if isinstance(raw_spec.get("data"), dict) else {}
+    raw_records = raw_data_input.get("records")
+    declared_source_end = raw_data_input.get("end_exclusive")
+    normalization_input = dict(raw_spec)
+    normalization_input["data"] = {
+        key: value for key, value in raw_data_input.items() if key != "records"
+    }
+    base = normalize_research_spec(normalization_input)
+    base["data"] = {**base.get("data", {}), "records": raw_records}
     initial_cash = Decimal(str(base.get("initial_cash", 10_000.0)))
     required_allocation = Decimal(str(COMMON_ALLOCATION_USDT))
     if initial_cash != required_allocation:
@@ -437,7 +455,6 @@ def walk_forward_evidence(
             f"USDT; received {float(initial_cash)}"
         )
     raw_data = base.get("data") if isinstance(base.get("data"), dict) else {}
-    raw_records = raw_data.get("records")
     if not isinstance(raw_records, list) or not raw_records:
         raise ValueError(
             "walk-forward evidence requires backend-owned development candle records"
@@ -469,7 +486,50 @@ def walk_forward_evidence(
         test_months=TEST_MONTHS,
         require_within_development=isinstance(declared_window_contract, dict),
     )
-    raw_data = copy.deepcopy(raw_data)
+    raw_locked_holdout = raw_window_contract["locked_holdout"]
+    holdout_start = _utc_datetime(raw_locked_holdout["start"])
+    holdout_end = _utc_datetime(raw_locked_holdout["end_exclusive"])
+    raw_holdout_months = {
+        month_start(_utc_datetime(
+            record.timestamp if isinstance(record, Candle) else record["timestamp"]
+        ))
+        for record in raw_records
+        if holdout_start
+        <= _utc_datetime(
+            record.timestamp if isinstance(record, Candle) else record["timestamp"]
+        )
+        < holdout_end
+    }
+    expected_holdout_months = [
+        add_months(holdout_start, offset)
+        for offset in range(int(raw_locked_holdout["required_months"]))
+    ]
+    missing_holdout_months = [
+        value.strftime("%Y-%m")
+        for value in expected_holdout_months
+        if value not in raw_holdout_months
+    ]
+    calendar_facts = raw_data.get("calendar")
+    calendar_facts = calendar_facts if isinstance(calendar_facts, dict) else {}
+    missing_bucket_starts = calendar_facts.get("missing_bucket_starts")
+    has_missing_bucket_list = isinstance(missing_bucket_starts, list)
+    holdout_has_bucket_gap = has_missing_bucket_list and any(
+        holdout_start
+        <= _utc_datetime(value)
+        < holdout_end
+        for value in missing_bucket_starts
+    )
+    raw_holdout_calendar_complete = bool(
+        not missing_holdout_months
+        and not holdout_has_bucket_gap
+        and not (
+            calendar_facts.get("coverage_complete") is False
+            and not has_missing_bucket_list
+        )
+    )
+    raw_data = copy.deepcopy(
+        {key: value for key, value in raw_data.items() if key != "records"}
+    )
     raw_data["records"] = development_records
     if not isinstance(declared_window_contract, dict):
         raw_data["start"] = raw_window_contract["source"]["start"]
@@ -495,7 +555,7 @@ def walk_forward_evidence(
             rolling_folds=ROLLING_FOLDS,
             test_months=TEST_MONTHS,
             source_start=raw_data.get("start"),
-            source_end=raw_window_contract["source"]["end_exclusive"],
+            source_end=declared_source_end,
             source_origin_identity=(
                 raw_data.get("source_dataset_id")
             ),
@@ -515,11 +575,21 @@ def walk_forward_evidence(
         )
     window_contract = split.contract
     if not isinstance(declared_window_contract, dict):
+        locked_holdout = window_contract["locked_holdout"]
         window_contract["locked_holdout"].update(
-            status="NOT_EVALUATED",
-            dataset_identity=None,
-            range_identity=None,
-            sequence_identity=None,
+            # Readiness is established only from backend range identity and
+            # timestamp/calendar coverage. Holdout OHLC values remain unread;
+            # READY describes the sealed range contract, not an evaluation.
+            status=(
+                "READY"
+                if raw_holdout_calendar_complete
+                and locked_holdout.get("dataset_identity")
+                and locked_holdout.get("range_identity")
+                else "NOT_READY"
+            ),
+            observed_months=len(raw_holdout_months),
+            missing_months=missing_holdout_months,
+            calendar_complete=raw_holdout_calendar_complete,
             values_exposed=False,
             values_read=False,
         )
@@ -560,6 +630,15 @@ def walk_forward_evidence(
     candidate_pool = [
         unique_candidate_pool[key] for key in sorted(unique_candidate_pool)
     ]
+    planned_engine_runs = ROLLING_FOLDS * (2 * len(candidate_pool) + 3)
+    completed_engine_runs = 0
+
+    def report_engine_run(stage: str) -> None:
+        nonlocal completed_engine_runs
+        completed_engine_runs += 1
+        if progress is not None:
+            progress(stage, min(1.0, completed_engine_runs / planned_engine_runs))
+
     candidate_space_identity = _stable_identity(
         "candidate-space/v2",
         {
@@ -567,13 +646,17 @@ def walk_forward_evidence(
             "candidate_configurations": candidate_pool,
         },
     )
+    methodology_context = copy.deepcopy(methodology_context or {})
+    declared_candidate_source = methodology_context.get("candidate_source")
     selection_policy = {
         "name": "fold-local-grid-search/v1",
         "objective": objective,
         "maximize": True,
         "training_boundary": "training_end_at_test_start_exclusive/v1",
         "candidate_source": (
-            "backend-bound-search-broad-exploration-without-outcomes/v1"
+            declared_candidate_source
+            if isinstance(declared_candidate_source, str) and declared_candidate_source
+            else "backend-bound-search-broad-exploration-without-outcomes/v1"
             if candidate_configurations is not None
             else "declared-parameter-space/v1"
         ),
@@ -581,7 +664,6 @@ def walk_forward_evidence(
         "candidate_count": len(candidate_pool),
     }
     selection_policy_identity = _stable_identity("fold-selection-policy/v1", selection_policy)
-    methodology_context = copy.deepcopy(methodology_context or {})
     development_search = methodology_context.get("development_search")
     development_search = development_search if isinstance(development_search, dict) else None
     candidate_configuration_identity = methodology_context.get("candidate_configuration_identity")
@@ -597,8 +679,8 @@ def walk_forward_evidence(
     source_origin_identity = window_contract.get("source_origin_identity")
     candidate_pool_is_independent = (
         methodology_context.get("candidate_pool_result_independent") is True
-        if candidate_configurations is not None
-        else True
+        if "candidate_pool_result_independent" in methodology_context
+        else candidate_configurations is None
     )
 
     def path_selection(path: str, classification: str) -> dict[str, Any]:
@@ -636,10 +718,17 @@ def walk_forward_evidence(
             space,
             candidate_configurations,
             objective=objective,
+            progress=lambda completed, total: report_engine_run(
+                f"fold:{window['fold']}:rolling:candidate:{completed}/{total}"
+            ),
         )
         candidate_evaluations, finite_candidate_count = _candidate_evaluation_evidence(
             ranked
         )
+        if not any(row.get("evaluation_status") == "COMPLETED" for row in ranked):
+            raise ValueError(
+                f"fold {window['fold']} has no valid fold-local candidate configuration"
+            )
         rolling_qualified = len(candidate_pool) > 1 and finite_candidate_count >= 2
         rolling_fold_qualifications.append(rolling_qualified)
         selected = dict(ranked[0]["params"])
@@ -652,6 +741,7 @@ def walk_forward_evidence(
             include_trades=True,
             include_paired_cycle_evidence=True,
         )
+        report_engine_run(f"fold:{window['fold']}:rolling:test")
         test_records = _candles_to_records(test)
         rolling.append(
             _fold_result(
@@ -692,6 +782,9 @@ def walk_forward_evidence(
             space,
             candidate_configurations,
             objective=objective,
+            progress=lambda completed, total: report_engine_run(
+                f"fold:{window['fold']}:expanding:candidate:{completed}/{total}"
+            ),
         )
         sensitivity_evaluations, sensitivity_finite_count = _candidate_evaluation_evidence(
             sensitivity_ranked
@@ -706,6 +799,7 @@ def walk_forward_evidence(
             include_trades=True,
             include_paired_cycle_evidence=True,
         )
+        report_engine_run(f"fold:{window['fold']}:expanding:test")
         expanding_window = {
             **window,
             "training_start": windows[0]["training_start"],
@@ -754,6 +848,7 @@ def walk_forward_evidence(
             include_trades=True,
             include_paired_cycle_evidence=True,
         )
+        report_engine_run(f"fold:{window['fold']}:frozen:test")
         exposure = _selection_exposure(development_search, window)
         frozen.append(
             _fold_result(
@@ -870,6 +965,14 @@ def walk_forward_evidence(
         "candidate_space_identity": candidate_space_identity,
         "selection_policy_identity": selection_policy_identity,
     }
+    development_dataset_identity = window_contract["development"].get(
+        "dataset_identity"
+    )
+    bound_execution_configuration_identity = execution_configuration_identity(
+        base,
+        development_dataset_identity=development_dataset_identity,
+        interval=window_contract.get("interval"),
+    )
     frozen_exposure = [
         {
             "fold": fold["fold"],
@@ -884,6 +987,80 @@ def walk_forward_evidence(
         if isinstance(item["direct_interval_overlap"], bool)
         and isinstance(item["retrospective_selection_exposure"], bool)
     ]
+    methodology = {
+        "schema": "walk-forward-methodology/v1",
+        "classifications": {
+            "frozen_configuration_historical_evaluation": "COMPUTED",
+            "genuine_fold_local_parameter_selection": "COMPUTED"
+            if genuine_fold_local_selection
+            else "NOT_QUALIFIED",
+            "rolling_walk_forward_evaluation": "COMPUTED",
+            "expanding_window_sensitivity": "COMPUTED",
+            "development_search": "BOUND" if development_search else "NOT_BOUND",
+            "independent_out_of_sample_evidence": "ELIGIBLE"
+            if independent_oos_eligible
+            else "INELIGIBLE",
+            "locked_promotion_holdout": "SEALED_NOT_EVALUATED",
+        },
+        "candidate_configuration": {
+            "identity": candidate_configuration_identity,
+            "configuration": {
+                key: value
+                for key, value in base.items()
+                if key not in {"data", "development_holdout_contract", "development_holdout_contracts"}
+            },
+        },
+        "evidence_binding": {
+            "execution_configuration_identity": bound_execution_configuration_identity,
+            "development_dataset_identity": development_dataset_identity,
+        },
+        "parameter_space": {
+            "values": normalized_space,
+            "identity": candidate_space_identity,
+            "candidate_configurations": candidate_pool,
+        },
+        "selection_policy": {
+            **selection_policy,
+            "identity": selection_policy_identity,
+        },
+        "development_search": development_search
+        or {"status": "NOT_BOUND", "reason": "no backend Search identity was supplied"},
+        "independent_oos_evidence": independent_evidence,
+        "locked_promotion_holdout": {
+            "classification": "locked_promotion_holdout",
+            "status": "NOT_EVALUATED",
+            "range_readiness": summary["holdout"]["status"],
+            "start": summary["holdout"]["start"],
+            "end_exclusive": summary["holdout"]["end_exclusive"],
+            "values_read": False,
+            "values_exposed": False,
+        },
+        "frozen_candidate_exposure": {
+            "direct_interval_overlap_count": (
+                sum(item["direct_interval_overlap"] for item in verified_frozen_exposure)
+                if len(verified_frozen_exposure) == len(frozen_exposure)
+                else None
+            ),
+            "retrospective_selection_exposure_count": (
+                sum(
+                    item["retrospective_selection_exposure"]
+                    for item in verified_frozen_exposure
+                )
+                if len(verified_frozen_exposure) == len(frozen_exposure)
+                else None
+            ),
+            "unverified_fold_count": len(frozen_exposure) - len(verified_frozen_exposure),
+            "folds": frozen_exposure,
+        },
+        "path_identities": {
+            "rolling_primary": rolling[0]["path_identity"],
+            "expanding_sensitivity": expanding[0]["path_identity"],
+            "frozen_candidate_sensitivity": frozen[0]["path_identity"],
+        },
+    }
+    methodology["identity"] = stable_identity("walk-forward-methodology/v1", methodology)
+    if progress is not None:
+        progress("walk-forward:complete", 1.0)
     artifact = {
         "schema": "walk-forward-return-activity-evidence/v1",
         "provenance": {
@@ -907,75 +1084,7 @@ def walk_forward_evidence(
             "candidate_space_identity": candidate_space_identity,
             "selection_policy_identity": selection_policy_identity,
         },
-        "methodology": {
-            "schema": "walk-forward-methodology/v1",
-            "classifications": {
-                "frozen_configuration_historical_evaluation": "COMPUTED",
-                "genuine_fold_local_parameter_selection": "COMPUTED"
-                if genuine_fold_local_selection
-                else "NOT_QUALIFIED",
-                "rolling_walk_forward_evaluation": "COMPUTED",
-                "expanding_window_sensitivity": "COMPUTED",
-                "development_search": "BOUND"
-                if development_search
-                else "NOT_BOUND",
-                "independent_out_of_sample_evidence": "ELIGIBLE"
-                if independent_oos_eligible
-                else "INELIGIBLE",
-                "locked_promotion_holdout": "SEALED_NOT_EVALUATED",
-            },
-            "candidate_configuration": {
-                "identity": candidate_configuration_identity,
-                "configuration": {
-                    key: value
-                    for key, value in base.items()
-                    if key not in {"data", "development_holdout_contract", "development_holdout_contracts"}
-                },
-            },
-            "parameter_space": {
-                "values": normalized_space,
-                "identity": candidate_space_identity,
-                "candidate_configurations": candidate_pool,
-            },
-            "selection_policy": {
-                **selection_policy,
-                "identity": selection_policy_identity,
-            },
-            "development_search": development_search
-            or {"status": "NOT_BOUND", "reason": "no backend Search identity was supplied"},
-            "independent_oos_evidence": independent_evidence,
-            "locked_promotion_holdout": {
-                "classification": "locked_promotion_holdout",
-                "status": summary["holdout"]["status"],
-                "start": summary["holdout"]["start"],
-                "end_exclusive": summary["holdout"]["end_exclusive"],
-                "values_read": False,
-                "values_exposed": False,
-            },
-            "frozen_candidate_exposure": {
-                "direct_interval_overlap_count": (
-                    sum(item["direct_interval_overlap"] for item in verified_frozen_exposure)
-                    if len(verified_frozen_exposure) == len(frozen_exposure)
-                    else None
-                ),
-                "retrospective_selection_exposure_count": (
-                    sum(
-                        item["retrospective_selection_exposure"]
-                        for item in verified_frozen_exposure
-                    )
-                    if len(verified_frozen_exposure) == len(frozen_exposure)
-                    else None
-                ),
-                "unverified_fold_count": len(frozen_exposure)
-                - len(verified_frozen_exposure),
-                "folds": frozen_exposure,
-            },
-            "path_identities": {
-                "rolling_primary": rolling[0]["path_identity"],
-                "expanding_sensitivity": expanding[0]["path_identity"],
-                "frozen_candidate_sensitivity": frozen[0]["path_identity"],
-            },
-        },
+        "methodology": methodology,
         "validation_policy": {"random_cross_validation": "DISALLOWED", "outcome_aware_interval_removal": "DISALLOWED",
                                "missing_months": "FAIL_CLOSED"},
         "folds": rolling,
@@ -983,17 +1092,10 @@ def walk_forward_evidence(
         "frozen_candidate_sensitivity": frozen,
         "summary": summary,
     }
-    development_dataset_identity = window_contract["development"].get(
-        "dataset_identity"
-    )
     artifact["identity"] = {
         "artifact_id": _stable_identity("sha256", artifact),
         "report_id": _stable_identity("sha256", {"report": artifact}),
-        "execution_configuration_identity": execution_configuration_identity(
-            base,
-            development_dataset_identity=development_dataset_identity,
-            interval=window_contract.get("interval"),
-        ),
+        "execution_configuration_identity": bound_execution_configuration_identity,
         "development_dataset_identity": development_dataset_identity,
     }
     return artifact
@@ -1005,20 +1107,50 @@ def _rank_fold_candidates(
     candidate_configurations: list[dict[str, Any]] | None,
     *,
     objective: str,
+    progress: Callable[[int, int], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Rank only declared parameter sets using this fold's training records."""
-    if candidate_configurations is None:
+    if candidate_configurations is None and progress is None:
         ranked = grid_search(training_spec, space, objective=objective, maximize=True)
     else:
         ranked = []
-        for params in candidate_configurations:
+        candidates = (
+            candidate_configurations
+            if candidate_configurations is not None
+            else list(space.combinations())
+        )
+        for index, params in enumerate(candidates, start=1):
             candidate_spec = copy.deepcopy(training_spec)
             for key, value in params.items():
                 _set_path(candidate_spec, key, value)
-            candidate_spec["n_trials"] = len(candidate_configurations)
+            candidate_spec["n_trials"] = max(1, len(candidates))
+            configuration_failure = configuration_validation_failure(candidate_spec)
+            if configuration_failure is not None:
+                ranked.append(
+                    {
+                        "params": copy.deepcopy(params),
+                        "score": None,
+                        "metrics": {},
+                        "evaluation_status": "INVALID_CONFIGURATION",
+                        "failure_reasons": [configuration_failure],
+                    }
+                )
+                if progress is not None:
+                    progress(index, len(candidates))
+                continue
             result = run_backtest(candidate_spec, include_trades=False)
             metrics = result.get("metrics") or {}
-            ranked.append({"params": copy.deepcopy(params), "score": metrics.get(objective), "metrics": metrics})
+            ranked.append(
+                {
+                    "params": copy.deepcopy(params),
+                    "score": metrics.get(objective),
+                    "metrics": metrics,
+                    "evaluation_status": "COMPLETED",
+                    "failure_reasons": [],
+                }
+            )
+            if progress is not None:
+                progress(index, len(candidates))
 
     unique_ranked: dict[str, dict[str, Any]] = {}
     for row in ranked:
@@ -1029,17 +1161,14 @@ def _rank_fold_candidates(
         unique_ranked.setdefault(candidate_key, row)
     ranked = list(unique_ranked.values())
 
-    def rank_key(row: dict[str, Any]) -> tuple[int, float, str]:
-        params = row.get("params") or {}
-        canonical = json.dumps(params, sort_keys=True, default=str, separators=(",", ":"))
-        try:
-            score = float(row.get("score"))
-        except (TypeError, ValueError):
-            score = float("nan")
-        return (0, -score, canonical) if math.isfinite(score) else (1, 0.0, canonical)
-
     ranked.sort(
-        key=rank_key
+        key=lambda row: candidate_evaluation_key(
+            {
+                "parameters": row.get("params") or {},
+                "score": row.get("score"),
+                "status": row.get("evaluation_status"),
+            }
+        )
     )
     return ranked
 
@@ -1059,7 +1188,12 @@ def _candidate_evaluation_evidence(
             score = None
         else:
             finite_count += 1
-        evaluations.append({"parameters": params, "score": score})
+        evaluation = {"parameters": params, "score": score}
+        if isinstance(row.get("evaluation_status"), str):
+            evaluation["status"] = row["evaluation_status"]
+        if row.get("failure_reasons"):
+            evaluation["failure_reasons"] = copy.deepcopy(row["failure_reasons"])
+        evaluations.append(evaluation)
     return evaluations, finite_count
 
 
@@ -1125,8 +1259,8 @@ def _candles_to_records(candles: list[Candle]) -> list[dict]:
 
 def _spec_dict(spec: BacktestSpec | dict) -> dict:
     if isinstance(spec, BacktestSpec):
-        return asdict(spec)
-    return copy.deepcopy(spec)
+        return {field.name: getattr(spec, field.name) for field in fields(spec)}
+    return dict(spec)
 
 
 def walk_forward(base_spec: BacktestSpec | dict, space: ParamSpace | dict,

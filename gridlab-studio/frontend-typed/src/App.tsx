@@ -1382,6 +1382,52 @@ function EvidenceSection({
   );
 }
 
+function MethodologyEvidenceSummary({
+  title,
+  artifact,
+}: {
+  title: string;
+  artifact?: EvidenceArtifact;
+}) {
+  const methodology = evidenceRecord(evidenceRecord(artifact).methodology);
+  if (Object.keys(methodology).length === 0) return null;
+  const classifications = evidenceRecord(methodology.classifications);
+  const independent = evidenceRecord(methodology.independent_oos_evidence);
+  const exposureBySymbol = evidenceRecord(methodology.frozen_candidate_exposure);
+  const proposedSymbol = String(independent.proposed_symbol ?? "");
+  const exposure = Object.prototype.hasOwnProperty.call(exposureBySymbol, proposedSymbol)
+    ? evidenceRecord(exposureBySymbol[proposedSymbol])
+    : exposureBySymbol;
+  const developmentSearch = evidenceRecord(methodology.development_search);
+  const holdout = evidenceRecord(methodology.locked_promotion_holdout);
+  const rows = [
+    ["Frozen-configuration historical evaluation", classifications.frozen_configuration_historical_evaluation],
+    ["Genuine fold-local parameter selection", classifications.genuine_fold_local_parameter_selection],
+    ["Rolling walk-forward evaluation", classifications.rolling_walk_forward_evaluation],
+    ["Expanding-window sensitivity", classifications.expanding_window_sensitivity],
+    ["Development Search", classifications.development_search],
+    ["Independent out-of-sample evidence", independent.classification ?? classifications.independent_out_of_sample_evidence],
+    ["Locked promotion holdout", classifications.locked_promotion_holdout],
+  ] as const;
+  return (
+    <section className="focus-card" aria-label={title}>
+      <h3>{title}</h3>
+      <dl className="identity-grid">
+        {rows.map(([label, classification]) => (
+          <div key={label}><dt>{label}</dt><dd>{evidenceText(classification, "classification unavailable")}</dd></div>
+        ))}
+        <div><dt>Independent evidence eligibility</dt><dd>{evidenceText(independent.eligible, "unknown")}</dd></div>
+        <div><dt>Eligibility reason</dt><dd>{evidenceText(independent.reason, "Backend reason unavailable")}</dd></div>
+        <div><dt>Frozen candidate direct interval overlaps</dt><dd>{evidenceText(exposure.direct_interval_overlap_count, "not reported")}</dd></div>
+        <div><dt>Frozen candidate retrospective selection exposures</dt><dd>{evidenceText(exposure.retrospective_selection_exposure_count, "not reported")}</dd></div>
+        <div><dt>Development Search family</dt><dd>{evidenceText(developmentSearch.family_identity, "not bound")}</dd></div>
+        <div><dt>Development Search range</dt><dd>{evidenceText(developmentSearch.range_start, "not bound")} – {evidenceText(developmentSearch.range_end_exclusive, "not bound")}</dd></div>
+        <div><dt>Locked holdout values read</dt><dd>{evidenceText(holdout.values_read, "not reported")}</dd></div>
+      </dl>
+    </section>
+  );
+}
+
 function EvidenceAuditView({
   research,
   configuration,
@@ -1470,15 +1516,8 @@ function EvidenceAuditView({
 
   const walkSummary = evidenceRecord(evidenceRecord(walkForward).summary);
   const walkSelection = evidenceRecord(evidenceRecord(walkForward).selection);
-  const walkMethodology = evidenceRecord(evidenceRecord(walkForward).methodology);
-  const walkIndependent = evidenceRecord(walkMethodology.independent_oos_evidence);
   const robustness = evidenceRecord(panelRobustness);
   const panel = evidenceRecord(robustness.panel);
-  const panelMethodology = evidenceRecord(robustness.methodology);
-  const panelIndependent = evidenceRecord(panelMethodology.independent_oos_evidence);
-  const panelFrozenExposure = evidenceRecord(
-    evidenceRecord(panelMethodology.frozen_candidate_exposure)[String(panel.proposed_symbol ?? "")],
-  );
   const regimes = evidenceRecord(robustness.regimes);
   const adaptation = evidenceRecord(robustness.adaptation);
   const stress = evidenceRecord(robustness.stress);
@@ -1498,7 +1537,7 @@ function EvidenceAuditView({
         <div className="summary-grid"><article><span>Policy</span><strong>8 chronological folds</strong></article><article><span>Window</span><strong>24 months → 3 months</strong></article><article><span>Allocation</span><strong>250 common denominator</strong></article><article><span>Random CV</span><strong>DISALLOWED</strong></article></div>
         {walkForward && <>
           <div className="gate-strip"><article className="gate gate-pass"><strong>{evidenceText(walkSummary.fold_count, "8")}</strong><span>Folds completed</span><p>Exact fold identities are preserved in the artifact.</p></article><article className="gate gate-pass"><strong>{evidenceText(walkSummary.linked_annualized_return)}</strong><span>Linked annualized return</span><p>Flow-adjusted result from the backend report.</p></article></div>
-          <div className="production-provenance"><div><strong>Fold-local selection</strong><span>{evidenceText(evidenceRecord(walkMethodology.classifications).genuine_fold_local_parameter_selection, "classification unavailable")}</span></div><div><strong>Independent out-of-sample evidence</strong><span>{evidenceText(walkIndependent.classification, "classification unavailable")} · {evidenceText(walkIndependent.reason, "Backend reason unavailable")}</span></div><div><strong>Frozen candidate exposure</strong><span>{evidenceText(evidenceRecord(walkMethodology.frozen_candidate_exposure).direct_interval_overlap_count, "—")} direct overlaps · {evidenceText(evidenceRecord(walkMethodology.frozen_candidate_exposure).retrospective_selection_exposure_count, "—")} retrospective exposures</span></div></div>
+          <MethodologyEvidenceSummary title="Ticket 16 backend methodology" artifact={walkForward} />
           <div className="production-provenance"><div><strong>Primary path</strong><span>{evidenceText(walkSelection.primary_path, "rolling_primary")}</span></div><div><strong>Expanding sensitivity</strong><span>{walkSelection.expanding_influences_primary === false ? "Expanding sensitivity does not select the primary path" : "Influence status unavailable"}</span></div><div><strong>Artifact identity</strong><code>{evidenceText(evidenceRecord(walkForward).identity && evidenceRecord(evidenceRecord(walkForward).identity).artifact_id)}</code></div></div>
           <details><summary>Show fold evidence</summary><div className="production-provenance">{evidenceArray(walkForward.folds).map((fold) => { const training = evidenceRecord(fold.training); const test = evidenceRecord(fold.test); const results = evidenceRecord(fold.results); return <div key={evidenceText(fold.fold)}><strong>Fold {evidenceText(fold.fold)}</strong><span>{evidenceText(training.start)} → {evidenceText(test.end_exclusive)} · return {evidenceText(results.flow_adjusted_return)} · cycles {evidenceText(results.completed_cycles)}</span></div>; })}</div></details>
         </>}
@@ -1509,7 +1548,7 @@ function EvidenceAuditView({
         {panelRobustnessJob && <section className="focus-card"><div className="result-heading"><div><p className="eyebrow">Durable Ticket 17 job</p><h3>{panelRobustnessJob.status} · {panelRobustnessJob.phase}</h3><p>{selectedDataset?.symbol ?? draft?.symbol ?? "Selected symbol"} · {panelRobustnessJob.progress}% · {panelRobustnessJob.elapsed_seconds}s elapsed</p></div>{activePanelRobustnessJob(panelRobustnessJob) && <button type="button" title="Cancellation takes effect at the next phase checkpoint, not instantly — any in-flight sub-run finishes first." onClick={() => onCancelPanelRobustness(panelRobustnessJob.id)}>Cancel job</button>}</div>{panelRobustnessJob.error && <p className="error" role="alert">{panelRobustnessJob.error}</p>}{panelRobustnessJob.cache_hit && <p className="note">Cached computed artifact reused from job {panelRobustnessJob.cached_from_job_id}.</p>}</section>}
         {panelRobustness && <EvidenceSection artifact={panelRobustness}>
           <div className="summary-grid"><article><span>Panel</span><strong>{evidenceText(panel.symbols && Array.isArray(panel.symbols) ? panel.symbols.length : 0)} symbols</strong></article><article><span>Proposed symbol</span><strong>{evidenceText(panel.proposed_symbol)}</strong></article><article><span>Regime cells</span><strong>Nine analytical regime cells</strong></article><article><span>Adaptation</span><strong>Five trading adaptation states</strong></article></div>
-          <div className="production-provenance"><div><strong>Fold-local selection</strong><span>{evidenceText(evidenceRecord(panelMethodology.classifications).genuine_fold_local_parameter_selection, "classification unavailable")}</span></div><div><strong>Independent out-of-sample evidence</strong><span>{evidenceText(panelIndependent.classification, "classification unavailable")} · {evidenceText(panelIndependent.reason, "Backend reason unavailable")}</span></div><div><strong>Development Search</strong><span>{evidenceText(evidenceRecord(panelMethodology.development_search).family_identity, "not bound")}</span></div><div><strong>Frozen candidate exposure</strong><span>{evidenceText(panelFrozenExposure.direct_interval_overlap_count, "—")} direct overlaps · {evidenceText(panelFrozenExposure.retrospective_selection_exposure_count, "—")} retrospective exposures</span></div></div>
+          <MethodologyEvidenceSummary title="Ticket 17 backend methodology" artifact={panelRobustness} />
           <div className="production-provenance"><div><strong>Breadth gate</strong><span>{evidenceText(evidenceRecord(panel.breadth_rule).symbols_passing)} / {evidenceText(evidenceRecord(panel.breadth_rule).required_symbols)} symbols · {evidenceRecord(panel.breadth_rule).passed ? "PASSED" : "FAILED"}</span></div><div><strong>Regime/adaptation boundary</strong><span>{regimes.analytical_cells_separate_from_adaptation_states ? "Analytical cells remain separate from trading adaptation states" : "Boundary unavailable"}</span></div><div><strong>Adaptation coverage</strong><span>{states.join(" · ")}</span></div></div>
           <details><summary>Show nine regime cells</summary><div className="production-provenance">{cells.map((cell) => <div key={evidenceText(cell.cell)}><strong>{evidenceText(cell.cell)}</strong><span>{cell.status === "VERIFIED" ? <>flow-adjusted return {evidenceText(cell.flow_adjusted_return)} · {evidenceText(cell.calendar_months)} month(s) · drawdown {evidenceText(evidenceRecord(cell.risk).max_drawdown)}</> : <>not observed · {evidenceText(cell.reason)}</>}</span></div>)}</div><p className="note">{regimes.coverage_complete ? "Every analytical cell was observed in the declared calendar." : evidenceText(regimes.coverage_note)}</p></details>
           <details><summary>Show adverse execution settings</summary><div className="production-provenance">{stresses.map((item) => <div key={evidenceText(item.name)}><strong>{evidenceText(item.name)}</strong><span>{evidenceText(evidenceRecord(item.assumption).description)} · result {evidenceText(item.result)} vs baseline {evidenceText(item.baseline_result)} · {item.within_risk === false ? "FAILED RISK" : "within risk"}{item.changed_execution_path === false ? " · SETTING DID NOT BIND" : ""}</span></div>)}</div><p><strong>{evidenceRecord(stress.combined).positive && evidenceRecord(stress.combined).terminal_stop === false ? "Combined stress remains positive · no terminal stop" : "Combined stress gate failed"}</strong></p></details>
@@ -1558,22 +1597,16 @@ function CandidateSelectionView({
   const trials = evidenceArray(artifact?.trials);
   const upstream = evidenceRecord(artifact?.upstream);
   const dsr = evidenceRecord(artifact?.dsr);
-  const ticket16Methodology = evidenceRecord(evidenceRecord(ticket16Artifact).methodology);
-  const ticket16Independent = evidenceRecord(ticket16Methodology.independent_oos_evidence);
-  const ticket17Methodology = evidenceRecord(evidenceRecord(ticket17Artifact).methodology);
-  const ticket17Independent = evidenceRecord(ticket17Methodology.independent_oos_evidence);
-  const candidateMethodology = evidenceRecord(artifact?.methodology);
-  const candidateIndependent = evidenceRecord(candidateMethodology.independent_oos_evidence);
   const dimensions = Array.isArray(artifact?.searchable_parameters) ? artifact.searchable_parameters.map(String).join(" · ") : "—";
   return <section className="candidate-selection">
     {error && <p className="error" role="alert">{error}</p>}
+    <section className="focus-card" aria-labelledby="backend-methodology-heading"><h2 id="backend-methodology-heading">Backend evidence methodology</h2><p>The classifications, exposure counts, and eligibility reasons below come from the sealed backend evidence.</p><MethodologyEvidenceSummary title="Ticket 16" artifact={ticket16Artifact} /><MethodologyEvidenceSummary title="Ticket 17" artifact={ticket17Artifact} />{artifact && <MethodologyEvidenceSummary title="Candidate handoff" artifact={artifact} />}</section>
     <section className="focus-card"><div className="result-heading"><div><h2>Ticket 20 handoff status</h2><p>Results are visibly development-only, non-holdout, and non-promotion evidence.</p></div><button type="button" disabled={!base || !research.runCandidateSelection || !ticket16Artifact || !ticket17Artifact} onClick={() => void run()}>Run bounded search</button></div>
       {(!ticket16Artifact || !ticket17Artifact) && <p className="note">Run and review Ticket 16 and Ticket 17 in Evidence &amp; audit before candidate selection. The browser will pass those exact backend artifacts into the bounded search.</p>}
       <EvidenceSection artifact={ticket17Artifact}>
         <div className="summary-grid"><article><span>Status</span><strong>{value("status", "NOT RUN")}</strong></article><article><span>Seed / budget</span><strong>{artifact ? `${value("seed")} / ${value("trial_budget")}` : "—"}</strong></article><article><span>Trial family</span><strong><code>{value("trial_family_identity")}</code></strong></article><article><span>Ticket 20 eligible</span><strong>{artifact?.ticket20_handoff_eligible ? "YES" : "NO"}</strong></article></div>
       </EvidenceSection>
     </section>
-    <section className="focus-card" aria-labelledby="backend-methodology-heading"><h2 id="backend-methodology-heading">Backend evidence methodology</h2><p>The classifications and reasons below come from the sealed backend evidence.</p><div className="production-provenance"><div><strong>Ticket 16 classification</strong><span>{evidenceText(ticket16Independent.classification, "classification unavailable")}</span><p>{evidenceText(ticket16Independent.reason, "Backend reason unavailable")}</p></div><div><strong>Ticket 17 classification</strong><span>{evidenceText(ticket17Independent.classification, "classification unavailable")}</span><p>{evidenceText(ticket17Independent.reason, "Backend reason unavailable")}</p></div>{artifact && <div><strong>Candidate handoff classification</strong><span>{evidenceText(candidateIndependent.classification, "classification unavailable")}</span><p>{evidenceText(candidateIndependent.reason, "Backend reason unavailable")}</p></div>}</div></section>
     <section className="focus-card"><h2>Backend-owned evidence and search dimensions</h2><div className="summary-grid"><article><span>Ticket 16 upstream</span><strong><code>{String(upstream?.ticket16_artifact_id ?? "—")}</code></strong></article><article><span>Ticket 17 upstream</span><strong><code>{String(upstream?.ticket17_artifact_id ?? "—")}</code></strong></article><article><span>DSR confidence</span><strong>{String(dsr?.threshold ?? "0.95 threshold")}</strong></article><article><span>Dimensions</span><strong>{dimensions}</strong></article></div><p>Fixed assumptions, gates, DSR, ranking, and rejection reasons are calculated by the backend. The browser cannot change thresholds, search space, or finalist selection.</p>{artifact && <details><summary>Show trial outcomes ({trials.length})</summary><div className="production-provenance">{trials.map((trial) => <div key={String(trial.ordinal)}><strong>{String(trial.outcome)}</strong><span>{JSON.stringify(trial.parameters)} · {evidenceStringArray(trial.failure_reasons).join(", ") || "no failure"}</span></div>)}</div></details>}</section>
     {artifact && <section className="focus-card" aria-labelledby="candidate-handoff-heading">
       <div className="result-heading">

@@ -2132,6 +2132,7 @@ class ResearchCandidateRobustnessEvidence(_Block):
     regime_cells: list[dict[str, Any]] = Field(default_factory=list)
     adaptation_states: list[dict[str, Any]] = Field(default_factory=list)
     walk_forward: Optional[dict[str, Any]] = None
+    methodology: dict[str, Any] = Field(default_factory=dict)
     attribution: dict[str, Any] = Field(default_factory=dict)
     gates: list[ResearchCandidateGate] = Field(default_factory=list)
     gate_outcome: Optional[Literal["PASSED", "FAILED", "NOT_EVALUATED"]] = None
@@ -2245,15 +2246,15 @@ class PanelRobustnessFoldSelectionContract(_Block):
     selection_policy: dict[str, Any]
     selection_policy_identity: str = Field(min_length=1)
     candidate_pool_source: Literal[
-        "search_broad_exploration_without_outcomes/v1"
-    ] = "search_broad_exploration_without_outcomes/v1"
-    candidate_pool_result_independent: Literal[True] = True
+        "normalized_search_parameter_space/v1", "frozen_configuration/v1"
+    ] = "normalized_search_parameter_space/v1"
+    candidate_pool_result_independent: bool = True
 
     @model_validator(mode="after")
     def range_is_valid(self) -> "PanelRobustnessFoldSelectionContract":
         if self.search_range_end_exclusive <= self.search_range_start:
             raise ValueError("Search range must be a non-empty half-open interval")
-        if len(self.candidate_configurations) < 2:
+        if self.candidate_pool_result_independent and len(self.candidate_configurations) < 2:
             raise ValueError("fold-local selection requires at least two candidates")
         return self
 
@@ -4325,6 +4326,7 @@ class CandidateSelectionArtifact(_Block):
     recommended_candidate: Optional[dict[str, Any]]
     rejected_candidates: list[dict[str, Any]]
     finalist_rationale: Optional[str]
+    methodology: Optional[dict[str, Any]] = None
     ticket20_handoff_eligible: bool
     identity: dict[str, str]
 
