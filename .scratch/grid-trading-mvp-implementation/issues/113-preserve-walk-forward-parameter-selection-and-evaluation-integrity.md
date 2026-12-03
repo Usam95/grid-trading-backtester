@@ -19,7 +19,7 @@ walk-forward selection.
 walk-forward evidence is required for candidate eligibility or decision
 handoff.
 
-**Status:** resolved on `codex/ticket-113-candidate-walk-forward-selection-boundary`
+**Status:** resolved and locally integrated
 
 ## Normative sources and current finding
 
@@ -97,8 +97,9 @@ insufficient where fold-local selection is required.
   each applicable candidate or promotion eligibility gate.
 - [x] Rolling and expanding-window results are independent, with no later test
   data entering an earlier training or selection step.
-- [x] Ticket 60 and Studio present the backend classification, overlap,
-  exposure, and ineligibility reason accurately.
+- [x] The backend supplies Ticket 60 with the classification, overlap,
+  exposure, and ineligibility reason; Studio Results renders these backend
+  fields accurately. Ticket 60's Candidates workflow remains its own work.
 - [x] Historical artifact requalification rules identify which artifacts and
   downstream decisions require rerun or explicit requalification.
 - [x] Existing 48-month development geometry, 24-month training windows,
@@ -271,7 +272,44 @@ new promotion lifecycle; consumed holdout packages remain immutable and must
 not be reopened or evaluated. Ticket 114's separate historical audit-summary
 question remains outside this ticket.
 
-Integration status at resolution: the feature branch contains integration base
-`e2dba3af9e13aa627b6985c7d6a7d958e867d46f` via merge commit
-`b07874d8a2c17deee922a6bd61518472a942f60d`; the Ticket 113 implementation
-commit has not been merged back into the integration branch.
+### Final integration closeout (2026-12-03)
+
+The production Search-bound request uses the complete normalized non-empty
+strategy parameter space and a deterministic candidate pool in
+`research_candidate_binding.py`; the durable worker passes it to the Ticket 17
+producer. Each rolling fold ranks the candidates using only its 24-month
+training slice, applies the selected configuration to the subsequent three-month
+test, and seals the policy, candidate space, train/test identities, calibration,
+decision, and independent/frozen exposure in the Ticket 16 artifact. The Ticket
+17 panel retains a named projection and source artifact reference, binds the
+development Search family and candidate execution, and the Ticket 18/20 gates
+validate the full upstream artifacts. Expanding sensitivity and frozen-candidate
+history remain separate paths. Default and cross-symbol price calibration now
+uses the first observation of each eligible rolling training window, including
+for unbound multi-candidate panels. This establishes a reachable backend
+independent-selection producer; Ticket 60 still must implement authoritative
+project-scoped retrieval and decision presentation.
+
+Focused final checks: 68 selected Python tests passed across Ticket 16,
+Ticket 17's deterministic producer, Ticket 18, Ticket 20, and the affected
+Ticket 59 backend seams. The Ticket 17 test also proved that mutating the
+discarded first quarter leaves all later rolling fold records unchanged and
+that a wrong price-calibration ratio fails the specific methodology check.
+ResultsWorkspace Vitest passed 24/24 after the label correction. Independent
+Standards and Spec reviews reported no remaining material Ticket 113 findings.
+The full Ticket 18 API stress test and full Ticket 59 evidence module remain
+interrupted, not passing claims; the final bounded Ticket 59 module run was
+stopped at its slower route portion after the focused functions passed. The
+reduced Search-bound producer test uses a deterministic scorer stub and one
+symbol; it does not claim full-panel economic qualification. No holdout values
+were read. PowerShell profile, Starlette/httpx, Pydantic, FastAPI, Git CRLF,
+and Vite temporary-file permission warnings remain as described above.
+
+Initial implementation commit `2a65cf7b9ef24f2934630c123a6625436862fd2b`,
+feature documentation commit `13b7a4b4447365469a07157322e5f4e6ebe4a72f`,
+final integrity commit `1a0caf7`, and local integration merge
+`201fb11d2729a26b452fc655fafcdece5e8abea6` preserve the integrated
+Ticket 112 baseline. Ticket 60's only outstanding declared blocker is Ticket
+58; Ticket 114 retains the separate historical holdout question. Historical
+Ticket 16/17 evidence and unconsumed Ticket 18/20 decisions need the
+requalification sequence above before independent-selection claims.
