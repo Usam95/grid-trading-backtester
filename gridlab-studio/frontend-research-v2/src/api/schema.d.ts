@@ -211,7 +211,7 @@ export interface paths {
         put?: never;
         /**
          * Research Walk Forward Evidence
-         * @description Return strict eight-fold Ticket 16 return/activity evidence.
+         * @description Return strict four-fold Ticket 16 return/activity evidence.
          */
         post: operations["research_walk_forward_evidence_api_research_walk_forward_evidence_post"];
         delete?: never;

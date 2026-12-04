@@ -12,6 +12,7 @@ from gridlab.research.holdout_exposure import (
     ExposureRange,
     ExposureSnapshot,
 )
+from gridlab.research.development_holdout import HOLDOUT_MONTHS, add_months
 from gridlab.research.holdout_package import (
     HoldoutFreeze,
     SQLiteHoldoutPackageStore,
@@ -24,8 +25,8 @@ def _time(year: int, month: int = 1) -> datetime:
 
 
 def _handoff(*, holdout_start: str = "2030-01-01T00:00:00Z"):
-    year = int(holdout_start[:4])
-    end = f"{year + 1}-01-01T00:00:00Z"
+    start = datetime.fromisoformat(holdout_start.replace("Z", "+00:00"))
+    end = add_months(start, HOLDOUT_MONTHS).isoformat().replace("+00:00", "Z")
     return _candidate_handoff_artifacts(
         "candidate-114", "family-114", holdout_start=holdout_start,
         holdout_end=end,
@@ -39,7 +40,7 @@ def _reviewed_snapshot(store: SQLiteHoldoutPackageStore) -> ExposureSnapshot:
         source_lineage="binance-spot-official:BTCEUR",
         symbol="BTCEUR",
         start=_time(2030),
-        end_exclusive=_time(2031),
+        end_exclusive=_time(2030, 11),
         reviewer_identity="synthetic-reviewer",
         inventory_identity="synthetic-complete-inventory",
         resolved_unknown_consumers=("ticket112-archive-wide-evidence-and-audit",),
@@ -67,7 +68,7 @@ def test_known_historical_exposure_blocks_freeze_without_values(tmp_path) -> Non
     ticket16, ticket17, selection, identities = _candidate_handoff_artifacts(
         "candidate-114", "family-114",
         holdout_start="2025-07-01T00:00:00Z",
-        holdout_end="2026-07-01T00:00:00Z",
+        holdout_end="2026-05-01T00:00:00Z",
     )
     with pytest.raises(ValueError, match="historical research exposed"):
         HoldoutFreeze.from_candidate_handoff(
@@ -111,7 +112,7 @@ def test_unknown_inventory_and_legacy_freeze_never_run(tmp_path) -> None:
         methodology_verification_version=current.methodology_verification_version,
     )
     calls = []
-    with pytest.raises(ValueError, match="exposure-bound freeze"):
+    with pytest.raises(ValueError, match="exposure-bound Ticket 118 freeze"):
         evaluate_holdout(
             legacy, store=store,
             minute_runner=lambda: calls.append("minute") or path_result(),
@@ -126,7 +127,7 @@ def test_coverage_without_ticket112_resolution_remains_unknown(tmp_path) -> None
     unreviewed = ExposureCoverage(
         source_system="binance-spot-official",
         source_lineage="binance-spot-official:BTCEUR",
-        symbol="BTCEUR", start=_time(2030), end_exclusive=_time(2031),
+        symbol="BTCEUR", start=_time(2030), end_exclusive=_time(2030, 11),
         reviewer_identity="synthetic-reviewer", inventory_identity="incomplete-inventory",
     )
     snapshot = ExposureSnapshot.create(
@@ -159,7 +160,7 @@ def test_snapshot_is_bound_and_stale_or_overlapping_recheck_blocks_runner(tmp_pa
             source_dataset_identity="synthetic-source",
             derived_dataset_identity="synthetic-derived",
             symbol="BTCEUR", interval="1h", derivation_policy="1m-to-1h/v1",
-            start=_time(2030), end_exclusive=_time(2031),
+            start=_time(2030), end_exclusive=_time(2030, 11),
             exposure_kind="development_research", consumer_identity="later-artifact",
         )),
         reviewed.coverage,
@@ -200,7 +201,7 @@ def test_concurrent_inventory_change_cannot_stale_a_claimed_evaluation(tmp_path)
         (*current.coverage, ExposureCoverage(
             source_system="binance-spot-official",
             source_lineage="binance-spot-official:ETHEUR",
-            symbol="ETHEUR", start=_time(2030), end_exclusive=_time(2031),
+            symbol="ETHEUR", start=_time(2030), end_exclusive=_time(2030, 11),
             reviewer_identity="second-reviewer", inventory_identity="second-inventory",
         )),
         current.uncertainties,

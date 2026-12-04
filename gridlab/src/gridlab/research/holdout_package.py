@@ -26,6 +26,11 @@ from gridlab.research.execution_policy import (
 )
 from gridlab.research.development_holdout import (
     DERIVATION_POLICY,
+    HOLDOUT_MONTHS,
+    ROLLING_FOLDS,
+    TEST_MONTHS,
+    TRAIN_MONTHS,
+    add_months,
     content_identity,
     derive_window_contract,
 )
@@ -84,6 +89,7 @@ _HANDOFF_DERIVED_IDENTITIES = frozenset(
 )
 _EXECUTION_IDENTITIES = REQUIRED_FREEZE_IDENTITIES - _HANDOFF_DERIVED_IDENTITIES
 TICKET113_HANDOFF_VERIFICATION_VERSION = "ticket113-independent-fold-local/v1"
+TICKET118_HANDOFF_VERIFICATION_VERSION = "ticket118-independent-fold-local/v2"
 
 
 def _identity(schema: str, value: object) -> str:
@@ -144,11 +150,13 @@ def _validate_handoff_window_contract(contract: Mapping[str, object], field: str
         raise ValueError(f"{field} source start is missing")
     expected = derive_window_contract(
         source_start,
-        training_months=24,
-        rolling_folds=8,
-        test_months=3,
-        holdout_months=12,
+        training_months=TRAIN_MONTHS,
+        rolling_folds=ROLLING_FOLDS,
+        test_months=TEST_MONTHS,
+        holdout_months=HOLDOUT_MONTHS,
     )
+    if contract.get("schema") != expected["schema"] or contract.get("policy") != DERIVATION_POLICY:
+        raise ValueError(f"{field} calendar schema or derivation policy is stale")
     for section in ("source", "development", "locked_holdout"):
         actual = _as_mapping(contract.get(section), f"{field} {section} range")
         for boundary in ("start", "end_exclusive"):
@@ -191,7 +199,7 @@ def _validate_handoff_window_contract(contract: Mapping[str, object], field: str
         "derivation_policy": derivation_policy,
     }
     if (
-        holdout.get("required_months") != 12
+        holdout.get("required_months") != HOLDOUT_MONTHS
         or holdout.get("dataset_identity")
         != content_identity("locked-holdout-range-reference/v1", holdout_reference)
         or holdout.get("range_identity")
@@ -261,13 +269,10 @@ class HoldoutFreeze:
         end = _time(holdout_end_exclusive, "holdout_end_exclusive")
         if end <= start:
             raise ValueError("holdout end must follow its start")
-        if (
-            end.year != start.year + 1
-            or end.month != start.month
-            or end.day != start.day
-            or end.time() != start.time()
-        ):
-            raise ValueError("holdout must contain exactly 12 consecutive months")
+        if end != add_months(start, HOLDOUT_MONTHS):
+            raise ValueError(
+                f"holdout must contain exactly {HOLDOUT_MONTHS} consecutive months"
+            )
         payload = {
             "family_id": family_id,
             "candidate_id": candidate_id,
@@ -304,7 +309,7 @@ class HoldoutFreeze:
             "holdout-freeze/v3"
             if exposure_snapshot_id is not None
             else "holdout-freeze/v2"
-            if methodology_verification_version == TICKET113_HANDOFF_VERIFICATION_VERSION
+            if methodology_verification_version == TICKET118_HANDOFF_VERIFICATION_VERSION
             else "holdout-freeze/v1"
         )
         if freeze_schema in {"holdout-freeze/v2", "holdout-freeze/v3"}:
@@ -636,13 +641,13 @@ class HoldoutFreeze:
         holdout_start = _time(raw_holdout_start, "holdout_start").isoformat()
         holdout_end = _time(raw_holdout_end, "holdout_end_exclusive").isoformat()
         handoff_id = _identity(
-            "ticket20-candidate-handoff/v2",
+            "ticket20-candidate-handoff/v3",
             {
                 "candidate_id": candidate_id,
                 "selection_artifact_id": selection_id,
                 "ticket16_artifact_id": ticket16_id,
                 "ticket17_artifact_id": ticket17_id,
-                "methodology_verification_version": TICKET113_HANDOFF_VERIFICATION_VERSION,
+                "methodology_verification_version": TICKET118_HANDOFF_VERIFICATION_VERSION,
                 "holdout_start": holdout_start,
                 "holdout_end_exclusive": holdout_end,
                 "holdout_dataset_identity": locked_dataset,
@@ -673,7 +678,7 @@ class HoldoutFreeze:
             holdout_end_exclusive=holdout_end,
             candidate_handoff_id=handoff_id,
             _handoff_verified=True,
-            methodology_verification_version=TICKET113_HANDOFF_VERIFICATION_VERSION,
+            methodology_verification_version=TICKET118_HANDOFF_VERIFICATION_VERSION,
             exposure_snapshot_id=assessment.snapshot_id,
             exposure_outcome=assessment.outcome,
             exposure_source_system=exposure_source_system,
@@ -877,14 +882,14 @@ def _action(action: str, package_id: str, ordinal: int, evidence: object) -> Pac
 def _require_current_package_methodology(package: PaperCandidatePackage) -> None:
     if (
         package.methodology_verification_version
-        != TICKET113_HANDOFF_VERIFICATION_VERSION
+        != TICKET118_HANDOFF_VERIFICATION_VERSION
         or not isinstance(package.candidate_handoff_id, str)
         or not package.candidate_handoff_id
         or not isinstance(package.freeze_id, str)
         or not package.freeze_id
     ):
         raise ValueError(
-            "historical package methodology requires Ticket 113 requalification before a new lifecycle transition"
+            "historical package methodology requires Ticket 118 requalification before a new lifecycle transition"
         )
 
 
@@ -1181,7 +1186,7 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
         freeze.schema not in {"holdout-freeze/v2", "holdout-freeze/v3"}
         or not freeze._handoff_verified
         or freeze.methodology_verification_version
-        != TICKET113_HANDOFF_VERIFICATION_VERSION
+        != TICKET118_HANDOFF_VERIFICATION_VERSION
         or not isinstance(freeze.candidate_handoff_id, str)
         or not freeze.candidate_handoff_id
         or not isinstance(freeze.family_id, str)
@@ -1195,13 +1200,10 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
         raise ValueError("durable holdout evaluation requires a complete verified candidate freeze")
     start = freeze.holdout_start
     end = freeze.holdout_end_exclusive
-    if end <= start or (
-        end.year != start.year + 1
-        or end.month != start.month
-        or end.day != start.day
-        or end.time() != start.time()
-    ):
-        raise ValueError("candidate freeze must bind exactly 12 consecutive holdout months")
+    if end <= start or end != add_months(start, HOLDOUT_MONTHS):
+        raise ValueError(
+            f"candidate freeze must bind exactly {HOLDOUT_MONTHS} consecutive holdout months"
+        )
 
     expected_candidate = _identity(
         "ticket20-candidate/v1",
@@ -1217,13 +1219,13 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
     if expected_candidate != freeze.candidate_id:
         raise ValueError("candidate freeze does not bind the exact Ticket 18 finalist")
     expected_handoff = _identity(
-        "ticket20-candidate-handoff/v2",
+            "ticket20-candidate-handoff/v3",
         {
             "candidate_id": freeze.candidate_id,
             "selection_artifact_id": freeze.identities["candidate_selection_artifact"],
             "ticket16_artifact_id": freeze.identities["ticket16_evidence"],
             "ticket17_artifact_id": freeze.identities["ticket17_evidence"],
-            "methodology_verification_version": TICKET113_HANDOFF_VERIFICATION_VERSION,
+            "methodology_verification_version": TICKET118_HANDOFF_VERIFICATION_VERSION,
             "holdout_start": start.isoformat(),
             "holdout_end_exclusive": end.isoformat(),
             "holdout_dataset_identity": freeze.identities["locked_holdout_dataset"],
@@ -1709,8 +1711,14 @@ class SQLiteHoldoutPackageStore:
 
     def _validate_freeze(self, freeze: HoldoutFreeze) -> None:
         _validate_freeze_facts(freeze)
-        if freeze.schema != "holdout-freeze/v3":
-            raise ValueError("new holdout evaluation requires an exposure-bound freeze")
+        if (
+            freeze.schema != "holdout-freeze/v3"
+            or freeze.methodology_verification_version
+            != TICKET118_HANDOFF_VERIFICATION_VERSION
+        ):
+            raise ValueError(
+                "new holdout evaluation requires an exposure-bound Ticket 118 freeze"
+            )
 
     def evaluate(
         self,

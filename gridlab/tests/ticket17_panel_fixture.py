@@ -90,6 +90,7 @@ def panel_base(symbol: str = "BTCEUR", **spec: object) -> dict[str, object]:
     }
     base: dict[str, object] = {
         "symbol": symbol,
+        "quote_asset": "EUR",
         "initial_cash": 250.0,
         "grid": {"levels": 10, "lower": 70.0, "upper": 150.0},
         "sizing": {"mode": "fixed_quote", "value": 20.0},

@@ -42,6 +42,7 @@ export function CandidateCalendarReadinessEvidence({
       <p role={readiness.status === "blocked" ? "alert" : "status"}>
         {readiness.status === "ready" ? "Ready" : "Blocked"}: {readiness.reason}
       </p>
+      <p role="note">This calendar does not establish an unseen holdout. Historical exposure must be checked separately; reserved values remain unevaluated here.</p>
       <dl className="identity-grid" aria-label="Archive-derived calendar and coverage requirements">
         <div><dt>Calendar identity</dt><dd className="tnum">{readiness.calendar_identity}</dd></div>
         <div><dt>Calendar window</dt><dd className="tnum">{textValue(readiness.calendar_start)} – {textValue(readiness.calendar_end_exclusive)}</dd></div>

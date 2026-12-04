@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import copy
 import warnings
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
+from pathlib import Path
 from importlib import import_module
 from typing import Any
 
@@ -50,7 +51,14 @@ from gridlab.research.panel_robustness import (
     REQUIRED_HARD_GATE_MANIFEST,
     REQUIRED_SECTIONS,
 )
-from gridlab.research.development_holdout import add_months, split_records
+from gridlab.research.development_holdout import (
+    HOLDOUT_MONTHS,
+    ROLLING_FOLDS,
+    TEST_MONTHS,
+    TRAIN_MONTHS,
+    add_months,
+    split_records,
+)
 from gridlab.research.methodology import (
     fold_selection_decision_identity,
     independent_fold_local_evidence,
@@ -350,9 +358,14 @@ def test_candidate_calendar_uses_latest_complete_archive_window_and_preserves_se
     calendar = bound.calendar_readiness
 
     assert calendar.status == "ready"
-    assert calendar.calendar_start == datetime(2021, 7, 1, tzinfo=UTC)
+    assert calendar.calendar_start == datetime(2022, 11, 1, tzinfo=UTC)
     assert calendar.calendar_end_exclusive == datetime(2026, 7, 1, tzinfo=UTC)
-    assert calendar.development_end_exclusive == datetime(2025, 7, 1, tzinfo=UTC)
+    assert calendar.development_end_exclusive == datetime(2025, 9, 1, tzinfo=UTC)
+    assert calendar.development_months == 34
+    assert calendar.locked_holdout_months == 10
+    assert calendar.training_months == 22
+    assert calendar.rolling_test_folds == 4
+    assert calendar.test_months == 3
     assert calendar.search_range_in_development is True
     assert calendar.eligible_symbols == list(PANEL_SYMBOLS)
     assert calendar.required_panel_members == 4
@@ -381,7 +394,7 @@ def test_binding_refuses_a_trial_not_bound_to_the_current_range() -> None:
 
 
 def test_candidate_readiness_reports_insufficient_coverage_without_binding_fake_data() -> None:
-    short_archive = _archive(end=datetime(2021, 9, 1, tzinfo=UTC))
+    short_archive = _archive(end=datetime(2021, 8, 1, tzinfo=UTC))
     bound = _bind(archive=short_archive)
 
     assert bound.calendar_readiness.status == "blocked"
@@ -425,7 +438,7 @@ def test_candidate_calendar_prefers_a_valid_proposal_window_over_broader_unbound
     archive = _archive(end=datetime(2026, 8, 1, tzinfo=UTC))
     ada = next(dataset for dataset in archive["datasets"] if dataset["symbol"] == "ADAEUR")
     ada["analysis_ranges"] = [
-        {"start": "2021-08-01T00:00:00+00:00", "end": "2026-08-01T00:00:00+00:00"}
+        {"start": "2022-12-01T00:00:00+00:00", "end": "2026-08-01T00:00:00+00:00"}
     ]
     external = copy.deepcopy(archive["datasets"][0])
     external["dataset_id"] = "dataset-dogeeur"
@@ -454,7 +467,7 @@ def test_candidate_calendar_prefers_a_valid_proposal_window_over_broader_unbound
     bound = _bind(selection=selection, archive=archive)
 
     assert bound.calendar_readiness.status == "ready"
-    assert bound.calendar_readiness.calendar_start == datetime(2021, 7, 1, tzinfo=UTC)
+    assert bound.calendar_readiness.calendar_start == datetime(2022, 11, 1, tzinfo=UTC)
     assert bound.calendar_readiness.calendar_end_exclusive == datetime(2026, 7, 1, tzinfo=UTC)
     assert len(bound.calendar_readiness.eligible_symbols) == 4
     assert "ADAEUR" not in bound.calendar_readiness.eligible_symbols
@@ -471,10 +484,15 @@ def test_candidate_calendar_never_substitutes_strict_ranges_for_analysis_ranges(
 
 
 def test_blocked_candidate_calendar_stops_before_production_snapshot() -> None:
-    blocked = _bind(archive=_archive(end=datetime(2021, 9, 1, tzinfo=UTC)))
+    short_archive = _archive(end=datetime(2021, 9, 1, tzinfo=UTC))
+    for dataset in short_archive["datasets"]:
+        dataset["analysis_ranges"] = [
+            {"start": "2018-02-01T00:00:00+00:00", "end": "2021-09-01T00:00:00+00:00"}
+        ]
+    blocked = _bind(archive=short_archive)
     resolved = resolve_panel_robustness_request(
         blocked.request,
-        _archive(end=datetime(2021, 9, 1, tzinfo=UTC)),
+        short_archive,
         candidate_calendar=True,
     )
 
@@ -551,9 +569,9 @@ def test_search_bound_ticket17_request_reaches_real_fold_local_selection(
     assert fold_selection["candidate_pool_source"] == "normalized_search_parameter_space/v1"
     assert fold_selection["parameter_space"] == {"grid.levels": [12, 13]}
 
-    start = datetime(2021, 7, 1, tzinfo=UTC)
+    start = datetime(2023, 4, 1, tzinfo=UTC)
     records = []
-    for index in range(48):
+    for index in range(TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS):
         month_index = start.year * 12 + start.month - 1 + index
         timestamp = datetime(
             month_index // 12,
@@ -585,7 +603,7 @@ def test_search_bound_ticket17_request_reaches_real_fold_local_selection(
         "data": {
             "kind": "dataframe",
             "start": start.isoformat(),
-            "end_exclusive": datetime(2025, 7, 1, tzinfo=UTC).isoformat(),
+            "end_exclusive": add_months(start, TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS).isoformat(),
             "interval": "1mo",
             "dataset_identity": "synthetic-development-source:ticket113",
             "records": records,
@@ -595,16 +613,19 @@ def test_search_bound_ticket17_request_reaches_real_fold_local_selection(
     base["panel_fold_selection_contract"] = fold_selection
     development_contract = split_records(
         records,
-        training_months=24,
-        rolling_folds=8,
-        test_months=3,
+        training_months=TRAIN_MONTHS,
+        rolling_folds=ROLLING_FOLDS,
+        test_months=TEST_MONTHS,
         source_start=start,
-        source_end=datetime(2026, 7, 1, tzinfo=UTC),
+        source_end=add_months(
+            start,
+            TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS + HOLDOUT_MONTHS,
+        ),
         source_origin_identity="synthetic-source-origin:ticket113",
         source_dataset_identity="synthetic-backend-source-dataset:ticket113",
         symbol=_selection().symbol,
         interval="1mo",
-        derivation_policy="calendar-slice-from-walk-forward-fold-geometry/v1",
+        derivation_policy="calendar-slice-from-walk-forward-fold-geometry/v2",
     ).contract
     development_contract["development_only"] = True
     development_contract["holdout_exposed"] = False
@@ -746,9 +767,10 @@ def _put(artifact: dict[str, Any], path: str, value: Any) -> None:
 
 
 def _synthetic_walk_forward_contract(symbol: str) -> dict[str, Any]:
-    start = datetime(2020, 1, 1, tzinfo=UTC)
-    development_end = add_months(start, 48)
-    source_end = add_months(development_end, 12)
+    start = datetime(2023, 4, 1, tzinfo=UTC)
+    development_months = TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS
+    development_end = add_months(start, development_months)
+    source_end = add_months(development_end, HOLDOUT_MONTHS)
     development_identity = f"{symbol}-development-data"
     range_identity = f"{symbol}-development-range"
     return {
@@ -777,7 +799,7 @@ def _synthetic_walk_forward_contract(symbol: str) -> dict[str, Any]:
         },
         "locked_holdout": {
             "status": "NOT_EVALUATED",
-            "required_months": 12,
+            "required_months": HOLDOUT_MONTHS,
             "start": development_end.isoformat(),
             "end_exclusive": source_end.isoformat(),
             "values_read": False,
@@ -809,12 +831,12 @@ def _valid_walk_forward(symbol: str) -> dict[str, Any]:
     }
     folds = []
     window_contract = _synthetic_walk_forward_contract(symbol)
-    development_start = datetime(2020, 1, 1, tzinfo=UTC)
+    development_start = datetime(2023, 4, 1, tzinfo=UTC)
     source_origin_identity = window_contract["source_origin_identity"]
-    for fold_number in range(1, 9):
-        training_start = add_months(development_start, (fold_number - 1) * 3)
-        training_end = add_months(training_start, 24)
-        test_end = add_months(training_end, 3)
+    for fold_number in range(1, ROLLING_FOLDS + 1):
+        training_start = add_months(development_start, (fold_number - 1) * TEST_MONTHS)
+        training_end = add_months(training_start, TRAIN_MONTHS)
+        test_end = add_months(training_end, TEST_MONTHS)
         training_identity = f"{symbol}-training-dataset-{fold_number}"
         test_identity = f"{symbol}-test-dataset-{fold_number}"
         training_range_identity = stable_identity(
@@ -846,12 +868,12 @@ def _valid_walk_forward(symbol: str) -> dict[str, Any]:
                 "training": {
                     "start": training_start.isoformat(),
                     "end_exclusive": training_end.isoformat(),
-                    "months": 24,
+                    "months": TRAIN_MONTHS,
                 },
                 "test": {
                     "start": training_end.isoformat(),
                     "end_exclusive": test_end.isoformat(),
-                    "months": 3,
+                    "months": TEST_MONTHS,
                 },
                 "data_identities": {
                     "training": {
@@ -891,7 +913,7 @@ def _valid_walk_forward(symbol: str) -> dict[str, Any]:
             }
         )
     methodology = {
-        "schema": "walk-forward-methodology/v1",
+        "schema": "walk-forward-methodology/v2",
         "classifications": {
             "frozen_configuration_historical_evaluation": "COMPUTED",
             "genuine_fold_local_parameter_selection": "COMPUTED",
@@ -915,7 +937,7 @@ def _valid_walk_forward(symbol: str) -> dict[str, Any]:
             "evidence_path": "rolling_primary",
             "selection_exposed": False,
             "reason": "synthetic complete independent evidence",
-            "fold_count": 8,
+            "fold_count": ROLLING_FOLDS,
             "candidate_count": 2,
             "candidate_space_identity": parameter_space_identity,
             "selection_policy_identity": selection_policy_identity,
@@ -929,7 +951,7 @@ def _valid_walk_forward(symbol: str) -> dict[str, Any]:
         "frozen_candidate_exposure": {
             "direct_interval_overlap_count": None,
             "retrospective_selection_exposure_count": None,
-            "unverified_fold_count": 8,
+            "unverified_fold_count": 0,
             "folds": [],
         },
         "path_identities": {
@@ -938,7 +960,7 @@ def _valid_walk_forward(symbol: str) -> dict[str, Any]:
             "frozen_candidate_sensitivity": f"frozen-{symbol}",
         },
     }
-    methodology["identity"] = stable_identity("walk-forward-methodology/v1", methodology)
+    methodology["identity"] = stable_identity("walk-forward-methodology/v2", methodology)
     return {
         "identity": {"artifact_id": f"walk-{symbol}"},
         "methodology": methodology,
@@ -977,7 +999,7 @@ def _passing_artifact() -> dict[str, Any]:
         "reason": "synthetic complete independent evidence",
     }
     methodology = {
-        "schema": "ticket113-panel-methodology/v1",
+        "schema": "ticket118-panel-methodology/v2",
         "panel_candidate_eligibility": {
             "classification": "independent_fold_local_and_economic_panel_breadth",
             "passed": True,
@@ -1023,7 +1045,7 @@ def _passing_artifact() -> dict[str, Any]:
         },
         "independent_oos_evidence": nested_independent,
     }
-    methodology["identity"] = stable_identity("ticket113-panel-methodology/v1", methodology)
+    methodology["identity"] = stable_identity("ticket118-panel-methodology/v2", methodology)
     artifact: dict[str, Any] = {
         "schema": "panel-regime-adverse-evidence/v1",
         "data_window_contracts": {
@@ -1069,7 +1091,7 @@ def _passing_artifact() -> dict[str, Any]:
         _put(artifact, gate["path"], _artifact_value(gate))
     artifact["methodology"]["independent_oos_evidence"] = nested_independent
     artifact["methodology"]["identity"] = stable_identity(
-        "ticket113-panel-methodology/v1",
+        "ticket118-panel-methodology/v2",
         {key: value for key, value in artifact["methodology"].items() if key != "identity"},
     )
     payload = {key: value for key, value in artifact.items() if key != "identity"}
@@ -1086,7 +1108,7 @@ def _rehash_panel_artifact(artifact: dict[str, Any]) -> None:
     methodology = artifact.get("methodology")
     if isinstance(methodology, dict):
         methodology["identity"] = stable_identity(
-            "ticket113-panel-methodology/v1",
+            "ticket118-panel-methodology/v2",
             {key: value for key, value in methodology.items() if key != "identity"},
         )
     payload = {key: value for key, value in artifact.items() if key != "identity"}
@@ -1348,8 +1370,8 @@ def test_candidate_evidence_projects_separate_walk_forward_paths_and_attribution
             {
                 "symbol": "BTCEUR",
                 "status": "VERIFIED",
-                "calendar_months": 48,
-                "required_months": 48,
+                "calendar_months": TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS,
+                "required_months": TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS,
                 "rolling_passed": True,
                 "expanding_passed": False,
                 "reason": None,
@@ -1360,13 +1382,13 @@ def test_candidate_evidence_projects_separate_walk_forward_paths_and_attribution
                     },
                     "development": {
                         "dataset_identity": "development-dataset-59",
-                        "start": "2021-07-01T00:00:00+00:00",
-                        "end_exclusive": "2025-07-01T00:00:00+00:00",
+                        "start": "2023-04-01T00:00:00+00:00",
+                        "end_exclusive": "2026-02-01T00:00:00+00:00",
                     },
                     "rolling_primary": {
                         "summary": {"linked_return": 0.03},
                         "gates": {
-                            "positive_quarters": {"required": 6, "actual": 7, "passed": True},
+                            "positive_quarters": {"required": 3, "actual": 3, "passed": True},
                         },
                         "folds": [{
                             "fold": 1,
@@ -1377,7 +1399,7 @@ def test_candidate_evidence_projects_separate_walk_forward_paths_and_attribution
                     "expanding_sensitivity": {
                         "summary": {"linked_return": 0.01},
                         "gates": {
-                            "positive_quarters": {"required": 5, "actual": 4, "passed": False},
+                            "positive_quarters": {"required": 3, "actual": 2, "passed": False},
                         },
                         "folds": [{"fold": 1, "path": "expanding_sensitivity"}]
                     },
@@ -1443,8 +1465,8 @@ def test_candidate_evidence_projects_separate_walk_forward_paths_and_attribution
     }
     assert panel_record.dimensions == {
         "symbols": ["BTCEUR"],
-        "calendar_months": {"BTCEUR": 48},
-        "required_months": {"BTCEUR": 48},
+        "calendar_months": {"BTCEUR": TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS},
+        "required_months": {"BTCEUR": TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS},
         "calendar_coverage": {"BTCEUR": None},
         "development_coverage": development_coverage,
     }
@@ -1456,8 +1478,8 @@ def test_candidate_evidence_projects_separate_walk_forward_paths_and_attribution
     assert benchmark_record.dimensions == {
         "measure": "buy_and_hold_base_appreciation",
         "symbols": ["BTCEUR"],
-        "calendar_months": {"BTCEUR": 48},
-        "required_months": {"BTCEUR": 48},
+        "calendar_months": {"BTCEUR": TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS},
+        "required_months": {"BTCEUR": TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS},
         "calendar_coverage": {"BTCEUR": None},
         "development_coverage": development_coverage,
     }

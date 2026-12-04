@@ -1,5 +1,12 @@
 # 114 — Prevent historically exposed ranges from qualifying as unseen holdouts
 
+## Ticket 118 calendar supersession
+
+Ticket 118's 10-month reserved interval is still historically exposed. This
+calendar change does not make it unseen, authorize its evaluation, or weaken
+the exposure snapshot gate. Preserve the exact exposure classification and
+fail-closed behavior specified here for new freezes and restarts.
+
 **Type:** research integrity / holdout provenance / promotion eligibility
 
 **System topic:** Historical data-exposure lineage and novelty checks for a

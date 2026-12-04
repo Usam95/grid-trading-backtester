@@ -35,11 +35,11 @@ from gridlab.research.development_holdout import (
 )
 
 
-PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = "gridlab/ticket-59/development-only-panel-robustness-job/v5"
+PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = "gridlab/ticket-59/development-only-panel-robustness-job/v6"
 TARGET_INTERVAL = "1d"
 SOURCE_INTERVAL = "1m"
 FINAL_PARTIAL_BUCKET_POLICY = "drop"
-CANDIDATE_CALENDAR_POLICY = "latest-maximum-canonical-breadth-analysis-calendar/v2"
+CANDIDATE_CALENDAR_POLICY = "latest-maximum-canonical-breadth-analysis-calendar/v3"
 
 
 @dataclass(frozen=True)
@@ -135,7 +135,7 @@ def _resolve_candidate_calendar(
     while cursor >= first_possible_end:
         candidate_ends.append(cursor)
         cursor = add_months(cursor, -1)
-    # Keep an archive-derived diagnostic window even when no complete 60-month
+    # Keep an archive-derived diagnostic window even when no complete source
     # range exists. It is reported as blocked and never sent to the loader.
     if not candidate_ends:
         candidate_ends = [last_possible_end]
@@ -251,7 +251,7 @@ def _resolve_candidate_calendar(
         )
     if not search_in_development:
         reasons.append(
-            "the exact Search range is not wholly contained in the selected 48-month development window"
+            f"the exact Search range is not wholly contained in the selected {development_months}-month development window"
         )
     ready = not reasons
 
@@ -286,7 +286,7 @@ def _resolve_candidate_calendar(
         "source_datasets": selected["symbol_facts"],
     }
     calendar_identity = content_identity(
-        "panel-robustness-calendar/v1", calendar_facts
+        "panel-robustness-calendar/v2", calendar_facts
     )
     readiness = PanelRobustnessCalendarReadiness(
         status="ready" if ready else "blocked",
@@ -321,7 +321,7 @@ def _resolve_candidate_calendar(
     )
     specification["symbol"] = proposed_symbol
     contract = {
-        "kind": "production-panel-resampling/v1",
+        "kind": "production-panel-resampling/v2",
         "source_interval": SOURCE_INTERVAL,
         "target_interval": request.analysis_interval,
         "algorithm": "ohlcv_utc_bucket_aggregation",
@@ -430,7 +430,7 @@ def resolve_panel_robustness_request(
     development_end = add_months(window_start, development_months)
 
     contract = {
-        "kind": "production-panel-resampling/v1",
+        "kind": "production-panel-resampling/v2",
         "source_interval": SOURCE_INTERVAL,
         "target_interval": request.analysis_interval,
         "algorithm": "ohlcv_utc_bucket_aggregation",

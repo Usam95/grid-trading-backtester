@@ -1,5 +1,14 @@
 # 16 — Produce rolling, expanding, return and activity evidence
 
+## Ticket 118 calendar supersession
+
+For new evidence in the restarted campaign, Ticket 118 supersedes the historical
+24-month/eight-fold geometry below: use 22 initial training months, four
+non-overlapping 3-month test folds, 34 development months, and a 10-month
+reserved interval in a 44-month source window. This does not rewrite or relabel
+any prior artifact or Answer. Quarterly gate-count semantics are retained and
+must be interpreted against four tests.
+
 **What to build:** Evaluate one declared strategy family through the accepted chronological rolling and expanding development paths, producing flow-adjusted returns, drawdowns, completed-cycle breadth, state-reset proof, and transparent per-fold and linked pass/fail evidence.
 
 **Blocked by:** 15 — Run a resumable adaptive research job and visualize its epochs.

@@ -3,13 +3,21 @@
 ## Global ticket allocation
 
 Ticket numbers are globally unique across the Backtester and
-backtester-azure-infra repositories. Azure occupies Tickets 108–111; this
-Backtester follow-up uses 112–114 and 116. Ticket 115 is occupied by the active
+backtester-azure-infra repositories. Azure occupies Tickets 108–111 and 117; this
+Backtester follow-up uses 112–114, 116, and 118. Ticket 115 is occupied by the active
 `codex/ticket-115-side-specific-activation` branch. Future allocations must follow
 `docs/agents/issue-tracker.md` and inspect both repositories' maps, issue files,
 active branches, and worktrees before reserving a number.
 
 ## Decisions so far
+
+- Ticket 118 — resolved on `codex/ticket-118-research-calendar-v2`: version the
+  research method for the verified 44-month nine-symbol source interval, with
+  34 development months (22 training plus four 3-month folds) and a reserved
+  10-month historical holdout. The five-symbol Ticket 17 panel remains fixed;
+  Ticket 114 exposure still prevents an unseen-holdout claim. No production
+  research or holdout run is part of this ticket. See
+  [Ticket 118](issues/118-version-research-calendar-for-verified-44-month-source.md).
 
 - Ticket 58 — resolved and locally integrated at `13f859b` on
   `codex/regime-aware-research-studio-migration` on 2026-12-03. Canonical

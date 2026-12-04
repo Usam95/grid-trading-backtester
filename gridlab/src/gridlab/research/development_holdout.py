@@ -11,9 +11,12 @@ from gridlab.core.models import Candle
 from gridlab.data.derived_interval import derived_interval_identity
 
 
-HOLDOUT_MONTHS = 12
-CONTRACT_SCHEMA = "development-holdout-calendar/v1"
-DERIVATION_POLICY = "calendar-slice-from-walk-forward-fold-geometry/v1"
+TRAIN_MONTHS = 22
+ROLLING_FOLDS = 4
+TEST_MONTHS = 3
+HOLDOUT_MONTHS = 10
+CONTRACT_SCHEMA = "development-holdout-calendar/v2"
+DERIVATION_POLICY = "calendar-slice-from-walk-forward-fold-geometry/v2"
 
 
 def _utc(value: datetime | str) -> datetime:
