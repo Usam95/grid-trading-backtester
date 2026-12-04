@@ -680,9 +680,7 @@ def run_benchmark(
     return {
         "label": request.kind,
         "total_return": engine_metrics.get("total_return", 0.0),
-        "final_equity": engine_metrics.get(
-            "final_equity", result.get("final_equity")
-        ),
+        "final_equity": engine_metrics.get("final_equity", result.get("final_equity")),
         "max_drawdown": engine_metrics.get("max_drawdown", 0.0),
         "fees_paid": engine_metrics.get("fees_paid", result.get("fees_paid", 0.0)),
         "equity_curve": result.get("equity_curve", []),

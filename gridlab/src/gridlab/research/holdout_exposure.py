@@ -10,7 +10,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal, cast
 
 
 ExposureOutcome = Literal["EXPOSED", "UNKNOWN", "UNSEEN"]
@@ -49,9 +49,17 @@ class ExposureRange:
     consumer_identity: str
 
     def __post_init__(self) -> None:
-        if not all((self.source_system, self.source_lineage, self.symbol,
-                    self.interval, self.derivation_policy, self.exposure_kind,
-                    self.consumer_identity)):
+        if not all(
+            (
+                self.source_system,
+                self.source_lineage,
+                self.symbol,
+                self.interval,
+                self.derivation_policy,
+                self.exposure_kind,
+                self.consumer_identity,
+            )
+        ):
             raise ValueError("exposure lineage and consumer metadata are required")
         if not self.source_dataset_identity:
             raise ValueError("source dataset identity is required")
@@ -92,8 +100,15 @@ class ExposureCoverage:
     resolved_unknown_consumers: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not all((self.source_system, self.source_lineage, self.symbol,
-                    self.reviewer_identity, self.inventory_identity)):
+        if not all(
+            (
+                self.source_system,
+                self.source_lineage,
+                self.symbol,
+                self.reviewer_identity,
+                self.inventory_identity,
+            )
+        ):
             raise ValueError("complete inventory coverage requires reviewer and lineage")
         start, end = _utc(self.start), _utc(self.end_exclusive)
         if end <= start:
@@ -103,7 +118,9 @@ class ExposureCoverage:
         object.__setattr__(self, "start", start)
         object.__setattr__(self, "end_exclusive", end)
         object.__setattr__(self, "symbol", self.symbol.upper())
-        object.__setattr__(self, "resolved_unknown_consumers", tuple(sorted(set(self.resolved_unknown_consumers))))
+        object.__setattr__(
+            self, "resolved_unknown_consumers", tuple(sorted(set(self.resolved_unknown_consumers)))
+        )
 
     def metadata(self) -> dict[str, object]:
         return {
@@ -151,7 +168,9 @@ class ExposureSnapshot:
 
     @classmethod
     def create(
-        cls, records: tuple[ExposureRange, ...], coverage: tuple[ExposureCoverage, ...],
+        cls,
+        records: tuple[ExposureRange, ...],
+        coverage: tuple[ExposureCoverage, ...],
         uncertainties: tuple[ExposureUncertainty, ...] = (),
     ) -> ExposureSnapshot:
         record_rows = sorted(
@@ -172,8 +191,11 @@ class ExposureSnapshot:
             uncertainties=uncertainties,
             snapshot_id=_identity(
                 "historical-exposure-snapshot/v1",
-                {"records": record_rows, "coverage": coverage_rows,
-                 "uncertainties": uncertainty_rows},
+                {
+                    "records": record_rows,
+                    "coverage": coverage_rows,
+                    "uncertainties": uncertainty_rows,
+                },
             ),
         )
 
@@ -191,30 +213,40 @@ def snapshot_payload(snapshot: ExposureSnapshot) -> dict[str, object]:
 def snapshot_from_payload(payload: dict[str, object]) -> ExposureSnapshot:
     if payload.get("schema") != "historical-exposure-snapshot/v1":
         raise ValueError("unsupported exposure snapshot schema")
+    raw_records = cast(list[dict[str, object]], payload.get("records", []))
+    raw_coverage = cast(list[dict[str, object]], payload.get("coverage", []))
+    raw_uncertainties = cast(list[dict[str, object]], payload.get("uncertainties", []))
     records = tuple(
         ExposureRange(
-            **{
-                **row,
-                "start": datetime.fromisoformat(str(row["start"])),
-                "end_exclusive": datetime.fromisoformat(str(row["end_exclusive"])),
-            }
+            **cast(
+                dict[str, Any],
+                {
+                    **row,
+                    "start": datetime.fromisoformat(str(row["start"])),
+                    "end_exclusive": datetime.fromisoformat(str(row["end_exclusive"])),
+                },
+            )
         )
-        for row in payload["records"]  # type: ignore[union-attr]
+        for row in raw_records
     )
     coverage = tuple(
         ExposureCoverage(
-            **{
-                **row,
-                "start": datetime.fromisoformat(str(row["start"])),
-                "end_exclusive": datetime.fromisoformat(str(row["end_exclusive"])),
-                "resolved_unknown_consumers": tuple(row.get("resolved_unknown_consumers", ())),
-            }
+            **cast(
+                dict[str, Any],
+                {
+                    **row,
+                    "start": datetime.fromisoformat(str(row["start"])),
+                    "end_exclusive": datetime.fromisoformat(str(row["end_exclusive"])),
+                    "resolved_unknown_consumers": tuple(
+                        cast(tuple[str, ...], row.get("resolved_unknown_consumers", ()))
+                    ),
+                },
+            )
         )
-        for row in payload["coverage"]  # type: ignore[union-attr]
+        for row in raw_coverage
     )
     uncertainties = tuple(
-        ExposureUncertainty(**row)
-        for row in payload.get("uncertainties", [])  # type: ignore[arg-type]
+        ExposureUncertainty(**cast(dict[str, Any], row)) for row in raw_uncertainties
     )
     result = ExposureSnapshot.create(records, coverage, uncertainties)
     if result.snapshot_id != payload.get("snapshot_id"):
@@ -251,12 +283,14 @@ def historical_baseline_snapshot() -> ExposureSnapshot:
             for symbol in ("BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR", "ADAEUR")
         ),
         (),
-        (ExposureUncertainty(
-            source_system="binance-spot-official",
-            symbol=None,
-            consumer_identity="ticket112-archive-wide-evidence-and-audit",
-            reason="archive-wide audit range and holdout inclusion are unverified",
-        ),),
+        (
+            ExposureUncertainty(
+                source_system="binance-spot-official",
+                symbol=None,
+                consumer_identity="ticket112-archive-wide-evidence-and-audit",
+                reason="archive-wide audit range and holdout inclusion are unverified",
+            ),
+        ),
     )
 
 
@@ -283,36 +317,47 @@ def assess_holdout_exposure(
         raise ValueError("holdout end must follow start")
     if not source_system or not source_lineage or not symbol:
         return ExposureAssessment(
-            "UNKNOWN", snapshot.snapshot_id,
-            ("holdout source lineage or symbol is missing",), (),
+            "UNKNOWN",
+            snapshot.snapshot_id,
+            ("holdout source lineage or symbol is missing",),
+            (),
         )
     symbol = symbol.upper()
     conflicting = [
-        row for row in snapshot.records
-        if row.source_system == source_system and row.symbol == symbol
+        row
+        for row in snapshot.records
+        if row.source_system == source_system
+        and row.symbol == symbol
         and row.source_lineage != source_lineage
-        and start < row.end_exclusive and row.start < end
+        and start < row.end_exclusive
+        and row.start < end
     ]
     matching = [
-        row for row in snapshot.records
-        if row.source_system == source_system and row.symbol == symbol
+        row
+        for row in snapshot.records
+        if row.source_system == source_system
+        and row.symbol == symbol
         and row.source_lineage == source_lineage
-        and start < row.end_exclusive and row.start < end
+        and start < row.end_exclusive
+        and row.start < end
     ]
     if matching:
         return ExposureAssessment(
-            "EXPOSED", snapshot.snapshot_id,
+            "EXPOSED",
+            snapshot.snapshot_id,
             ("historical research exposed an overlapping source interval",),
             tuple(sorted({row.consumer_identity for row in matching})),
         )
     if conflicting:
         return ExposureAssessment(
-            "UNKNOWN", snapshot.snapshot_id,
+            "UNKNOWN",
+            snapshot.snapshot_id,
             ("overlapping source metadata has conflicting lineage",),
             tuple(sorted({row.consumer_identity for row in conflicting})),
         )
     unresolved = [
-        item for item in snapshot.uncertainties
+        item
+        for item in snapshot.uncertainties
         if item.source_system == source_system
         and item.symbol in (None, symbol)
         and not any(
@@ -327,7 +372,8 @@ def assess_holdout_exposure(
     ]
     if unresolved:
         return ExposureAssessment(
-            "UNKNOWN", snapshot.snapshot_id,
+            "UNKNOWN",
+            snapshot.snapshot_id,
             ("historical audit exposure scope remains unverified",),
             tuple(sorted({item.consumer_identity for item in unresolved})),
         )
@@ -341,7 +387,9 @@ def assess_holdout_exposure(
     )
     if not complete:
         return ExposureAssessment(
-            "UNKNOWN", snapshot.snapshot_id,
-            ("historical exposure inventory is incomplete for this source interval",), (),
+            "UNKNOWN",
+            snapshot.snapshot_id,
+            ("historical exposure inventory is incomplete for this source interval",),
+            (),
         )
     return ExposureAssessment("UNSEEN", snapshot.snapshot_id, (), ())

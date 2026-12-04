@@ -20,8 +20,10 @@ DERIVATION_POLICY = "calendar-slice-from-walk-forward-fold-geometry/v2"
 
 
 def _utc(value: datetime | str) -> datetime:
-    stamp = value if isinstance(value, datetime) else datetime.fromisoformat(
-        str(value).replace("Z", "+00:00")
+    stamp = (
+        value
+        if isinstance(value, datetime)
+        else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     )
     if stamp.tzinfo is None or stamp.utcoffset() is None:
         stamp = stamp.replace(tzinfo=timezone.utc)
@@ -275,21 +277,15 @@ def split_records(
 
     timed_records = [(_record_timestamp(record), record) for record in records]
     development_records = [
-        record
-        for stamp, record in timed_records
-        if source_start_at <= stamp < development_end_at
+        record for stamp, record in timed_records if source_start_at <= stamp < development_end_at
     ]
     holdout_timestamps = [
-        stamp
-        for stamp, _record in timed_records
-        if development_end_at <= stamp < source_end_at
+        stamp for stamp, _record in timed_records if development_end_at <= stamp < source_end_at
     ]
 
     expected_development_months = _calendar_months(source_start_at, development_end_at)
     expected_holdout_months = _calendar_months(development_end_at, source_end_at)
-    observed_development = {
-        _month_key(_record_timestamp(record)) for record in development_records
-    }
+    observed_development = {_month_key(_record_timestamp(record)) for record in development_records}
     observed_holdout = {_month_key(stamp) for stamp in holdout_timestamps}
     missing_development_months = [
         month.strftime("%Y-%m")
@@ -304,10 +300,9 @@ def split_records(
 
     development_start_at = source_start_at
     development_times = [_record_timestamp(record) for record in development_records]
-    development_order_valid = (
-        development_times == sorted(development_times)
-        and len(development_times) == len(set(development_times))
-    )
+    development_order_valid = development_times == sorted(development_times) and len(
+        development_times
+    ) == len(set(development_times))
 
     calendar_facts = calendar or {}
     has_gap_list = isinstance(calendar_facts.get("missing_bucket_starts"), list)
@@ -321,9 +316,7 @@ def split_records(
         for value in calendar_facts.get("missing_bucket_starts", [])
         if development_end_at <= _utc(str(value)) < source_end_at
     ]
-    calendar_unknown_gap = (
-        calendar_facts.get("coverage_complete") is False and not has_gap_list
-    )
+    calendar_unknown_gap = calendar_facts.get("coverage_complete") is False and not has_gap_list
     development_calendar_complete = not development_gaps and not calendar_unknown_gap
     holdout_calendar_complete = not holdout_gaps and not calendar_unknown_gap
     # Calendar gaps remain visible to the downstream coverage gate. A complete
@@ -331,9 +324,7 @@ def split_records(
     # missing intramonth bucket keeps descriptive evidence computable while the
     # separate calendar gate fails closed.
     development_ready = bool(
-        development_records
-        and not missing_development_months
-        and development_order_valid
+        development_records and not missing_development_months and development_order_valid
     )
     holdout_ready = bool(
         source_dataset_identity
@@ -416,9 +407,7 @@ def split_records(
             "range_identity": source_range_identity,
             "sequence_identity": source_sequence_identity,
             "identity_kind": (
-                "BACKEND_SOURCE_DATASET"
-                if source_dataset_identity
-                else "UNBOUND_SOURCE_RANGE"
+                "BACKEND_SOURCE_DATASET" if source_dataset_identity else "UNBOUND_SOURCE_RANGE"
             ),
         },
         "interval": interval,
@@ -449,14 +438,10 @@ def split_records(
         },
         "development_only": bool(
             development_ready
-            and all(
-                source_start_at <= stamp < development_end_at
-                for stamp in development_times
-            )
+            and all(source_start_at <= stamp < development_end_at for stamp in development_times)
         ),
         "holdout_exposed": any(
-            development_start_at <= stamp < source_end_at
-            and stamp >= development_end_at
+            development_start_at <= stamp < source_end_at and stamp >= development_end_at
             for stamp in development_times
         ),
     }
@@ -491,7 +476,9 @@ def verify_pre_sliced_development(
     for section in ("source", "development", "locked_holdout"):
         for key in ("start", "end_exclusive"):
             if contract.get(section, {}).get(key) != expected[section].get(key):
-                raise ValueError("development/holdout contract boundaries do not match fold geometry")
+                raise ValueError(
+                    "development/holdout contract boundaries do not match fold geometry"
+                )
     if contract.get("geometry") != expected.get("geometry"):
         raise ValueError("development/holdout contract geometry does not match fold inputs")
     locked_holdout = contract.get("locked_holdout")
@@ -500,7 +487,9 @@ def verify_pre_sliced_development(
         locked_holdout.get("values_read") is not False
         or locked_holdout.get("values_exposed") is not False
     ):
-        raise ValueError("pre-sliced contract must prove locked holdout values were not read or exposed")
+        raise ValueError(
+            "pre-sliced contract must prove locked holdout values were not read or exposed"
+        )
 
     source = contract.get("source")
     source = source if isinstance(source, dict) else {}
@@ -533,9 +522,7 @@ def verify_pre_sliced_development(
                 "start": expected["source"]["start"],
                 "end_exclusive": expected["source"]["end_exclusive"],
                 "interval": str(contract.get("interval") or "unknown"),
-                "derivation_policy": str(
-                    contract.get("derivation_policy") or DERIVATION_POLICY
-                ),
+                "derivation_policy": str(contract.get("derivation_policy") or DERIVATION_POLICY),
             },
         )
         if (
@@ -551,23 +538,21 @@ def verify_pre_sliced_development(
                 "start": expected["locked_holdout"]["start"],
                 "end_exclusive": expected["locked_holdout"]["end_exclusive"],
                 "interval": str(contract.get("interval") or "unknown"),
-                "derivation_policy": str(
-                    contract.get("derivation_policy") or DERIVATION_POLICY
-                ),
+                "derivation_policy": str(contract.get("derivation_policy") or DERIVATION_POLICY),
             }
             expected_holdout_dataset = content_identity(
                 "locked-holdout-range-reference/v1", holdout_reference
             )
-            expected_holdout_range = content_identity(
-                "locked-holdout-range/v1", holdout_reference
-            )
+            expected_holdout_range = content_identity("locked-holdout-range/v1", holdout_reference)
             if (
                 locked_holdout.get("dataset_identity") != expected_holdout_dataset
                 or locked_holdout.get("range_identity") != expected_holdout_range
                 or locked_holdout.get("identity_kind") != "SOURCE_RANGE_REFERENCE"
                 or locked_holdout.get("sequence_identity") is not None
             ):
-                raise ValueError("pre-sliced locked-holdout identity does not match its source range")
+                raise ValueError(
+                    "pre-sliced locked-holdout identity does not match its source range"
+                )
         elif any(
             locked_holdout.get(key) is not None
             for key in ("dataset_identity", "range_identity", "sequence_identity")
@@ -577,12 +562,13 @@ def verify_pre_sliced_development(
         if locked_holdout.get("status") == "READY" and (
             not isinstance(source_dataset_identity, str)
             or not source_dataset_identity
-            or locked_holdout.get("observed_months")
-            != locked_holdout.get("required_months")
+            or locked_holdout.get("observed_months") != locked_holdout.get("required_months")
             or locked_holdout.get("missing_months") != []
             or locked_holdout.get("calendar_complete") is not True
         ):
-            raise ValueError("pre-sliced locked-holdout readiness is not supported by range metadata")
+            raise ValueError(
+                "pre-sliced locked-holdout readiness is not supported by range metadata"
+            )
 
     development_records, _ = slice_development_records(
         records,
@@ -613,9 +599,10 @@ def verify_pre_sliced_development(
         for record in development_records
     ):
         raise ValueError("pre-sliced development data contains a locked holdout candle")
-    if contract.get("development", {}).get("dataset_identity") != split.contract[
-        "development"
-    ]["dataset_identity"]:
+    if (
+        contract.get("development", {}).get("dataset_identity")
+        != split.contract["development"]["dataset_identity"]
+    ):
         raise ValueError("pre-sliced development data identity does not match its candles")
     merged = {
         **split.contract,
@@ -628,9 +615,13 @@ def verify_pre_sliced_development(
         "geometry": expected["geometry"],
         "development": {
             **contract["development"],
-            "status": "READY" if split.contract["development"]["status"] == "READY" else "INCOMPLETE",
+            "status": "READY"
+            if split.contract["development"]["status"] == "READY"
+            else "INCOMPLETE",
             "missing_months": split.contract["development"]["missing_months"],
-            "engine_input_max_timestamp": split.contract["development"]["engine_input_max_timestamp"],
+            "engine_input_max_timestamp": split.contract["development"][
+                "engine_input_max_timestamp"
+            ],
         },
         "locked_holdout": {
             **contract["locked_holdout"],
@@ -639,7 +630,10 @@ def verify_pre_sliced_development(
         },
         "development_only": bool(
             split.contract["development_only"]
-            and all(development_start <= _record_timestamp(record) < development_end for record in records)
+            and all(
+                development_start <= _record_timestamp(record) < development_end
+                for record in records
+            )
         ),
         "holdout_exposed": any(
             development_start <= _record_timestamp(record) < development_end

@@ -1,7 +1,48 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FastApiResearchProjectClient } from "./client";
-import { ProjectError } from "./port";
+import { ProjectError, type Ticket16CandidateEvidenceJob } from "./port";
+
+const ticket16Job = (overrides: Partial<Ticket16CandidateEvidenceJob> = {}): Ticket16CandidateEvidenceJob => {
+  const identity = {
+    project_id: "project 61",
+    search_job_id: "search/61",
+    candidate_ordinal: 2,
+    result_id: "result:61",
+    selection_id: "selection-61",
+    search_family_identity: "family-61",
+    candidate_configuration_identity: "candidate-config-61",
+    engine_configuration_identity: "engine-config-61",
+    source_dataset_identity: "dataset-61",
+    source_range_identity: "range-61",
+    request_digest: "request-61",
+    cache_key: "cache-61",
+  };
+  return {
+    id: "ticket16-61",
+    status: "QUEUED",
+    created_at: "2026-10-01T00:00:00Z",
+    updated_at: "2026-10-01T00:00:00Z",
+    elapsed_seconds: 0,
+    progress: 0,
+    phase: "QUEUED",
+    cancellation_requested: false,
+    request: {
+      project_id: identity.project_id,
+      search_job_id: identity.search_job_id,
+      candidate_ordinal: identity.candidate_ordinal,
+      result_id: identity.result_id,
+      selection_id: identity.selection_id,
+      search_family_identity: identity.search_family_identity,
+      candidate_configuration_identity: identity.candidate_configuration_identity,
+      engine_configuration_identity: identity.engine_configuration_identity,
+      source_dataset_identity: identity.source_dataset_identity,
+      source_range_identity: identity.source_range_identity,
+    },
+    identity,
+    ...overrides,
+  };
+};
 
 describe("FastApiResearchProjectClient search capability errors", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -236,5 +277,51 @@ describe("FastApiResearchProjectClient durable-job visibility", () => {
       "/api/studio/research/projects/project%2091/durable-jobs/summary",
       undefined,
     );
+  });
+});
+
+describe("FastApiResearchProjectClient Ticket 16 candidate jobs", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("creates, reattaches to, and cancels the exact project/search/trial job", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(ticket16Job()), { status: 202 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new FastApiResearchProjectClient();
+
+    await client.createTicket16CandidateEvidenceJob("project 61", "search/61", 2, "result:61");
+    await client.getTicket16CandidateEvidenceJob("project 61", "search/61", 2, "result:61");
+    await client.cancelTicket16CandidateEvidenceJob("project 61", "search/61", 2, "result:61", "ticket16-61");
+
+    expect(fetchMock.mock.calls).toEqual([
+      ["/api/studio/research/projects/project%2061/search/jobs/search%2F61/trials/2/ticket16-job", { method: "POST" }],
+      ["/api/studio/research/projects/project%2061/search/jobs/search%2F61/trials/2/ticket16-job", undefined],
+      ["/api/studio/research/projects/project%2061/search/jobs/search%2F61/trials/2/ticket16-job/ticket16-61/cancel", { method: "POST" }],
+    ]);
+  });
+
+  it("rejects a persisted job bound to a different result ordinal identity", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(ticket16Job({
+      request: { ...ticket16Job().request, result_id: "result:stale" },
+    })), { status: 200 })));
+
+    await expect(new FastApiResearchProjectClient().getTicket16CandidateEvidenceJob(
+      "project 61", "search/61", 2, "result:61",
+    )).rejects.toMatchObject({ kind: "stale" });
+  });
+
+  it("rejects cancellation responses whose job ID differs from the requested job", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(ticket16Job({ id: "ticket16-other" })), { status: 200 })));
+
+    await expect(new FastApiResearchProjectClient().cancelTicket16CandidateEvidenceJob(
+      "project 61", "search/61", 2, "result:61", "ticket16-61",
+    )).rejects.toMatchObject({ kind: "stale" });
+  });
+
+  it("explains when the connected backend predates Ticket 16 candidate job routes", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 })));
+
+    await expect(new FastApiResearchProjectClient().createTicket16CandidateEvidenceJob(
+      "project 61", "search/61", 2, "result:61",
+    )).rejects.toMatchObject({ kind: "outdated" });
   });
 });

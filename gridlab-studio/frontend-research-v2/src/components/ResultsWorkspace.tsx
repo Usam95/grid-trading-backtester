@@ -11,7 +11,9 @@ import type {
   ResearchResultsCatalogue,
   ResearchResultsPort,
   ResearchSelectedResult,
+  Ticket16CandidateEvidenceJob,
 } from "../research/port";
+import { ProjectError } from "../research/port";
 import { AuditRecordLink, EvidenceAuditRecords as ProjectedEvidenceAuditRecords } from "./CandidateEvidenceAudit";
 import {
   AttributionEvidence,
@@ -94,6 +96,14 @@ export function ResultsWorkspace({
   const [evidenceErrorIdentity, setEvidenceErrorIdentity] = useState<string>();
   const [evidenceBusy, setEvidenceBusy] = useState(false);
   const [evidenceReload, setEvidenceReload] = useState(0);
+  const [ticket16Job, setTicket16Job] = useState<Ticket16CandidateEvidenceJob>();
+  const [ticket16Error, setTicket16Error] = useState<string>();
+  const [ticket16Busy, setTicket16Busy] = useState(false);
+  const [ticket16Loading, setTicket16Loading] = useState(false);
+  const [ticket16BlockActions, setTicket16BlockActions] = useState(false);
+  const [ticket16Reload, setTicket16Reload] = useState(0);
+  const ticket16RequestGeneration = useRef(0);
+  const ticket16LoadGeneration = useRef(0);
   const evidenceRequestGeneration = useRef(0);
   const requestGeneration = useRef(0);
   const sectionCache = useRef(new Map<string, ResearchResultSectionResponse>());
@@ -339,6 +349,18 @@ export function ResultsWorkspace({
     ? JSON.stringify([project.id, searchSelection.jobId, searchSelection.ordinal, searchSelection.resultId])
     : undefined;
   const displayedEvidenceError = evidenceErrorIdentity === evidenceIdentityKey ? evidenceError : undefined;
+  const ticket16JobMatchesSelection = useCallback((value: Ticket16CandidateEvidenceJob | undefined) => Boolean(
+    value && searchSelection &&
+    value.request.project_id === project.id &&
+    value.request.search_job_id === searchSelection.jobId &&
+    value.request.candidate_ordinal === searchSelection.ordinal &&
+    value.request.result_id === searchSelection.resultId &&
+    value.identity.project_id === project.id &&
+    value.identity.search_job_id === searchSelection.jobId &&
+    value.identity.candidate_ordinal === searchSelection.ordinal &&
+    value.identity.result_id === searchSelection.resultId,
+  ), [project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId]);
+  const displayedTicket16Job = ticket16JobMatchesSelection(ticket16Job) ? ticket16Job : undefined;
   const EVIDENCE_SECTIONS = ["regimes_and_adaptation", "robustness", "evidence_and_audit", "compare"];
   const needsEvidence = Boolean(searchSelection && selected && EVIDENCE_SECTIONS.includes(activeSection));
   const displayedEvidence = evidence && searchSelection &&
@@ -394,10 +416,127 @@ export function ResultsWorkspace({
   }, [needsEvidence, port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, evidenceIdentityKey, evidenceReload]);
 
   useEffect(() => {
+    ticket16RequestGeneration.current += 1;
+    ticket16LoadGeneration.current += 1;
+    setTicket16Job(undefined);
+    setTicket16Error(undefined);
+    setTicket16Busy(false);
+    setTicket16Loading(false);
+    setTicket16BlockActions(false);
+  }, [evidenceIdentityKey]);
+
+  useEffect(() => {
+    if (!needsEvidence || !searchSelection) {
+      setTicket16Loading(false);
+      return;
+    }
+    if (ticket16Busy) return;
+    const generation = ++ticket16LoadGeneration.current;
+    let cancelled = false;
+    setTicket16Error(undefined);
+    setTicket16Loading(true);
+    setTicket16BlockActions(true);
+    void port.getTicket16CandidateEvidenceJob(
+      project.id,
+      searchSelection.jobId,
+      searchSelection.ordinal,
+      searchSelection.resultId,
+    ).then((value) => {
+      if (cancelled || generation !== ticket16LoadGeneration.current) return;
+      if (!ticket16JobMatchesSelection(value)) {
+        throw new ProjectError("stale", "Ticket 16 job identity does not match the selected Search result.");
+      }
+      setTicket16Job(value);
+      setTicket16Loading(false);
+      setTicket16BlockActions(false);
+    }).catch((reason: unknown) => {
+      if (cancelled || generation !== ticket16LoadGeneration.current) return;
+      if (reason instanceof ProjectError && reason.kind === "not_found") {
+        setTicket16Job(undefined);
+        setTicket16Loading(false);
+        setTicket16BlockActions(false);
+        return;
+      }
+      setTicket16Loading(false);
+      setTicket16BlockActions(true);
+      setTicket16Error(errorMessage(reason, "The Ticket 16 job status is unavailable."));
+    });
+    return () => {
+      cancelled = true;
+      if (generation === ticket16LoadGeneration.current) ticket16LoadGeneration.current += 1;
+    };
+  }, [needsEvidence, port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, ticket16Busy, ticket16JobMatchesSelection, ticket16Reload]);
+
+  useEffect(() => {
     if (displayedEvidence?.robustness.status !== "queued" && displayedEvidence?.robustness.status !== "running" && displayedEvidence?.robustness.status !== "resumable") return;
     const timer = window.setTimeout(() => setEvidenceReload((value) => value + 1), 4000);
     return () => window.clearTimeout(timer);
   }, [displayedEvidence?.robustness.status]);
+
+  useEffect(() => {
+    if (ticket16Busy || ticket16Loading) return;
+    if (displayedTicket16Job?.status !== "QUEUED" && displayedTicket16Job?.status !== "RUNNING" && displayedTicket16Job?.status !== "RESUMABLE") return;
+    const timer = window.setTimeout(() => setTicket16Reload((value) => value + 1), 4000);
+    return () => window.clearTimeout(timer);
+  }, [displayedTicket16Job?.status, displayedTicket16Job?.id, ticket16Busy, ticket16Loading, ticket16Reload]);
+
+  const runTicket16 = useCallback(async () => {
+    if (!searchSelection) return;
+    ticket16LoadGeneration.current += 1;
+    const generation = ++ticket16RequestGeneration.current;
+    setTicket16Busy(true);
+    setTicket16Error(undefined);
+    try {
+      const value = await port.createTicket16CandidateEvidenceJob(
+        project.id,
+        searchSelection.jobId,
+        searchSelection.ordinal,
+        searchSelection.resultId,
+      );
+      if (generation !== ticket16RequestGeneration.current) return;
+      if (!ticket16JobMatchesSelection(value)) {
+        throw new Error("Ticket 16 job identity does not match the selected Search result.");
+      }
+      setTicket16Job(value);
+      setTicket16BlockActions(false);
+      setTicket16Reload((current) => current + 1);
+    } catch (reason) {
+      if (generation === ticket16RequestGeneration.current) {
+        setTicket16Error(errorMessage(reason, "The Ticket 16 job could not be submitted."));
+      }
+    } finally {
+      if (generation === ticket16RequestGeneration.current) setTicket16Busy(false);
+    }
+  }, [port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, ticket16JobMatchesSelection]);
+
+  const cancelTicket16 = useCallback(async () => {
+    if (!searchSelection || !displayedTicket16Job) return;
+    ticket16LoadGeneration.current += 1;
+    const generation = ++ticket16RequestGeneration.current;
+    setTicket16Busy(true);
+    setTicket16Error(undefined);
+    try {
+      const value = await port.cancelTicket16CandidateEvidenceJob(
+        project.id,
+        searchSelection.jobId,
+        searchSelection.ordinal,
+        searchSelection.resultId,
+        displayedTicket16Job.id,
+      );
+      if (generation !== ticket16RequestGeneration.current) return;
+      if (value.id !== displayedTicket16Job.id || !ticket16JobMatchesSelection(value)) {
+        throw new Error("Ticket 16 cancellation response does not match the selected Search result.");
+      }
+      setTicket16Job(value);
+      setTicket16Reload((current) => current + 1);
+    } catch (reason) {
+      if (generation === ticket16RequestGeneration.current) {
+        setTicket16Error(errorMessage(reason, "The Ticket 16 job could not be cancelled."));
+      }
+    } finally {
+      if (generation === ticket16RequestGeneration.current) setTicket16Busy(false);
+    }
+  }, [port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, displayedTicket16Job, ticket16JobMatchesSelection]);
 
   const submitRobustness = useCallback(async () => {
     if (!searchSelection) return;
@@ -488,6 +627,15 @@ export function ResultsWorkspace({
         evidenceBusy={evidenceBusy}
         onSubmitRobustness={submitRobustness}
         onRefreshEvidence={() => setEvidenceReload((value) => value + 1)}
+        ticket16Available={Boolean(searchSelection)}
+        ticket16Job={displayedTicket16Job}
+        ticket16Error={ticket16Error}
+        ticket16BlockActions={ticket16BlockActions}
+        ticket16Busy={ticket16Busy}
+        ticket16Loading={ticket16Loading}
+        onRunTicket16={runTicket16}
+        onCancelTicket16={cancelTicket16}
+        onRefreshTicket16={() => setTicket16Reload((value) => value + 1)}
       />
     );
   }
@@ -731,6 +879,15 @@ function SelectedResultView({
   evidenceBusy,
   onSubmitRobustness,
   onRefreshEvidence,
+  ticket16Available,
+  ticket16Job,
+  ticket16Error,
+  ticket16BlockActions,
+  ticket16Busy,
+  ticket16Loading,
+  onRunTicket16,
+  onCancelTicket16,
+  onRefreshTicket16,
 }: {
   port: ResearchResultsPort;
   project: ResearchProject;
@@ -748,6 +905,15 @@ function SelectedResultView({
   evidenceBusy: boolean;
   onSubmitRobustness: () => void;
   onRefreshEvidence: () => void;
+  ticket16Available: boolean;
+  ticket16Job?: Ticket16CandidateEvidenceJob;
+  ticket16Error?: string;
+  ticket16BlockActions: boolean;
+  ticket16Busy: boolean;
+  ticket16Loading: boolean;
+  onRunTicket16: () => void;
+  onCancelTicket16: () => void;
+  onRefreshTicket16: () => void;
 }) {
   const sectionHref = (key: ResultSectionKey) => {
     const base = typeof result.candidate_ordinal === "number" && result.result_id
@@ -880,6 +1046,18 @@ function SelectedResultView({
             }, null, 2)}</pre>
           </details>
           <CandidateIdentityEvidence evidence={evidence} error={evidenceError} />
+          {ticket16Available && (
+            <Ticket16EvidenceJob
+              job={ticket16Job}
+              error={ticket16Error}
+              blockActions={ticket16BlockActions}
+              busy={ticket16Busy}
+              loading={ticket16Loading}
+              onRun={onRunTicket16}
+              onCancel={onCancelTicket16}
+              onRefresh={onRefreshTicket16}
+            />
+          )}
           <EvidenceAuditRecords evidence={evidence} selectedKey={auditRecordKey} />
         </section>
       )}
@@ -1203,6 +1381,67 @@ function stringList(value: unknown): string[] {
 
 function EvidenceNotice({ error }: { error?: string }) {
   return error ? <p role="alert" className="blocker">{error}</p> : null;
+}
+
+function Ticket16EvidenceJob({
+  job,
+  error,
+  blockActions,
+  busy,
+  loading,
+  onRun,
+  onCancel,
+  onRefresh,
+}: {
+  job?: Ticket16CandidateEvidenceJob;
+  error?: string;
+  blockActions: boolean;
+  busy: boolean;
+  loading: boolean;
+  onRun: () => void;
+  onCancel: () => void;
+  onRefresh: () => void;
+}) {
+  const active = job?.status === "QUEUED" || job?.status === "RUNNING" || job?.status === "RESUMABLE";
+  const action = !job || job.status === "FAILED" || job.status === "CANCELLED"
+    ? "Run Ticket 16 walk-forward evidence"
+    : job.status === "RESUMABLE" ? "Resume Ticket 16 job" : undefined;
+  return (
+    <section className="result-section" aria-labelledby="result-ticket16-heading" aria-busy={loading || busy}>
+      <h4 id="result-ticket16-heading">Ticket 16 walk-forward evidence</h4>
+      <p>Evidence is tied to this exact Search result and the project’s strict development data selection.</p>
+      <EvidenceNotice error={error} />
+      <p role="status" aria-live="polite" aria-atomic="true">
+        {busy ? "Updating the Ticket 16 job…" : loading ? "Checking for a saved Ticket 16 job…" : job ? `Ticket 16 job status: ${job.status} · ${job.phase} · ${job.progress}%` : ""}
+      </p>
+      {!loading && !job && !error && <p>No Ticket 16 job is recorded for this Search result.</p>}
+      {job && (
+        <>
+          <progress value={job.progress} max={100} aria-label="Ticket 16 job progress" />
+          {job.error && <p className="blocker">{job.error}</p>}
+          {job.cancellation_requested && <p>Cancellation requested; the job will stop at its next safe checkpoint.</p>}
+          <dl className="identity-grid" aria-label="Ticket 16 candidate job identities">
+            <div><dt>Job ID</dt><dd className="tnum">{job.id}</dd></div>
+            <div><dt>Search family</dt><dd className="tnum">{job.identity.search_family_identity}</dd></div>
+            <div><dt>Development dataset</dt><dd className="tnum">{job.identity.source_dataset_identity}</dd></div>
+            <div><dt>Development range</dt><dd className="tnum">{job.identity.source_range_identity}</dd></div>
+            {job.artifact_id && <div><dt>Evidence artifact ID</dt><dd className="tnum">{job.artifact_id}</dd></div>}
+          </dl>
+        </>
+      )}
+      {action && !loading && !blockActions && (
+        <button type="button" className="button button--primary" disabled={busy} onClick={onRun}>{action}</button>
+      )}
+      {active && !job?.cancellation_requested && !blockActions && (
+        <button type="button" className="button button--ghost" disabled={busy} onClick={onCancel}>Cancel Ticket 16 job</button>
+      )}
+      {active && (
+        <button type="button" className="button button--ghost" disabled={busy} onClick={onRefresh}>
+          Refresh Ticket 16 status
+        </button>
+      )}
+    </section>
+  );
 }
 
 function RobustnessEvidence({

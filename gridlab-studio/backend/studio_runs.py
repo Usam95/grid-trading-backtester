@@ -14,7 +14,7 @@ from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Callable
+from typing import Any, Callable, Literal, cast
 
 from backend.schemas import (
     ArchiveSyncJob,
@@ -108,7 +108,7 @@ _SCHEMA_MIGRATION_COLUMNS = (
     "checksum",
     "applied_at",
 )
-_SEARCH_LIFECYCLE_COLUMNS = (
+_SEARCH_LIFECYCLE_COLUMNS: tuple[str, ...] = (
     "job_id",
     "project_id",
     "created_at",
@@ -144,7 +144,7 @@ _SEARCH_LIFECYCLE_COLUMNS = (
     "worker_history_json",
     "terminal_summary_json",
 )
-_SEARCH_LIFECYCLE_LEGACY_COLUMNS = _SEARCH_LIFECYCLE_COLUMNS
+_SEARCH_LIFECYCLE_LEGACY_COLUMNS: tuple[str, ...] = _SEARCH_LIFECYCLE_COLUMNS
 _SEARCH_LIFECYCLE_PARALLEL_COLUMNS = (
     "configured_workers",
     "active_workers",
@@ -1595,6 +1595,13 @@ class SqliteStudioRunStore:
             parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
         )
 
+    @classmethod
+    def _required_lifecycle_datetime(cls, value: Any) -> datetime:
+        parsed = cls._lifecycle_datetime(value)
+        if parsed is None:
+            raise ValueError("required research search lifecycle timestamp is missing")
+        return parsed
+
     @staticmethod
     def _search_status_metadata(job: ResearchSearchJob) -> dict[str, Any]:
         """Keep operator reconstruction independent from the trial ledger."""
@@ -1661,7 +1668,10 @@ class SqliteStudioRunStore:
             progress=job.progress,
             phase=job.phase,
             checkpoint=job.checkpoint,
-            worker_history=job.worker_history,
+            worker_history=[
+                ResearchSearchWorkerHistoryEntry.model_validate(entry)
+                for entry in job.worker_history
+            ],
             error=job.error,
             attempted_trials=job.attempted_trials,
             completed_trials=job.completed_trials,
@@ -1684,7 +1694,11 @@ class SqliteStudioRunStore:
             winner_eligible=job.winner_eligible,
             worker_id=job.worker_id,
             claimed_at=job.claimed_at,
-            terminal_summary=terminal_summary or None,
+            terminal_summary=(
+                ResearchSearchTerminalSummary.model_validate(terminal_summary)
+                if terminal_summary
+                else None
+            ),
             metadata=SqliteStudioRunStore._search_status_metadata(job),
         )
 
@@ -1711,8 +1725,8 @@ class SqliteStudioRunStore:
             id=str(values["job_id"]),
             project_id=str(values["project_id"]),
             status=values["status"],
-            created_at=cls._lifecycle_datetime(values["created_at"]),
-            updated_at=cls._lifecycle_datetime(values["updated_at"]),
+            created_at=cls._required_lifecycle_datetime(values["created_at"]),
+            updated_at=cls._required_lifecycle_datetime(values["updated_at"]),
             started_at=cls._lifecycle_datetime(values["started_at"]),
             completed_at=cls._lifecycle_datetime(values["completed_at"]),
             elapsed_seconds=int(values["elapsed_seconds"] or 0),
@@ -2108,7 +2122,10 @@ class SqliteStudioRunStore:
             job_id=str(job_id),
             family=str(family),
             capacity_class="HEAVY",
-            state=str(state),
+            state=cast(
+                Literal["QUEUED", "RUNNING", "INTERRUPTED", "RELEASED", "CANCELLED"],
+                state,
+            ),
             queue_position=queue_position,
             blocking_job_id=blocking_job_id,
             admission_sequence=int(sequence),
@@ -2341,6 +2358,9 @@ class SqliteStudioRunStore:
                         (now.isoformat(), "stale owner reclaimed", job_id),
                     )
                     row = self._capacity_row_in_transaction(job_id)
+                    if row is None:
+                        self._connection.commit()
+                        return None
                 else:
                     self._connection.commit()
                     capacity = self._capacity_model_in_transaction(row)
@@ -2635,13 +2655,26 @@ class SqliteStudioRunStore:
             return None
         try:
             payload = json.loads(row[2])
-            expected_digest = "sha256:" + hashlib.sha256(canonical_json({
-                "project_id": project_id, "record_id": record_id, "payload": payload,
-            })).hexdigest()
+            expected_digest = (
+                "sha256:"
+                + hashlib.sha256(
+                    canonical_json(
+                        {
+                            "project_id": project_id,
+                            "record_id": record_id,
+                            "payload": payload,
+                        }
+                    )
+                ).hexdigest()
+            )
         except (ValueError, TypeError) as exc:
-            raise ResultArtifactIntegrityError("immutable candidate record is malformed") from exc
+            raise ResultArtifactIntegrityError(
+                "immutable candidate record is malformed"
+            ) from exc
         if expected_digest != str(row[0]):
-            raise ResultArtifactIntegrityError("immutable candidate record content digest mismatch")
+            raise ResultArtifactIntegrityError(
+                "immutable candidate record content digest mismatch"
+            )
         return {
             "project_id": project_id,
             f"{record_kind}_id": record_id,
@@ -2853,11 +2886,17 @@ class SqliteStudioRunStore:
         already bound at the next revision.
         """
         if project.revision != expected_revision + 1:
-            raise ValueError("candidate decision project revision must increment by one")
+            raise ValueError(
+                "candidate decision project revision must increment by one"
+            )
         if project.lifecycle_state != "candidate_selected":
-            raise ValueError("candidate decision must transition project to candidate_selected")
+            raise ValueError(
+                "candidate decision must transition project to candidate_selected"
+            )
         if project.references.candidate != decision_id:
-            raise ValueError("candidate decision project reference must match decision_id")
+            raise ValueError(
+                "candidate decision project reference must match decision_id"
+            )
         return self._bind_candidate_record_atomic(
             table="studio_research_candidate_decisions",
             id_column="decision_id",
@@ -2886,7 +2925,9 @@ class SqliteStudioRunStore:
         if not project.references.candidate:
             raise ValueError("candidate handoff requires a bound candidate decision")
         if payload.get("decision_id") != project.references.candidate:
-            raise ValueError("candidate handoff decision_id must match project reference")
+            raise ValueError(
+                "candidate handoff decision_id must match project reference"
+            )
         if payload.get("preparation_only") is not True:
             raise ValueError("candidate handoff must be marked preparation_only")
         return self._bind_candidate_record_atomic(
@@ -2919,9 +2960,18 @@ class SqliteStudioRunStore:
         if not isinstance(payload, dict):
             raise TypeError("immutable candidate record payload must be a JSON object")
         payload_json = canonical_json(payload).decode("utf-8")
-        digest = "sha256:" + hashlib.sha256(
-            canonical_json({"project_id": project_id, "record_id": record_id, "payload": payload})
-        ).hexdigest()
+        digest = (
+            "sha256:"
+            + hashlib.sha256(
+                canonical_json(
+                    {
+                        "project_id": project_id,
+                        "record_id": record_id,
+                        "payload": payload,
+                    }
+                )
+            ).hexdigest()
+        )
         created_at = datetime.now(timezone.utc).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
@@ -2960,25 +3010,46 @@ class SqliteStudioRunStore:
             if project.revision != expected_revision + 1:
                 raise ValueError("candidate project revision must increment by one")
             if record_kind == "decision":
-                if current.lifecycle_state != "completed" or current.references.candidate:
-                    raise ValueError("candidate decision requires an unselected completed project")
+                if (
+                    current.lifecycle_state != "completed"
+                    or current.references.candidate
+                ):
+                    raise ValueError(
+                        "candidate decision requires an unselected completed project"
+                    )
                 expected_references = current.references.model_copy(
                     update={"candidate": record_id}
                 )
                 if project.references != expected_references:
-                    raise ValueError("candidate decision cannot change unrelated project references")
-                if project.resume_step != current.resume_step or project.name != current.name:
-                    raise ValueError("candidate decision cannot change unrelated project fields")
+                    raise ValueError(
+                        "candidate decision cannot change unrelated project references"
+                    )
+                if (
+                    project.resume_step != current.resume_step
+                    or project.name != current.name
+                ):
+                    raise ValueError(
+                        "candidate decision cannot change unrelated project fields"
+                    )
             elif record_kind == "handoff":
                 if (
                     current.lifecycle_state != "candidate_selected"
                     or current.references.candidate != project.references.candidate
                 ):
-                    raise ValueError("candidate handoff requires the currently selected decision")
+                    raise ValueError(
+                        "candidate handoff requires the currently selected decision"
+                    )
                 if project.references != current.references:
-                    raise ValueError("candidate handoff cannot change project references")
-                if project.resume_step != current.resume_step or project.name != current.name:
-                    raise ValueError("candidate handoff cannot change unrelated project fields")
+                    raise ValueError(
+                        "candidate handoff cannot change project references"
+                    )
+                if (
+                    project.resume_step != current.resume_step
+                    or project.name != current.name
+                ):
+                    raise ValueError(
+                        "candidate handoff cannot change unrelated project fields"
+                    )
             if record_kind == "handoff":
                 decision_id = project.references.candidate
                 decision = self._connection.execute(
@@ -3431,14 +3502,37 @@ class SqliteStudioRunStore:
                 work_unit,
                 _family_identity,
             ) = row
-            state = self._durable_job_state(str(lifecycle_status), phase)
+            state = cast(
+                Literal[
+                    "QUEUED",
+                    "RUNNING",
+                    "RESUMABLE",
+                    "CANCELLING",
+                    "FAILED",
+                    "COMPLETED",
+                    "CANCELLED",
+                    "INTERRUPTED",
+                ],
+                self._durable_job_state(str(lifecycle_status), phase),
+            )
             summaries.append(
                 ResearchDurableJobSummary(
                     id=str(job_id),
                     project_id=str(owner_project_id),
                     family="search",
                     state=state,
-                    lifecycle_status=str(lifecycle_status),
+                    lifecycle_status=cast(
+                        Literal[
+                            "QUEUED",
+                            "RUNNING",
+                            "RESUMABLE",
+                            "CANCELLING",
+                            "COMPLETED",
+                            "CANCELLED",
+                            "FAILED",
+                        ],
+                        str(lifecycle_status),
+                    ),
                     created_at=created_at,
                     updated_at=updated_at,
                     started_at=started_at,
@@ -3472,14 +3566,37 @@ class SqliteStudioRunStore:
                 benchmark_kind,
                 artifact_id,
             ) = row
-            state = self._durable_job_state(str(lifecycle_status), phase)
+            state = cast(
+                Literal[
+                    "QUEUED",
+                    "RUNNING",
+                    "RESUMABLE",
+                    "CANCELLING",
+                    "FAILED",
+                    "COMPLETED",
+                    "CANCELLED",
+                    "INTERRUPTED",
+                ],
+                self._durable_job_state(str(lifecycle_status), phase),
+            )
             summaries.append(
                 ResearchDurableJobSummary(
                     id=str(job_id),
                     project_id=str(owner_project_id),
                     family="benchmark",
                     state=state,
-                    lifecycle_status=str(lifecycle_status),
+                    lifecycle_status=cast(
+                        Literal[
+                            "QUEUED",
+                            "RUNNING",
+                            "RESUMABLE",
+                            "CANCELLING",
+                            "COMPLETED",
+                            "CANCELLED",
+                            "FAILED",
+                        ],
+                        str(lifecycle_status),
+                    ),
                     created_at=created_at,
                     updated_at=updated_at,
                     started_at=started_at,
@@ -3807,7 +3924,9 @@ class SqliteStudioRunStore:
         return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
     @staticmethod
-    def _elapsed_seconds(job: ResearchSearchJob, now: datetime) -> int:
+    def _elapsed_seconds(
+        job: ResearchSearchJob | ResearchSearchJobLifecycle, now: datetime
+    ) -> int:
         if job.started_at is None:
             return job.elapsed_seconds
         end = job.completed_at if job.completed_at is not None else now
@@ -4624,11 +4743,11 @@ class SqliteStudioRunStore:
         """
         if (result is None) == (artifact_record is None):
             raise ValueError("publish requires exactly one artifact source")
-        record = (
-            build_artifact_record(job, trial, result, verify=False)
-            if artifact_record is None
-            else artifact_record
-        )
+        if result is not None:
+            record = build_artifact_record(job, trial, result, verify=False)
+        else:
+            assert artifact_record is not None
+            record = artifact_record
         verify_artifact_record(
             record,
             expected_job=job,
@@ -4942,6 +5061,7 @@ class SqliteStudioRunStore:
                 raise ResultArtifactIntegrityError(
                     f"cached trial artifact identity changed: {job.id}:{trial.ordinal}"
                 )
+            assert job.cached_from_job_id is not None
             source_artifact = self.get_research_search_trial_artifact(
                 job.project_id,
                 job.cached_from_job_id,
@@ -7210,7 +7330,9 @@ class SqliteStudioRunStore:
                         job.status,
                         job.model_dump_json(),
                         None if terminal else lease_token,
-                        None if terminal else (now + timedelta(seconds=lease_seconds)).isoformat(),
+                        None
+                        if terminal
+                        else (now + timedelta(seconds=lease_seconds)).isoformat(),
                         job.id,
                         lease_token,
                     ),
@@ -7287,7 +7409,11 @@ class SqliteStudioRunStore:
             "WHERE job_id = ?",
             (job_id,),
         ).fetchone()
-        return None if row is None else Ticket16CandidateEvidenceJob.model_validate_json(row[0])
+        return (
+            None
+            if row is None
+            else Ticket16CandidateEvidenceJob.model_validate_json(row[0])
+        )
 
     def list_ticket16_candidate_evidence_jobs(
         self, *, project_id: str | None = None
@@ -7303,7 +7429,9 @@ class SqliteStudioRunStore:
                 "WHERE project_id = ? ORDER BY updated_at DESC",
                 (project_id,),
             ).fetchall()
-        return [Ticket16CandidateEvidenceJob.model_validate_json(row[0]) for row in rows]
+        return [
+            Ticket16CandidateEvidenceJob.model_validate_json(row[0]) for row in rows
+        ]
 
     def latest_ticket16_candidate_evidence_job(
         self, *, cache_key: str
@@ -7344,9 +7472,7 @@ class SqliteStudioRunStore:
             )
             self._connection.commit()
             return self.get_ticket16_candidate_evidence_job(job_id)
-        job = job.model_copy(
-            update={"updated_at": now, "cancellation_requested": True}
-        )
+        job = job.model_copy(update={"updated_at": now, "cancellation_requested": True})
         self._connection.execute(
             "UPDATE studio_ticket16_candidate_evidence_jobs SET updated_at = ?, "
             "payload_json = ? WHERE job_id = ? AND status IN ('RUNNING', 'RESUMABLE')",

@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { ResultsWorkspace } from "./ResultsWorkspace";
-import { isResearchResultsPort } from "../research/port";
+import { isResearchResultsPort, ProjectError } from "../research/port";
 import type {
   ResearchGridTradeBarsResponse,
   ResearchCandidateEvidence,
@@ -13,6 +13,7 @@ import type {
   ResearchResultsCatalogue,
   ResearchResultsPort,
   ResearchSelectedResult,
+  Ticket16CandidateEvidenceJob,
 } from "../research/port";
 import { evidenceFixture, exactBarsFor, withAggregatePoint } from "../test/gridTradeFixture";
 import type { ResultSelectionRoute } from "../routing";
@@ -430,6 +431,9 @@ function resultsPort(overrides: Partial<ResearchResultsPort> = {}): ResearchResu
     getSearchResultBars: vi.fn(async () => ({ status: "unavailable", bars: [] } as unknown as ResearchGridTradeBarsResponse)),
     getCandidateEvidence: vi.fn(async () => candidateEvidence()),
     submitCandidateRobustnessJob: vi.fn(async () => candidateEvidence(completedRobustness())),
+    getTicket16CandidateEvidenceJob: vi.fn(async () => { throw new ProjectError("not_found", "No Ticket 16 job."); }),
+    createTicket16CandidateEvidenceJob: vi.fn(async () => ticket16CandidateJob()),
+    cancelTicket16CandidateEvidenceJob: vi.fn(async () => ticket16CandidateJob({ status: "CANCELLED", phase: "CANCELLED" })),
     compareSearchCandidates: vi.fn(async () => ({
       project_id: PROJECT.id,
       policy: "diagnostic_only_no_ranking" as const,
@@ -441,6 +445,47 @@ function resultsPort(overrides: Partial<ResearchResultsPort> = {}): ResearchResu
   };
 }
 
+function ticket16CandidateJob(
+  overrides: Partial<Ticket16CandidateEvidenceJob> = {},
+  selection: { projectId?: string; jobId?: string; ordinal?: number; resultId?: string } = {},
+): Ticket16CandidateEvidenceJob {
+  const projectId = selection.projectId ?? PROJECT.id;
+  const jobId = selection.jobId ?? "search-57";
+  const ordinal = selection.ordinal ?? 0;
+  const resultId = selection.resultId ?? "research-result:57";
+  const request = {
+    project_id: projectId,
+    search_job_id: jobId,
+    candidate_ordinal: ordinal,
+    result_id: resultId,
+    selection_id: "selection-57",
+    search_family_identity: "family-57",
+    candidate_configuration_identity: "candidate-config-57",
+    engine_configuration_identity: "engine-config-57",
+    source_dataset_identity: "dataset-57",
+    source_range_identity: "range-57",
+  };
+  return {
+    id: "ticket16-job-57",
+    status: "QUEUED",
+    created_at: "2026-09-01T00:00:00Z",
+    updated_at: "2026-09-01T00:00:00Z",
+    started_at: null,
+    completed_at: null,
+    elapsed_seconds: 0,
+    progress: 0,
+    phase: "QUEUED",
+    checkpoint: null,
+    error: null,
+    cancellation_requested: false,
+    request,
+    identity: { ...request, request_digest: "request-57", cache_key: "cache-57" },
+    artifact_id: null,
+    capacity: null,
+    ...overrides,
+  } as Ticket16CandidateEvidenceJob;
+}
+
 describe("ResultsWorkspace", () => {
   it("renders an actionable empty state", async () => {
     const empty = { ...catalogue(), items: [] };
@@ -450,6 +495,7 @@ describe("ResultsWorkspace", () => {
     expect(screen.getByRole("link", { name: "Run research" }).getAttribute("href")).toBe(
       "#/projects/project-57/research",
     );
+    expect(screen.queryByRole("link", { name: "Open Classic research history" })).toBeNull();
   });
 
   it("filters typed lifecycle fields and keeps failure and stale reasons actionable", async () => {
@@ -1202,6 +1248,9 @@ describe("ResultsWorkspace", () => {
       getSearchResultBars: vi.fn(),
       getCandidateEvidence: vi.fn(),
       submitCandidateRobustnessJob: vi.fn(),
+      getTicket16CandidateEvidenceJob: vi.fn(),
+      createTicket16CandidateEvidenceJob: vi.fn(),
+      cancelTicket16CandidateEvidenceJob: vi.fn(),
       compareSearchCandidates: vi.fn(),
     } as unknown as ResearchProjectPort)).toBe(true);
   });
@@ -1304,6 +1353,130 @@ describe("ResultsWorkspace", () => {
     expect(screen.getByText("FAILED")).toBeTruthy();
     expect(screen.getByText(/non-compensating/)).toBeTruthy();
     expect(screen.getByText("6 of 9")).toBeTruthy();
+  });
+
+  it("submits and reattaches to the exact candidate's durable Ticket 16 job", async () => {
+    let submitted = false;
+    const job = ticket16CandidateJob();
+    const port = resultsPort({
+      getTicket16CandidateEvidenceJob: vi.fn(async () => {
+        if (submitted) return job;
+        throw new ProjectError("not_found", "Ticket 16 candidate job not found.");
+      }),
+      createTicket16CandidateEvidenceJob: vi.fn(async () => {
+        submitted = true;
+        return job;
+      }),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Run Ticket 16 walk-forward evidence" }));
+    expect(await screen.findByText("Ticket 16 job status: QUEUED · QUEUED · 0%" )).toBeTruthy();
+    await waitFor(() => expect(port.createTicket16CandidateEvidenceJob).toHaveBeenCalledWith(
+      PROJECT.id, "search-57", 0, "research-result:57",
+    ));
+    await waitFor(() => expect(port.getTicket16CandidateEvidenceJob).toHaveBeenCalledWith(
+      PROJECT.id, "search-57", 0, "research-result:57",
+    ));
+    const ticket16 = screen.getByRole("region", { name: "Ticket 16 walk-forward evidence" });
+    expect(within(ticket16).getByText("family-57")).toBeTruthy();
+    expect(within(ticket16).getByText("range-57")).toBeTruthy();
+  });
+
+  it("offers reattachment for a persisted job and cancels that exact candidate job", async () => {
+    const resumable = ticket16CandidateJob({ status: "RESUMABLE", phase: "CHECKPOINTED", progress: 40 });
+    const cancelled = ticket16CandidateJob({ status: "CANCELLED", phase: "CANCELLED", cancellation_requested: true });
+    const port = resultsPort({
+      getTicket16CandidateEvidenceJob: vi.fn(async () => resumable),
+      createTicket16CandidateEvidenceJob: vi.fn(async () => ticket16CandidateJob({ status: "RUNNING", phase: "RUNNING" })),
+      cancelTicket16CandidateEvidenceJob: vi.fn(async () => cancelled),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByText("Ticket 16 job status: RESUMABLE · CHECKPOINTED · 40%" )).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resume Ticket 16 job" }));
+    await waitFor(() => expect(port.createTicket16CandidateEvidenceJob).toHaveBeenCalledWith(
+      PROJECT.id, "search-57", 0, "research-result:57",
+    ));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel Ticket 16 job" }));
+    await waitFor(() => expect(port.cancelTicket16CandidateEvidenceJob).toHaveBeenCalledWith(
+      PROJECT.id, "search-57", 0, "research-result:57", "ticket16-job-57",
+    ));
+    expect(await screen.findByText("Ticket 16 job status: CANCELLED · CANCELLED · 0%")).toBeTruthy();
+  });
+
+  it("never exposes a persisted Ticket 16 job from a different result identity", async () => {
+    const port = resultsPort({
+      getTicket16CandidateEvidenceJob: vi.fn(async () => ticket16CandidateJob({}, { resultId: "research-result:stale" })),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+
+    expect((await screen.findByRole("alert")).textContent).toContain("does not match the selected Search result");
+    expect(screen.queryByRole("button", { name: "Run Ticket 16 walk-forward evidence" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel Ticket 16 job" })).toBeNull();
+    expect(screen.queryByText("No Ticket 16 job is recorded for this Search result.")).toBeNull();
+  });
+
+  it("clears the previous candidate's Ticket 16 state when the selected result changes", async () => {
+    const port = resultsPort({
+      getSelectedSearchResult: vi.fn(async (_projectId, jobId, ordinal, resultId) => ({
+        ...selectedResult(), job_id: jobId, candidate_ordinal: ordinal, result_id: resultId,
+      })),
+      getTicket16CandidateEvidenceJob: vi.fn(async (_projectId, _jobId, _ordinal, resultId) => {
+        if (resultId === "research-result:57") return ticket16CandidateJob();
+        throw new ProjectError("not_found", "Ticket 16 candidate job not found.");
+      }),
+    });
+    const { rerender } = render(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+    expect(await screen.findByText("Ticket 16 job status: QUEUED · QUEUED · 0%")).toBeTruthy();
+
+    rerender(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 1, resultId: "research-result:58",
+    }} />);
+    expect(await screen.findByText("No Ticket 16 job is recorded for this Search result.")).toBeTruthy();
+    expect(screen.queryByText("ticket16-job-57")).toBeNull();
+    expect(screen.getByRole("button", { name: "Run Ticket 16 walk-forward evidence" })).toBeTruthy();
+  });
+
+  it("shows start failures beside the Ticket 16 controls", async () => {
+    const port = resultsPort({
+      createTicket16CandidateEvidenceJob: vi.fn(async () => { throw new Error("Project data selection changed."); }),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Run Ticket 16 walk-forward evidence" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Project data selection changed.");
+  });
+
+  it("keeps polling a slow Ticket 16 job while preserving each completed refresh", async () => {
+    vi.useFakeTimers();
+    const port = resultsPort({
+      getTicket16CandidateEvidenceJob: vi.fn(async () => ticket16CandidateJob({ status: "RUNNING", phase: "EXECUTING" })),
+    });
+    const view = render(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+
+    try {
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(port.getTicket16CandidateEvidenceJob).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); await Promise.resolve(); });
+      expect(port.getTicket16CandidateEvidenceJob).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); await Promise.resolve(); });
+      expect(port.getTicket16CandidateEvidenceJob).toHaveBeenCalledTimes(3);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it("separates computed-but-empty regime cells from uncomputed evidence", async () => {

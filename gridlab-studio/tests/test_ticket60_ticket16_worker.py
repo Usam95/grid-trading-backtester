@@ -210,6 +210,7 @@ def test_input_resolution_rebuilds_backend_fold_selection_and_exact_result(
         dataset_identity="dataset-worker",
         range_identity="range-worker",
         symbol="BTCEUR",
+        quote_asset="EUR",
         dataset_id="archive-dataset",
         requested_start=datetime(2020, 1, 1, tzinfo=timezone.utc),
         requested_end=datetime(2025, 1, 1, tzinfo=timezone.utc),

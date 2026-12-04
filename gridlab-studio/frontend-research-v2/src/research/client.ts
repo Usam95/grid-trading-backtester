@@ -35,6 +35,7 @@ import {
   type ResearchResultSectionResponse,
   type ResearchGridTradeBarsResponse,
   type ResearchCandidateEvidence,
+  type Ticket16CandidateEvidenceJob,
   type ResearchCandidateComparison,
   type ResearchCandidateComparisonRequest,
   type ResearchCandidateDecisionView,
@@ -110,6 +111,15 @@ async function readError(response: Response, input: string): Promise<ProjectErro
     return new ProjectError(
       "outdated",
       "Research Studio V2 candidate review is unavailable on the connected backend. Restart the backend from the Ticket 60 integration branch, then refresh this page.",
+    );
+  }
+  const missingTicket16Route = response.status === 404 &&
+    (path.endsWith("/ticket16-job") || path.endsWith("/cancel") && path.includes("/ticket16-job/")) &&
+    message === "Not Found";
+  if (missingTicket16Route) {
+    return new ProjectError(
+      "outdated",
+      "Ticket 16 candidate evidence jobs are unavailable on the connected backend. Restart the backend from the current integration branch, then refresh this page.",
     );
   }
   if (response.status === 404) return new ProjectError("not_found", message);
@@ -460,6 +470,84 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
       { method: "POST" },
     );
   }
+
+  getTicket16CandidateEvidenceJob(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<Ticket16CandidateEvidenceJob> {
+    return this.requestTicket16CandidateEvidenceJob(
+      ticket16CandidateJobPath(projectId, jobId, ordinal),
+      undefined,
+      projectId,
+      jobId,
+      ordinal,
+      resultId,
+    );
+  }
+
+  createTicket16CandidateEvidenceJob(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<Ticket16CandidateEvidenceJob> {
+    return this.requestTicket16CandidateEvidenceJob(
+      ticket16CandidateJobPath(projectId, jobId, ordinal),
+      { method: "POST" },
+      projectId,
+      jobId,
+      ordinal,
+      resultId,
+    );
+  }
+
+  cancelTicket16CandidateEvidenceJob(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+    expectedJobId: string,
+  ): Promise<Ticket16CandidateEvidenceJob> {
+    return this.requestTicket16CandidateEvidenceJob(
+      `${ticket16CandidateJobPath(projectId, jobId, ordinal)}/${encodeURIComponent(expectedJobId)}/cancel`,
+      { method: "POST" },
+      projectId,
+      jobId,
+      ordinal,
+      resultId,
+    ).then((value) => {
+      if (value.id !== expectedJobId) {
+        throw new ProjectError("stale", "Ticket 16 cancellation returned a different job than the selected candidate job.");
+      }
+      return value;
+    });
+  }
+
+  private async requestTicket16CandidateEvidenceJob(
+    input: string,
+    init: RequestInit | undefined,
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<Ticket16CandidateEvidenceJob> {
+    const value = await requestJson<Ticket16CandidateEvidenceJob>(input, init);
+    if (
+      value.request.project_id !== projectId ||
+      value.request.search_job_id !== jobId ||
+      value.request.candidate_ordinal !== ordinal ||
+      value.request.result_id !== resultId ||
+      value.identity.project_id !== projectId ||
+      value.identity.search_job_id !== jobId ||
+      value.identity.candidate_ordinal !== ordinal ||
+      value.identity.result_id !== resultId
+    ) {
+      throw new ProjectError("stale", "Ticket 16 job identity does not match the selected Search result.");
+    }
+    return value;
+  }
 }
 
 function candidateEvidencePath(projectId: string, jobId: string, ordinal: number): string {
@@ -468,6 +556,11 @@ function candidateEvidencePath(projectId: string, jobId: string, ordinal: number
 
 function candidateRobustnessJobPath(projectId: string, jobId: string, ordinal: number): string {
   return `${candidateTrialPath(projectId, jobId, ordinal)}/robustness-job`;
+}
+
+function ticket16CandidateJobPath(projectId: string, jobId: string, ordinal: number): string {
+  return `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/search/jobs/` +
+    `${encodeURIComponent(jobId)}/trials/${ordinal}/ticket16-job`;
 }
 
 function candidateTrialPath(projectId: string, jobId: string, ordinal: number): string {

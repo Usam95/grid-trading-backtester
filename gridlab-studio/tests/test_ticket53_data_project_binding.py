@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app import app
+from backend.app import app, studio_production_panel_repository
 from backend.studio_analysis import DatasetAnalysisService
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
 
@@ -22,6 +22,25 @@ def _client(tmp_path: Path, *, raise_server_exceptions: bool = True) -> TestClie
 
     app.dependency_overrides[studio_run_store] = override_store
     return TestClient(app, raise_server_exceptions=raise_server_exceptions)
+
+
+class _PendingArchiveRepository:
+    def get(self, *, refresh: bool = False) -> dict[str, Any]:
+        del refresh
+        return {
+            "preview": {
+                "symbols": [
+                    {"symbol": "LTCEUR", "pending_partitions": 2},
+                    {"symbol": "DOGEEUR", "pending_partitions": 3},
+                ]
+            }
+        }
+
+
+def _use_pending_archive_repository() -> None:
+    app.dependency_overrides[studio_production_panel_repository] = (
+        lambda: _PendingArchiveRepository()
+    )
 
 
 def _iso(value: object) -> str:
@@ -534,6 +553,9 @@ def test_overlapping_acquisition_reuses_active_job(
 ) -> None:
     # Keep the job durable and QUEUED by stubbing the worker thread body.
     monkeypatch.setattr("backend.app._execute_archive_sync_job", lambda *_: None)
+    # This route needs only the pending-symbol inventory. The real repository
+    # probes Binance metadata while constructing it.
+    _use_pending_archive_repository()
     client = _client(tmp_path)
     try:
         first = client.post(
@@ -561,6 +583,7 @@ def test_symbol_acquisition_reuses_active_all_symbol_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("backend.app._execute_archive_sync_job", lambda *_: None)
+    _use_pending_archive_repository()
     client = _client(tmp_path)
     try:
         all_symbols = client.post("/api/studio/archives/binance/eur/synchronize/jobs")
@@ -581,6 +604,7 @@ def test_cancel_transitions_active_job_and_is_idempotent_on_terminal(
 
     execute_archive_sync_job = app_module._execute_archive_sync_job
     monkeypatch.setattr("backend.app._execute_archive_sync_job", lambda *_: None)
+    _use_pending_archive_repository()
     client = _client(tmp_path)
     try:
         job = client.post(

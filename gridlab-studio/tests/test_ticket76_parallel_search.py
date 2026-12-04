@@ -14,7 +14,10 @@ from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi.testclient import TestClient
 
+import backend.app as backend_app
+from backend.app import app
 from backend.research_artifacts import build_artifact_record
 from backend.gridlab_runs import (
     build_gridlab_run_configuration_preview,
@@ -34,6 +37,7 @@ from backend.research_search_parallel import (
     run_canonical_search_trial,
 )
 from backend.studio_runs import SqliteStudioRunStore
+from backend.studio_panels import studio_production_panel_repository
 from backend.studio_analysis import DatasetAnalysisService
 from gridlab.data.binance_panel import read_synchronized_production_archive
 
@@ -191,7 +195,7 @@ def test_completion_order_does_not_change_result_order_or_metrics(tmp_path: Path
 
 
 def test_real_canonical_process_worker_uses_spawn_and_stages_immutable_output(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     archive = tmp_path / "production-archive"
     start = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -229,9 +233,36 @@ def test_real_canonical_process_worker_uses_spawn_and_stages_immutable_output(
         browser, panel, "SOLEUR", start, end, strict_replay=True
     )
     request = _request(selection)
+    assert selection.dataset is not None
     engine_preview = build_gridlab_run_configuration_preview(
-        request, build_gridlab_studio_configuration(), symbol="SOLEUR"
+        request,
+        build_gridlab_studio_configuration(),
+        symbol="SOLEUR",
+        base_asset=selection.dataset.base_asset,
+        quote_asset=selection.dataset.quote_asset,
     )
+    app.dependency_overrides[studio_production_panel_repository] = lambda: SimpleNamespace(
+        root=archive, get=lambda: panel
+    )
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    monkeypatch.setattr(backend_app, "_dispatch_heavy_job", lambda *_args: None)
+    try:
+        with TestClient(app) as client:
+            preview_response = client.post(
+                "/api/studio/gridlab/runs/preview",
+                json=request.model_dump(mode="json"),
+            )
+            run_response = client.post(
+                "/api/studio/gridlab/runs",
+                json=request.model_dump(mode="json"),
+            )
+        assert preview_response.status_code == 200, preview_response.text
+        assert run_response.status_code == 202, run_response.text
+        route_preview_identity = preview_response.json()["effective_identity"]
+        run_identity = run_response.json()["identity"]["configuration"]
+    finally:
+        app.dependency_overrides.pop(studio_production_panel_repository, None)
+    assert route_preview_identity == engine_preview.effective_identity == run_identity
     task = SearchWorkerTask(
         job_id="ticket76-real-engine-job",
         ordinal=0,
@@ -304,7 +335,7 @@ def test_real_canonical_process_worker_uses_spawn_and_stages_immutable_output(
             assert result.status == "COMPLETED", result.error
             assert (
                 result.engine_configuration_identity
-                == engine_preview.effective_identity
+                == route_preview_identity
             )
             assert result.artifact_reference is not None
             record = read_staged_artifact(
@@ -429,6 +460,72 @@ def test_partial_artifact_is_rejected_before_coordinator_publication(tmp_path: P
     overview = Path(reference["manifest_path"]).with_name("overview.bin")
     overview.write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="section is corrupt"):
+        read_staged_artifact(reference, expected_job_id=job.id, expected_ordinal=0)
+    discard_staged_artifact(reference)
+
+
+def test_staged_artifact_preserves_and_verifies_external_exact_bar_chunks(
+    tmp_path: Path,
+) -> None:
+    job = SimpleNamespace(
+        id="ticket76-exact-bars-job",
+        project_id="ticket76-project",
+        identity=SimpleNamespace(
+            family="family",
+            dataset="dataset",
+            range="range",
+            benchmark="benchmark",
+            engine_identity="engine/v1",
+            build_identity="build/v1",
+        ),
+    )
+    trial = SimpleNamespace(
+        ordinal=0,
+        configuration_identity="configuration",
+        engine_configuration_identity="engine-configuration",
+        result_id=None,
+    )
+    result = {
+        "schema_version": "gridlab-run-evidence/v3",
+        "engine": {"symbol": "BTCUSDT"},
+        "grid_trade_evidence": {
+            "status": "computed",
+            "identity": {"dataset_identity": "dataset", "range_identity": "range"},
+            "exact_source": {"status": "computed", "bar_count": 2},
+            "exact_bars": [
+                {"bar_index": 0, "close": "10.00"},
+                {"bar_index": 1, "close": "10.50"},
+            ],
+        },
+    }
+    record = build_artifact_record(job, trial, result)
+    assert record["exact_bar_chunk_byte_length"] > 0
+    task = SearchWorkerTask(
+        job_id=job.id,
+        ordinal=0,
+        project_id=job.project_id,
+        family_identity=job.identity.family,
+        dataset_identity=job.identity.dataset,
+        range_identity=job.identity.range,
+        benchmark_identity=job.identity.benchmark,
+        engine_identity=job.identity.engine_identity,
+        build_identity=job.identity.build_identity,
+        request={},
+        trial={"configuration_identity": trial.configuration_identity},
+        repository_root=str(tmp_path),
+        staging_root=str(tmp_path / "staging"),
+    )
+
+    reference = _stage_worker_artifact(task, record)
+    restored = read_staged_artifact(
+        reference, expected_job_id=job.id, expected_ordinal=0
+    )
+    assert restored["artifact_byte_length"] == record["artifact_byte_length"]
+    assert restored["exact_bar_chunks"] == record["exact_bar_chunks"]
+
+    staged_chunk = Path(reference["manifest_path"]).parent / "exact-bars" / "00000000.bin"
+    staged_chunk.write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="exact-bar chunk is corrupt"):
         read_staged_artifact(reference, expected_job_id=job.id, expected_ordinal=0)
     discard_staged_artifact(reference)
 

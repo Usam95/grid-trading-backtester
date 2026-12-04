@@ -40,6 +40,13 @@ from gridlab.research.panel_robustness import (
 
 START = datetime(2020, 1, 1, tzinfo=timezone.utc)
 END = datetime(2025, 1, 1, tzinfo=timezone.utc)
+FIXTURE_BASE_ASSETS = {
+    "BTCEUR": "BTC",
+    "ETHEUR": "ETH",
+    "SOLEUR": "SOL",
+    "XRPEUR": "XRP",
+    "ADAEUR": "ADA",
+}
 pytestmark = pytest.mark.research_integrity
 
 
@@ -78,7 +85,10 @@ def _minute_table(
     for index in day_index:
         amplitude = 0.010 + 0.006 * np.sin((index + seed * 11) / 29.0)
         wave = np.sin((index + seed * 5) / 7.0) + 0.45 * np.cos((index + seed) / 31.0)
-        close = max(previous_close * (1.0 + amplitude * wave + 0.0002 * np.cos(index / 91.0)), 1.0)
+        close = max(
+            previous_close * (1.0 + amplitude * wave + 0.0002 * np.cos(index / 91.0)),
+            1.0,
+        )
         open_price = previous_close * (1.0 + 0.002 * np.sin((index + seed) / 9.0))
         high = max(open_price, close) * (1.0 + 0.004 + amplitude / 2.0)
         low = min(open_price, close) * (1.0 - 0.004 - amplitude / 2.0)
@@ -96,14 +106,19 @@ def _minute_table(
     rows = len(prices)
     return pa.Table.from_pydict(
         {
-            "open_time": pa.array(timestamps.astype("datetime64[us]"), type=pa.timestamp("us", tz="UTC")),
+            "open_time": pa.array(
+                timestamps.astype("datetime64[us]"), type=pa.timestamp("us", tz="UTC")
+            ),
             "open": prices,
             "high": prices,
             "low": prices,
             "close": prices,
             "volume": np.full(rows, 1.0 + seed / 10.0, dtype=np.float64),
             "close_time": pa.array(
-                (timestamps.astype("datetime64[us]") + np.timedelta64(59_000_000, "us")),
+                (
+                    timestamps.astype("datetime64[us]")
+                    + np.timedelta64(59_000_000, "us")
+                ),
                 type=pa.timestamp("us", tz="UTC"),
             ),
             "quote_volume": np.full(rows, 2.0 + seed / 10.0, dtype=np.float64),
@@ -125,7 +140,9 @@ def _panel_fixture_base() -> dict[str, Any]:
         for index in range(bars):
             previous = price
             amplitude = 0.020 + 0.014 * np.sin((index + seed * 7) / 31.0)
-            wave = np.sin((index + seed * 3) / 4.3) + 0.6 * np.cos((index + seed) / 14.0)
+            wave = np.sin((index + seed * 3) / 4.3) + 0.6 * np.cos(
+                (index + seed) / 14.0
+            )
             price = max(price * (1.0 + amplitude * wave), 1.0)
             open_price = previous * (1.0 + 0.006 * np.sin(index * 1.7 + seed))
             rows.append(
@@ -146,6 +163,7 @@ def _panel_fixture_base() -> dict[str, Any]:
     }
     return {
         "symbol": "BTCEUR",
+        "base_asset": "BTC",
         "quote_asset": "EUR",
         "initial_cash": 250.0,
         "grid": {"levels": 10, "lower": 70.0, "upper": 150.0},
@@ -153,6 +171,15 @@ def _panel_fixture_base() -> dict[str, Any]:
         "fees": {"maker": 0.0002, "taker": 0.0005},
         "data": panel_data["BTCEUR"],
         "panel_data": panel_data,
+        "panel_contract": {
+            "asset_metadata": {
+                symbol: {
+                    "base_asset": FIXTURE_BASE_ASSETS[symbol],
+                    "quote_asset": "EUR",
+                }
+                for symbol in PANEL_SYMBOLS
+            }
+        },
         "panel_space": {"grid.levels": [10]},
     }
 
@@ -188,6 +215,7 @@ def _write_fixture_archive(
             "dataset_id": dataset_id,
             "symbol": symbol,
             "quote_asset": "EUR",
+            "base_asset": FIXTURE_BASE_ASSETS.get(symbol),
             "interval": "1m",
             "month": start.strftime("%Y-%m"),
             "coverage_start": start.isoformat(),
@@ -201,7 +229,12 @@ def _write_fixture_archive(
             "source_checksums": [f"{symbol.lower()}-checksum"],
             "timestamp_units": ["microseconds"],
             "source_evidence": [],
-            "quality": {"duplicates": 0, "out_of_order": 0, "gaps": 0, "invalid_records": 0},
+            "quality": {
+                "duplicates": 0,
+                "out_of_order": 0,
+                "gaps": 0,
+                "invalid_records": 0,
+            },
             "schema": [],
             "verification_status": "verified",
             "active": True,
@@ -217,12 +250,15 @@ def _write_fixture_archive(
         manifest["manifest_sha256"] = _sha256_json(
             {key: value for key, value in manifest.items() if key != "manifest_sha256"}
         )
-        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+        )
         datasets.append(
             {
                 "symbol": symbol,
                 "dataset_id": dataset_id,
                 "quote_asset": "EUR",
+                "base_asset": FIXTURE_BASE_ASSETS.get(symbol),
                 "display_order": order,
                 "coverage": {
                     "first_date": START.date().isoformat(),
@@ -280,7 +316,9 @@ def _write_fixture_archive(
         "blocking_reasons": [],
         "datasets": datasets,
     }
-    (root / "index.json").write_text(json.dumps(archive, indent=2) + "\n", encoding="utf-8")
+    (root / "index.json").write_text(
+        json.dumps(archive, indent=2) + "\n", encoding="utf-8"
+    )
     return archive
 
 
@@ -298,6 +336,7 @@ def _write_fixture_archive_index_only(
                 "symbol": symbol,
                 "dataset_id": _dataset_id(symbol),
                 "quote_asset": "EUR",
+                "base_asset": FIXTURE_BASE_ASSETS.get(symbol),
                 "display_order": order,
                 "coverage": {
                     "first_date": start.date().isoformat(),
@@ -348,7 +387,9 @@ def _write_fixture_archive_index_only(
         "blocking_reasons": [],
         "datasets": datasets,
     }
-    (root / "index.json").write_text(json.dumps(archive, indent=2) + "\n", encoding="utf-8")
+    (root / "index.json").write_text(
+        json.dumps(archive, indent=2) + "\n", encoding="utf-8"
+    )
     return archive
 
 
@@ -402,7 +443,9 @@ def production_archive(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root
 
 
-def _job_request(root: Path, *, symbol: str = "BTCEUR", levels: int = 10, quote_size: float = 20.0) -> dict[str, Any]:
+def _job_request(
+    root: Path, *, symbol: str = "BTCEUR", levels: int = 10, quote_size: float = 20.0
+) -> dict[str, Any]:
     archive = service.read_synchronized_production_archive(root)
     dataset = next(item for item in archive["datasets"] if item["symbol"] == symbol)
     verified = dataset["verified_ranges"][0]
@@ -414,7 +457,13 @@ def _job_request(root: Path, *, symbol: str = "BTCEUR", levels: int = 10, quote_
             "grid": {"levels": levels, "lower": 70.0, "upper": 150.0},
             "sizing": {"mode": "fixed_quote", "value": quote_size},
             "fees": {"maker": 0.0002, "taker": 0.0005},
-            "data": {"kind": "synthetic", "n": 100, "start_price": 100, "seed": 7, "regime": "range"},
+            "data": {
+                "kind": "synthetic",
+                "n": 100,
+                "start_price": 100,
+                "seed": 7,
+                "regime": "range",
+            },
         },
         "dataset_id": dataset["dataset_id"],
         "start": verified["start"],
@@ -443,7 +492,8 @@ def _strip_identities(artifact: dict[str, Any]) -> dict[str, Any]:
 def test_ticket46_resampling_is_deterministic_and_has_its_own_identity() -> None:
     minutes = [
         Candle(
-            timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=index),
+            timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc)
+            + timedelta(minutes=index),
             open=100.0 + index,
             high=100.0 + index,
             low=100.0 + index,
@@ -494,7 +544,9 @@ def test_ticket46_resampling_is_deterministic_and_has_its_own_identity() -> None
     assert first["range_identity"] != "source-range"
     assert first["resampling"]["source_range_identity"]
     assert len(first["records"]) == 1
-    assert first["calendar"]["dropped_partial_bucket_start"] == "2025-01-02T00:00:00+00:00"
+    assert (
+        first["calendar"]["dropped_partial_bucket_start"] == "2025-01-02T00:00:00+00:00"
+    )
 
 
 def test_ticket46_gap_metadata_propagates_into_ticket17_regime_coverage() -> None:
@@ -508,7 +560,9 @@ def test_ticket46_gap_metadata_propagates_into_ticket17_regime_coverage() -> Non
 
     artifact = panel_regime_adverse_evidence(base)
 
-    assert artifact["provenance"]["computed"] is True, artifact["panel"]["symbol_results"]
+    assert artifact["provenance"]["computed"] is True, artifact["panel"][
+        "symbol_results"
+    ]
     assert artifact["regimes"]["coverage_complete"] is False
     assert "missing bucket" in artifact["regimes"]["coverage_note"]
     assert artifact["gates"]["regime_coverage_complete"]["passed"] is False
@@ -520,7 +574,9 @@ def test_ticket46_resolution_includes_a_distinct_proposed_symbol() -> None:
             {
                 "symbol": symbol,
                 "dataset_id": _dataset_id(symbol),
-                "verified_ranges": [{"start": START.isoformat(), "end": END.isoformat()}],
+                "verified_ranges": [
+                    {"start": START.isoformat(), "end": END.isoformat()}
+                ],
                 "partitions": [
                     {
                         "active": True,
@@ -550,6 +606,165 @@ def test_ticket46_resolution_includes_a_distinct_proposed_symbol() -> None:
     assert len(resolved.evaluation_symbols) == len(PANEL_SYMBOLS) + 1
 
 
+def test_ticket46_resolution_binds_archive_assets_and_rejects_explicit_conflicts(
+    tmp_path: Path,
+) -> None:
+    import backend.panel_robustness_jobs as panel_jobs
+
+    archive = _write_fixture_archive_index_only(tmp_path)
+    dataset_id = _dataset_id("BTCEUR")
+    base_request = {
+        "dataset_id": dataset_id,
+        "start": START,
+        "end": END,
+        "analysis_interval": "1d",
+    }
+
+    resolved = resolve_panel_robustness_request(
+        app_module.PanelRobustnessJobRequest(
+            **base_request,
+            base={"symbol": "BTCEUR"},
+        ),
+        archive,
+    )
+    assert resolved.specification["base_asset"] == "BTC"
+    assert resolved.specification["quote_asset"] == "EUR"
+    normalized = panel_jobs.request_with_admitted_assets(
+        app_module.PanelRobustnessJobRequest(
+            **base_request,
+            base={"symbol": "BTCEUR"},
+        ),
+        resolved,
+    )
+    reloaded = app_module.PanelRobustnessJobRequest.model_validate_json(
+        normalized.model_dump_json()
+    )
+    assert reloaded.base.quote_asset == "EUR"
+    assert reloaded.base.base_asset == "BTC"
+    revalidated = resolve_panel_robustness_request(reloaded, archive)
+    assert revalidated.specification["base_asset"] == "BTC"
+    assert revalidated.specification["quote_asset"] == "EUR"
+
+    with pytest.raises(
+        ValueError, match="conflicts with production dataset quote asset EUR"
+    ):
+        resolve_panel_robustness_request(
+            app_module.PanelRobustnessJobRequest(
+                **base_request,
+                base={"symbol": "BTCEUR", "quote_asset": "USDT"},
+            ),
+            archive,
+        )
+
+    inconsistent_archive = json.loads(json.dumps(archive))
+    btc = next(
+        item for item in inconsistent_archive["datasets"] if item["symbol"] == "BTCEUR"
+    )
+    btc["base_asset"] = "ETH"
+    with pytest.raises(ValueError, match="symbol conflicts with its base/quote"):
+        resolve_panel_robustness_request(
+            app_module.PanelRobustnessJobRequest(
+                **base_request,
+                base={"symbol": "BTCEUR"},
+            ),
+            inconsistent_archive,
+        )
+
+
+def test_ticket46_panel_specs_keep_each_admitted_base_asset_in_cycle_provenance() -> (
+    None
+):
+    from gridlab.api.facade import run_backtest
+    from gridlab.research.panel_robustness import _spec_for
+
+    base = _panel_fixture_base()
+    records = [
+        {
+            "timestamp": (START + timedelta(days=index)).isoformat(),
+            "open": opening,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": 10.0,
+        }
+        for index, (opening, high, low, close) in enumerate(
+            [
+                (100.0, 101.0, 99.0, 100.0),
+                (100.0, 101.0, 59.0, 60.0),
+                (60.0, 101.0, 59.0, 100.0),
+                (100.0, 101.0, 59.0, 60.0),
+                (60.0, 101.0, 59.0, 100.0),
+            ]
+        )
+    ]
+    btc_spec = _spec_for(base, "BTCEUR", records)
+    eth_spec = _spec_for(base, "ETHEUR", records)
+    assert (btc_spec["base_asset"], btc_spec["quote_asset"]) == ("BTC", "EUR")
+    assert (eth_spec["base_asset"], eth_spec["quote_asset"]) == ("ETH", "EUR")
+
+    btc_result = run_backtest(btc_spec, include_paired_cycle_evidence=True)
+    eth_result = run_backtest(eth_spec, include_paired_cycle_evidence=True)
+    btc_cycles = btc_result["paired_cycle_provenance"]
+    eth_cycles = eth_result["paired_cycle_provenance"]
+    assert btc_cycles["available"] is True
+    assert eth_cycles["available"] is True
+    assert btc_cycles["run_id"] != eth_cycles["run_id"]
+
+
+def test_ticket46_panel_missing_asset_identity_cannot_fall_back_to_symbol_suffix() -> (
+    None
+):
+    from gridlab.api.facade import run_backtest
+    from gridlab.research.panel_robustness import _spec_for
+
+    base = _panel_fixture_base()
+    base["panel_contract"]["asset_metadata"].pop("ETHUSDT", None)
+    records = [
+        {
+            "timestamp": (START + timedelta(days=index)).isoformat(),
+            "open": 100.0,
+            "high": 110.0,
+            "low": 90.0,
+            "close": 100.0,
+            "volume": 10.0,
+        }
+        for index in range(3)
+    ]
+    spec = _spec_for(base, "ETHUSDT", records)
+    assert spec["data"]["symbol_metadata"]["asset_identity_status"] == "unavailable"
+    result = run_backtest(spec, include_paired_cycle_evidence=True)
+    assert result["paired_cycle_provenance"]["available"] is False
+
+    from gridlab.research.panel_robustness import panel_regime_adverse_evidence
+
+    panel_base = _panel_fixture_base()
+    panel_base["panel_contract"]["asset_metadata"].pop("ETHEUR")
+    artifact = panel_regime_adverse_evidence(panel_base)
+    assert artifact["provenance"]["computed"] is False
+    assert "panel.symbol_results" in artifact["provenance"]["unverified_sections"]
+    eth = next(
+        item
+        for item in artifact["panel"]["symbol_results"]
+        if item["symbol"] == "ETHEUR"
+    )
+    assert eth["status"] == "UNVERIFIED_ASSET_IDENTITY"
+
+    inconsistent = _panel_fixture_base()
+    inconsistent["panel_contract"]["asset_metadata"]["ETHEUR"]["base_asset"] = "BTC"
+    inconsistent_artifact = panel_regime_adverse_evidence(inconsistent)
+    assert inconsistent_artifact["provenance"]["computed"] is False
+    assert (
+        "panel.symbol_results"
+        in inconsistent_artifact["provenance"]["unverified_sections"]
+    )
+    inconsistent_eth = next(
+        item
+        for item in inconsistent_artifact["panel"]["symbol_results"]
+        if item["symbol"] == "ETHEUR"
+    )
+    assert inconsistent_eth["status"] == "UNVERIFIED_ASSET_IDENTITY"
+
+
 def test_ticket101_partial_holdout_coverage_keeps_development_admitted() -> None:
     short_end = datetime(2024, 6, 1, tzinfo=timezone.utc)
     archive = {
@@ -557,12 +772,19 @@ def test_ticket101_partial_holdout_coverage_keeps_development_admitted() -> None
             {
                 "symbol": symbol,
                 "dataset_id": _dataset_id(symbol),
-                "verified_ranges": [{"start": START.isoformat(), "end": (short_end if symbol == "ADAEUR" else END).isoformat()}],
+                "verified_ranges": [
+                    {
+                        "start": START.isoformat(),
+                        "end": (short_end if symbol == "ADAEUR" else END).isoformat(),
+                    }
+                ],
                 "partitions": [
                     {
                         "active": True,
                         "coverage_start": START.isoformat(),
-                        "coverage_end": (short_end if symbol == "ADAEUR" else END).isoformat(),
+                        "coverage_end": (
+                            short_end if symbol == "ADAEUR" else END
+                        ).isoformat(),
                         "partition_id": f"{symbol}-partition",
                     }
                 ],
@@ -590,11 +812,13 @@ def test_ticket101_partial_holdout_coverage_keeps_development_admitted() -> None
 def test_ticket46_production_job_with_insufficient_coverage_completes_incomplete(
     tmp_path: Path,
 ) -> None:
-    short_end = datetime(2024, 6, 1, tzinfo=timezone.utc)
+    short_end = datetime(2022, 1, 1, tzinfo=timezone.utc)
     _write_fixture_archive_index_only(tmp_path, end=short_end)
 
     with _client(tmp_path) as client:
-        created = client.post("/api/studio/panel-robustness/jobs", json=_job_request(tmp_path))
+        created = client.post(
+            "/api/studio/panel-robustness/jobs", json=_job_request(tmp_path)
+        )
         assert created.status_code == 202, created.text
         job = _wait_for_job(client, created.json()["id"])
 
@@ -610,6 +834,9 @@ def test_ticket46_panel_job_cancellation_and_resume_are_durable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     database = tmp_path / "studio.sqlite3"
+    # Startup recovery must inspect only this test's isolated store. Reusing the
+    # developer's default Studio database can resume unrelated real archive jobs.
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(database))
     release = Event()
 
     monkeypatch.setattr(
@@ -618,18 +845,50 @@ def test_ticket46_panel_job_cancellation_and_resume_are_durable(
         lambda *_args, **_kwargs: type(
             "Resolved",
             (),
-            {"specification": {"symbol": "BTCEUR"}, "proposed_symbol": "BTCEUR", "canonical_panel_symbols": tuple(PANEL_SYMBOLS), "evaluation_symbols": tuple(PANEL_SYMBOLS), "window_start": START, "window_end": END, "resampling_contract": {}, "symbols": ()},
+            {
+                "specification": {"symbol": "BTCEUR"},
+                "proposed_symbol": "BTCEUR",
+                "canonical_panel_symbols": tuple(PANEL_SYMBOLS),
+                "evaluation_symbols": tuple(PANEL_SYMBOLS),
+                "window_start": START,
+                "window_end": END,
+                "development_end": END,
+                "resampling_contract": {},
+                "symbols": (),
+            },
         )(),
     )
-    monkeypatch.setattr(app_module, "build_panel_robustness_base", lambda *_args, **_kwargs: {"symbol": "BTCEUR", "data": {"kind": "dataframe", "records": []}, "panel_data": {}})
+    monkeypatch.setattr(
+        app_module,
+        "build_panel_robustness_base",
+        lambda *_args, **_kwargs: {
+            "symbol": "BTCEUR",
+            "data": {"kind": "dataframe", "records": []},
+            "panel_data": {},
+        },
+    )
 
     def fake_run(*_args, **_kwargs):
         release.wait(2)
-        return {"schema": "panel-regime-adverse-evidence/v1", "provenance": {"computed": True, "unverified_sections": []}}
+        return {
+            "schema": "panel-regime-adverse-evidence/v1",
+            "provenance": {"computed": True, "unverified_sections": []},
+        }
 
     monkeypatch.setattr(service, "run_panel_robustness_evidence", fake_run)
+
+    class FakeRepository:
+        def get(self, **_kwargs: object) -> dict[str, object]:
+            return {"datasets": []}
+
+    def fake_repository() -> FakeRepository:
+        return FakeRepository()
+
+    app.dependency_overrides[studio_production_panel_repository] = fake_repository
+    # The route uses the FastAPI dependency override; the detached worker calls
+    # the module factory directly, so both seams must receive the same fake.
     monkeypatch.setattr(
-        app_module, "studio_production_panel_repository", lambda: type("Repo", (), {"get": lambda *_a, **_k: {"datasets": []}})()
+        app_module, "studio_production_panel_repository", fake_repository
     )
 
     def override_store() -> Iterator[SqliteStudioRunStore]:
@@ -650,7 +909,9 @@ def test_ticket46_panel_job_cancellation_and_resume_are_durable(
                 },
             ).json()
             for _ in range(100):
-                running = client.get(f"/api/studio/panel-robustness/jobs/{created['id']}").json()
+                running = client.get(
+                    f"/api/studio/panel-robustness/jobs/{created['id']}"
+                ).json()
                 if running["phase"] in {"REPLAYING", "RESOLVING_PANEL"}:
                     break
                 time.sleep(0.02)
@@ -665,7 +926,11 @@ def test_ticket46_panel_job_cancellation_and_resume_are_durable(
             assert resumable is not None
             store.save_panel_robustness_job(
                 resumable.model_copy(
-                    update={"status": "RESUMABLE", "phase": "FAILED", "checkpoint": "failure"}
+                    update={
+                        "status": "RESUMABLE",
+                        "phase": "FAILED",
+                        "checkpoint": "failure",
+                    }
                 )
             )
         monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(database))
@@ -689,10 +954,23 @@ def test_ticket46_production_job_completes_with_computed_true(
 ) -> None:
     def fast_base(resolved, _repository, **_kwargs):
         base = _panel_fixture_base()
+        shift = resolved.window_start - START
+        for payload in base["panel_data"].values():
+            for record in payload["records"]:
+                record["timestamp"] = (
+                    datetime.fromisoformat(record["timestamp"]) + shift
+                ).isoformat()
         contract = {
             **resolved.resampling_contract,
             "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
             "evaluation_symbols": list(resolved.evaluation_symbols),
+            "asset_metadata": {
+                item.symbol: {
+                    "base_asset": item.base_asset,
+                    "quote_asset": item.quote_asset,
+                }
+                for item in resolved.symbols
+            },
             "coverage_window": {
                 "start": resolved.window_start.isoformat(),
                 "end": resolved.window_end.isoformat(),
@@ -719,7 +997,9 @@ def test_ticket46_production_job_completes_with_computed_true(
         job = _wait_for_job(client, created.json()["id"])
 
     assert job["status"] == "COMPLETED"
-    assert job["result"]["provenance"]["computed"] is True
+    assert job["result"]["provenance"]["computed"] is True, json.dumps(
+        job["result"]["economics"], sort_keys=True
+    )
     assert job["result"]["provenance"]["unverified_sections"] == []
 
 
@@ -728,10 +1008,23 @@ def test_ticket46_production_path_distinguishes_materially_different_configs(
 ) -> None:
     def fast_base(resolved, _repository, **_kwargs):
         base = _panel_fixture_base()
+        shift = resolved.window_start - START
+        for payload in base["panel_data"].values():
+            for record in payload["records"]:
+                record["timestamp"] = (
+                    datetime.fromisoformat(record["timestamp"]) + shift
+                ).isoformat()
         contract = {
             **resolved.resampling_contract,
             "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
             "evaluation_symbols": list(resolved.evaluation_symbols),
+            "asset_metadata": {
+                item.symbol: {
+                    "base_asset": item.base_asset,
+                    "quote_asset": item.quote_asset,
+                }
+                for item in resolved.symbols
+            },
             "coverage_window": {
                 "start": resolved.window_start.isoformat(),
                 "end": resolved.window_end.isoformat(),
@@ -773,7 +1066,9 @@ def test_ticket46_production_path_distinguishes_materially_different_configs(
     assert _strip_identities(first["result"]) != _strip_identities(second["result"])
     assert (
         first["result"]["economics"]["positive_realized_paired_cycle_evidence"]["value"]
-        != second["result"]["economics"]["positive_realized_paired_cycle_evidence"]["value"]
+        != second["result"]["economics"]["positive_realized_paired_cycle_evidence"][
+            "value"
+        ]
     )
 
 
@@ -789,22 +1084,27 @@ def test_ticket46_real_production_loader_path_yields_computed_true(
     panel_module = importlib.import_module("gridlab.research.panel_robustness")
     wf_module = importlib.import_module("gridlab.research.walk_forward")
 
-    monkeypatch.setattr(wf_module, "TRAIN_MONTHS", 1)
-    monkeypatch.setattr(wf_module, "TEST_MONTHS", 1)
-    monkeypatch.setattr(wf_module, "ROLLING_FOLDS", 1)
-    monkeypatch.setattr(panel_module, "TRAIN_MONTHS", 1)
-    monkeypatch.setattr(panel_module, "TEST_MONTHS", 1)
-    monkeypatch.setattr(panel_module, "ROLLING_FOLDS", 1)
-    monkeypatch.setattr(panel_module, "REQUIRED_MONTHS", 14)
-    monkeypatch.setattr(pr_jobs, "REQUIRED_MONTHS", 14)
+    for module in (wf_module, panel_module, pr_jobs):
+        monkeypatch.setattr(module, "TRAIN_MONTHS", 2)
+        monkeypatch.setattr(module, "TEST_MONTHS", 3)
+        monkeypatch.setattr(module, "ROLLING_FOLDS", 4)
+    monkeypatch.setattr(panel_module, "REQUIRED_MONTHS", 24)
+    monkeypatch.setattr(pr_jobs, "REQUIRED_MONTHS", 24)
 
+    request = _job_request(tmp_path)
+    request["base"]["grid"].update(lower=98.0, upper=102.0)
+    request["end"] = datetime(2026, 1, 1, tzinfo=timezone.utc).isoformat()
     with _client(tmp_path) as client:
-        created = client.post("/api/studio/panel-robustness/jobs", json=_job_request(tmp_path))
+        created = client.post("/api/studio/panel-robustness/jobs", json=request)
         assert created.status_code == 202, created.text
         job = _wait_for_job(client, created.json()["id"])
 
-    assert job["status"] == "COMPLETED", job
-    assert job["result"]["provenance"]["computed"] is True
+    assert job["status"] == "COMPLETED", job.get("error")
+    assert job["request"]["base"]["base_asset"] == "BTC"
+    assert job["request"]["base"]["quote_asset"] == "EUR"
+    assert job["result"]["provenance"]["computed"] is True, json.dumps(
+        job["result"]["economics"], sort_keys=True
+    )
     assert job["result"]["provenance"]["unverified_sections"] == []
 
 
@@ -813,7 +1113,7 @@ def test_ticket101_panel_route_runs_development_when_holdout_is_not_archived(
 ) -> None:
     source_start = datetime(2023, 11, 1, tzinfo=timezone.utc)
     development_end = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    source_end = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    source_end = datetime(2024, 11, 1, tzinfo=timezone.utc)
     _write_fixture_archive(tmp_path, start=source_start, end=development_end)
 
     import backend.panel_robustness_jobs as pr_jobs
@@ -824,8 +1124,8 @@ def test_ticket101_panel_route_runs_development_when_holdout_is_not_archived(
         monkeypatch.setattr(module, "TRAIN_MONTHS", 1)
         monkeypatch.setattr(module, "TEST_MONTHS", 1)
         monkeypatch.setattr(module, "ROLLING_FOLDS", 1)
-    monkeypatch.setattr(panel_module, "REQUIRED_MONTHS", 14)
-    monkeypatch.setattr(pr_jobs, "REQUIRED_MONTHS", 14)
+    monkeypatch.setattr(panel_module, "REQUIRED_MONTHS", 12)
+    monkeypatch.setattr(pr_jobs, "REQUIRED_MONTHS", 12)
 
     request = _job_request(tmp_path)
     request["start"] = source_start.isoformat()
@@ -834,25 +1134,30 @@ def test_ticket101_panel_route_runs_development_when_holdout_is_not_archived(
         app_module.PanelRobustnessJobRequest.model_validate(request),
         service.read_synchronized_production_archive(tmp_path),
     )
-    assert [(item.symbol, item.status, item.holdout_status) for item in resolved.symbols] == [
-        (symbol, "VERIFIED", "NOT_READY") for symbol in PANEL_SYMBOLS
-    ], [(item.symbol, item.status, item.reason) for item in resolved.symbols]
+    assert [
+        (item.symbol, item.status, item.holdout_status) for item in resolved.symbols
+    ] == [(symbol, "VERIFIED", "NOT_READY") for symbol in PANEL_SYMBOLS], [
+        (item.symbol, item.status, item.reason) for item in resolved.symbols
+    ]
     with _client(tmp_path) as client:
         created = client.post("/api/studio/panel-robustness/jobs", json=request)
         assert created.status_code == 202, created.text
         job = _wait_for_job(client, created.json()["id"])
 
-    assert job["status"] == "COMPLETED", job
+    assert job["status"] == "COMPLETED", job.get("error")
     artifact = job["result"]
     contract = artifact["data_window_contracts"]["BTCEUR"]
-    assert artifact["provenance"]["computed"] is True, json.dumps(contract["development"], sort_keys=True)
+    assert artifact["provenance"]["computed"] is True
     assert contract["development"]["status"] == "READY"
     assert contract["development"]["end_exclusive"] == development_end.isoformat()
     assert contract["locked_holdout"]["start"] == development_end.isoformat()
     assert contract["locked_holdout"]["end_exclusive"] == source_end.isoformat()
     assert contract["locked_holdout"]["status"] == "NOT_EVALUATED"
     assert contract["locked_holdout"]["archive_status"] == "NOT_READY"
-    assert contract["development"]["engine_input_max_timestamp"] < development_end.isoformat()
+    assert (
+        contract["development"]["engine_input_max_timestamp"]
+        < development_end.isoformat()
+    )
 
 
 def test_ticket59_panel_input_never_snapshots_ready_locked_holdout(
@@ -861,8 +1166,8 @@ def test_ticket59_panel_input_never_snapshots_ready_locked_holdout(
     import backend.panel_robustness_jobs as pr_jobs
 
     source_start = datetime(2021, 7, 1, tzinfo=timezone.utc)
-    development_end = datetime(2025, 7, 1, tzinfo=timezone.utc)
-    source_end = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    development_end = datetime(2024, 5, 1, tzinfo=timezone.utc)
+    source_end = datetime(2025, 3, 1, tzinfo=timezone.utc)
     development_candles = [
         Candle(
             timestamp=datetime(year, month, 1, tzinfo=timezone.utc),
@@ -874,8 +1179,7 @@ def test_ticket59_panel_input_never_snapshots_ready_locked_holdout(
             index=index,
         )
         for index, (year, month) in enumerate(
-            (2021 + (6 + offset) // 12, (6 + offset) % 12 + 1)
-            for offset in range(48)
+            (2021 + (6 + offset) // 12, (6 + offset) % 12 + 1) for offset in range(34)
         )
     ]
     snapshots: list[tuple[str, datetime, datetime]] = []
@@ -941,7 +1245,10 @@ def test_ticket59_panel_input_never_snapshots_ready_locked_holdout(
     assert "dataset_identity" not in contract["source"]
     assert contract["source_dataset_identity"] == series["dataset_identity"]
     assert contract["source_range_identity"] == series["range_identity"]
-    assert contract["source_sequence_identity"] == series["resampling"]["sequence_identity"]
+    assert (
+        contract["source_sequence_identity"]
+        == series["resampling"]["sequence_identity"]
+    )
     assert contract["development_snapshot"] == {
         "start": source_start.isoformat(),
         "end_exclusive": development_end.isoformat(),
@@ -979,7 +1286,7 @@ def test_ticket59_panel_identity_cannot_reuse_ticket46_full_window_cache(
     ticket46_identity = identity_for(resolved)
 
     assert development_only_identity.code == (
-        "gridlab/ticket-59/development-only-panel-robustness-job/v5"
+        "gridlab/ticket-59/development-only-panel-robustness-job/v6"
     )
     assert development_only_identity.cache_key != ticket46_identity.cache_key
 
@@ -989,8 +1296,8 @@ def test_ticket102_reduced_scale_panel_route_binds_different_real_configurations
 ) -> None:
     """Fixture archive + two-month development / one-fold route; not full-scale evidence."""
     source_start = datetime(2023, 11, 1, tzinfo=timezone.utc)
-    development_end = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    source_end = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    development_end = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    source_end = datetime(2025, 11, 1, tzinfo=timezone.utc)
     _write_fixture_archive(tmp_path, start=source_start, end=development_end)
 
     import backend.panel_robustness_jobs as pr_jobs
@@ -998,16 +1305,18 @@ def test_ticket102_reduced_scale_panel_route_binds_different_real_configurations
     panel_module = importlib.import_module("gridlab.research.panel_robustness")
     wf_module = importlib.import_module("gridlab.research.walk_forward")
     for module in (wf_module, panel_module, pr_jobs):
-        monkeypatch.setattr(module, "TRAIN_MONTHS", 1)
-        monkeypatch.setattr(module, "TEST_MONTHS", 1)
-        monkeypatch.setattr(module, "ROLLING_FOLDS", 1)
-    monkeypatch.setattr(panel_module, "REQUIRED_MONTHS", 14)
-    monkeypatch.setattr(pr_jobs, "REQUIRED_MONTHS", 14)
+        monkeypatch.setattr(module, "TRAIN_MONTHS", 2)
+        monkeypatch.setattr(module, "TEST_MONTHS", 3)
+        monkeypatch.setattr(module, "ROLLING_FOLDS", 4)
+    monkeypatch.setattr(panel_module, "REQUIRED_MONTHS", 24)
+    monkeypatch.setattr(pr_jobs, "REQUIRED_MONTHS", 24)
 
     first_request = _job_request(tmp_path, levels=10, quote_size=20.0)
+    first_request["base"]["grid"].update(lower=98.0, upper=102.0)
     first_request["start"] = source_start.isoformat()
     first_request["end"] = source_end.isoformat()
     second_request = _job_request(tmp_path, levels=16, quote_size=35.0)
+    second_request["base"]["grid"].update(lower=98.0, upper=102.0)
     second_request["start"] = source_start.isoformat()
     second_request["end"] = source_end.isoformat()
 
@@ -1026,10 +1335,13 @@ def test_ticket102_reduced_scale_panel_route_binds_different_real_configurations
     assert first["status"] == second["status"] == "COMPLETED"
     first_artifact = first["result"]
     second_artifact = second["result"]
-    assert first_artifact["provenance"]["computed"] is True
+    assert first_artifact["provenance"]["computed"] is True, first_artifact[
+        "provenance"
+    ]["unverified_sections"]
     assert second_artifact["provenance"]["computed"] is True
-    assert first_artifact["identity"]["execution_configuration_identity"] != (
-        second_artifact["identity"]["execution_configuration_identity"]
+    assert (
+        first_artifact["identity"]["execution_configuration_identity"]
+        != (second_artifact["identity"]["execution_configuration_identity"])
     )
     assert _strip_identities(first_artifact) != _strip_identities(second_artifact)
     first_panel_returns = {
@@ -1053,43 +1365,52 @@ def test_ticket49_partial_day_emits_daily_bar_with_gap_tracking() -> None:
     # but for the MIDDLE day (2025-01-02) include only 1400 of the 1440 minutes (drop the last 40).
     # Day 1 and day 3 have all 1440 minutes.
     candles = []
-    
+
     # Day 1: 2025-01-01, 1440 minutes
     for minute in range(1440):
-        candles.append(Candle(
-            timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=minute),
-            open=100.0 + minute,
-            high=100.0 + minute,
-            low=100.0 + minute,
-            close=100.0 + minute,
-            volume=1.0,
-            index=minute,
-        ))
-    
+        candles.append(
+            Candle(
+                timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc)
+                + timedelta(minutes=minute),
+                open=100.0 + minute,
+                high=100.0 + minute,
+                low=100.0 + minute,
+                close=100.0 + minute,
+                volume=1.0,
+                index=minute,
+            )
+        )
+
     # Day 2: 2025-01-02, only 1400 of 1440 minutes (missing last 40)
     for minute in range(1400):
-        candles.append(Candle(
-            timestamp=datetime(2025, 1, 2, tzinfo=timezone.utc) + timedelta(minutes=minute),
-            open=100.0 + minute,
-            high=100.0 + minute,
-            low=100.0 + minute,
-            close=100.0 + minute,
-            volume=1.0,
-            index=1440 + minute,
-        ))
-    
+        candles.append(
+            Candle(
+                timestamp=datetime(2025, 1, 2, tzinfo=timezone.utc)
+                + timedelta(minutes=minute),
+                open=100.0 + minute,
+                high=100.0 + minute,
+                low=100.0 + minute,
+                close=100.0 + minute,
+                volume=1.0,
+                index=1440 + minute,
+            )
+        )
+
     # Day 3: 2025-01-03, 1440 minutes
     for minute in range(1440):
-        candles.append(Candle(
-            timestamp=datetime(2025, 1, 3, tzinfo=timezone.utc) + timedelta(minutes=minute),
-            open=100.0 + minute,
-            high=100.0 + minute,
-            low=100.0 + minute,
-            close=100.0 + minute,
-            volume=1.0,
-            index=2840 + minute,
-        ))
-    
+        candles.append(
+            Candle(
+                timestamp=datetime(2025, 1, 3, tzinfo=timezone.utc)
+                + timedelta(minutes=minute),
+                open=100.0 + minute,
+                high=100.0 + minute,
+                low=100.0 + minute,
+                close=100.0 + minute,
+                volume=1.0,
+                index=2840 + minute,
+            )
+        )
+
     result = resample_panel_minutes(
         symbol="BTCEUR",
         source_dataset_id="source-dataset",
@@ -1107,8 +1428,10 @@ def test_ticket49_partial_day_emits_daily_bar_with_gap_tracking() -> None:
             "final_partial_bucket_policy": "drop",
         },
     )
-    
-    assert len(result["records"]) == 3, f"Expected 3 daily bars, got {len(result['records'])}"
+
+    assert len(result["records"]) == 3, (
+        f"Expected 3 daily bars, got {len(result['records'])}"
+    )
     assert result["calendar"]["missing_bucket_starts"] == []
     assert result["calendar"]["coverage_complete"] is True
     assert result["calendar"]["sub_daily_gap_days"] == 1
@@ -1120,33 +1443,39 @@ def test_ticket49_zero_minute_day_fails_closed() -> None:
     # Same as A but include ZERO minutes for the middle day (2025-01-02):
     # only days 1 and 3 have candles.
     candles = []
-    
+
     # Day 1: 2025-01-01, 1440 minutes
     for minute in range(1440):
-        candles.append(Candle(
-            timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=minute),
-            open=100.0 + minute,
-            high=100.0 + minute,
-            low=100.0 + minute,
-            close=100.0 + minute,
-            volume=1.0,
-            index=minute,
-        ))
-    
+        candles.append(
+            Candle(
+                timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc)
+                + timedelta(minutes=minute),
+                open=100.0 + minute,
+                high=100.0 + minute,
+                low=100.0 + minute,
+                close=100.0 + minute,
+                volume=1.0,
+                index=minute,
+            )
+        )
+
     # Day 2: 2025-01-02, ZERO minutes (missing entirely)
-    
+
     # Day 3: 2025-01-03, 1440 minutes
     for minute in range(1440):
-        candles.append(Candle(
-            timestamp=datetime(2025, 1, 3, tzinfo=timezone.utc) + timedelta(minutes=minute),
-            open=100.0 + minute,
-            high=100.0 + minute,
-            low=100.0 + minute,
-            close=100.0 + minute,
-            volume=1.0,
-            index=1440 + minute,
-        ))
-    
+        candles.append(
+            Candle(
+                timestamp=datetime(2025, 1, 3, tzinfo=timezone.utc)
+                + timedelta(minutes=minute),
+                open=100.0 + minute,
+                high=100.0 + minute,
+                low=100.0 + minute,
+                close=100.0 + minute,
+                volume=1.0,
+                index=1440 + minute,
+            )
+        )
+
     result = resample_panel_minutes(
         symbol="BTCEUR",
         source_dataset_id="source-dataset",
@@ -1164,10 +1493,12 @@ def test_ticket49_zero_minute_day_fails_closed() -> None:
             "final_partial_bucket_policy": "drop",
         },
     )
-    
+
     assert "2025-01-02T00:00:00+00:00" in result["calendar"]["missing_bucket_starts"]
     assert result["calendar"]["coverage_complete"] is False
-    assert len(result["records"]) == 2, f"Expected 2 daily bars (missing day not emitted), got {len(result['records'])}"
+    assert len(result["records"]) == 2, (
+        f"Expected 2 daily bars (missing day not emitted), got {len(result['records'])}"
+    )
 
 
 def test_ticket49_preflight_admission_uses_analysis_ranges() -> None:
@@ -1179,8 +1510,14 @@ def test_ticket49_preflight_admission_uses_analysis_ranges() -> None:
                 "symbol": symbol,
                 "dataset_id": _dataset_id(symbol),
                 "verified_ranges": [
-                    {"start": START.isoformat(), "end": (START + timedelta(days=30)).isoformat()},
-                    {"start": (START + timedelta(days=60)).isoformat(), "end": (START + timedelta(days=90)).isoformat()},
+                    {
+                        "start": START.isoformat(),
+                        "end": (START + timedelta(days=30)).isoformat(),
+                    },
+                    {
+                        "start": (START + timedelta(days=60)).isoformat(),
+                        "end": (START + timedelta(days=90)).isoformat(),
+                    },
                 ],
                 "analysis_ranges": [
                     {
@@ -1200,7 +1537,7 @@ def test_ticket49_preflight_admission_uses_analysis_ranges() -> None:
             for symbol in PANEL_SYMBOLS
         ]
     }
-    
+
     resolved = resolve_panel_robustness_request(
         app_module.PanelRobustnessJobRequest(
             base={"symbol": "BTCEUR"},
@@ -1211,7 +1548,9 @@ def test_ticket49_preflight_admission_uses_analysis_ranges() -> None:
         ),
         archive,
     )
-    
+
     for item in resolved.symbols:
         if item.symbol in PANEL_SYMBOLS:
-            assert item.status == "VERIFIED", f"Expected {item.symbol} to be VERIFIED, got {item.status}: {item.reason}"
+            assert item.status == "VERIFIED", (
+                f"Expected {item.symbol} to be VERIFIED, got {item.status}: {item.reason}"
+            )

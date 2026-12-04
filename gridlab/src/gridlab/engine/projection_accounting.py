@@ -255,9 +255,7 @@ class GridProjectionAccounting:
                         base_asset=self.context.base_asset,
                         quote_asset=self.context.quote_asset,
                         requested_base_quantity=_exact_float(order.qty),
-                        fixed_quote_principal=_exact_decimal(
-                            fixed_quote_principal_exact
-                        ),
+                        fixed_quote_principal=_exact_decimal(fixed_quote_principal_exact),
                         paired_rung_id=intent.paired_rung_id,
                         paired_price=_exact_float(intent.paired_price),
                         venue_quantity_step=quantity_step,

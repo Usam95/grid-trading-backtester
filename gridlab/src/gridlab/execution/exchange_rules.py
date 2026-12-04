@@ -93,11 +93,7 @@ class ExchangeQuantizer:
         if price <= 0:
             return price
         rounding = (
-            ROUND_FLOOR
-            if side is Side.BUY
-            else ROUND_CEILING
-            if side is Side.SELL
-            else ROUND_FLOOR
+            ROUND_FLOOR if side is Side.BUY else ROUND_CEILING if side is Side.SELL else ROUND_FLOOR
         )
         units = price / tick_size
         if side is None:

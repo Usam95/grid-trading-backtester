@@ -84,8 +84,10 @@ class RegimeAwareTransitionPolicy(FilterPolicy, RecenterPolicy):
         """
         if not (0 <= bar_index < len(self.snapshots)):
             return None
-        next_bar = 0 if self.transition_state.processed_bar_index is None else (
-            self.transition_state.processed_bar_index + 1
+        next_bar = (
+            0
+            if self.transition_state.processed_bar_index is None
+            else (self.transition_state.processed_bar_index + 1)
         )
         for index in range(next_bar, bar_index + 1):
             self.transition_state.advance(

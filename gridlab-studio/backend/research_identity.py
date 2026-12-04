@@ -154,6 +154,19 @@ def build_research_build_provenance(
     if dependency_lock_identity is _UNSET:
         dependency_lock_identity = resolved_dependency
 
+    # The sentinel above distinguishes omission from an explicitly supplied
+    # value. Reject malformed explicit identity inputs before hashing them.
+    if source_revision is not None and not isinstance(source_revision, str):
+        raise TypeError("source_revision must be a string or None")
+    if not isinstance(source_status, str):
+        raise TypeError("source_status must be a string")
+    if source_tree_identity is not None and not isinstance(source_tree_identity, str):
+        raise TypeError("source_tree_identity must be a string or None")
+    if dependency_lock_identity is not None and not isinstance(
+        dependency_lock_identity, str
+    ):
+        raise TypeError("dependency_lock_identity must be a string or None")
+
     execution_payload: dict[str, Any] = {}
     execution_identity: str | None = None
     if execution_provenance is not None:

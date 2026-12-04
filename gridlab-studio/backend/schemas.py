@@ -356,6 +356,8 @@ class BacktestRequest(_Block):
     """A full declarative backtest spec accepted by the API."""
 
     symbol: str = "BTCUSDT"
+    base_asset: Optional[str] = None
+    quote_asset: str = "USDT"
     market_type: Literal["spot", "futures"] = "spot"
     venue: Optional[str] = None  # "binance" | "ibkr" cost+filter preset
     initial_cash: float = Field(default=10_000.0, gt=0)
@@ -2348,8 +2350,13 @@ class ExperimentsJob(_Block):
 class PanelRobustnessFoldSelectionContract(_Block):
     """Immutable, pre-outcome candidate pool for Ticket 113 fold selection."""
 
-    schema: Literal["ticket113-fold-selection-contract/v1"] = (
-        "ticket113-fold-selection-contract/v1"
+    # ``schema`` is also a Pydantic BaseModel method, so keep the Python field
+    # name distinct while preserving its public JSON/OpenAPI name.
+    model_config = ConfigDict(
+        extra="ignore", populate_by_name=True, serialize_by_alias=True
+    )
+    schema_version: Literal["ticket113-fold-selection-contract/v1"] = Field(
+        default="ticket113-fold-selection-contract/v1", alias="schema"
     )
     search_family_identity: str = Field(min_length=1)
     search_request_identity: str = Field(min_length=1)
@@ -3348,6 +3355,7 @@ class SynchronizedProductionDatasetEvidence(_Block):
     symbol: str
     dataset_id: str
     quote_asset: Literal["EUR"]
+    base_asset: Optional[str] = None
     display_order: int
     coverage: ArchiveCoverageEvidence
     verified_ranges: list[VerifiedRangeEvidence]
@@ -3417,6 +3425,7 @@ class StudioDatasetBrowserEntry(_Block):
     symbol: str
     dataset_id: str
     quote_asset: str
+    base_asset: Optional[str] = None
     interval: str
     coverage: ArchiveCoverageEvidence
     local_coverage: Optional[ArchiveCoverageEvidence]
@@ -4300,7 +4309,9 @@ class GridLabRegimeEvidence(_Block):
         return self
 
 
-GRID_TRADE_EVIDENCE_SCHEMA_VERSION = "grid-trade-evidence/v1"
+GRID_TRADE_EVIDENCE_SCHEMA_VERSION: Literal["grid-trade-evidence/v1"] = (
+    "grid-trade-evidence/v1"
+)
 GRID_TRADE_SAMPLING_POLICY = "event-anchored-ohlcv-buckets/v1"
 GridTradeReasonCode = Literal[
     "legacy_artifact_without_grid_trade_trace",

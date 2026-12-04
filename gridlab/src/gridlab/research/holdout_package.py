@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping, cast
 
 from gridlab.research.execution_policy import (
     CONSERVATIVE_FILL_MODE,
@@ -270,9 +270,7 @@ class HoldoutFreeze:
         if end <= start:
             raise ValueError("holdout end must follow its start")
         if end != add_months(start, HOLDOUT_MONTHS):
-            raise ValueError(
-                f"holdout must contain exactly {HOLDOUT_MONTHS} consecutive months"
-            )
+            raise ValueError(f"holdout must contain exactly {HOLDOUT_MONTHS} consecutive months")
         payload = {
             "family_id": family_id,
             "candidate_id": candidate_id,
@@ -284,10 +282,15 @@ class HoldoutFreeze:
             "handoff_verified": _handoff_verified,
         }
         exposure_fields = (
-            exposure_snapshot_id, exposure_outcome, exposure_source_system,
-            exposure_source_lineage, exposure_symbol,
-            exposure_source_origin_identity, exposure_source_dataset_identity,
-            exposure_interval, exposure_derivation_policy,
+            exposure_snapshot_id,
+            exposure_outcome,
+            exposure_source_system,
+            exposure_source_lineage,
+            exposure_symbol,
+            exposure_source_origin_identity,
+            exposure_source_dataset_identity,
+            exposure_interval,
+            exposure_derivation_policy,
         )
         if any(value is not None for value in exposure_fields):
             if not all(isinstance(value, str) and value for value in exposure_fields):
@@ -351,6 +354,7 @@ class HoldoutFreeze:
         """Bind a freeze to verified Ticket 16 and Ticket 18 handoff evidence."""
         require_conservative_fill_mode(fill_mode)
         selection = candidate_selection_artifact
+        trials = selection.get("trials", [])
         if (
             selection.get("schema") != "candidate-selection-artifact/v1"
             or selection.get("status") != "ELIGIBLE_FOR_TICKET_20_HANDOFF"
@@ -395,19 +399,15 @@ class HoldoutFreeze:
                 + ticket17_reason
             )
 
-        selection_methodology = _as_mapping(
-            selection.get("methodology"), "Ticket 18 methodology"
-        )
+        selection_methodology = _as_mapping(selection.get("methodology"), "Ticket 18 methodology")
         independent_handoff = _as_mapping(
             selection_methodology.get("independent_oos_evidence"),
             "Ticket 18 independent out-of-sample evidence",
         )
         if (
-            independent_handoff.get("classification")
-            != "independent_out_of_sample_evidence"
+            independent_handoff.get("classification") != "independent_out_of_sample_evidence"
             or independent_handoff.get("eligible") is not True
-            or independent_handoff.get("evidence_path")
-            != "ticket16_and_ticket17_rolling_primary"
+            or independent_handoff.get("evidence_path") != "ticket16_and_ticket17_rolling_primary"
             or independent_handoff.get("selection_exposed") is not False
             or independent_handoff.get("ticket16_artifact_id") != ticket16_id
             or independent_handoff.get("ticket17_artifact_id") != ticket17_id
@@ -419,9 +419,7 @@ class HoldoutFreeze:
             independent_handoff.get("source_search"),
             "Ticket 18 source Search family",
         )
-        source_search_identity = development_search_binding_identity(
-            dict(source_search)
-        )
+        source_search_identity = development_search_binding_identity(dict(source_search))
         ticket17_methodology = _as_mapping(
             ticket17_artifact.get("methodology"), "Ticket 17 methodology"
         )
@@ -432,8 +430,7 @@ class HoldoutFreeze:
         if (
             source_search_identity is None
             or source_search.get("identity") != source_search_identity
-            or development_search_binding_identity(dict(ticket17_search))
-            != source_search_identity
+            or development_search_binding_identity(dict(ticket17_search)) != source_search_identity
         ):
             raise ValueError(
                 "Ticket 18 handoff does not bind the exact Ticket 17 Search family and candidate set"
@@ -511,14 +508,13 @@ class HoldoutFreeze:
         if (
             finalist.get("outcome") != "ELIGIBLE"
             or finalist.get("failure_reasons") not in ([], None)
-            or finalist not in selection.get("trials", [])
+            or not isinstance(trials, list)
+            or finalist not in trials
         ):
             raise ValueError("Ticket 18 recommended candidate is not an eligible family finalist")
         configuration_id = finalist.get("execution_configuration_identity")
         ticket16_identity = _as_mapping(ticket16.get("identity"), "Ticket 16 identity")
-        ticket16_methodology = _as_mapping(
-            ticket16.get("methodology"), "Ticket 16 methodology"
-        )
+        ticket16_methodology = _as_mapping(ticket16.get("methodology"), "Ticket 16 methodology")
         ticket16_binding = _as_mapping(
             ticket16_methodology.get("evidence_binding"),
             "Ticket 16 evidence binding",
@@ -529,10 +525,8 @@ class HoldoutFreeze:
             or not configuration_id
             or ticket16_identity.get("execution_configuration_identity") != configuration_id
             or ticket16_identity.get("development_dataset_identity") != development_dataset
-            or ticket16_binding.get("execution_configuration_identity")
-            != configuration_id
-            or ticket16_binding.get("development_dataset_identity")
-            != development_dataset
+            or ticket16_binding.get("execution_configuration_identity") != configuration_id
+            or ticket16_binding.get("development_dataset_identity") != development_dataset
             or upstream.get("execution_configuration_identity") != configuration_id
             or upstream.get("ticket16_artifact_id") != ticket16_id
             or upstream.get("development_dataset_identity") != development_dataset
@@ -550,18 +544,14 @@ class HoldoutFreeze:
             "Ticket 17 joint candidate eligibility",
         )
         if (
-            ticket17_binding.get("execution_configuration_identity")
-            != configuration_id
-            or ticket17_binding.get("development_dataset_identity")
-            != development_dataset
+            ticket17_binding.get("execution_configuration_identity") != configuration_id
+            or ticket17_binding.get("development_dataset_identity") != development_dataset
         ):
             raise ValueError(
                 "Ticket 17 evidence is not bound to the exact Ticket 18 finalist and development data"
             )
         if joint_candidate_gate.get("passed") is not True:
-            raise ValueError(
-                "Ticket 17 joint methodology and economic candidate gate did not pass"
-            )
+            raise ValueError("Ticket 17 joint methodology and economic candidate gate did not pass")
         if independent_handoff.get("ticket17_artifact_id") != ticket17_id:
             raise ValueError(
                 "Ticket 18 independent methodology does not match the finalist's Ticket 17 evidence identity"
@@ -574,14 +564,18 @@ class HoldoutFreeze:
             "Ticket 18 finalist independent evidence",
         )
         if (
-            finalist_independent.get("classification")
-            != "independent_out_of_sample_evidence"
+            finalist_independent.get("classification") != "independent_out_of_sample_evidence"
             or finalist_independent.get("eligible") is not True
-            or finalist_independent.get("evidence_path")
-            != "ticket16_and_ticket17_rolling_primary"
+            or finalist_independent.get("evidence_path") != "ticket16_and_ticket17_rolling_primary"
             or finalist_independent.get("selection_exposed") is not False
-            or finalist_independent.get("ticket16", {}).get("artifact_id") != ticket16_id
-            or finalist_independent.get("ticket17", {}).get("artifact_id") != ticket17_id
+            or _as_mapping(finalist_independent.get("ticket16"), "Ticket 16 evidence").get(
+                "artifact_id"
+            )
+            != ticket16_id
+            or _as_mapping(finalist_independent.get("ticket17"), "Ticket 17 evidence").get(
+                "artifact_id"
+            )
+            != ticket17_id
         ):
             raise ValueError(
                 "Ticket 18 finalist methodology does not bind independent Ticket 16 and Ticket 17 evidence"
@@ -609,7 +603,9 @@ class HoldoutFreeze:
             or not trial_family_identity
             or not isinstance(locked_dataset, str)
         ):
-            raise ValueError("Ticket 17 Search family, Ticket 18 trial family, and Ticket 16 holdout identities are required")
+            raise ValueError(
+                "Ticket 17 Search family, Ticket 18 trial family, and Ticket 16 holdout identities are required"
+            )
         finalist_id = _identity("ticket20-finalist/v1", finalist)
         candidate_id = _identity(
             "ticket20-candidate/v1",
@@ -666,9 +662,7 @@ class HoldoutFreeze:
             end_exclusive=_time(holdout_end, "holdout_end_exclusive"),
         )
         if assessment.outcome != "UNSEEN":
-            raise ValueError(
-                "candidate holdout cannot be frozen: " + "; ".join(assessment.reasons)
-            )
+            raise ValueError("candidate holdout cannot be frozen: " + "; ".join(assessment.reasons))
         return cls._create(
             family_id=family_id,
             candidate_id=candidate_id,
@@ -810,7 +804,7 @@ def _evaluate_holdout_bundle(
         raise TypeError("holdout runners must return HoldoutPathResult")
     gates = _bundle_gate_matrix(freeze, minute, event)
     unresolved = tuple(name for name, passed in sorted(gates.items()) if not passed)
-    payload = {
+    payload: dict[str, object] = {
         "freeze_id": freeze.freeze_id,
         "execution_policy": conservative_execution_policy(),
         "minute_result": asdict(minute),
@@ -881,8 +875,7 @@ def _action(action: str, package_id: str, ordinal: int, evidence: object) -> Pac
 
 def _require_current_package_methodology(package: PaperCandidatePackage) -> None:
     if (
-        package.methodology_verification_version
-        != TICKET118_HANDOFF_VERIFICATION_VERSION
+        package.methodology_verification_version != TICKET118_HANDOFF_VERIFICATION_VERSION
         or not isinstance(package.candidate_handoff_id, str)
         or not package.candidate_handoff_id
         or not isinstance(package.freeze_id, str)
@@ -1047,7 +1040,7 @@ def _json_payload(value: object) -> str:
 
 
 def _package_payload(package: PaperCandidatePackage) -> dict[str, object]:
-    payload = {
+    payload: dict[str, object] = {
         "schema": package.schema,
         "package_id": package.package_id,
         "state": package.state,
@@ -1079,9 +1072,7 @@ def _package_payload(package: PaperCandidatePackage) -> dict[str, object]:
         "paper_start_authorized": package.paper_start_authorized,
     }
     if package.methodology_verification_version is not None:
-        payload["methodology_verification_version"] = (
-            package.methodology_verification_version
-        )
+        payload["methodology_verification_version"] = package.methodology_verification_version
     return payload
 
 
@@ -1163,9 +1154,7 @@ def _freeze_identity_payload(freeze: HoldoutFreeze) -> dict[str, object]:
         "handoff_verified": freeze._handoff_verified,
     }
     if freeze.schema in {"holdout-freeze/v2", "holdout-freeze/v3"}:
-        payload["methodology_verification_version"] = (
-            freeze.methodology_verification_version
-        )
+        payload["methodology_verification_version"] = freeze.methodology_verification_version
     if freeze.schema == "holdout-freeze/v3":
         payload["exposure"] = {
             "snapshot_id": freeze.exposure_snapshot_id,
@@ -1185,8 +1174,7 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
     if (
         freeze.schema not in {"holdout-freeze/v2", "holdout-freeze/v3"}
         or not freeze._handoff_verified
-        or freeze.methodology_verification_version
-        != TICKET118_HANDOFF_VERIFICATION_VERSION
+        or freeze.methodology_verification_version != TICKET118_HANDOFF_VERIFICATION_VERSION
         or not isinstance(freeze.candidate_handoff_id, str)
         or not freeze.candidate_handoff_id
         or not isinstance(freeze.family_id, str)
@@ -1209,9 +1197,7 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
         "ticket20-candidate/v1",
         {
             "family_id": freeze.family_id,
-                "ticket18_trial_family_identity": freeze.identities[
-                    "ticket18_trial_family"
-                ],
+            "ticket18_trial_family_identity": freeze.identities["ticket18_trial_family"],
             "execution_configuration_identity": freeze.identities["candidate_configuration"],
             "finalist_identity": freeze.identities["finalist"],
         },
@@ -1219,7 +1205,7 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
     if expected_candidate != freeze.candidate_id:
         raise ValueError("candidate freeze does not bind the exact Ticket 18 finalist")
     expected_handoff = _identity(
-            "ticket20-candidate-handoff/v3",
+        "ticket20-candidate-handoff/v3",
         {
             "candidate_id": freeze.candidate_id,
             "selection_artifact_id": freeze.identities["candidate_selection_artifact"],
@@ -1234,11 +1220,18 @@ def _validate_freeze_facts(freeze: HoldoutFreeze) -> None:
     if expected_handoff != freeze.candidate_handoff_id:
         raise ValueError("candidate freeze does not bind the exact Ticket 16 holdout boundary")
     if freeze.schema == "holdout-freeze/v3" and (
-        not all((freeze.exposure_snapshot_id, freeze.exposure_source_system,
-                 freeze.exposure_source_lineage, freeze.exposure_symbol,
-                 freeze.exposure_source_origin_identity,
-                 freeze.exposure_source_dataset_identity,
-                 freeze.exposure_interval, freeze.exposure_derivation_policy))
+        not all(
+            (
+                freeze.exposure_snapshot_id,
+                freeze.exposure_source_system,
+                freeze.exposure_source_lineage,
+                freeze.exposure_symbol,
+                freeze.exposure_source_origin_identity,
+                freeze.exposure_source_dataset_identity,
+                freeze.exposure_interval,
+                freeze.exposure_derivation_policy,
+            )
+        )
         or freeze.exposure_outcome != "UNSEEN"
     ):
         raise ValueError("candidate freeze lacks an unseen exposure snapshot binding")
@@ -1260,9 +1253,7 @@ def _freeze_payload(freeze: HoldoutFreeze) -> dict[str, object]:
         "handoff_verified": freeze._handoff_verified,
     }
     if freeze.schema in {"holdout-freeze/v2", "holdout-freeze/v3"}:
-        payload["methodology_verification_version"] = (
-            freeze.methodology_verification_version
-        )
+        payload["methodology_verification_version"] = freeze.methodology_verification_version
     if freeze.schema == "holdout-freeze/v3":
         payload["exposure"] = {
             "snapshot_id": freeze.exposure_snapshot_id,
@@ -1302,15 +1293,37 @@ def _freeze_from_payload(payload: Mapping[str, object]) -> HoldoutFreeze:
             if payload.get("methodology_verification_version") is not None
             else None
         ),
-        exposure_snapshot_id=(str(exposure["snapshot_id"]) if exposure.get("snapshot_id") is not None else None),
-        exposure_outcome=(str(exposure["outcome"]) if exposure.get("outcome") is not None else None),
-        exposure_source_system=(str(exposure["source_system"]) if exposure.get("source_system") is not None else None),
-        exposure_source_lineage=(str(exposure["source_lineage"]) if exposure.get("source_lineage") is not None else None),
+        exposure_snapshot_id=(
+            str(exposure["snapshot_id"]) if exposure.get("snapshot_id") is not None else None
+        ),
+        exposure_outcome=(
+            str(exposure["outcome"]) if exposure.get("outcome") is not None else None
+        ),
+        exposure_source_system=(
+            str(exposure["source_system"]) if exposure.get("source_system") is not None else None
+        ),
+        exposure_source_lineage=(
+            str(exposure["source_lineage"]) if exposure.get("source_lineage") is not None else None
+        ),
         exposure_symbol=(str(exposure["symbol"]) if exposure.get("symbol") is not None else None),
-        exposure_source_origin_identity=(str(exposure["source_origin_identity"]) if exposure.get("source_origin_identity") is not None else None),
-        exposure_source_dataset_identity=(str(exposure["source_dataset_identity"]) if exposure.get("source_dataset_identity") is not None else None),
-        exposure_interval=(str(exposure["interval"]) if exposure.get("interval") is not None else None),
-        exposure_derivation_policy=(str(exposure["derivation_policy"]) if exposure.get("derivation_policy") is not None else None),
+        exposure_source_origin_identity=(
+            str(exposure["source_origin_identity"])
+            if exposure.get("source_origin_identity") is not None
+            else None
+        ),
+        exposure_source_dataset_identity=(
+            str(exposure["source_dataset_identity"])
+            if exposure.get("source_dataset_identity") is not None
+            else None
+        ),
+        exposure_interval=(
+            str(exposure["interval"]) if exposure.get("interval") is not None else None
+        ),
+        exposure_derivation_policy=(
+            str(exposure["derivation_policy"])
+            if exposure.get("derivation_policy") is not None
+            else None
+        ),
     )
     if freeze.schema == "holdout-freeze/v1":
         if freeze.freeze_id != _identity("holdout-freeze/v1", _freeze_identity_payload(freeze)):
@@ -1348,10 +1361,16 @@ def _bundle_payload(bundle: HoldoutBundle) -> dict[str, object]:
 def _bundle_from_payload(payload: Mapping[str, object]) -> HoldoutBundle:
     freeze = _freeze_from_payload(_as_mapping(payload.get("freeze"), "persisted freeze"))
     minute = HoldoutPathResult.create(
-        **dict(_as_mapping(payload.get("minute_result"), "persisted minute result"))
+        **cast(
+            dict[str, Any],
+            _as_mapping(payload.get("minute_result"), "persisted minute result"),
+        )
     )
     event = HoldoutPathResult.create(
-        **dict(_as_mapping(payload.get("event_result"), "persisted event result"))
+        **cast(
+            dict[str, Any],
+            _as_mapping(payload.get("event_result"), "persisted event result"),
+        )
     )
     gates = _as_mapping(payload.get("gate_matrix"), "persisted gate matrix")
     bundle = HoldoutBundle(
@@ -1390,7 +1409,7 @@ def _package_manifest(package: PaperCandidatePackage) -> dict[str, object]:
         or package.holdout_identities is None
     ):
         raise ValueError("legacy package is readable but cannot enter a new lifecycle write")
-    manifest = {
+    manifest: dict[str, object] = {
         "bundle_id": package.holdout_bundle_id,
         "family_id": package.family_id,
         "candidate_id": package.candidate_id,
@@ -1567,9 +1586,7 @@ class SQLiteHoldoutPackageStore:
 
     def __init__(self, path: Path, *, check_same_thread: bool = True) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._connection = sqlite3.connect(
-            path, timeout=30, check_same_thread=check_same_thread
-        )
+        self._connection = sqlite3.connect(path, timeout=30, check_same_thread=check_same_thread)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA journal_mode=WAL")
         self._connection.execute("PRAGMA busy_timeout=30000")
@@ -1659,17 +1676,17 @@ class SQLiteHoldoutPackageStore:
                 )
             else:
                 active = self._active_exposure_snapshot()
-                required = {json.dumps(item.metadata(), sort_keys=True) for item in baseline.records}
+                required = {
+                    json.dumps(item.metadata(), sort_keys=True) for item in baseline.records
+                }
                 actual = {json.dumps(item.metadata(), sort_keys=True) for item in active.records}
                 if not required <= actual:
                     raise ValueError("historical Tickets 49–51 exposure metadata was removed")
                 required_unknown = {
-                    json.dumps(item.metadata(), sort_keys=True)
-                    for item in baseline.uncertainties
+                    json.dumps(item.metadata(), sort_keys=True) for item in baseline.uncertainties
                 }
                 actual_unknown = {
-                    json.dumps(item.metadata(), sort_keys=True)
-                    for item in active.uncertainties
+                    json.dumps(item.metadata(), sort_keys=True) for item in active.uncertainties
                 }
                 if not required_unknown <= actual_unknown:
                     raise ValueError("historical Ticket 112 exposure uncertainty was removed")
@@ -1725,15 +1742,23 @@ class SQLiteHoldoutPackageStore:
             raise ValueError("exposure snapshot identity is invalid")
         with _write_transaction(self._connection):
             active = self._active_exposure_snapshot()
-            if snapshot.snapshot_id != active.snapshot_id and self._connection.execute(
-                "SELECT 1 FROM holdout_consumption WHERE status = 'CLAIMED' LIMIT 1"
-            ).fetchone() is not None:
+            if (
+                snapshot.snapshot_id != active.snapshot_id
+                and self._connection.execute(
+                    "SELECT 1 FROM holdout_consumption WHERE status = 'CLAIMED' LIMIT 1"
+                ).fetchone()
+                is not None
+            ):
                 raise ValueError(
                     "exposure inventory cannot change while a holdout evaluation is claimed"
                 )
             for name in ("records", "coverage", "uncertainties"):
-                old = {json.dumps(item.metadata(), sort_keys=True) for item in getattr(active, name)}
-                new = {json.dumps(item.metadata(), sort_keys=True) for item in getattr(snapshot, name)}
+                old = {
+                    json.dumps(item.metadata(), sort_keys=True) for item in getattr(active, name)
+                }
+                new = {
+                    json.dumps(item.metadata(), sort_keys=True) for item in getattr(snapshot, name)
+                }
                 if not old <= new:
                     raise ValueError("exposure snapshot cannot erase existing lineage or coverage")
             payload = _json_payload(snapshot_payload(snapshot))
@@ -1746,7 +1771,9 @@ class SQLiteHoldoutPackageStore:
                 (snapshot.snapshot_id,),
             ).fetchone()
             if row is None or row[0] != payload:
-                raise ValueError("immutable exposure snapshot identity already has different metadata")
+                raise ValueError(
+                    "immutable exposure snapshot identity already has different metadata"
+                )
             self._connection.execute(
                 "UPDATE holdout_exposure_active SET snapshot_id = ? WHERE singleton = 1",
                 (snapshot.snapshot_id,),
@@ -1775,12 +1802,9 @@ class SQLiteHoldoutPackageStore:
         _validate_freeze_facts(freeze)
         if (
             freeze.schema != "holdout-freeze/v3"
-            or freeze.methodology_verification_version
-            != TICKET118_HANDOFF_VERIFICATION_VERSION
+            or freeze.methodology_verification_version != TICKET118_HANDOFF_VERIFICATION_VERSION
         ):
-            raise ValueError(
-                "new holdout evaluation requires an exposure-bound Ticket 118 freeze"
-            )
+            raise ValueError("new holdout evaluation requires an exposure-bound Ticket 118 freeze")
 
     def evaluate(
         self,
@@ -1813,8 +1837,7 @@ class SQLiteHoldoutPackageStore:
             )
             if exposure.outcome != "UNSEEN" or freeze.exposure_outcome != "UNSEEN":
                 raise ValueError(
-                    "holdout exposure gate refused evaluation: "
-                    + "; ".join(exposure.reasons)
+                    "holdout exposure gate refused evaluation: " + "; ".join(exposure.reasons)
                 )
             row = self._connection.execute(
                 "SELECT * FROM holdout_consumption WHERE family_id = ?",

@@ -67,7 +67,10 @@ class DerivedGridPlan:
     maximum_planned_inventory: ExactDecimal | None = None
 
     def __post_init__(self) -> None:
-        if self.schema_version not in {"grid-plan/v1", "grid-plan/v2"} or not self.derivation_semantics:
+        if (
+            self.schema_version not in {"grid-plan/v1", "grid-plan/v2"}
+            or not self.derivation_semantics
+        ):
             raise ValueError("unsupported grid plan schema or missing derivation semantics")
         object.__setattr__(self, "unquantized_rungs", tuple(self.unquantized_rungs))
         object.__setattr__(self, "rungs", tuple(self.rungs))
@@ -112,9 +115,7 @@ class DerivedGridPlan:
                     or rung.sell_price.decimal < logical_price.decimal
                 ):
                     raise ValueError("directional rung prices cannot cross the logical target")
-                expected_price = (
-                    rung.sell_price if rung.role == "SELL" else rung.buy_price
-                )
+                expected_price = rung.sell_price if rung.role == "SELL" else rung.buy_price
                 if rung.price != expected_price:
                     raise ValueError("rung price must match its authoritative side")
         prices = tuple(rung.price.decimal for rung in self.rungs)
@@ -467,7 +468,9 @@ class GridPlanEpoch:
     ) -> GridPlanEpoch:
         return cls(
             schema_version=(
-                "grid-plan-epoch/v2" if plan.schema_version == "grid-plan/v2" else "grid-plan-epoch/v1"
+                "grid-plan-epoch/v2"
+                if plan.schema_version == "grid-plan/v2"
+                else "grid-plan-epoch/v1"
             ),
             configuration=configuration,
             observation=observation,

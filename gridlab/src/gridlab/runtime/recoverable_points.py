@@ -25,7 +25,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
@@ -148,7 +148,9 @@ class RecoverablePoint:
         if not self.run_id.startswith("sha256:") or not self.seed_id.startswith("sha256:"):
             raise ValueError("recoverable point requires deterministic runtime identities")
         if not self.environment or not self.schema_identity or not self.release_identity:
-            raise ValueError("recoverable point requires schema, release, and environment identities")
+            raise ValueError(
+                "recoverable point requires schema, release, and environment identities"
+            )
         if self.byte_length <= 0:
             raise ValueError("recoverable point requires a positive byte length")
         if not self.checksum_sha256:
@@ -224,9 +226,8 @@ def _read_protected_position(
         position = ProtectedPosition(
             processing_sequence=0,
             committed_at=fallback_committed_at,
-            projection_fingerprint=projection_fingerprint or content_identity(
-                "recoverable-point-empty-projection/v1", {"seed": None}
-            ),
+            projection_fingerprint=projection_fingerprint
+            or content_identity("recoverable-point-empty-projection/v1", {"seed": None}),
             journal_fingerprint=None,
         )
     return position, projection
@@ -243,13 +244,16 @@ def _reader_verify(object_path: Path, *, fallback_committed_at: datetime) -> _Re
         schema_rows = connection.execute(
             "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name"
         ).fetchall()
-        schema_identity = "sha256:" + hashlib.sha256(
-            json.dumps(
-                [[str(name), str(sql)] for name, sql in schema_rows],
-                separators=(",", ":"),
-                sort_keys=True,
-            ).encode("utf-8")
-        ).hexdigest()
+        schema_identity = (
+            "sha256:"
+            + hashlib.sha256(
+                json.dumps(
+                    [[str(name), str(sql)] for name, sql in schema_rows],
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ).encode("utf-8")
+            ).hexdigest()
+        )
         position, projection = _read_protected_position(
             connection, fallback_committed_at=fallback_committed_at
         )
@@ -330,8 +334,14 @@ def capture_recoverable_point(
     verification = _reader_verify(object_path, fallback_committed_at=captured_at)
     if not verification.integrity_ok:
         raise RecoverablePointCaptureError("captured backup object failed reader verification")
-    if verification.seed_id is None or verification.run_id is None or verification.environment is None:
-        raise RecoverablePointCaptureError("captured backup object is missing runtime identity metadata")
+    if (
+        verification.seed_id is None
+        or verification.run_id is None
+        or verification.environment is None
+    ):
+        raise RecoverablePointCaptureError(
+            "captured backup object is missing runtime identity metadata"
+        )
 
     checksum = _sha256_file(object_path)
     byte_length = object_path.stat().st_size
@@ -373,7 +383,9 @@ def capture_recoverable_point(
     )
 
 
-def publish_recoverable_point(point: RecoverablePoint, *, published_at: datetime) -> RecoverablePoint:
+def publish_recoverable_point(
+    point: RecoverablePoint, *, published_at: datetime
+) -> RecoverablePoint:
     """Catalogue a completed off-node upload as an actual recoverable point."""
 
     _require_utc(published_at, "recoverable point publication time")
@@ -443,7 +455,8 @@ def recoverable_point_due(
     _require_utc(last_backup_at, "last backup time")
     advanced = (
         current_position.processing_sequence > last_point.protected_position.processing_sequence
-        or current_position.projection_fingerprint != last_point.protected_position.projection_fingerprint
+        or current_position.projection_fingerprint
+        != last_point.protected_position.projection_fingerprint
     )
     cadence_elapsed = now - last_backup_at >= cadence
     due = advanced and cadence_elapsed
@@ -591,9 +604,10 @@ def evaluate_retention(
     for point in published:
         if point.kind is not RecoverablePointKind.DAILY or point.published_at is None:
             continue
-        day = point.published_at.date().isoformat()
+        published_at = point.published_at
+        day = published_at.date().isoformat()
         current = newest_daily_by_day.get(day)
-        if current is None or point.published_at > current.published_at:
+        if current is None or current.published_at is None or published_at > current.published_at:
             newest_daily_by_day[day] = point
     superseded_daily_ids = {
         point.point_id
@@ -654,7 +668,9 @@ def _verify_for_restore(
         reasons.append("checksum-mismatch")
     if point.release_identity != expected_release_identity:
         reasons.append("incompatible-release")
-    missing = [dep for dep in required_dependency_identities if dep not in point.dependency_identities]
+    missing = [
+        dep for dep in required_dependency_identities if dep not in point.dependency_identities
+    ]
     for dep in missing:
         reasons.append(f"missing-dependency:{dep}")
     verification = _reader_verify(point.object_path, fallback_committed_at=point.captured_at)
@@ -830,13 +846,13 @@ def restore_recoverable_point(
             else "PENDING_EVIDENCE"
         )
 
-    outcome_reasons: list[str] = []
+    accepted_outcome_reasons: list[str] = []
     if not invariants_ok:
-        outcome_reasons.append("restored runtime failed the frozen invariant checks")
+        accepted_outcome_reasons.append("restored runtime failed the frozen invariant checks")
     if not within_rto:
-        outcome_reasons.append("restore exceeded the frozen RTO boundary")
+        accepted_outcome_reasons.append("restore exceeded the frozen RTO boundary")
     if not credential_isolation_verified:
-        outcome_reasons.append("restore target unexpectedly held trading credentials")
+        accepted_outcome_reasons.append("restore target unexpectedly held trading credentials")
 
     accepted = (
         invariants_ok
@@ -844,8 +860,8 @@ def restore_recoverable_point(
         and credential_isolation_verified
         and recovered.runtime_phase is RuntimePhase.FROZEN_READY
     )
-    if accepted and not outcome_reasons:
-        outcome_reasons.append("restored, replayed, reconciled, and frozen-ready")
+    if accepted and not accepted_outcome_reasons:
+        accepted_outcome_reasons.append("restored, replayed, reconciled, and frozen-ready")
 
     report_id = content_identity(
         "recoverable-point-restore-outcome/v1",
@@ -882,7 +898,7 @@ def restore_recoverable_point(
         finished_at=finished_at,
         rto=rto_value,
         within_rto=within_rto,
-        reasons=tuple(outcome_reasons),
+        reasons=tuple(accepted_outcome_reasons),
     )
 
 

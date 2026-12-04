@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Sequence, cast
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -40,9 +40,7 @@ class EvidenceRetentionClass(str, Enum):
 
 
 def _canonical_json(value: object) -> bytes:
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), default=str
-    ).encode("utf-8")
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
 
 
 def _sha256(data: bytes) -> str:
@@ -140,7 +138,10 @@ class EvidenceArtifact:
                 raise ValueError(f"evidence artifact requires {name}")
         if self.byte_length <= 0 or self.record_count <= 0:
             raise ValueError("evidence artifact requires positive byte and record counts")
-        if self.retention_started_at.tzinfo is None or self.retention_started_at.utcoffset() != timedelta(0):
+        if (
+            self.retention_started_at.tzinfo is None
+            or self.retention_started_at.utcoffset() != timedelta(0)
+        ):
             raise ValueError("retention start must be timezone-aware UTC")
         if self.retention_deadline is not None and (
             self.retention_deadline.tzinfo is None
@@ -491,7 +492,11 @@ def plan_deletion(
         "requested_by": requested_by,
         "provider_recoverable": provider_recoverable,
         "confirmed_expired": confirmed_expired,
-        "outcome": "deleted" if confirmed_expired else "provider-recoverable" if provider_recoverable else "blocked",
+        "outcome": "deleted"
+        if confirmed_expired
+        else "provider-recoverable"
+        if provider_recoverable
+        else "blocked",
         "blocked_reasons": blocked_reasons,
     }
     tombstone = EvidenceDeletionTombstone(
@@ -504,7 +509,7 @@ def plan_deletion(
         confirmed_expired=confirmed_expired,
         requested_at=requested_at,
         requested_by=requested_by,
-        outcome=tombstone_payload["outcome"],
+        outcome=cast(str, tombstone_payload["outcome"]),
     )
     return EvidenceDeletionPlan(
         schema_version="evidence-deletion-plan/v1",
@@ -606,7 +611,10 @@ def admit_evidence_bundle(
                 raise ValueError("bundle manifest is missing") from exc
             if expected_checksum_sha256 != _sha256_file(bundle_path):
                 raise ValueError("bundle checksum mismatch")
-            if f"sha256:{_sha256(_canonical_json({key: value for key, value in manifest.items() if key != 'bundle_id'}))}" != manifest["bundle_id"]:
+            if (
+                f"sha256:{_sha256(_canonical_json({key: value for key, value in manifest.items() if key != 'bundle_id'}))}"
+                != manifest["bundle_id"]
+            ):
                 raise ValueError("bundle identity mismatch")
             for dependency in manifest.get("dependencies", []):
                 if dependency.get("materialized"):

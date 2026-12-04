@@ -5,7 +5,12 @@ import json
 
 import pytest
 
-from gridlab.api.facade import BacktestSpec, run_backtest
+from gridlab.api.facade import (
+    BacktestSpec,
+    _build_config,
+    _research_projection_accounting,
+    run_backtest,
+)
 from gridlab.research.grid_search import ParamSpace, grid_search
 from gridlab.research.monte_carlo import monte_carlo, monte_carlo_trades
 from gridlab.research.walk_forward import walk_forward
@@ -67,3 +72,83 @@ def test_walk_forward_reports_oos():
     assert wf["summary"]["n_folds"] >= 1
     for fold in wf["folds"]:
         assert "is_score" in fold and "oos_score" in fold
+
+
+def test_research_projection_uses_configured_assets_and_binds_them_to_identity():
+    configured = BacktestSpec.from_dict(
+        {
+            "symbol": "BTCUSDT",
+            "base_asset": "BTC",
+            "quote_asset": "USDC",
+            "data": {
+                "kind": "synthetic",
+                "base_asset": "BTC",
+                "quote_asset": "USDC",
+            },
+        }
+    )
+    accounting = _research_projection_accounting(configured, _build_config(configured))
+    assert accounting is not None
+    assert accounting.context.base_asset == "BTC"
+    assert accounting.context.quote_asset == "USDC"
+
+    different_quote = BacktestSpec.from_dict(
+        {
+            "symbol": "BTCUSDT",
+            "base_asset": "BTC",
+            "quote_asset": "USDT",
+            "data": {"kind": "synthetic"},
+        }
+    )
+    different_accounting = _research_projection_accounting(
+        different_quote, _build_config(different_quote)
+    )
+    assert different_accounting is not None
+    assert accounting.context.run_id != different_accounting.context.run_id
+
+
+def test_research_projection_rejects_conflicting_declared_asset_metadata():
+    conflicting = BacktestSpec.from_dict(
+        {
+            "symbol": "BTCUSDT",
+            "base_asset": "BTC",
+            "quote_asset": "USDC",
+            "data": {
+                "kind": "synthetic",
+                "symbol_metadata": {"base_asset": "BTC", "quote_asset": "USDT"},
+            },
+        }
+    )
+    with pytest.raises(ValueError, match="conflicting quote_asset identities"):
+        _research_projection_accounting(conflicting, _build_config(conflicting))
+
+
+def test_research_projection_preserves_legacy_usdt_defaults():
+    legacy = BacktestSpec.from_dict(
+        {"symbol": "BTCUSDT", "data": {"kind": "synthetic"}}
+    )
+    accounting = _research_projection_accounting(legacy, _build_config(legacy))
+    assert accounting is not None
+    assert accounting.context.base_asset == "BTC"
+    assert accounting.context.quote_asset == "USDT"
+
+
+def test_run_backtest_binds_explicit_assets_to_paired_cycle_evidence():
+    spec = {
+        **BASE_SPEC,
+        "symbol": "BTCUSDT",
+        "base_asset": "BTC",
+        "quote_asset": "USDC",
+    }
+    result = run_backtest(spec, include_paired_cycle_evidence=True)
+    expected_spec = BacktestSpec.from_dict(spec)
+    expected_accounting = _research_projection_accounting(
+        expected_spec, _build_config(expected_spec)
+    )
+
+    assert expected_accounting is not None
+    assert result["paired_cycle_provenance"]["available"] is True
+    assert (
+        result["paired_cycle_provenance"]["run_id"]
+        == expected_accounting.context.run_id
+    )

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
-from typing import Any
+from typing import Any, cast
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.events import DomainTime
@@ -111,7 +111,10 @@ class PaperBalanceRecord:
     event_time: DomainTime
 
     def __post_init__(self) -> None:
-        if self.schema_version != "paper-balance-record/v1" or self.execution_mode != "PAPER_SIMULATED":
+        if (
+            self.schema_version != "paper-balance-record/v1"
+            or self.execution_mode != "PAPER_SIMULATED"
+        ):
             raise ValueError("invalid paper balance record")
 
 
@@ -219,7 +222,7 @@ class PaperSimulationEngine:
         processing_sequence: int = 0,
     ) -> ReconciliationCase:
         """Produce a ReconciliationCase for Paper simulation state.
-        
+
         Paper venue is self-consistent by construction (all fills/balances are
         simulated locally), so this always returns a fully reconciled case with
         no unresolved items.
@@ -233,7 +236,7 @@ class PaperSimulationEngine:
                 "sequence": processing_sequence,
             },
         )
-        
+
         # Paper is self-consistent: expected == observed for all sections
         reconciled_item = ReconciliationItem(
             schema_version="runtime-reconciliation-item/v1",
@@ -254,7 +257,7 @@ class PaperSimulationEngine:
             operator_approval_required=False,
             managed_identity=None,
         )
-        
+
         # All sections use the same reconciled item (paper is self-consistent)
         sections = tuple(
             ReconciliationSection(
@@ -264,7 +267,7 @@ class PaperSimulationEngine:
             )
             for kind in ReconciliationSectionKind
         )
-        
+
         return ReconciliationCase(
             schema_version="runtime-reconciliation-case/v1",
             case_id=case_id,
@@ -275,7 +278,9 @@ class PaperSimulationEngine:
             processing_sequence=processing_sequence,
             runtime_phase="OPERATING",
             safety_posture="PAPER_SELF_CONSISTENT",
-            stop_state=ReconciliationStopState.COMPLETE if not self._state.frozen else ReconciliationStopState.INCOMPLETE,
+            stop_state=ReconciliationStopState.COMPLETE
+            if not self._state.frozen
+            else ReconciliationStopState.INCOMPLETE,
             requires_operator_choice=False,
             unresolved_item_count=0,
             material_item_count=0,
@@ -285,7 +290,8 @@ class PaperSimulationEngine:
     def submit(self, request: PaperOrderRequest) -> PaperOrderRecord:
         # Rate-limit guard: refuse if too many open orders
         open_orders = sum(
-            1 for o in self._state.orders
+            1
+            for o in self._state.orders
             if o.state in {PaperExecutionState.ACKNOWLEDGED, PaperExecutionState.PARTIALLY_FILLED}
         )
         if open_orders >= self.max_open_orders:
@@ -314,7 +320,7 @@ class PaperSimulationEngine:
                 frozen=self._state.frozen,
             )
             return order
-        
+
         # Guard: confirmed-downtrend refuses new buys
         if not request.can_submit_buy and request.side == "BUY":
             order = PaperOrderRecord(
@@ -342,7 +348,7 @@ class PaperSimulationEngine:
                 frozen=self._state.frozen,
             )
             return order
-        
+
         # Guard: confirmed-uptrend refuses new sells at lower rungs
         if not request.can_submit_sell and request.side == "SELL":
             order = PaperOrderRecord(
@@ -370,7 +376,7 @@ class PaperSimulationEngine:
                 frozen=self._state.frozen,
             )
             return order
-        
+
         # Guard: insufficient evidence refuses both sides
         if request.regime_state == "INSUFFICIENT_EVIDENCE":
             order = PaperOrderRecord(
@@ -398,7 +404,7 @@ class PaperSimulationEngine:
                 frozen=self._state.frozen,
             )
             return order
-        
+
         # Normal/ranging: accept order
         order = PaperOrderRecord(
             schema_version="paper-order-record/v1",
@@ -425,13 +431,17 @@ class PaperSimulationEngine:
         )
         return order
 
-    def cancel(self, order_id: str, *, cancelled_at: DomainTime, allow_ambiguous: bool = False) -> PaperOrderRecord:
+    def cancel(
+        self, order_id: str, *, cancelled_at: DomainTime, allow_ambiguous: bool = False
+    ) -> PaperOrderRecord:
         # Check for ambiguous order_id pattern (multiple matches)
         if "*" in order_id or "?" in order_id:
             matches = [o for o in self._state.orders if self._matches_pattern(o.order_id, order_id)]
             if len(matches) > 1 and not allow_ambiguous:
-                raise ValueError(f"ambiguous_cancel_pattern_matches_multiple_orders: {len(matches)} matches")
-        
+                raise ValueError(
+                    f"ambiguous_cancel_pattern_matches_multiple_orders: {len(matches)} matches"
+                )
+
         for order in self._state.orders:
             if order.order_id == order_id:
                 if order.state is PaperExecutionState.FILLED:
@@ -456,33 +466,47 @@ class PaperSimulationEngine:
                     participation_cap=self._state.participation_cap,
                     base_holdings=self._state.base_holdings,
                     quote_holdings=self._state.quote_holdings,
-                    orders=tuple(cancelled if item.order_id == order_id else item for item in self._state.orders),
+                    orders=tuple(
+                        cancelled if item.order_id == order_id else item
+                        for item in self._state.orders
+                    ),
                     fills=self._state.fills,
                     balances=self._state.balances,
-                    journal=(*self._state.journal, f"cancelled:{order_id}:{cancelled_at.identity_payload()}"),
+                    journal=(
+                        *self._state.journal,
+                        f"cancelled:{order_id}:{cancelled_at.identity_payload()}",
+                    ),
                     frozen=self._state.frozen,
                 )
                 return cancelled
         raise KeyError(order_id)
-    
+
     @staticmethod
     def _matches_pattern(order_id: str, pattern: str) -> bool:
         """Simple wildcard pattern matching for ambiguous command detection."""
         if "*" not in pattern and "?" not in pattern:
             return order_id == pattern
         import re
+
         regex_pattern = pattern.replace("*", ".*").replace("?", ".")
         return bool(re.match(f"^{regex_pattern}$", order_id))
 
-    def process_market_event(self, event: Any, *, timer: DomainTime | None = None, gap: bool = False) -> tuple[PaperFillRecord, ...]:
-        if getattr(event, "source_sequence", None) is not None and int(event.source_sequence) <= self._last_source_sequence:
+    def process_market_event(
+        self, event: Any, *, timer: DomainTime | None = None, gap: bool = False
+    ) -> tuple[PaperFillRecord, ...]:
+        if (
+            getattr(event, "source_sequence", None) is not None
+            and int(event.source_sequence) <= self._last_source_sequence
+        ):
             return ()
         if gap:
             self._gap_active = True
             self._state = self._state.__class__(**{**self._state.__dict__, "frozen": True})
             return ()
         self._gap_active = False
-        self._last_source_sequence = int(getattr(event, "source_sequence", self._last_source_sequence))
+        self._last_source_sequence = int(
+            getattr(event, "source_sequence", self._last_source_sequence)
+        )
         evidence = PaperEvidenceReference(
             schema_version="paper-evidence-reference/v1",
             kind=PaperEvidenceKind(str(event.kind)),
@@ -493,16 +517,27 @@ class PaperSimulationEngine:
             details=(("timer", timer.identity_payload() if timer is not None else None),),
         )
         fills: list[PaperFillRecord] = []
-        remaining_available = max(Decimal("0"), Decimal(str(getattr(event, "quantity", getattr(event, "ask_quantity", "0")))))
+        remaining_available = max(
+            Decimal("0"),
+            Decimal(str(getattr(event, "quantity", getattr(event, "ask_quantity", "0")))),
+        )
         orders = list(self._state.orders)
         for idx, order in enumerate(orders):
-            if order.state in {PaperExecutionState.CANCELLED, PaperExecutionState.REFUSED, PaperExecutionState.FILLED}:
+            if order.state in {
+                PaperExecutionState.CANCELLED,
+                PaperExecutionState.REFUSED,
+                PaperExecutionState.FILLED,
+            }:
                 continue
             if self._gap_active:
                 continue
-            if order.side == "BUY" and not _trade_through_buy(event, order.limit_price):
+            if order.side == "BUY" and not _trade_through_buy(
+                event, cast(Decimal, order.limit_price)
+            ):
                 continue
-            if order.side == "SELL" and not _trade_through_sell(event, order.limit_price):
+            if order.side == "SELL" and not _trade_through_sell(
+                event, cast(Decimal, order.limit_price)
+            ):
                 continue
             claimable = max(Decimal("0"), remaining_available - self._state.queue_ahead)
             claim = min(order.quantity, remaining_available * self.participation_cap)
@@ -511,7 +546,7 @@ class PaperSimulationEngine:
                 continue
             remaining_available -= claim
             fill_price = Decimal(str(getattr(event, "price", getattr(event, "bid_price", "0"))))
-            
+
             # Apply fee convention: BUY fees charged in base (received), SELL fees in quote (received)
             if order.side == "BUY":
                 fee_amount = claim * Decimal("0.001")
@@ -526,20 +561,25 @@ class PaperSimulationEngine:
                 quote_credit = notional - fee_amount
                 new_base = self._state.base_holdings - base_debit
                 new_quote = self._state.quote_holdings + quote_credit
-            
+
             fill = PaperFillRecord(
                 schema_version="paper-fill-record/v1",
-                fill_id=content_identity("paper-fill-record/v1", {"order_id": order.order_id, "event": evidence.evidence_id}),
+                fill_id=content_identity(
+                    "paper-fill-record/v1",
+                    {"order_id": order.order_id, "event": evidence.evidence_id},
+                ),
                 order_id=order.order_id,
                 execution_mode="PAPER_SIMULATED",
                 quantity=claim,
                 price=fill_price,
                 fee=fee_amount,
-                state=PaperExecutionState.FILLED if claim >= order.quantity else PaperExecutionState.PARTIALLY_FILLED,
+                state=PaperExecutionState.FILLED
+                if claim >= order.quantity
+                else PaperExecutionState.PARTIALLY_FILLED,
                 evidence=(evidence,),
             )
             fills.append(fill)
-            
+
             # Update balance records
             balance_time = evidence.event_time
             new_balances = (
@@ -560,7 +600,7 @@ class PaperSimulationEngine:
                     event_time=balance_time,
                 ),
             )
-            
+
             self._state = self._state.__class__(
                 schema_version=self._state.schema_version,
                 queue_ahead=max(Decimal("0"), self._state.queue_ahead - claim),
@@ -577,7 +617,11 @@ class PaperSimulationEngine:
                         side=o.side,
                         quantity=o.quantity,
                         limit_price=o.limit_price,
-                        state=(PaperExecutionState.FILLED if o.order_id == order.order_id and claim >= o.quantity else o.state),
+                        state=(
+                            PaperExecutionState.FILLED
+                            if o.order_id == order.order_id and claim >= o.quantity
+                            else o.state
+                        ),
                         acknowledgements=o.acknowledgements,
                         fills=(*o.fills, evidence),
                         refusal_reason=o.refusal_reason,
@@ -612,19 +656,20 @@ def _dt(value: object) -> datetime:
 
 class PaperModeAdapter:
     """ModeAdapter for Paper simulation mode.
-    
+
     Implements the same protocol as DeterministicFakeVenueAdapter (Ticket 21)
     for wiring Paper simulation into the isolated runtime.
     """
+
     environment = "PAPER_SIMULATED"
-    
+
     def __init__(self, engine: PaperSimulationEngine) -> None:
         self.engine = engine
         self.dispatch_count = 0
-    
+
     def dispatch(self, command: Any, *, attempt_number: int, dispatched_at: DomainTime) -> Any:
         """Dispatch a command intent to the Paper simulation engine.
-        
+
         Paper mode simulates order acknowledgement/fill locally without any
         real venue transmission.
         """
@@ -632,19 +677,17 @@ class PaperModeAdapter:
             AdapterDispatchResult,
             CommandAcknowledgement,
             CommandDispatchObservation,
-            CommandIntentKind,
             RuntimeIngressItem,
             IngressItemKind,
             VenueOrderState,
         )
-        
+
         self.dispatch_count += 1
-        
+
         # Paper always acknowledges locally without real transmission
-        command_kind = getattr(command, "command_kind", None)
         command_id = getattr(command, "command_id", "unknown")
         managed_order_id = getattr(command, "managed_order_id", "unknown")
-        
+
         venue_order_id = content_identity(
             "paper-venue-order/v1",
             {
@@ -653,7 +696,7 @@ class PaperModeAdapter:
                 "execution_mode": "PAPER_SIMULATED",
             },
         )
-        
+
         observation = CommandDispatchObservation(
             schema_version="runtime-command-dispatch-observation/v1",
             command_id=command_id,
@@ -665,9 +708,10 @@ class PaperModeAdapter:
             reason="paper_simulation_acknowledged",
             attempt_number=attempt_number,
         )
-        
+
         # Create a canonical event wrapper for the observation
         from gridlab.canonical.events import CanonicalEvent, EventSource
+
         event_source = EventSource(system="paper_simulation", stream="command_dispatch")
         event = CanonicalEvent(
             schema="runtime-command-dispatch-observation/v1",
@@ -680,14 +724,14 @@ class PaperModeAdapter:
             causation_id=None,
             payload_items=(("observation", observation),),
         )
-        
+
         ingress_item = RuntimeIngressItem(
             schema_version="runtime-ingress-item/v1",
             kind=IngressItemKind.COMMAND_ACKNOWLEDGEMENT,
             event=event,
             command_observation=observation,
         )
-        
+
         return AdapterDispatchResult(
             schema_version="runtime-adapter-dispatch-result/v1",
             command_id=command_id,

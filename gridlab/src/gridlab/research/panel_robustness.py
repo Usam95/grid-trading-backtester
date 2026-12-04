@@ -56,6 +56,7 @@ from gridlab.research.development_holdout import (
     window_month_counts,
 )
 from gridlab.research.methodology import stable_identity
+from gridlab.research.panel_constants import PANEL_SYMBOLS, REQUIRED_PANEL_SYMBOLS
 from gridlab.research.regime_classifiers import (
     TrendParameters,
     VolatilityParameters,
@@ -70,9 +71,7 @@ from gridlab.research.walk_forward import (
     walk_forward_evidence,
 )
 
-PANEL_SYMBOLS = ("BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR", "ADAEUR")
 PANEL_SIZE = 5
-REQUIRED_PANEL_SYMBOLS = 4
 REGIME_TRENDS = ("DOWNTREND", "SIDEWAYS", "UPTREND")
 REGIME_VOLATILITIES = ("LOW", "NORMAL", "HIGH")
 ADAPTATION_STATES = ("RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "UNCERTAIN")
@@ -396,7 +395,47 @@ def _spec_for(base: dict[str, Any], symbol: str, records: Records) -> dict[str, 
     base_symbol = str(base.get("symbol") or "").upper()
     spec["symbol"] = symbol
     spec["initial_cash"] = float(base.get("initial_cash") or COMMON_ALLOCATION_USDT)
-    spec["data"] = {"kind": "dataframe", "records": _candles(records)}
+    panel_contract = base.get("panel_contract")
+    panel_contract = panel_contract if isinstance(panel_contract, dict) else {}
+    asset_metadata = panel_contract.get("asset_metadata")
+    asset_metadata = asset_metadata if isinstance(asset_metadata, dict) else {}
+    symbol_assets = asset_metadata.get(symbol.upper())
+    if not isinstance(symbol_assets, dict) and symbol.upper() == base_symbol:
+        symbol_assets = {
+            "base_asset": base.get("base_asset"),
+            "quote_asset": base.get("quote_asset"),
+        }
+    symbol_assets = symbol_assets if isinstance(symbol_assets, dict) else {}
+    base_asset = symbol_assets.get("base_asset")
+    quote_asset = symbol_assets.get("quote_asset")
+    normalized_base_asset = base_asset.strip().upper() if isinstance(base_asset, str) else None
+    normalized_quote_asset = quote_asset.strip().upper() if isinstance(quote_asset, str) else None
+    assets_admitted = (
+        bool(normalized_base_asset)
+        and bool(normalized_quote_asset)
+        and normalized_base_asset != normalized_quote_asset
+        and symbol.upper() == f"{normalized_base_asset}{normalized_quote_asset}"
+    )
+    if assets_admitted:
+        assert normalized_base_asset is not None
+        assert normalized_quote_asset is not None
+        spec["base_asset"] = normalized_base_asset
+        spec["quote_asset"] = normalized_quote_asset
+    else:
+        # A panel symbol's accounting identities must come from its admitted
+        # dataset. Do not carry the proposed symbol's assets or infer from its
+        # display symbol when those facts are missing.
+        spec.pop("base_asset", None)
+        spec.pop("quote_asset", None)
+    spec["data"] = {
+        "kind": "dataframe",
+        "records": _candles(records),
+        "symbol_metadata": {
+            "base_asset": base_asset,
+            "quote_asset": quote_asset,
+            "asset_identity_status": "admitted" if assets_admitted else "unavailable",
+        },
+    }
     declared_grid = spec.get("grid")
     # A caller-declared static grid's ``lower``/``upper`` are calibrated to the
     # *proposed* symbol's own unit price (e.g. thousands of EUR for BTCEUR).
@@ -560,6 +599,18 @@ def _panel_symbol_result(
 
     months = _observed_months(records)
     spec = _spec_for(base, symbol, records)
+    symbol_metadata = (spec.get("data") or {}).get("symbol_metadata") or {}
+    if symbol_metadata.get("asset_identity_status") != "admitted":
+        return {
+            "symbol": symbol,
+            "status": "UNVERIFIED_ASSET_IDENTITY",
+            "reason": "authoritative base/quote asset identity is missing or invalid for this panel symbol",
+            "calendar_months": len(months),
+            "required_months": _development_month_count(),
+            "rolling_passed": False,
+            "expanding_passed": False,
+            "flow_adjusted_return": None,
+        }
     result: dict[str, Any] = {
         "symbol": symbol,
         "calendar_months": len(months),
@@ -597,37 +648,37 @@ def _panel_symbol_result(
             and (fold_selection or {}).get("candidate_pool_result_independent") is True
             else None
         )
-        methodology_context = {
-            "fold_local_price_calibration": "training_first_close_margin_10pct/v1"
-        } if not base.get("grid") or symbol.upper() != str(base.get("symbol") or "").upper() else {}
+        methodology_context: dict[str, Any] = (
+            {"fold_local_price_calibration": "training_first_close_margin_10pct/v1"}
+            if not base.get("grid") or symbol.upper() != str(base.get("symbol") or "").upper()
+            else {}
+        )
         if fold_selection is not None:
-            methodology_context.update({
-                "candidate_configuration_identity": fold_selection.get(
-                    "candidate_configuration_identity"
-                ),
-                "candidate_pool_result_independent": fold_selection.get(
-                    "candidate_pool_result_independent"
-                ),
-                "development_search": {
-                    "classification": "development_search",
-                    "family_identity": fold_selection.get("search_family_identity"),
-                    "request_identity": fold_selection.get("search_request_identity"),
-                    "dataset_identity": fold_selection.get("search_dataset_identity"),
-                    "range_identity": fold_selection.get("search_range_identity"),
-                    "range_start": fold_selection.get("search_range_start"),
-                    "range_end_exclusive": fold_selection.get(
-                        "search_range_end_exclusive"
+            methodology_context.update(
+                {
+                    "candidate_configuration_identity": fold_selection.get(
+                        "candidate_configuration_identity"
                     ),
-                    "parameter_space_identity": fold_selection.get(
-                        "parameter_space_identity"
+                    "candidate_pool_result_independent": fold_selection.get(
+                        "candidate_pool_result_independent"
                     ),
-                    "candidate_configurations_identity": fold_selection.get(
-                        "candidate_configurations_identity"
-                    ),
-                    "candidate_pool_source": fold_selection.get("candidate_pool_source"),
-                },
-                "candidate_source": fold_selection.get("candidate_pool_source"),
-            })
+                    "development_search": {
+                        "classification": "development_search",
+                        "family_identity": fold_selection.get("search_family_identity"),
+                        "request_identity": fold_selection.get("search_request_identity"),
+                        "dataset_identity": fold_selection.get("search_dataset_identity"),
+                        "range_identity": fold_selection.get("search_range_identity"),
+                        "range_start": fold_selection.get("search_range_start"),
+                        "range_end_exclusive": fold_selection.get("search_range_end_exclusive"),
+                        "parameter_space_identity": fold_selection.get("parameter_space_identity"),
+                        "candidate_configurations_identity": fold_selection.get(
+                            "candidate_configurations_identity"
+                        ),
+                        "candidate_pool_source": fold_selection.get("candidate_pool_source"),
+                    },
+                    "candidate_source": fold_selection.get("candidate_pool_source"),
+                }
+            )
         evidence = walk_forward_evidence(
             spec,
             space,
@@ -762,8 +813,7 @@ def _panel_methodology(
         )
     by_symbol = {item["symbol"]: item for item in symbols}
     eligible_count = sum(
-        by_symbol.get(symbol, {}).get("eligible") is True
-        for symbol in canonical_panel_symbols
+        by_symbol.get(symbol, {}).get("eligible") is True for symbol in canonical_panel_symbols
     )
     proposed_eligible = by_symbol.get(proposed_symbol, {}).get("eligible") is True
     eligible = eligible_count >= REQUIRED_PANEL_SYMBOLS and proposed_eligible
@@ -776,8 +826,7 @@ def _panel_methodology(
         missing = [
             item["symbol"]
             for item in symbols
-            if item.get("eligible") is not True
-            and item.get("symbol") in canonical_panel_symbols
+            if item.get("eligible") is not True and item.get("symbol") in canonical_panel_symbols
         ]
         reason = (
             f"Independent fold-local evidence requires {REQUIRED_PANEL_SYMBOLS} eligible "
@@ -792,17 +841,14 @@ def _panel_methodology(
         if item.get("rolling_passed") is True and item.get("expanding_passed") is True
     }
     independent_symbols = {
-        str(item.get("symbol"))
-        for item in symbols
-        if item.get("eligible") is True
+        str(item.get("symbol")) for item in symbols if item.get("eligible") is True
     }
     joint_panel_symbols = [
-        symbol for symbol in PANEL_SYMBOLS
+        symbol
+        for symbol in PANEL_SYMBOLS
         if symbol in economic_symbols and symbol in independent_symbols
     ]
-    joint_proposed = (
-        proposed_symbol in economic_symbols and proposed_symbol in independent_symbols
-    )
+    joint_proposed = proposed_symbol in economic_symbols and proposed_symbol in independent_symbols
     candidate_eligible = len(joint_panel_symbols) >= REQUIRED_PANEL_SYMBOLS and joint_proposed
     candidate_reason = (
         "The proposed symbol and required panel breadth pass both independent fold-local "
@@ -850,9 +896,7 @@ def _panel_methodology(
             "frozen_configuration_historical_evaluation": "COMPUTED"
             if any(item.get("walk_forward_artifact_identity") for item in symbols)
             else "NOT_COMPUTED",
-            "genuine_fold_local_parameter_selection": "COMPUTED"
-            if eligible
-            else "NOT_QUALIFIED",
+            "genuine_fold_local_parameter_selection": "COMPUTED" if eligible else "NOT_QUALIFIED",
             "rolling_walk_forward_evaluation": "COMPUTED"
             if any(item.get("walk_forward_artifact_identity") for item in symbols)
             else "NOT_COMPUTED",
@@ -860,9 +904,7 @@ def _panel_methodology(
             if any(item.get("walk_forward_artifact_identity") for item in symbols)
             else "NOT_COMPUTED",
             "development_search": "BOUND" if search_exposure else "NOT_BOUND",
-            "independent_out_of_sample_evidence": "ELIGIBLE"
-            if eligible
-            else "INELIGIBLE",
+            "independent_out_of_sample_evidence": "ELIGIBLE" if eligible else "INELIGIBLE",
             "locked_promotion_holdout": "SEALED_NOT_EVALUATED",
         },
         "independent_oos_evidence": {
@@ -889,9 +931,7 @@ def _panel_methodology(
             "reason": candidate_reason,
         },
         "candidate_configuration_identity": (
-            fold_contract.get("candidate_configuration_identity")
-            if fold_contract
-            else None
+            fold_contract.get("candidate_configuration_identity") if fold_contract else None
         ),
         "evidence_binding": {
             "execution_configuration_identity": bound_execution_configuration_identity,
@@ -904,9 +944,9 @@ def _panel_methodology(
             item["symbol"]: (
                 next(
                     (
-                        result.get("walk_forward", {}).get("methodology", {}).get(
-                            "frozen_candidate_exposure"
-                        )
+                        result.get("walk_forward", {})
+                        .get("methodology", {})
+                        .get("frozen_candidate_exposure")
                         for result in symbol_results
                         if result.get("symbol") == item["symbol"]
                         and isinstance(result.get("walk_forward"), dict)
@@ -925,9 +965,7 @@ def _panel_methodology(
             "values_exposed": False,
         },
     }
-    methodology["identity"] = stable_identity(
-        "ticket118-panel-methodology/v2", methodology
-    )
+    methodology["identity"] = stable_identity("ticket118-panel-methodology/v2", methodology)
     return methodology
 
 
@@ -948,17 +986,11 @@ def _execution_budget(
         candidate_count = len(candidate_configurations)
     else:
         domain_sizes = [
-            len(values)
-            for values in space.values()
-            if isinstance(values, list) and values
+            len(values) for values in space.values() if isinstance(values, list) and values
         ]
         candidate_count = math.prod(domain_sizes) if domain_sizes else 1
-    walk_forward_runs = sum(
-        1 for item in symbol_results if item.get("status") == "VERIFIED"
-    )
-    candidate_evaluation_runs = (
-        walk_forward_runs * ROLLING_FOLDS * 2 * candidate_count
-    )
+    walk_forward_runs = sum(1 for item in symbol_results if item.get("status") == "VERIFIED")
+    candidate_evaluation_runs = walk_forward_runs * ROLLING_FOLDS * 2 * candidate_count
     fold_test_runs = walk_forward_runs * ROLLING_FOLDS * 3
     producer_runs = 2 + len(STRESS_NAMES) if primary_path_executed else 0
     return {
@@ -1346,16 +1378,16 @@ def panel_regime_adverse_evidence(
     started = time.monotonic()
     raw_base = dict(base or {})
     raw_panel_data = raw_base.pop("panel_data", None)
-    raw_data = raw_base.get("data") if isinstance(raw_base.get("data"), dict) else {}
+    raw_data_value = raw_base.get("data")
+    raw_data: dict[str, Any] = raw_data_value if isinstance(raw_data_value, dict) else {}
     raw_records = raw_data.get("records")
     normalization_base = dict(raw_base)
-    normalization_base["data"] = {
-        key: value for key, value in raw_data.items() if key != "records"
-    }
+    normalization_base["data"] = {key: value for key, value in raw_data.items() if key != "records"}
     base = normalize_research_spec(normalization_base)
     base["data"] = {**base.get("data", {}), "records": raw_records}
     base["panel_data"] = raw_panel_data or {}
-    space = base.get("panel_space") or {}
+    raw_space = base.get("panel_space")
+    space: dict[str, Any] = raw_space if isinstance(raw_space, dict) else {}
     proposed = str(base.get("symbol") or PANEL_SYMBOLS[0]).upper()
     canonical_panel_symbols = tuple(PANEL_SYMBOLS)
     symbols = tuple(dict.fromkeys((*canonical_panel_symbols, proposed)))
@@ -1373,16 +1405,20 @@ def panel_regime_adverse_evidence(
     symbol_results: list[dict[str, Any]] = []
     for index, symbol in enumerate(symbols):
         _tick(f"panel:{symbol}", 0.6 * index / max(len(symbols), 1))
+
+        def symbol_progress(stage: str, fraction: float, *, current_index: int = index) -> None:
+            _tick(
+                stage,
+                0.6 * (current_index + fraction) / max(len(symbols), 1),
+            )
+
         symbol_results.append(
             _panel_symbol_result(
                 base,
                 symbol,
                 _records(base, symbol),
                 space,
-                progress=lambda stage, fraction, index=index: _tick(
-                    stage,
-                    0.6 * (index + fraction) / max(len(symbols), 1),
-                ),
+                progress=symbol_progress,
             )
         )
 
@@ -1399,6 +1435,8 @@ def panel_regime_adverse_evidence(
         for item in symbol_results
         if item.get("dataset_identity")
     }
+    if any(item.get("status") == "UNVERIFIED_ASSET_IDENTITY" for item in symbol_results):
+        unverified.append("panel.symbol_results")
     if any(item["status"] != "VERIFIED" for item in symbol_results):
         unverified.append("panel.symbol_results")
 
@@ -1465,12 +1503,11 @@ def panel_regime_adverse_evidence(
                     **_execution_budget(
                         symbol_results,
                         space=space if isinstance(space, dict) else {},
-                        candidate_configurations=base.get(
-                            "panel_candidate_configurations"
-                        ),
-                        candidate_pool_result_independent=(base.get(
-                            "panel_fold_selection_contract"
-                        ) or {}).get("candidate_pool_result_independent") is True,
+                        candidate_configurations=base.get("panel_candidate_configurations"),
+                        candidate_pool_result_independent=(
+                            base.get("panel_fold_selection_contract") or {}
+                        ).get("candidate_pool_result_independent")
+                        is True,
                         primary_path_executed=False,
                     ),
                     "measured_seconds": round(elapsed, 3),
@@ -1803,12 +1840,11 @@ def panel_regime_adverse_evidence(
                 **_execution_budget(
                     symbol_results,
                     space=space if isinstance(space, dict) else {},
-                    candidate_configurations=base.get(
-                        "panel_candidate_configurations"
-                    ),
-                    candidate_pool_result_independent=(base.get(
-                        "panel_fold_selection_contract"
-                    ) or {}).get("candidate_pool_result_independent") is True,
+                    candidate_configurations=base.get("panel_candidate_configurations"),
+                    candidate_pool_result_independent=(
+                        base.get("panel_fold_selection_contract") or {}
+                    ).get("candidate_pool_result_independent")
+                    is True,
                     primary_path_executed=True,
                 ),
                 "measured_seconds": round(elapsed, 3),

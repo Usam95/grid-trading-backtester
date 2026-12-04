@@ -236,7 +236,10 @@ export class FastApiResearchClient implements ResearchPort {
   }
 
   async getGridLabRunJob(jobId: string): Promise<GridLabRunJob> {
-    return jsonResponse(fetch(`/api/studio/gridlab/runs/${encodeURIComponent(jobId)}`), JOB_RECORD_KEYS, "getGridLabRunJob");
+    const request = jobId.includes("/")
+      ? fetch(`/api/studio/legacy/gridlab-run?${new URLSearchParams({ job_id: jobId })}`)
+      : fetch(`/api/studio/gridlab/runs/${encodeURIComponent(jobId)}`);
+    return jsonResponse(request, JOB_RECORD_KEYS, "getGridLabRunJob");
   }
 
   async cancelGridLabRunJob(jobId: string): Promise<GridLabRunJob> {
@@ -254,7 +257,10 @@ export class FastApiResearchClient implements ResearchPort {
   }
 
   async getExperimentsJob(jobId: string): Promise<ExperimentsJob> {
-    return jsonResponse(fetch(`/api/studio/experiments/jobs/${encodeURIComponent(jobId)}`), JOB_RECORD_KEYS, "getExperimentsJob");
+    const request = jobId.includes("/")
+      ? fetch(`/api/studio/legacy/experiments-job?${new URLSearchParams({ job_id: jobId })}`)
+      : fetch(`/api/studio/experiments/jobs/${encodeURIComponent(jobId)}`);
+    return jsonResponse(request, JOB_RECORD_KEYS, "getExperimentsJob");
   }
 
   async cancelExperimentsJob(jobId: string): Promise<ExperimentsJob> {
@@ -268,7 +274,10 @@ export class FastApiResearchClient implements ResearchPort {
   }
 
   async getPanelRobustnessJob(jobId: string): Promise<PanelRobustnessJob> {
-    return jsonResponse(fetch(`/api/studio/panel-robustness/jobs/${encodeURIComponent(jobId)}`), JOB_RECORD_KEYS, "getPanelRobustnessJob");
+    const request = jobId.includes("/")
+      ? fetch(`/api/studio/legacy/panel-robustness-job?${new URLSearchParams({ job_id: jobId })}`)
+      : fetch(`/api/studio/panel-robustness/jobs/${encodeURIComponent(jobId)}`);
+    return jsonResponse(request, JOB_RECORD_KEYS, "getPanelRobustnessJob");
   }
 
   async cancelPanelRobustnessJob(jobId: string): Promise<PanelRobustnessJob> {

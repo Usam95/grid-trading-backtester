@@ -453,16 +453,24 @@ def _report_integrity_errors(
     if payload.get("workload_version") != CAPACITY_WORKLOAD_VERSION:
         errors.append("capacity report workload version is unsupported")
     if payload.get("workloads") != declared_capacity_workloads():
-        errors.append("capacity report workload declaration does not match the current declaration")
+        errors.append(
+            "capacity report workload declaration does not match the current declaration"
+        )
     completion = payload.get("completion")
-    if not isinstance(completion, dict) or completion.get("status") != "COMPLETED" or completion.get("exit_code") != 0:
+    if (
+        not isinstance(completion, dict)
+        or completion.get("status") != "COMPLETED"
+        or completion.get("exit_code") != 0
+    ):
         errors.append("capacity report completion is incomplete or unsuccessful")
     environment = payload.get("environment")
     if not isinstance(environment, dict):
         errors.append("capacity report environment identity is missing")
     else:
         if environment.get("source_revision") != calibration.source_revision:
-            errors.append("capacity report environment/source revision identities disagree")
+            errors.append(
+                "capacity report environment/source revision identities disagree"
+            )
         if environment.get("identity") != calibration.workstation_identity:
             errors.append("capacity report workstation identities disagree")
         if environment.get("git_status") not in {"clean", "dirty"}:
@@ -473,14 +481,21 @@ def _report_integrity_errors(
             errors.append("capacity report was measured from a dirty source tree")
         if type(environment.get("git_dirty_at_start")) is not bool:
             errors.append("capacity report dirty-source flag is missing")
-        elif environment.get("git_dirty_at_start") != (environment.get("git_status") == "dirty"):
+        elif environment.get("git_dirty_at_start") != (
+            environment.get("git_status") == "dirty"
+        ):
             errors.append("capacity report source status is inconsistent")
         if environment.get("capacity_scope_status") == "clean":
             expected_scope = capacity_implementation_identity()
             if environment.get("capacity_implementation_identity") != expected_scope:
-                errors.append("capacity report capacity-scope identity is missing or stale")
+                errors.append(
+                    "capacity report capacity-scope identity is missing or stale"
+                )
         expected_dependency = dependency_identity()
-        if not expected_dependency or environment.get("dependency_identity") != expected_dependency:
+        if (
+            not expected_dependency
+            or environment.get("dependency_identity") != expected_dependency
+        ):
             errors.append("capacity report dependency identity is missing or stale")
     environment_source = (
         payload.get("environment", {}).get("source_revision")
@@ -504,9 +519,13 @@ def _report_integrity_errors(
     ]
     required_ids = list(declared_capacity_limit_ids())
     if sorted(reported_ids) != sorted(required_ids):
-        errors.append("capacity report does not contain every declared workload record exactly once")
+        errors.append(
+            "capacity report does not contain every declared workload record exactly once"
+        )
     try:
-        report_limits = [ResearchCapacityLimit.model_validate(item) for item in raw_limits]
+        report_limits = [
+            ResearchCapacityLimit.model_validate(item) for item in raw_limits
+        ]
     except (TypeError, ValueError) as exc:
         errors.append(f"capacity report contains invalid workload records: {exc}")
         report_limits = []
@@ -518,20 +537,28 @@ def _report_integrity_errors(
         if limit.status == "PROVEN" and (
             limit.observed is None or limit.samples < 1 or limit.median is None
         ):
-            errors.append(f"capacity workload {limit.workload_id} has incomplete proven evidence")
+            errors.append(
+                f"capacity workload {limit.workload_id} has incomplete proven evidence"
+            )
         if limit.status == "MISSED" and (
             limit.observed is None or limit.samples < 1 or limit.budget is None
         ):
-            errors.append(f"capacity workload {limit.workload_id} has incomplete missed evidence")
+            errors.append(
+                f"capacity workload {limit.workload_id} has incomplete missed evidence"
+            )
         if limit.status == "UNQUALIFIED" and (
             limit.observed is not None or limit.samples != 0
         ):
-            errors.append(f"capacity workload {limit.workload_id} has inconsistent unqualified evidence")
+            errors.append(
+                f"capacity workload {limit.workload_id} has inconsistent unqualified evidence"
+            )
     replay = payload.get("replay")
     if not isinstance(replay, dict) or set(replay) != {
         str(item) for item in REPRESENTATIVE_BAR_COUNTS
     }:
-        errors.append("capacity report replay records do not cover every declared bar workload")
+        errors.append(
+            "capacity report replay records do not cover every declared bar workload"
+        )
     else:
         for workload_id, record in replay.items():
             expected = declared_capacity_workloads()["bar_workloads"].get(workload_id)
@@ -540,7 +567,12 @@ def _report_integrity_errors(
                 or not isinstance(expected, dict)
                 or any(
                     key not in record
-                    for key in ("bars", "warm_seconds", "operation_counts", "fingerprint_stable")
+                    for key in (
+                        "bars",
+                        "warm_seconds",
+                        "operation_counts",
+                        "fingerprint_stable",
+                    )
                 )
                 or record.get("bars") != expected.get("bars")
                 or not isinstance(record.get("warm_seconds"), dict)
@@ -552,7 +584,9 @@ def _report_integrity_errors(
     if not isinstance(trial_families, dict) or set(trial_families) != {
         str(item) for item in REPRESENTATIVE_TRIAL_COUNTS
     }:
-        errors.append("capacity report trial-family records do not cover every declared family")
+        errors.append(
+            "capacity report trial-family records do not cover every declared family"
+        )
     else:
         for workload_id, record in trial_families.items():
             expected = declared_capacity_workloads()["trial_workloads"].get(workload_id)
@@ -561,12 +595,19 @@ def _report_integrity_errors(
                 or not isinstance(expected, dict)
                 or any(
                     key not in record
-                    for key in ("trials", "elapsed_seconds", "completed_trials", "samples")
+                    for key in (
+                        "trials",
+                        "elapsed_seconds",
+                        "completed_trials",
+                        "samples",
+                    )
                 )
                 or record.get("trials") != expected.get("trials")
                 or record.get("bars") != expected.get("bars")
             ):
-                errors.append(f"capacity trial-family record {workload_id} is incomplete")
+                errors.append(
+                    f"capacity trial-family record {workload_id} is incomplete"
+                )
     staged = payload.get("staged_family")
     if not isinstance(staged, dict) or any(
         key not in staged
@@ -588,19 +629,29 @@ def _report_integrity_errors(
         or staged.get("full_canonical_replay_capacity") != "UNQUALIFIED"
         or type(staged.get("restart_safe")) is not bool
     ):
-        errors.append("capacity report staged workload values disagree with the declaration")
+        errors.append(
+            "capacity report staged workload values disagree with the declaration"
+        )
     for key in ("controls", "metadata", "navigation", "scaling_guard"):
         if not isinstance(payload.get(key), dict):
             errors.append(f"capacity report {key} evidence is missing")
-    if calibration.status == "QUALIFIED" and any(item.status != "PROVEN" for item in report_limits):
-        errors.append("capacity report claims qualified status with non-proven workloads")
-    if calibration.status == "PARTIALLY_QUALIFIED" and report_limits and all(
-        item.status == "PROVEN" for item in report_limits
+    if calibration.status == "QUALIFIED" and any(
+        item.status != "PROVEN" for item in report_limits
+    ):
+        errors.append(
+            "capacity report claims qualified status with non-proven workloads"
+        )
+    if (
+        calibration.status == "PARTIALLY_QUALIFIED"
+        and report_limits
+        and all(item.status == "PROVEN" for item in report_limits)
     ):
         errors.append("capacity report claims partial status with all workloads proven")
     if calibration.status == "BOUNDED":
         if payload.get("capacity_boundary") != declared_capacity_boundaries():
-            errors.append("bounded capacity report does not match the enforced workload boundary")
+            errors.append(
+                "bounded capacity report does not match the enforced workload boundary"
+            )
     return errors
 
 
@@ -631,7 +682,9 @@ def _calibration_from_payload(payload: dict[str, Any]) -> ResearchCapacityCalibr
     if not source_revision:
         raise ValueError("capacity report has no source revision")
     if calibration.source_revision != source_revision:
-        calibration = calibration.model_copy(update={"source_revision": source_revision})
+        calibration = calibration.model_copy(
+            update={"source_revision": source_revision}
+        )
     return calibration
 
 
@@ -639,7 +692,9 @@ def load_capacity_calibration(
     path: Path | None = None,
 ) -> ResearchCapacityCalibration:
     """Load the checked-in calibration, failing visibly for every bad state."""
-    report_path = path or Path(__file__).resolve().parents[2] / CAPACITY_REPORT_RELATIVE_PATH
+    report_path = (
+        path or Path(__file__).resolve().parents[2] / CAPACITY_REPORT_RELATIVE_PATH
+    )
     if not report_path.exists():
         return _unqualified(
             f"no workstation capacity report is available at {report_path.as_posix()}"
@@ -714,9 +769,7 @@ def capacity_admission_for_plan(
         "range_length_bars": max(0, int(available_bars)),
         "requested_trial_count": max(0, int(requested_trial_count)),
         "replayable_trial_count": max(0, int(replayable_trial_count)),
-        "projected_canonical_trial_count": max(
-            0, int(projected_canonical_trial_count)
-        ),
+        "projected_canonical_trial_count": max(0, int(projected_canonical_trial_count)),
         "raw_combination_count": max(0, int(raw_combination_count)),
         "fidelity": "canonical_strict_replay",
         "stage": "unknown",
@@ -764,7 +817,9 @@ def capacity_admission_for_plan(
         elif replayable_trial_count > 0:
             result["admitted"] = True
         else:
-            result["reasons"].append("no canonical trial remains after static admission")
+            result["reasons"].append(
+                "no canonical trial remains after static admission"
+            )
     else:
         if raw_combination_count > requested_trial_count:
             result.update(
@@ -777,7 +832,10 @@ def capacity_admission_for_plan(
             result["reasons"].append(
                 "projected canonical stage expansion exceeds the 512-trial bound"
             )
-        elif requested_trial_count >= MAX_COMPACT_DECLARED_TRIALS or raw_combination_count >= MAX_COMPACT_DECLARED_TRIALS:
+        elif (
+            requested_trial_count >= MAX_COMPACT_DECLARED_TRIALS
+            or raw_combination_count >= MAX_COMPACT_DECLARED_TRIALS
+        ):
             result.update(
                 {
                     "workload_class": "full-canonical-10000-trial-replay",
@@ -846,10 +904,14 @@ def capacity_calibration_for_plan(
     limits = list(calibration.limits)
     warnings = list(calibration.warnings)
     if calibration.status != "QUALIFIED":
-        warnings.append("ETA is advisory because the workstation capacity is not fully qualified")
+        warnings.append(
+            "ETA is advisory because the workstation capacity is not fully qualified"
+        )
     replay_limit = _limit_for(calibration, f"replay-{available_bars}-bars")
     if replay_limit is not None and replay_limit.status == "MISSED":
-        warnings.append(f"the selected {available_bars}-bar replay has a missed workstation budget")
+        warnings.append(
+            f"the selected {available_bars}-bar replay has a missed workstation budget"
+        )
     trial_limit = _limit_for(calibration, "trial-512-90-day")
     missed_trial_capacity = (
         trial_count >= 512
@@ -864,7 +926,9 @@ def capacity_calibration_for_plan(
         )
         estimate = 0
     if calibration.status in {"UNQUALIFIED", "ENVIRONMENT_SPECIFIC"}:
-        warnings.append("ETA is withheld because capacity evidence is not qualified for planning")
+        warnings.append(
+            "ETA is withheld because capacity evidence is not qualified for planning"
+        )
         estimate = 0
     return calibration.model_copy(
         update={

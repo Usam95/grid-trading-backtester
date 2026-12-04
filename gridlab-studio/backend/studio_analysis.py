@@ -404,6 +404,7 @@ class DatasetAnalysisService:
             "symbol": item["symbol"],
             "dataset_id": item["dataset_id"],
             "quote_asset": item["quote_asset"],
+            "base_asset": item.get("base_asset"),
             "interval": item["partitions"][0]["interval"]
             if item.get("partitions")
             else "1m",

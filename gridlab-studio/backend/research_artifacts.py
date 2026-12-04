@@ -13,12 +13,12 @@ import gzip
 import hashlib
 import io
 import json
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import Any
+from typing import Any, NoReturn
 
 from backend.research_grid_trade_evidence import (
     GRID_TRADE_EVIDENCE_SCHEMA_VERSION,
@@ -245,7 +245,7 @@ def result_digest_length_and_identity(
             ),
         )
 
-    result_digest = hashlib.sha256()
+    result_hasher = hashlib.sha256()
     identity_digest = hashlib.sha256()
     identity_fields = (
         ("candidate_ordinal", candidate_ordinal),
@@ -266,7 +266,7 @@ def result_digest_length_and_identity(
     identity_digest.update(b',"result":')
     result_byte_length = 0
     for encoded in _iter_canonical_json_bytes(result):
-        result_digest.update(encoded)
+        result_hasher.update(encoded)
         identity_digest.update(encoded)
         result_byte_length += len(encoded)
     result_schema = result.get("schema_version")
@@ -274,7 +274,7 @@ def result_digest_length_and_identity(
     identity_digest.update(_identity_scalar(result_schema).encode("utf-8"))
     identity_digest.update(b"}}")
     return (
-        result_digest.hexdigest(),
+        result_hasher.hexdigest(),
         result_byte_length,
         f"research-result:sha256:{identity_digest.hexdigest()}",
     )
@@ -393,7 +393,7 @@ def exact_bar_manifest_identity(
     identity: Mapping[str, Any],
     bar_count: int,
     chunk_size_bars: int,
-    chunks: list[Mapping[str, Any]],
+    chunks: Sequence[Mapping[str, Any]],
 ) -> str:
     payload = {
         "identity": dict(identity),
@@ -517,7 +517,7 @@ def _externalize_grid_trade_exact_bars(
 
 
 def _verify_exact_bar_chunks(
-    payload: Mapping[str, Any], chunks: list[Mapping[str, Any]]
+    payload: Mapping[str, Any], chunks: Sequence[Mapping[str, Any]]
 ) -> None:
     source = payload.get("exact_source")
     if not isinstance(source, Mapping) or source.get("status") != "computed":
@@ -530,8 +530,7 @@ def _verify_exact_bar_chunks(
     if not isinstance(descriptors, list):
         raise ResultArtifactIntegrityError("exact bar chunk manifest is invalid")
     persisted_descriptors = [
-        {key: chunk[key] for key in chunk if key != "payload_blob"}
-        for chunk in chunks
+        {key: chunk[key] for key in chunk if key != "payload_blob"} for chunk in chunks
     ]
     if descriptors != persisted_descriptors:
         raise ResultArtifactIntegrityError(
@@ -575,8 +574,7 @@ def _verify_exact_bar_chunks(
             or not isinstance(values, list)
             or len(values) != chunk.get("bar_count")
             or chunk.get("start_bar_index") != expected_start
-            or chunk.get("end_bar_index")
-            != expected_start + len(values) - 1
+            or chunk.get("end_bar_index") != expected_start + len(values) - 1
             or any(
                 not isinstance(value, Mapping)
                 or value.get("bar_index") != expected_start + offset
@@ -649,8 +647,13 @@ def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
         "engine": _compact_mapping(
             engine,
             (
-                "symbol", "bars", "initial_cash", "final_equity", "fees_paid",
-                "executed_quote_notional", "turnover_ratio",
+                "symbol",
+                "bars",
+                "initial_cash",
+                "final_equity",
+                "fees_paid",
+                "executed_quote_notional",
+                "turnover_ratio",
                 "max_concurrent_effective_orders",
             ),
         )
@@ -885,8 +888,7 @@ def build_artifact_record(
         int(chunk["payload_byte_length"]) for chunk in exact_bar_chunks
     )
     artifact_byte_length = (
-        sum(len(data) for data in section_bytes.values())
-        + exact_bar_chunk_byte_length
+        sum(len(data) for data in section_bytes.values()) + exact_bar_chunk_byte_length
     )
     artifact_id = artifact_identity(result_id, result_digest, result_byte_length)
     build_provenance = getattr(job.identity, "build_provenance", None)
@@ -926,8 +928,8 @@ def build_artifact_record(
         "evidence_stage_identity": getattr(trial, "evidence_stage_identity", None),
         "finalist_source_ordinal": getattr(trial, "finalist_source_ordinal", None),
     }
-    manifest_identity_digest, manifest_identity_byte_length = artifact_manifest_identity(
-        record
+    manifest_identity_digest, manifest_identity_byte_length = (
+        artifact_manifest_identity(record)
     )
     record["manifest_identity_digest"] = manifest_identity_digest
     record["manifest_identity_byte_length"] = manifest_identity_byte_length
@@ -952,7 +954,7 @@ def verify_artifact_record(
     the compact identity sections plus the requested section only.
     """
 
-    def fail(message: str) -> None:
+    def fail(message: str) -> NoReturn:
         raise ResultArtifactIntegrityError(message)
 
     sections = record.get("sections")

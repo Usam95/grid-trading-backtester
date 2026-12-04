@@ -34,8 +34,13 @@ _NON_EXECUTION_KEYS = {
 }
 
 
+def _data_section(spec: dict[str, Any]) -> dict[str, Any]:
+    value = spec.get("data")
+    return value if isinstance(value, dict) else {}
+
+
 def _interval(spec: dict[str, Any]) -> str | None:
-    data = spec.get("data") if isinstance(spec.get("data"), dict) else {}
+    data = _data_section(spec)
     value = data.get("interval") or data.get("interval_minutes") or spec.get("interval")
     if value is None:
         return None
@@ -52,15 +57,9 @@ def execution_configuration_payload(
 ) -> dict[str, Any]:
     """Return the normalized, auditable inputs covered by the shared identity."""
     normalized = normalize_research_spec(deepcopy(spec))
-    data = normalized.get("data") if isinstance(normalized.get("data"), dict) else {}
-    execution = {
-        key: value
-        for key, value in normalized.items()
-        if key not in _NON_EXECUTION_KEYS
-    }
-    execution["symbol"] = str(
-        normalized.get("symbol") or data.get("symbol") or "UNKNOWN"
-    ).upper()
+    data = _data_section(normalized)
+    execution = {key: value for key, value in normalized.items() if key not in _NON_EXECUTION_KEYS}
+    execution["symbol"] = str(normalized.get("symbol") or data.get("symbol") or "UNKNOWN").upper()
     return {
         "schema": EXECUTION_CONFIGURATION_SCHEMA,
         "execution": execution,

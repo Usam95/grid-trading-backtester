@@ -15,7 +15,7 @@ import math
 import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal
 
 from backend.research_configurations import (
     _definition_is_active,
@@ -46,6 +46,8 @@ from backend.schemas import (
     ResearchSearchJob,
     ResearchSearchPreview,
     ResearchSearchRequest,
+    ResearchSearchStage,
+    ResearchSearchEvidenceLevel,
     ResearchSearchTrial,
     ResearchStaticFeasibility,
 )
@@ -341,7 +343,7 @@ def _nearest_domain_value(domain: ResearchSearchDomain, value: Decimal) -> Any:
     if all(
         isinstance(item, int) and not isinstance(item, bool) for item in numeric_values
     ):
-        candidate = int(value.to_integral_value(rounding="ROUND_HALF_UP"))
+        candidate: int | float = int(value.to_integral_value(rounding="ROUND_HALF_UP"))
     else:
         candidate = float(value)
     lower = min(numeric_values)
@@ -601,7 +603,7 @@ def _field_capabilities(
     field: Any,
 ) -> tuple[str, list[str], list[str], list[str], list[str], bool]:
     """Read the complete backend-declared search contract for one field."""
-    fields_set = getattr(field, "model_fields_set", set())
+    fields_set: set[str] = getattr(field, "model_fields_set", set())
     value_type = getattr(field, "value_type", "number")
     if "value_type" not in fields_set:
         if field.allowed_values and all(
@@ -956,6 +958,8 @@ def _planned_engine_identity(
         request,
         build_gridlab_studio_configuration(),
         symbol=selection.symbol,
+        base_asset=selection.base_asset,
+        quote_asset=selection.quote_asset,
     ).effective_identity
 
 
@@ -1026,8 +1030,8 @@ def _trial_for_parameters(
     *,
     ordinal: int,
     parameters: dict[str, Any],
-    stage: str,
-    evidence_level: str,
+    stage: ResearchSearchStage,
+    evidence_level: ResearchSearchEvidenceLevel,
     project: ResearchProject,
     selection: ResearchDataSelection,
     configuration: ResearchConfigurationRecord,
@@ -1060,7 +1064,9 @@ def _trial_for_parameters(
         )
         return trial.model_copy(update={"compact_outcome": _compact_outcome(trial)})
     identity = review.configuration_identity
-    status = "DUPLICATE" if identity in seen_identities else "PENDING"
+    status: Literal["DUPLICATE", "PENDING"] = (
+        "DUPLICATE" if identity in seen_identities else "PENDING"
+    )
     seen_identities.add(identity)
     trial = ResearchSearchTrial(
         ordinal=ordinal,
@@ -1095,6 +1101,8 @@ def _trial_for_parameters(
             _trial_request_for_identity(project, selection, configuration, trial),
             execution_defaults,
             symbol=selection.symbol,
+            base_asset=selection.base_asset,
+            quote_asset=selection.quote_asset,
         ).effective_identity
     except Exception as exc:
         trial = trial.model_copy(
@@ -1228,7 +1236,7 @@ def build_search_plan(
     seen_identities: set[str] = set()
     seed = DEFAULT_SEED if request.seed is None else request.seed
     if request.execution_mode == "selected_configuration":
-        parameters_by_ordinal = [{}]
+        parameters_by_ordinal: list[dict[str, Any]] = [{}]
     elif raw_count <= generated_count:
         # Exhaustive enumeration is appropriate only when the complete legal
         # domain fits the declared broad budget.  It is not a prefix.
@@ -1511,7 +1519,7 @@ def build_search_plan(
         project_id=project.id,
         project_revision=project.revision,
         execution_mode=request.execution_mode,
-        deterministic_policy=SEARCH_DETERMINISTIC_POLICY,
+        deterministic_policy="deterministic_staged_search/v1",
         engine_identity=SEARCH_ENGINE_IDENTITY,
         # Keep this compatibility field stable for older Studio clients.  The
         # exact reusable identity is carried in ``build_provenance`` and in

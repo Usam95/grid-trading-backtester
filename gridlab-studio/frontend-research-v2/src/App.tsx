@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { ProductHeader, type ConnectionState } from "./components/ProductHeader";
 import { ProjectsLanding } from "./components/ProjectsLanding";
+import { LegacyRunCompatibility } from "./components/LegacyRunCompatibility";
 import { ProjectWorkspace } from "./components/ProjectWorkspace";
 import type { ResearchProjectPort } from "./research/port";
 import { parseRoute, type Route } from "./routing";
@@ -59,7 +60,11 @@ export function App({ port }: { port: ResearchProjectPort }) {
         port={port}
         projectId={route.kind === "project" ? route.projectId : undefined}
       />
-      {route.kind === "project" ? (
+      {route.kind === "legacy_run" ? (
+        <LegacyRunCompatibility key={`${route.family}:${route.jobId}`} family={route.family} jobId={route.jobId} />
+      ) : route.kind === "legacy_invalid" ? (
+        <main className="workspace"><section role="alert"><h1>Legacy record unavailable</h1><p>{route.error}</p></section></main>
+      ) : route.kind === "project" ? (
         <ProjectWorkspace
           port={port}
           projectId={route.projectId}
@@ -74,8 +79,8 @@ export function App({ port }: { port: ResearchProjectPort }) {
       )}
       <footer className="app-footer">
         <p>
-          Research Studio V2 · read-only research evidence. Live activation and runtime commands live
-          only in Classic Studio Operations. Research frontend cutover has not occurred.
+          Research Studio V2 · read-only research evidence. Classic Studio Operations
+          provides control previews; runtime commands require a configured and admitted gateway.
         </p>
       </footer>
     </div>

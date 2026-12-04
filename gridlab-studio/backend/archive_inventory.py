@@ -36,7 +36,9 @@ def read_archive_metadata(root: Path) -> dict[str, Any]:
     if not path.is_file():
         raise ArchiveInventoryError("production archive metadata is unavailable")
     if path.stat().st_size > MAX_INDEX_BYTES:
-        raise ArchiveInventoryError("production archive index exceeds the metadata size limit")
+        raise ArchiveInventoryError(
+            "production archive index exceeds the metadata size limit"
+        )
     try:
         index = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -46,7 +48,9 @@ def read_archive_metadata(root: Path) -> dict[str, Any]:
     return index
 
 
-def _ranges_duration(ranges: list[dict[str, Any]]) -> tuple[str | None, str | None, int]:
+def _ranges_duration(
+    ranges: list[dict[str, Any]],
+) -> tuple[str | None, str | None, int]:
     parsed: list[tuple[datetime, datetime]] = []
     for item in ranges:
         try:
@@ -69,7 +73,11 @@ def _ranges_duration(ranges: list[dict[str, Any]]) -> tuple[str | None, str | No
             seconds += int((end - start).total_seconds())
             start, end = next_start, next_end
     seconds += int((end - start).total_seconds())
-    return parsed[0][0].isoformat(), max(value[1] for value in parsed).isoformat(), seconds
+    return (
+        parsed[0][0].isoformat(),
+        max(value[1] for value in parsed).isoformat(),
+        seconds,
+    )
 
 
 def _range_records(
@@ -129,12 +137,16 @@ def _quality_findings(dataset: dict[str, Any]) -> list[str]:
     if isinstance(coverage, dict):
         gap_dates = coverage.get("known_gap_dates", [])
         if isinstance(gap_dates, list):
-            findings.extend(f"source coverage: known gap {value}" for value in gap_dates)
+            findings.extend(
+                f"source coverage: known gap {value}" for value in gap_dates
+            )
     return sorted(set(findings))
 
 
 def _plan_for_symbol(
-    dataset: dict[str, Any], preview_symbol: dict[str, Any], symbol: str,
+    dataset: dict[str, Any],
+    preview_symbol: dict[str, Any],
+    symbol: str,
     disk_findings: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     pending = {str(value) for value in dataset.get("pending_partition_months", [])}
@@ -155,14 +167,19 @@ def _plan_for_symbol(
                 "source_kind": preview.get("source_kind"),
                 "reason": reason,
                 "operation": (
-                    "reconcile_metadata" if reason == "rebuild_invalid_partition"
+                    "reconcile_metadata"
+                    if reason == "rebuild_invalid_partition"
                     else "acquire_official_partition"
                 ),
                 "coverage_start": preview.get("coverage_start"),
                 "coverage_end": preview.get("coverage_end"),
                 "expected_rows": preview.get("expected_rows"),
-                "estimated_download_bytes": int(preview.get("estimated_download_bytes", 0)),
-                "estimated_storage_bytes": int(preview.get("estimated_storage_bytes", 0)),
+                "estimated_download_bytes": int(
+                    preview.get("estimated_download_bytes", 0)
+                ),
+                "estimated_storage_bytes": int(
+                    preview.get("estimated_storage_bytes", 0)
+                ),
                 "source_labels": list(preview.get("source_labels", [])),
             }
         )
@@ -216,7 +233,9 @@ def _plan_for_symbol(
         )
     coverage = dataset.get("coverage", {})
     if isinstance(coverage, dict):
-        for gap_date in sorted(set(str(value) for value in coverage.get("known_gap_dates", []))):
+        for gap_date in sorted(
+            set(str(value) for value in coverage.get("known_gap_dates", []))
+        ):
             try:
                 parsed_gap = date.fromisoformat(gap_date)
             except ValueError:
@@ -242,7 +261,9 @@ def _plan_for_symbol(
 
 
 def build_archive_inventory(
-    index: dict[str, Any], *, observed_at: datetime | None = None,
+    index: dict[str, Any],
+    *,
+    observed_at: datetime | None = None,
     disk_findings_by_symbol: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Build deterministic readiness and repair evidence from persisted metadata."""
@@ -250,15 +271,17 @@ def build_archive_inventory(
     if not isinstance(datasets, list):
         raise ArchiveInventoryError("production archive index has an invalid shape")
     preview = index.get("preview", {})
-    preview_symbols = {
-        str(item.get("symbol")): item
-        for item in preview.get("symbols", [])
-        if isinstance(item, dict)
-    } if isinstance(preview, dict) else {}
+    preview_symbols = (
+        {
+            str(item.get("symbol")): item
+            for item in preview.get("symbols", [])
+            if isinstance(item, dict)
+        }
+        if isinstance(preview, dict)
+        else {}
+    )
     source_metadata = [
-        item
-        for item in index.get("sources", [])
-        if isinstance(item, dict)
+        item for item in index.get("sources", []) if isinstance(item, dict)
     ]
     source_identities = sorted(
         str(item.get("identity") or _identity(item)) for item in source_metadata
@@ -284,7 +307,11 @@ def build_archive_inventory(
         for source in source_metadata
     )
     metadata_state = (
-        "conflicting" if conflicting_sources else "stale" if stale_metadata else "current"
+        "conflicting"
+        if conflicting_sources
+        else "stale"
+        if stale_metadata
+        else "current"
     )
     metadata_findings = (
         ["source records reuse an identity with conflicting content"]
@@ -305,14 +332,18 @@ def build_archive_inventory(
             raise ArchiveInventoryError(f"duplicate archive dataset symbol: {symbol}")
         seen_symbols.add(symbol)
         preview_symbol = preview_symbols.get(symbol, {})
-        analysis_ranges = dataset.get("analysis_ranges") or dataset.get("verified_ranges") or []
+        analysis_ranges = (
+            dataset.get("analysis_ranges") or dataset.get("verified_ranges") or []
+        )
         verified_ranges = dataset.get("verified_ranges", [])
         if not isinstance(analysis_ranges, list):
             analysis_ranges = []
         if not isinstance(verified_ranges, list):
             verified_ranges = []
         local_start, local_end, local_seconds = _ranges_duration(analysis_ranges)
-        verified_start, verified_end, verified_seconds = _ranges_duration(verified_ranges)
+        verified_start, verified_end, verified_seconds = _ranges_duration(
+            verified_ranges
+        )
         disk_findings = (disk_findings_by_symbol or {}).get(symbol, {})
         quality = _quality_findings(dataset)
         quality.extend(
@@ -320,7 +351,9 @@ def build_archive_inventory(
             for month, reason in sorted(disk_findings.items())
         )
         quality = sorted(set(quality))
-        pending_months = sorted(str(value) for value in dataset.get("pending_partition_months", []))
+        pending_months = sorted(
+            str(value) for value in dataset.get("pending_partition_months", [])
+        )
         blockers: list[str] = []
         if not verified_ranges:
             blockers.append("no continuous verified range is available")
@@ -340,21 +373,28 @@ def build_archive_inventory(
         if conflicting_sources:
             blockers.append("archive source metadata conflicts within the snapshot")
         if stale_metadata:
-            blockers.append("archive metadata is stale or has an invalid observation time")
-        source_start, source_end = _coverage_bounds(dataset.get("coverage", {}))
-        complete_verified_range = (
-            len(verified_ranges) == 1
-            and _range_covers_available_span(
-                verified_ranges[0], source_start=source_start, source_end=source_end
+            blockers.append(
+                "archive metadata is stale or has an invalid observation time"
             )
+        source_start, source_end = _coverage_bounds(dataset.get("coverage", {}))
+        complete_verified_range = len(
+            verified_ranges
+        ) == 1 and _range_covers_available_span(
+            verified_ranges[0], source_start=source_start, source_end=source_end
         )
         if verified_ranges and not complete_verified_range:
-            blockers.append("verified coverage is partial or split into disjoint ranges")
+            blockers.append(
+                "verified coverage is partial or split into disjoint ranges"
+            )
         strict_readiness = (
-            "blocked" if bad_identity or quality or stale_metadata or conflicting_sources
-            else "ready" if complete_verified_range
-            else "partial" if verified_ranges
-            else "pending" if pending_months
+            "blocked"
+            if bad_identity or quality or stale_metadata or conflicting_sources
+            else "ready"
+            if complete_verified_range
+            else "partial"
+            if verified_ranges
+            else "pending"
+            if pending_months
             else "unavailable"
         )
         partition_ids = sorted(
@@ -363,7 +403,8 @@ def build_archive_inventory(
         partition_checksums = sorted(
             str(partition.get("normalized_sha256"))
             for partition in dataset.get("partitions", [])
-            if isinstance(partition, dict) and partition.get("active") is True
+            if isinstance(partition, dict)
+            and partition.get("active") is True
             and partition.get("normalized_sha256")
         )
         manifest_identities = sorted(
@@ -388,16 +429,26 @@ def build_archive_inventory(
                 "quote_asset": dataset.get("quote_asset"),
                 "interval": index.get("interval", "1m"),
                 "source_coverage": dataset.get("coverage", {}),
-                "source_duration_seconds": _source_duration(dataset.get("coverage", {})),
+                "source_duration_seconds": _source_duration(
+                    dataset.get("coverage", {})
+                ),
                 "local_coverage": {"start": local_start, "end": local_end},
                 "local_duration_seconds": local_seconds,
                 "local_ranges": _range_records(analysis_ranges, dataset_id),
                 "verified_coverage": {"start": verified_start, "end": verified_end},
                 "verified_duration_seconds": verified_seconds,
                 "verified_ranges": _range_records(verified_ranges, dataset_id),
-                "actual_admitted_bytes": int(dataset.get("stored_bytes", 0)),
-                "estimated_pending_download_bytes": int(dataset.get("estimated_download_bytes", preview_symbol.get("estimated_download_bytes", 0))),
-                "estimated_pending_storage_bytes": int(dataset.get("estimated_additional_storage_bytes", preview_symbol.get("estimated_storage_bytes", 0))),
+                "actual_admitted_bytes": int(dataset.get("stored_bytes") or 0),
+                "estimated_pending_download_bytes": int(
+                    dataset.get("estimated_download_bytes")
+                    or preview_symbol.get("estimated_download_bytes")
+                    or 0
+                ),
+                "estimated_pending_storage_bytes": int(
+                    dataset.get("estimated_additional_storage_bytes")
+                    or preview_symbol.get("estimated_storage_bytes")
+                    or 0
+                ),
                 "pending_partitions": pending_months,
                 "quality_findings": quality,
                 "analysis_readiness": "ready" if analysis_ranges else "unavailable",
@@ -410,8 +461,12 @@ def build_archive_inventory(
                 "manifest_identities": manifest_identities,
                 "source_identities": source_identities,
                 "partition_source_identities": partition_sources,
-                "preview_identity": preview.get("preview_id") if isinstance(preview, dict) else None,
-                "repair_plan": _plan_for_symbol(dataset, preview_symbol, symbol, disk_findings),
+                "preview_identity": preview.get("preview_id")
+                if isinstance(preview, dict)
+                else None,
+                "repair_plan": _plan_for_symbol(
+                    dataset, preview_symbol, symbol, disk_findings
+                ),
             }
         )
     payload: dict[str, Any] = {
@@ -425,14 +480,21 @@ def build_archive_inventory(
         "datasets": rows,
     }
     payload["inventory_identity"] = _identity(
-        {key: value for key, value in payload.items() if key != "observed_at" and key != "inventory_identity"}
+        {
+            key: value
+            for key, value in payload.items()
+            if key != "observed_at" and key != "inventory_identity"
+        }
     )
     return payload
 
 
 def production_archive_inventory(
-    root: Path, *, symbol: str | None = None,
-    start: datetime | None = None, end_exclusive: datetime | None = None,
+    root: Path,
+    *,
+    symbol: str | None = None,
+    start: datetime | None = None,
+    end_exclusive: datetime | None = None,
 ) -> dict[str, Any]:
     """Inventory metadata and verify disk manifests in the declared scope.
 
@@ -443,13 +505,26 @@ def production_archive_inventory(
     if (start is None) != (end_exclusive is None):
         raise ArchiveInventoryError("integrity interval requires both boundaries")
     if start is not None and end_exclusive is not None:
-        if not symbol or start.tzinfo is None or end_exclusive.tzinfo is None or end_exclusive <= start:
-            raise ArchiveInventoryError("integrity interval requires a symbol and valid aware boundaries")
+        if (
+            not symbol
+            or start.tzinfo is None
+            or end_exclusive.tzinfo is None
+            or end_exclusive <= start
+        ):
+            raise ArchiveInventoryError(
+                "integrity interval requires a symbol and valid aware boundaries"
+            )
     requested_symbol = symbol
     index = read_archive_metadata(root)
     if requested_symbol is not None:
-        index = {**index, "datasets": [row for row in index["datasets"]
-                 if isinstance(row, dict) and row.get("symbol") == requested_symbol]}
+        index = {
+            **index,
+            "datasets": [
+                row
+                for row in index["datasets"]
+                if isinstance(row, dict) and row.get("symbol") == requested_symbol
+            ],
+        }
     disk_findings: dict[str, dict[str, str]] = {}
     for dataset in index["datasets"]:
         if not isinstance(dataset, dict):
@@ -461,22 +536,32 @@ def production_archive_inventory(
             month = str(partition.get("month", "unknown"))
             if start is not None and end_exclusive is not None:
                 try:
-                    first = datetime.strptime(month, "%Y-%m").replace(tzinfo=timezone.utc)
-                    following = datetime(first.year + (first.month == 12), first.month % 12 + 1, 1, tzinfo=timezone.utc)
+                    first = datetime.strptime(month, "%Y-%m").replace(
+                        tzinfo=timezone.utc
+                    )
+                    following = datetime(
+                        first.year + (first.month == 12),
+                        first.month % 12 + 1,
+                        1,
+                        tzinfo=timezone.utc,
+                    )
                 except ValueError:
                     pass  # malformed scope metadata is checked, never skipped
                 else:
                     if following <= start or first >= end_exclusive:
                         continue
-            paths = [partition.get("path"), partition.get("manifest_path")]
+            path_value = partition.get("path")
+            manifest_path_value = partition.get("manifest_path")
             try:
-                if any(not isinstance(value, str) for value in paths):
+                if not isinstance(path_value, str) or not isinstance(
+                    manifest_path_value, str
+                ):
                     raise ProductionArchiveError(
                         "partition evidence paths are malformed"
                     )
                 if any(
                     not (root / value).resolve().is_relative_to(root.resolve())
-                    for value in paths
+                    for value in (path_value, manifest_path_value)
                 ):
                     raise ProductionArchiveError(
                         "partition evidence path escapes archive root"
@@ -494,7 +579,7 @@ def production_archive_inventory(
                 json.JSONDecodeError,
             ) as exc:
                 evidence_hashes: list[str] = []
-                for value in paths:
+                for value in (path_value, manifest_path_value):
                     if isinstance(value, str):
                         evidence_path = root / value
                         if (
@@ -517,10 +602,13 @@ def production_archive_inventory(
             "start": start.isoformat() if start else None,
             "end_exclusive": end_exclusive.isoformat() if end_exclusive else None,
         }
-        payload["inventory_identity"] = _identity({
-            key: value for key, value in payload.items()
-            if key not in {"observed_at", "inventory_identity"}
-        })
+        payload["inventory_identity"] = _identity(
+            {
+                key: value
+                for key, value in payload.items()
+                if key not in {"observed_at", "inventory_identity"}
+            }
+        )
     return payload
 
 

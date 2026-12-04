@@ -717,6 +717,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/legacy/experiments-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Legacy Experiments Job
+         * @description Read an exact historical Experiments job ID without path-segment parsing.
+         */
+        get: operations["get_legacy_experiments_job_api_studio_legacy_experiments_job_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/legacy/gridlab-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Legacy Gridlab Run Job
+         * @description Read an exact historical Grid Lab run ID without path-segment parsing.
+         */
+        get: operations["get_legacy_gridlab_run_job_api_studio_legacy_gridlab_run_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/legacy/panel-robustness-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Legacy Panel Robustness Job
+         * @description Read an exact historical panel job ID without path-segment parsing.
+         */
+        get: operations["get_legacy_panel_robustness_job_api_studio_legacy_panel_robustness_job_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/legacy/research-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Legacy Research Job
+         * @description Read an exact historical adaptive research job ID without path parsing.
+         */
+        get: operations["get_legacy_research_job_api_studio_legacy_research_job_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/operator-controls": {
         parameters: {
             query?: never;
@@ -1494,6 +1574,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/trials/{ordinal}/ticket16-job/{expected_job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Exact Ticket16 Candidate Evidence Job
+         * @description Cancel only the job selected by the caller, including on stale screens.
+         */
+        post: operations["cancel_exact_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job__expected_job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/projects/{project_id}/search/preview": {
         parameters: {
             query?: never;
@@ -1730,6 +1830,8 @@ export interface components {
          * @description A full declarative backtest spec accepted by the API.
          */
         BacktestRequest: {
+            /** Base Asset */
+            base_asset?: string | null;
             bootstrap?: components["schemas"]["BootstrapSpec"];
             constraints?: components["schemas"]["ConstraintsSpec"];
             data?: components["schemas"]["DataSpec"];
@@ -1757,6 +1859,11 @@ export interface components {
             n_trials: number;
             /** Periods Per Year */
             periods_per_year?: number | null;
+            /**
+             * Quote Asset
+             * @default USDT
+             */
+            quote_asset: string;
             sizing?: components["schemas"]["SizingSpec"];
             slippage?: components["schemas"]["SlippageSpec"];
             /**
@@ -9247,6 +9354,8 @@ export interface components {
             analysis_ranges: components["schemas"]["StudioVerifiedRange"][];
             /** Archive Id */
             archive_id: string;
+            /** Base Asset */
+            base_asset?: string | null;
             /** Blocking Reasons */
             blocking_reasons: string[];
             coverage: components["schemas"]["ArchiveCoverageEvidence"];
@@ -9398,6 +9507,8 @@ export interface components {
         SynchronizedProductionDatasetEvidence: {
             /** Analysis Ranges */
             analysis_ranges: components["schemas"]["VerifiedRangeEvidence"][];
+            /** Base Asset */
+            base_asset?: string | null;
             coverage: components["schemas"]["ArchiveCoverageEvidence"];
             /** Dataset Id */
             dataset_id: string;
@@ -11072,6 +11183,138 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GridLabRunJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_legacy_experiments_job_api_studio_legacy_experiments_job_get: {
+        parameters: {
+            query: {
+                job_id: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentsJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_legacy_gridlab_run_job_api_studio_legacy_gridlab_run_get: {
+        parameters: {
+            query: {
+                job_id: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GridLabRunJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_legacy_panel_robustness_job_api_studio_legacy_panel_robustness_job_get: {
+        parameters: {
+            query: {
+                job_id: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PanelRobustnessJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_legacy_research_job_api_studio_legacy_research_job_get: {
+        parameters: {
+            query: {
+                job_id: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchJob"];
                 };
             };
             /** @description Validation Error */
@@ -12778,6 +13021,43 @@ export interface operations {
     };
     cancel_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job_cancel_post: {
         parameters: {
+            query?: {
+                expected_job_id?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+                ordinal: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ticket16CandidateEvidenceJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_exact_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job__expected_job_id__cancel_post: {
+        parameters: {
             query?: never;
             header?: {
                 authorization?: string | null;
@@ -12786,6 +13066,7 @@ export interface operations {
                 project_id: string;
                 job_id: string;
                 ordinal: number;
+                expected_job_id: string;
             };
             cookie?: never;
         };

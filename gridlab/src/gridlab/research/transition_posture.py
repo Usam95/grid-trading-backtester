@@ -275,7 +275,9 @@ def compact_transition_posture_evidence(
     )
 
 
-def _intervals(value: CompactedTransitionPostureEvidence | Mapping[str, Any]) -> Sequence[Mapping[str, Any]]:
+def _intervals(
+    value: CompactedTransitionPostureEvidence | Mapping[str, Any],
+) -> Sequence[Mapping[str, Any]]:
     if isinstance(value, CompactedTransitionPostureEvidence):
         return value.blocked_postures
     return value.get("blocked_postures", [])

@@ -70,7 +70,9 @@ class StaticFeasibilityResult:
 
 
 def _render(value: Decimal) -> str:
-    rendered = format(value.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP), "f")
+    rendered = format(
+        value.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP), "f"
+    )
     if "." in rendered:
         rendered = rendered.rstrip("0").rstrip(".")
     return rendered or "0"
@@ -203,7 +205,9 @@ def review_static_grid_feasibility(
     if grid_values.get("direction") == "short":
         return _result(
             "unsupported_execution_combination",
-            ["unsupported_execution_combination: short direction is not admitted for Spot"],
+            [
+                "unsupported_execution_combination: short direction is not admitted for Spot"
+            ],
         )
     bootstrap_values = effective.get("bootstrap", {})
     if not isinstance(bootstrap_values, Mapping):
@@ -281,11 +285,11 @@ def review_static_grid_feasibility(
         if len(levels) < 2:
             return _result(
                 "invalid_input",
-                ["invalid_input: static geometry produces fewer than two positive levels"],
+                [
+                    "invalid_input: static geometry produces fewer than two positive levels"
+                ],
             )
-        plan = GridPlan(
-            lower=lower_value, upper=upper_value, levels=levels
-        )
+        plan = GridPlan(lower=lower_value, upper=upper_value, levels=levels)
     except (TypeError, ValueError, KeyError, ArithmeticError) as exc:
         return _result("invalid_input", [f"invalid_input: {exc}"])
 
@@ -317,7 +321,9 @@ def review_static_grid_feasibility(
     slip_fraction = _decimal(config.slippage.spread_frac + config.slippage.impact_frac)
     bootstrap_price = _decimal(reference_price) * (Decimal("1") + slip_fraction)
     bootstrap_fee = bootstrap_price * bootstrap_qty * _decimal(config.fees.taker)
-    available_quote = _decimal(config.initial_cash) - bootstrap_price * bootstrap_qty - bootstrap_fee
+    available_quote = (
+        _decimal(config.initial_cash) - bootstrap_price * bootstrap_qty - bootstrap_fee
+    )
     available_base = bootstrap_qty
     context = _seed_context(
         reference_price=reference_price,
@@ -390,14 +396,14 @@ def review_static_grid_feasibility(
             if reason is RejectReason.INSUFFICIENT_CASH:
                 reasons.append(
                     "insufficient_declared_principal: "
-                    f"rung {action.client_tag or '?'} requires quote { _render(notional + fee) } "
-                    f"but available quote allocation after bootstrap is { _render(available_quote - reserved_quote) }"
+                    f"rung {action.client_tag or '?'} requires quote {_render(notional + fee)} "
+                    f"but available quote allocation after bootstrap is {_render(available_quote - reserved_quote)}"
                 )
             elif reason is RejectReason.INSUFFICIENT_BASE:
                 reasons.append(
                     "insufficient_declared_principal: "
-                    f"rung {action.client_tag or '?'} requires base { _render(_decimal(qty)) } "
-                    f"but available base allocation after bootstrap is { _render(available_base - reserved_base) }"
+                    f"rung {action.client_tag or '?'} requires base {_render(_decimal(qty))} "
+                    f"but available base allocation after bootstrap is {_render(available_base - reserved_base)}"
                 )
             else:
                 reasons.append(
@@ -425,11 +431,15 @@ def review_static_grid_feasibility(
                 )
                 continue
             paired_price, paired_qty = paired.price, paired.qty
-        buy_cost = _decimal(buy_price) * _decimal(buy_qty) * (
-            Decimal("1") + _decimal(config.fees.maker)
+        buy_cost = (
+            _decimal(buy_price)
+            * _decimal(buy_qty)
+            * (Decimal("1") + _decimal(config.fees.maker))
         )
-        sell_proceeds = _decimal(paired_price) * _decimal(paired_qty) * (
-            Decimal("1") - _decimal(config.fees.maker)
+        sell_proceeds = (
+            _decimal(paired_price)
+            * _decimal(paired_qty)
+            * (Decimal("1") - _decimal(config.fees.maker))
         )
         if sell_proceeds <= buy_cost:
             reasons.append(
@@ -454,9 +464,15 @@ def review_static_grid_feasibility(
     if reasons:
         primary = (
             "economically_non_positive_adjacent_cycle"
-            if any(reason.startswith("economically_non_positive_adjacent_cycle") for reason in reasons)
+            if any(
+                reason.startswith("economically_non_positive_adjacent_cycle")
+                for reason in reasons
+            )
             else "insufficient_declared_principal"
-            if any(reason.startswith("insufficient_declared_principal") for reason in reasons)
+            if any(
+                reason.startswith("insufficient_declared_principal")
+                for reason in reasons
+            )
             else "venue_invalid_plan"
             if any(reason.startswith("venue_invalid_plan") for reason in reasons)
             else "invalid_input"

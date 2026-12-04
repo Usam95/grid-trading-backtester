@@ -349,9 +349,7 @@ def _archive_staging_directory(staging_root: Path, prefix: str) -> Iterator[Path
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def _write_json_atomic(
-    path: Path, payload: Mapping[str, object], *, staging_root: Path
-) -> None:
+def _write_json_atomic(path: Path, payload: Mapping[str, object], *, staging_root: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with _archive_staging_directory(staging_root, "gridlab-archive-") as tmp:
         temp_path = tmp / path.name
@@ -1028,9 +1026,7 @@ def preview_synchronized_production_archive(
                         "month": item.month,
                         "source_kind": item.source_kind,
                         "reason": (
-                            item.reason
-                            if item.source_plans
-                            else "pending_official_source_metadata"
+                            item.reason if item.source_plans else "pending_official_source_metadata"
                         ),
                         "coverage_start": item.coverage_start.isoformat(),
                         "coverage_end": item.coverage_end.isoformat(),
@@ -1419,9 +1415,7 @@ def _acquire_partition(
     )
     coverage_start = _resolved_coverage_start(records, plan)
     sequence_sha256 = _sequence_identity(records)
-    with _archive_staging_directory(
-        _archive_staging_root(root), "gridlab-partition-hash-"
-    ) as tmp:
+    with _archive_staging_directory(_archive_staging_root(root), "gridlab-partition-hash-") as tmp:
         temp_parquet = tmp / "data.parquet"
         pq.write_table(
             pa.Table.from_pylist(records, schema=_PARTITION_SCHEMA),
@@ -1916,9 +1910,7 @@ def load_production_activation_observation(
             and datetime.fromisoformat(cast(str, partition["coverage_end"])) > start
             and datetime.fromisoformat(cast(str, partition["coverage_start"])) < end
         ],
-        key=lambda partition: datetime.fromisoformat(
-            cast(str, partition["coverage_start"])
-        ),
+        key=lambda partition: datetime.fromisoformat(cast(str, partition["coverage_start"])),
     )
     if not partitions:
         raise ProductionArchiveError("activation observation has no verified partition")

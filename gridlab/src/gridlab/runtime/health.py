@@ -295,7 +295,11 @@ def evaluate_runtime_health(
 
     if projection.runtime_phase in {RuntimePhase.OPERATING, RuntimePhase.FROZEN_READY}:
         readiness_status = IncidentSeverity.INFO
-    elif projection.runtime_phase in {RuntimePhase.STARTING, RuntimePhase.RECOVERING, RuntimePhase.RECONCILING}:
+    elif projection.runtime_phase in {
+        RuntimePhase.STARTING,
+        RuntimePhase.RECOVERING,
+        RuntimePhase.RECONCILING,
+    }:
         readiness_status = IncidentSeverity.WARNING
     else:
         readiness_status = IncidentSeverity.CRITICAL
@@ -380,7 +384,12 @@ def evaluate_runtime_health(
     unresolved_commands = tuple(
         command
         for command in projection.command_states
-        if command.lifecycle in {CommandLifecycle.OUTCOME_UNKNOWN, CommandLifecycle.UNRESOLVED, CommandLifecycle.RECONCILING}
+        if command.lifecycle
+        in {
+            CommandLifecycle.OUTCOME_UNKNOWN,
+            CommandLifecycle.UNRESOLVED,
+            CommandLifecycle.RECONCILING,
+        }
     )
     if safety.lifecycle.reconciliation_state != "RECONCILED":
         reconciliation_status = IncidentSeverity.WARNING
@@ -404,7 +413,9 @@ def evaluate_runtime_health(
     # behaving consistently with the latched safety-command state it exists
     # to enforce — an emergency latch without an active interlock would be a
     # genuine protection defect, distinct from the safety posture itself.
-    protection_defect = projection.operator_emergency_latched and not projection.dispatch_interlock_active
+    protection_defect = (
+        projection.operator_emergency_latched and not projection.dispatch_interlock_active
+    )
     signals.append(
         HealthSignal(
             schema_version="runtime-health-signal/v1",
@@ -442,7 +453,9 @@ def evaluate_runtime_health(
             schema_version="runtime-health-signal/v1",
             dimension=HealthDimension.EXTERNAL_ALERT,
             status=IncidentSeverity.INFO if external_alert_reachable else IncidentSeverity.CRITICAL,
-            reason="external_alert_reachable" if external_alert_reachable else "external_alert_unreachable",
+            reason="external_alert_reachable"
+            if external_alert_reachable
+            else "external_alert_unreachable",
         )
     )
 
@@ -556,7 +569,10 @@ class IncidentRegistry:
                 reviewed_at=None,
             )
         else:
-            reopening = existing.lifecycle in {IncidentLifecycle.RECOVERED, IncidentLifecycle.REVIEWED}
+            reopening = existing.lifecycle in {
+                IncidentLifecycle.RECOVERED,
+                IncidentLifecycle.REVIEWED,
+            }
             incident = replace(
                 existing,
                 severity=severity,

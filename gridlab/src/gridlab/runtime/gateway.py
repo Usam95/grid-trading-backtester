@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import cast
 
 from gridlab.canonical.events import DomainTime
 from gridlab.canonical.operator_controls import StopDisposition
@@ -260,7 +261,7 @@ class ControlGateway:
             request = OperatorCommandRequest(
                 schema_version="operator-command-request/v1",
                 kind=kind,
-                operator_id=_session.operator.operator_id,
+                operator_id=cast(GatewaySession, _session).operator.operator_id,
                 environment=environment,
                 run_id=run_id,
                 idempotency_key=idempotency_key,
@@ -358,5 +359,3 @@ class ControlGateway:
             refusal_reason=None,
             projection=self._runtime.projection(),
         )
-
-

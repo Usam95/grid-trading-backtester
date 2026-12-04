@@ -22,7 +22,7 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 from unittest.mock import patch
 
@@ -57,12 +57,16 @@ from backend.research_timing import (  # noqa: E402
     WALL_INTERVALS_ENVIRONMENT_VARIABLE,
 )
 from backend.schemas import (  # noqa: E402
+    ResearchBenchmarkAllocation,
+    ResearchBenchmarkExecution,
+    ResearchBenchmarkHoldings,
     ResearchBenchmarkRequest,
     ResearchBenchmarkSelection,
     ResearchConfigurationPreviewRequest,
     ResearchProject,
     ResearchProjectReferences,
     ResearchSearchDomain,
+    ResearchSearchJob,
     ResearchSearchRequest,
 )
 from backend.studio_analysis import DatasetAnalysisService  # noqa: E402
@@ -144,7 +148,9 @@ def _capacity_source_refresh(state: str, *, run_record: dict[str, Any]) -> str:
     scope = capacity_implementation_identity(ROOT)
     dependencies = dependency_identity()
     if not scope or not dependencies:
-        raise RuntimeError("current capacity source or dependency identity is unavailable")
+        raise RuntimeError(
+            "current capacity source or dependency identity is unavailable"
+        )
     if payload.get("capacity_boundary") != declared_capacity_boundaries():
         raise RuntimeError("capacity boundary changed during same-boundary refresh")
     revision = _git("rev-parse", "HEAD")
@@ -279,6 +285,13 @@ def _capacity_markdown(payload: dict[str, Any]) -> str:
     )
 
 
+def _capacity_calibration_payload(job: ResearchSearchJob) -> dict[str, Any]:
+    calibration = job.preview.capacity_calibration
+    if calibration is None:
+        raise RuntimeError("the admitted search preview has no capacity calibration")
+    return calibration.model_dump(mode="json")
+
+
 def _mark_archive_as_verified_monthly(root: Path) -> None:
     index_path = root / "index.json"
     index = json.loads(index_path.read_text(encoding="utf-8"))
@@ -363,21 +376,27 @@ def _make_project_and_inputs(archive: Path, database: Path):
         configuration_economic_identity=benchmark_registry.economic_configuration_identity(
             configuration.effective
         ),
-        allocation={
-            "quote": configuration.effective["initial_cash"],
-            "quote_asset": selection.quote_asset,
-        },
-        starting_holdings={
-            "base": 0,
-            "quote": configuration.effective["initial_cash"],
-            "quote_asset": selection.quote_asset,
-            "bootstrap": configuration.effective.get("bootstrap", {}),
-        },
+        allocation=ResearchBenchmarkAllocation.model_validate(
+            {
+                "quote": configuration.effective["initial_cash"],
+                "quote_asset": selection.quote_asset,
+            }
+        ),
+        starting_holdings=ResearchBenchmarkHoldings.model_validate(
+            {
+                "base": 0,
+                "quote": configuration.effective["initial_cash"],
+                "quote_asset": selection.quote_asset,
+                "bootstrap": configuration.effective.get("bootstrap", {}),
+            }
+        ),
         costs=configuration.effective.get("fees", {}),
-        execution={
-            "fill": configuration.effective.get("fill", {}),
-            "slippage": configuration.effective.get("slippage", {}),
-        },
+        execution=ResearchBenchmarkExecution.model_validate(
+            {
+                "fill": configuration.effective.get("fill", {}),
+                "slippage": configuration.effective.get("slippage", {}),
+            }
+        ),
         venue=configuration.effective.get("exchange_rules", {}),
         engine_identity=benchmark_registry.ENGINE_IDENTITY,
         build_identity=benchmark_registry.BUILD_IDENTITY,
@@ -514,10 +533,9 @@ def _same_normalized_artifact_evidence(
         for section in ARTIFACT_SECTIONS:
             if before_raw.get(section) == after_raw.get(section):
                 continue
-            if (
-                before_normalized.get(section) is None
-                or before_normalized.get(section) != after_normalized.get(section)
-            ):
+            if before_normalized.get(section) is None or before_normalized.get(
+                section
+            ) != after_normalized.get(section):
                 return False
     return True
 
@@ -606,9 +624,15 @@ class _WindowsProcessTreeSampler:
         kernel32 = ctypes.windll.kernel32
         kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
         kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
-        kernel32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
+        kernel32.Process32FirstW.argtypes = (
+            wintypes.HANDLE,
+            ctypes.POINTER(PROCESSENTRY32W),
+        )
         kernel32.Process32FirstW.restype = wintypes.BOOL
-        kernel32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
+        kernel32.Process32NextW.argtypes = (
+            wintypes.HANDLE,
+            ctypes.POINTER(PROCESSENTRY32W),
+        )
         kernel32.Process32NextW.restype = wintypes.BOOL
         kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
         kernel32.CloseHandle.restype = wintypes.BOOL
@@ -649,7 +673,10 @@ class _WindowsProcessTreeSampler:
             ]
 
         class FILETIME(ctypes.Structure):
-            _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+            _fields_ = [
+                ("dwLowDateTime", wintypes.DWORD),
+                ("dwHighDateTime", wintypes.DWORD),
+            ]
 
         kernel32 = ctypes.windll.kernel32
         kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
@@ -679,7 +706,12 @@ class _WindowsProcessTreeSampler:
             get_memory.restype = wintypes.BOOL
             if not get_memory(handle, ctypes.byref(counters), counters.cb):
                 return None
-            created, exited, kernel, user = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+            created, exited, kernel, user = (
+                FILETIME(),
+                FILETIME(),
+                FILETIME(),
+                FILETIME(),
+            )
             if not kernel32.GetProcessTimes(
                 handle,
                 ctypes.byref(created),
@@ -689,9 +721,8 @@ class _WindowsProcessTreeSampler:
             ):
                 return None
             cpu_ticks = (
-                ((int(kernel.dwHighDateTime) << 32) | int(kernel.dwLowDateTime))
-                + ((int(user.dwHighDateTime) << 32) | int(user.dwLowDateTime))
-            )
+                (int(kernel.dwHighDateTime) << 32) | int(kernel.dwLowDateTime)
+            ) + ((int(user.dwHighDateTime) << 32) | int(user.dwLowDateTime))
             return int(counters.WorkingSetSize), cpu_ticks / 10_000_000.0
         finally:
             kernel32.CloseHandle(handle)
@@ -703,9 +734,7 @@ class _WindowsProcessTreeSampler:
         while changed:
             before = len(descendants)
             descendants.update(
-                pid
-                for pid, parent in parent_by_pid.items()
-                if parent in descendants
+                pid for pid, parent in parent_by_pid.items() if parent in descendants
             )
             changed = len(descendants) != before
         rss_total = 0
@@ -720,7 +749,9 @@ class _WindowsProcessTreeSampler:
             single_peak = max(single_peak, rss)
             current_cpu[pid] = cpu
         self.peak_rss_bytes = max(self.peak_rss_bytes, rss_total)
-        self.peak_single_process_bytes = max(self.peak_single_process_bytes, single_peak)
+        self.peak_single_process_bytes = max(
+            self.peak_single_process_bytes, single_peak
+        )
         self.cpu_seconds += sum(
             max(cpu - self._previous_cpu.get(pid, cpu), 0.0)
             for pid, cpu in current_cpu.items()
@@ -758,8 +789,12 @@ class _WindowsProcessTreeSampler:
 
     def start(self) -> None:
         if os.name != "nt":
-            raise RuntimeError("aggregate process-tree sampler is implemented for Windows")
-        self._thread = threading.Thread(target=self._run, name="ticket95-resource-sampler", daemon=True)
+            raise RuntimeError(
+                "aggregate process-tree sampler is implemented for Windows"
+            )
+        self._thread = threading.Thread(
+            target=self._run, name="ticket95-resource-sampler", daemon=True
+        )
         self._thread.start()
 
     def stop(self) -> dict[str, Any]:
@@ -839,12 +874,12 @@ def _trial_evidence(
                 ),
             }
         elif trial.status not in {"FAILED", "INVALID", "REJECTED", "DUPLICATE"}:
-            raise RuntimeError(
-                f"trial {trial.ordinal} is not terminal: {trial.status}"
-            )
+            raise RuntimeError(f"trial {trial.ordinal} is not terminal: {trial.status}")
         durations = trial.diagnostics.get("phase_durations", {})
         for phase, seconds in durations.items():
-            phase_totals[phase] = phase_totals.get(phase, 0) + round(float(seconds) * 1_000_000)
+            phase_totals[phase] = phase_totals.get(phase, 0) + round(
+                float(seconds) * 1_000_000
+            )
         vector.append(
             {
                 "ordinal": trial.ordinal,
@@ -866,7 +901,9 @@ def _trial_evidence(
                 "error": trial.error,
                 "result_id": trial.result_id,
                 "result_digest": None if record is None else record["result_digest"],
-                "result_byte_length": None if record is None else record["result_byte_length"],
+                "result_byte_length": None
+                if record is None
+                else record["result_byte_length"],
                 "artifact_id": trial.artifact_id,
                 "artifact_digest": trial.artifact_digest,
                 "artifact_byte_length": trial.artifact_byte_length,
@@ -880,7 +917,9 @@ def _trial_evidence(
                 "phase_durations": durations,
                 "record_counts": trial.diagnostics.get("record_counts", {}),
                 "raw_byte_counts": trial.diagnostics.get("raw_byte_counts", {}),
-                "compressed_byte_counts": trial.diagnostics.get("compressed_byte_counts", {}),
+                "compressed_byte_counts": trial.diagnostics.get(
+                    "compressed_byte_counts", {}
+                ),
             }
         )
         if progress is not None and (index % 32 == 0 or index == len(job.trials)):
@@ -888,7 +927,9 @@ def _trial_evidence(
     return vector, phase_totals
 
 
-def _progress_report(database: Path, job_id: str, stop: threading.Event, started: float) -> None:
+def _progress_report(
+    database: Path, job_id: str, stop: threading.Event, started: float
+) -> None:
     while not stop.wait(30):
         try:
             with SqliteStudioRunStore(database) as store:
@@ -932,14 +973,18 @@ WALL_POOL_GROUPS = {
 }
 
 
-def _wall_decomposition(job: Any, started: float, execution_finished: float) -> dict[str, Any]:
+def _wall_decomposition(
+    job: Any, started: float, execution_finished: float
+) -> dict[str, Any]:
     """Partition end-to-end wall time into exclusive, non-overlapping intervals.
 
     The pool window is partitioned by the coordinator at pool exit (see
     partition_wall_window); preparation and post-pool time are the exact
     remainders before and after that window, so the parts sum to end-to-end time.
     """
-    staged = (job.diagnostics or {}).get("staged_phases", {}).get("BROAD_EXPLORATION", {})
+    staged = (
+        (job.diagnostics or {}).get("staged_phases", {}).get("BROAD_EXPLORATION", {})
+    )
     partitions = staged.get("wall_partition") or []
     if len(partitions) != 1:
         return {
@@ -981,7 +1026,9 @@ def _wall_decomposition(job: Any, started: float, execution_finished: float) -> 
         "process_pool_partition_sum_seconds": sum(categories.values()),
         "uncategorised_partition_categories": unassigned,
         "coordinator_leaf_seconds": partition.get("coordinator_leaf_seconds", {}),
-        "coordinator_result_callback_seconds": partition.get("coordinator_result_seconds"),
+        "coordinator_result_callback_seconds": partition.get(
+            "coordinator_result_seconds"
+        ),
         "worker_interval_count": partition.get("worker_interval_count"),
     }
 
@@ -993,7 +1040,9 @@ def _recover_wall_decomposition(job: Any, end_to_end_seconds: float) -> dict[str
     harness perf-counter start/finish values are not, so the time outside the
     pool is recovered from durable lifecycle timestamps and kept as one bucket.
     """
-    staged = (job.diagnostics or {}).get("staged_phases", {}).get("BROAD_EXPLORATION", {})
+    staged = (
+        (job.diagnostics or {}).get("staged_phases", {}).get("BROAD_EXPLORATION", {})
+    )
     partitions = staged.get("wall_partition") or []
     if len(partitions) != 1:
         return {
@@ -1032,7 +1081,9 @@ def _recover_wall_decomposition(job: Any, end_to_end_seconds: float) -> dict[str
             - {member for members in WALL_POOL_GROUPS.values() for member in members}
         ),
         "coordinator_leaf_seconds": partition.get("coordinator_leaf_seconds", {}),
-        "coordinator_result_callback_seconds": partition.get("coordinator_result_seconds"),
+        "coordinator_result_callback_seconds": partition.get(
+            "coordinator_result_seconds"
+        ),
         "worker_interval_count": partition.get("worker_interval_count"),
     }
 
@@ -1043,28 +1094,52 @@ def recover_existing_baseline(profile_dir: Path) -> dict[str, Any]:
     archive = profile_dir / "verified-archive"
     samples_path = profile_dir / "process-tree-samples.jsonl"
     if not database.is_file() or not archive.is_dir() or not samples_path.is_file():
-        raise RuntimeError(f"profile directory is missing required evidence: {profile_dir}")
+        raise RuntimeError(
+            f"profile directory is missing required evidence: {profile_dir}"
+        )
 
     with SqliteStudioRunStore(database) as store:
         job = store.get_research_search_job_status(JOB_ID)
         operator = store.get_research_search_job_operator_status(JOB_ID)
         if job is None or operator is None:
-            raise RuntimeError("the completed profile job or operator projection is missing")
-        if job.status != "COMPLETED" or job.attempted_trials != 512 or job.completed_trials != 512 or job.failed_trials:
-            raise RuntimeError("recovery requires a completed 512/512 baseline with zero failures")
+            raise RuntimeError(
+                "the completed profile job or operator projection is missing"
+            )
+        if (
+            job.status != "COMPLETED"
+            or job.attempted_trials != 512
+            or job.completed_trials != 512
+            or job.failed_trials
+        ):
+            raise RuntimeError(
+                "recovery requires a completed 512/512 baseline with zero failures"
+            )
         project = store.get_project(job.project_id)
         if project is None:
             raise RuntimeError("the profile project record is missing")
-        selection = store.get_data_selection(project.references.data)
-        configuration = store.get_configuration(project.references.configuration)
-        benchmark = store.get_benchmark_selection(project.references.benchmark)
+        data_selection_id = project.references.data
+        configuration_id = project.references.configuration
+        benchmark_id = project.references.benchmark
+        if (
+            data_selection_id is None
+            or configuration_id is None
+            or benchmark_id is None
+        ):
+            raise RuntimeError(
+                "the profile project has incomplete immutable references"
+            )
+        selection = store.get_data_selection(data_selection_id)
+        configuration = store.get_configuration(configuration_id)
+        benchmark = store.get_benchmark_selection(benchmark_id)
         if selection is None or configuration is None or benchmark is None:
             raise RuntimeError("one or more immutable profile inputs are missing")
         request = job.request
         if project.revision < 1 or request.model_dump(mode="json") != _search_request(
             project.revision - 1
         ).model_dump(mode="json"):
-            raise RuntimeError("reconstructed search request does not match the durable job")
+            raise RuntimeError(
+                "reconstructed search request does not match the durable job"
+            )
         trial_vector, phase_microseconds = _trial_evidence(
             store,
             job,
@@ -1114,7 +1189,7 @@ def recover_existing_baseline(profile_dir: Path) -> dict[str, Any]:
                 last_sample = json.loads(line)
     if last_sample is None:
         raise RuntimeError("process-tree sample file is empty")
-    resources = {
+    resources: dict[str, Any] = {
         "measurement_status": "MEASURED",
         "method": "Toolhelp32Snapshot + GetProcessMemoryInfo/GetProcessTimes; coordinator and descendants",
         "sample_interval_seconds": 0.25,
@@ -1131,7 +1206,10 @@ def recover_existing_baseline(profile_dir: Path) -> dict[str, Any]:
         "warning_messages": [],
         "persisted_samples_path": str(samples_path),
     }
-    if not resources["sample_count"] or not resources["aggregate_peak_working_set_bytes"]:
+    if (
+        not resources["sample_count"]
+        or not resources["aggregate_peak_working_set_bytes"]
+    ):
         resources["measurement_status"] = "MEASUREMENT_INCOMPLETE"
         raise RuntimeError("aggregate process-tree resource samples are incomplete")
     cpu_percent = resources["aggregate_process_cpu_seconds"] / max(elapsed, 1e-9) * 100
@@ -1152,34 +1230,86 @@ def recover_existing_baseline(profile_dir: Path) -> dict[str, Any]:
     runtime = profile_dir / "runtime"
     runtime_bytes = max(_folder_bytes(runtime) - runtime_bytes_before, 0)
 
-    phase_seconds = {name: value / 1_000_000 for name, value in phase_microseconds.items()}
-    normalized_worker_seconds = {name: value / WORKERS for name, value in phase_seconds.items()}
-    normalized_shares = {name: value / elapsed for name, value in normalized_worker_seconds.items()}
+    phase_seconds = {
+        name: value / 1_000_000 for name, value in phase_microseconds.items()
+    }
+    normalized_worker_seconds = {
+        name: value / WORKERS for name, value in phase_seconds.items()
+    }
+    normalized_shares = {
+        name: value / elapsed for name, value in normalized_worker_seconds.items()
+    }
     phase_buckets = {
         "preparation": phase_seconds.get("data_preparation", 0.0),
         "canonical_replay": phase_seconds.get("canonical_replay", 0.0),
-        "evidence_and_gates": sum(phase_seconds.get(name, 0.0) for name in ("evidence_construction", "hard_gate_evaluation")),
-        "artifact_construction_sealing": sum(phase_seconds.get(name, 0.0) for name in ("artifact_encoding_compression", "verification", "staging")),
+        "evidence_and_gates": sum(
+            phase_seconds.get(name, 0.0)
+            for name in ("evidence_construction", "hard_gate_evaluation")
+        ),
+        "artifact_construction_sealing": sum(
+            phase_seconds.get(name, 0.0)
+            for name in ("artifact_encoding_compression", "verification", "staging")
+        ),
         "durable_persistence": phase_seconds.get("persistence", 0.0),
     }
     identity_vectors = [
-        {key: trial[key] for key in ("ordinal", "configuration_identity", "planned_engine_configuration_identity", "engine_configuration_identity", "planned_execution_identity", "execution_identity", "trial_cache_key")}
+        {
+            key: trial[key]
+            for key in (
+                "ordinal",
+                "configuration_identity",
+                "planned_engine_configuration_identity",
+                "engine_configuration_identity",
+                "planned_execution_identity",
+                "execution_identity",
+                "trial_cache_key",
+            )
+        }
         for trial in trial_vector
     ]
     outcome_vectors = [
-        {key: trial[key] for key in ("ordinal", "status", "execution_state", "stage", "hard_gate_state", "ranking_eligible", "finalist", "parameters", "compact_outcome", "result_summary")}
+        {
+            key: trial[key]
+            for key in (
+                "ordinal",
+                "status",
+                "execution_state",
+                "stage",
+                "hard_gate_state",
+                "ranking_eligible",
+                "finalist",
+                "parameters",
+                "compact_outcome",
+                "result_summary",
+            )
+        }
         for trial in trial_vector
     ]
     artifact_vectors = [
-        {key: trial[key] for key in ("ordinal", "result_id", "result_digest", "artifact_id", "artifact_digest", "artifact_manifest_digest", "artifact_byte_length")}
+        {
+            key: trial[key]
+            for key in (
+                "ordinal",
+                "result_id",
+                "result_digest",
+                "artifact_id",
+                "artifact_digest",
+                "artifact_manifest_digest",
+                "artifact_byte_length",
+            )
+        }
         for trial in trial_vector
     ]
     metric_vectors = [
         {
             "ordinal": trial["ordinal"],
-            "metrics": (trial.get("result_summary") or {}).get("engine", {}).get("metrics"),
+            "metrics": (trial.get("result_summary") or {})
+            .get("engine", {})
+            .get("metrics"),
             "paired_cycles": (trial.get("result_summary") or {}).get("paired_cycles"),
-            "terminal_disposal": (trial.get("result_summary") or {}).get("terminal_disposal"),
+            "terminal_disposal": (trial.get("result_summary") or {}).get(
+                "terminal_disposal"
+            ),
         }
         for trial in trial_vector
     ]
@@ -1201,11 +1331,13 @@ def recover_existing_baseline(profile_dir: Path) -> dict[str, Any]:
         "workload_identity": workload_identity,
         "input": workload,
         "search_identity": job.identity.model_dump(mode="json"),
-        "build_provenance": job.identity.model_dump(mode="json").get("build_provenance", {}),
+        "build_provenance": job.identity.model_dump(mode="json").get(
+            "build_provenance", {}
+        ),
         "family_identity": job.identity.family,
         "engine_identity": job.identity.engine_identity,
         "build_identity": job.identity.build_identity,
-        "preview_capacity": job.preview.capacity_calibration.model_dump(mode="json"),
+        "preview_capacity": _capacity_calibration_payload(job),
         "capacity_admission": job.preview.validation_plan.get("capacity_boundary", {}),
         "trial_budget": 512,
         "attempted_canonical_trials": job.attempted_trials,
@@ -1243,8 +1375,15 @@ def recover_existing_baseline(profile_dir: Path) -> dict[str, Any]:
         },
         "disk": {
             "runtime_store_and_artifacts_bytes": runtime_bytes,
-            "artifact_payload_bytes": sum(int(item["artifact_byte_length"] or 0) for item in trial_vector),
-            "result_payload_bytes": sum(int((item.get("result_summary") or {}).get("result_byte_length", 0) or 0) for item in trial_vector),
+            "artifact_payload_bytes": sum(
+                int(item["artifact_byte_length"] or 0) for item in trial_vector
+            ),
+            "result_payload_bytes": sum(
+                int(
+                    (item.get("result_summary") or {}).get("result_byte_length", 0) or 0
+                )
+                for item in trial_vector
+            ),
         },
         "status_projection": {
             "status": job.status,
@@ -1277,9 +1416,16 @@ def recover_existing_baseline(profile_dir: Path) -> dict[str, Any]:
         "phase_totals_microseconds": phase_microseconds,
     }
     source_ticket = json.loads(CAPACITY_JSON.read_text(encoding="utf-8"))
-    recorded_workload = source_ticket.get("qualification", {}).get("ticket95_requalification", {}).get("run", {}).get("workload_identity")
+    recorded_workload = (
+        source_ticket.get("qualification", {})
+        .get("ticket95_requalification", {})
+        .get("run", {})
+        .get("workload_identity")
+    )
     if recorded_workload and recorded_workload != workload_identity:
-        raise RuntimeError("reconstructed workload identity does not match the baseline reservation")
+        raise RuntimeError(
+            "reconstructed workload identity does not match the baseline reservation"
+        )
     return result
 
 
@@ -1323,7 +1469,9 @@ def run_profile(mode: str) -> dict[str, Any]:
             "mode": mode,
             "boundary": "existing_ticket92_bounded_canonical_search",
         }
-        prior_report_identity = _capacity_source_refresh("IN_PROGRESS", run_record=bootstrap)
+        prior_report_identity = _capacity_source_refresh(
+            "IN_PROGRESS", run_record=bootstrap
+        )
         calibration = load_capacity_calibration(CAPACITY_JSON)
         if calibration.status != "BOUNDED":
             raise RuntimeError(
@@ -1386,8 +1534,9 @@ def run_profile(mode: str) -> dict[str, Any]:
                     traceback.print_exc()
                     raise
 
-            with patch.object(BaseProcess, "start", traced_start), patch.dict(
-                os.environ, {WALL_INTERVALS_ENVIRONMENT_VARIABLE: "1"}
+            with (
+                patch.object(BaseProcess, "start", traced_start),
+                patch.dict(os.environ, {WALL_INTERVALS_ENVIRONMENT_VARIABLE: "1"}),
             ):
                 execute_research_search_job(
                     job.id,
@@ -1437,8 +1586,7 @@ def run_profile(mode: str) -> dict[str, Any]:
             else 0.0
         )
         phase_seconds = {
-            name: value / 1_000_000
-            for name, value in phase_worker_microseconds.items()
+            name: value / 1_000_000 for name, value in phase_worker_microseconds.items()
         }
         normalized_worker_phase_seconds = {
             name: value / WORKERS for name, value in phase_seconds.items()
@@ -1473,9 +1621,11 @@ def run_profile(mode: str) -> dict[str, Any]:
             for item in trial_vector
         )
         with SqliteStudioRunStore(database) as store:
-            job = store.get_research_search_job_status(JOB_ID)
-        assert job is not None
-        rank_order = [trial.ordinal for trial in rank_search_trials(job.trials)]
+            recovered_job = store.get_research_search_job_status(JOB_ID)
+        assert recovered_job is not None
+        rank_order = [
+            trial.ordinal for trial in rank_search_trials(recovered_job.trials)
+        ]
         identity_vectors = [
             {
                 key: trial[key]
@@ -1527,9 +1677,9 @@ def run_profile(mode: str) -> dict[str, Any]:
         metric_vectors = [
             {
                 "ordinal": trial["ordinal"],
-                "metrics": (trial.get("result_summary") or {}).get("engine", {}).get(
-                    "metrics"
-                ),
+                "metrics": (trial.get("result_summary") or {})
+                .get("engine", {})
+                .get("metrics"),
                 "paired_cycles": (trial.get("result_summary") or {}).get(
                     "paired_cycles"
                 ),
@@ -1557,7 +1707,7 @@ def run_profile(mode: str) -> dict[str, Any]:
             "family_identity": job.identity.family,
             "engine_identity": job.identity.engine_identity,
             "build_identity": job.identity.build_identity,
-            "preview_capacity": job.preview.capacity_calibration.model_dump(mode="json"),
+            "preview_capacity": _capacity_calibration_payload(job),
             "capacity_admission": job.preview.validation_plan.get(
                 "capacity_boundary", {}
             ),
@@ -1568,9 +1718,7 @@ def run_profile(mode: str) -> dict[str, Any]:
             "end_to_end_seconds": elapsed,
             "wall_time_target_seconds": TRIAL_FAMILY_BUDGET_SECONDS[512],
             "wall_time_target_status": (
-                "MET"
-                if elapsed <= TRIAL_FAMILY_BUDGET_SECONDS[512]
-                else "MISSED"
+                "MET" if elapsed <= TRIAL_FAMILY_BUDGET_SECONDS[512] else "MISSED"
             ),
             "wall_time_target_ratio": (
                 elapsed / TRIAL_FAMILY_BUDGET_SECONDS[512]
@@ -1821,7 +1969,11 @@ def _render_report(payload: dict[str, Any]) -> str:
         exclusive_names = (
             ("outside_process_pool", "process_pool_window")
             if "outside_process_pool" in exclusive
-            else ("preparation_before_pool", "process_pool_window", "post_pool_finalization")
+            else (
+                "preparation_before_pool",
+                "process_pool_window",
+                "post_pool_finalization",
+            )
         )
         for name in exclusive_names:
             lines.append(
@@ -1893,12 +2045,16 @@ def _render_report(payload: dict[str, Any]) -> str:
                 for warning in resources.get("warning_messages", [])
             ],
             *(
-                ["- Aggregate process-tree RSS was not captured; the pool-level `memory_high_water_bytes` field is a maximum single-process peak and is not an aggregate substitute."]
+                [
+                    "- Aggregate process-tree RSS was not captured; the pool-level `memory_high_water_bytes` field is a maximum single-process peak and is not an aggregate substitute."
+                ]
                 if resources.get("measurement_status") != "MEASURED"
                 else []
             ),
             *(
-                [f"- Baseline terminal outcome: {baseline_status.get('completed_trials', 0)} completed and {baseline_status.get('failed_trials', 0)} failed of {baseline_status.get('planned_trials', 0)} planned. The comparison is not eligible because the baseline was incomplete."]
+                [
+                    f"- Baseline terminal outcome: {baseline_status.get('completed_trials', 0)} completed and {baseline_status.get('failed_trials', 0)} failed of {baseline_status.get('planned_trials', 0)} planned. The comparison is not eligible because the baseline was incomplete."
+                ]
                 if baseline_status.get("failed_trials", 0) > 0
                 else []
             ),
@@ -1964,8 +2120,12 @@ def main() -> None:
             "attempted_trials": result["attempted_canonical_trials"],
             "completed_trials": result["status_projection"]["completed_trials"],
             "failed_trials": result["status_projection"]["failed_trials"],
-            "aggregate_memory_measurement_status": result["process_tree_resources"]["measurement_status"],
-            "phase_wall_attribution_status": result["phase_attribution"]["per_phase_wall_clock"],
+            "aggregate_memory_measurement_status": result["process_tree_resources"][
+                "measurement_status"
+            ],
+            "phase_wall_attribution_status": result["phase_attribution"][
+                "per_phase_wall_clock"
+            ],
             "configured_workers": result["configured_workers"],
             "wall_time_target_seconds": result["wall_time_target_seconds"],
             "wall_time_target_status": result["wall_time_target_status"],
@@ -1973,7 +2133,9 @@ def main() -> None:
             "dataset_identity": result["input"]["dataset_identity"],
             "range_identity": result["input"]["range_identity"],
             "source_revision": result["source_revision"],
-            "capacity_implementation_identity": result["capacity_implementation_identity"],
+            "capacity_implementation_identity": result[
+                "capacity_implementation_identity"
+            ],
             "dependency_identity": result["dependency_identity"],
             "decision": report["decision"],
             "selected_component": None,
@@ -2045,9 +2207,7 @@ def main() -> None:
                 }
                 for trial in trial_evidence
             ]
-            fingerprints["economic_metric_vector_sha256"] = _json_digest(
-                metric_vectors
-            )
+            fingerprints["economic_metric_vector_sha256"] = _json_digest(metric_vectors)
             fingerprints.pop("economic_metric_vector_status", None)
         else:
             fingerprints["economic_metric_vector_sha256"] = None
@@ -2071,15 +2231,13 @@ def main() -> None:
             "completed_trials": baseline.get("status_projection", {}).get(
                 "completed_trials"
             ),
-            "failed_trials": baseline.get("status_projection", {}).get(
-                "failed_trials"
-            ),
+            "failed_trials": baseline.get("status_projection", {}).get("failed_trials"),
             "aggregate_memory_measurement_status": baseline.get(
                 "process_tree_resources", {}
             ).get("measurement_status"),
-            "phase_wall_attribution_status": baseline.get(
-                "phase_attribution", {}
-            ).get("per_phase_wall_clock"),
+            "phase_wall_attribution_status": baseline.get("phase_attribution", {}).get(
+                "per_phase_wall_clock"
+            ),
             "configured_workers": baseline.get("configured_workers"),
             "wall_time_target_seconds": TRIAL_FAMILY_BUDGET_SECONDS[512],
             "wall_time_target_status": baseline.get("wall_time_target_status"),
@@ -2102,12 +2260,15 @@ def main() -> None:
             encoding="utf-8",
         )
         REPORT_MARKDOWN.write_text(_render_report(report), encoding="utf-8")
-        print(json.dumps({"decision": report["decision"], "report": str(REPORT_MARKDOWN)}, indent=2))
+        print(
+            json.dumps(
+                {"decision": report["decision"], "report": str(REPORT_MARKDOWN)},
+                indent=2,
+            )
+        )
         return
     result = (
-        recovered_result
-        if recovered_result is not None
-        else run_profile(args.mode)
+        recovered_result if recovered_result is not None else run_profile(args.mode)
     )
     if args.mode == "baseline":
         report = {
@@ -2122,7 +2283,8 @@ def main() -> None:
     else:
         report = json.loads(REPORT_JSON.read_text(encoding="utf-8"))
         report.setdefault("runs", {})["after"] = result
-        baseline = report["runs"]["baseline"]
+        runs = cast(dict[str, dict[str, Any]], report["runs"])
+        baseline = runs["baseline"]
         before_trials = baseline["trial_evidence"]
         after_trials = result["trial_evidence"]
         same_inputs = (
@@ -2149,7 +2311,9 @@ def main() -> None:
             and left["artifact_digest"] == right["artifact_digest"]
             for left, right in zip(before_trials, after_trials)
         ) and len(before_trials) == len(after_trials)
-        same_raw_family_identity = baseline["family_identity"] == result["family_identity"]
+        same_raw_family_identity = (
+            baseline["family_identity"] == result["family_identity"]
+        )
         same_workstation_identity = (
             baseline["workstation_identity"] == result["workstation_identity"]
         )
@@ -2157,8 +2321,26 @@ def main() -> None:
             baseline["dependency_identity"] == result["dependency_identity"]
         )
         same_durable_counters_and_terminal_state = (
-            [(item["ordinal"], item["hard_gate_state"], item["ranking_eligible"], item["finalist"], item["status"]) for item in before_trials]
-            == [(item["ordinal"], item["hard_gate_state"], item["ranking_eligible"], item["finalist"], item["status"]) for item in after_trials]
+            [
+                (
+                    item["ordinal"],
+                    item["hard_gate_state"],
+                    item["ranking_eligible"],
+                    item["finalist"],
+                    item["status"],
+                )
+                for item in before_trials
+            ]
+            == [
+                (
+                    item["ordinal"],
+                    item["hard_gate_state"],
+                    item["ranking_eligible"],
+                    item["finalist"],
+                    item["status"],
+                )
+                for item in after_trials
+            ]
             and baseline["ranking_ordinals"] == result["ranking_ordinals"]
             and {
                 key: value
@@ -2171,13 +2353,20 @@ def main() -> None:
                 if not key.endswith("_bytes") and key != "artifact_reachability_count"
             }
         )
-        reduction = (baseline["end_to_end_seconds"] - result["end_to_end_seconds"]) / baseline["end_to_end_seconds"]
-        memory_ratio = result["process_tree_resources"]["aggregate_peak_working_set_bytes"] / max(baseline["process_tree_resources"]["aggregate_peak_working_set_bytes"], 1)
-        disk_ratio = result["disk"]["runtime_store_and_artifacts_bytes"] / max(baseline["disk"]["runtime_store_and_artifacts_bytes"], 1)
+        reduction = (
+            baseline["end_to_end_seconds"] - result["end_to_end_seconds"]
+        ) / baseline["end_to_end_seconds"]
+        memory_ratio = result["process_tree_resources"][
+            "aggregate_peak_working_set_bytes"
+        ] / max(
+            baseline["process_tree_resources"]["aggregate_peak_working_set_bytes"], 1
+        )
+        disk_ratio = result["disk"]["runtime_store_and_artifacts_bytes"] / max(
+            baseline["disk"]["runtime_store_and_artifacts_bytes"], 1
+        )
         selected_category = (
             "cancellation_status_polling"
-            if args.component
-            == "durable cancellation-status polling (250 ms interval)"
+            if args.component == "durable cancellation-status polling (250 ms interval)"
             else None
         )
         before_component_seconds = (
@@ -2236,8 +2425,15 @@ def main() -> None:
                 same_durable_counters_and_terminal_state,
             )
         )
-        retained = equivalent and reduction >= 0.10 and memory_ratio <= 1.10 and disk_ratio <= 1.10
-        report["decision"] = "OPTIMIZATION_RETAINED" if retained else "OPTIMIZATION_REJECTED"
+        retained = (
+            equivalent
+            and reduction >= 0.10
+            and memory_ratio <= 1.10
+            and disk_ratio <= 1.10
+        )
+        report["decision"] = (
+            "OPTIMIZATION_RETAINED" if retained else "OPTIMIZATION_REJECTED"
+        )
         report["equivalence"] = "pass" if equivalent else "fail"
         if retained:
             report["decision_rationale"] = (
@@ -2262,7 +2458,8 @@ def main() -> None:
     )
     REPORT_MARKDOWN.write_text(_render_report(report), encoding="utf-8")
     if args.mode == "after":
-        baseline = report["runs"]["baseline"]
+        runs = cast(dict[str, dict[str, Any]], report["runs"])
+        baseline = runs["baseline"]
         comparison = report.get("comparison", {})
         decision = report.get("decision")
         capacity_decision = (
@@ -2281,9 +2478,9 @@ def main() -> None:
                 "attempted_trials": result["attempted_canonical_trials"],
                 "completed_trials": result["status_projection"]["completed_trials"],
                 "failed_trials": result["status_projection"]["failed_trials"],
-                "aggregate_memory_measurement_status": result[
-                    "process_tree_resources"
-                ]["measurement_status"],
+                "aggregate_memory_measurement_status": result["process_tree_resources"][
+                    "measurement_status"
+                ],
                 "phase_wall_attribution_status": result["phase_attribution"][
                     "per_phase_wall_clock"
                 ],
@@ -2314,7 +2511,9 @@ def main() -> None:
                 "family_identity": result["family_identity"],
                 "end_to_end_seconds": result["end_to_end_seconds"],
                 "canonical_replays": result["canonical_replays"],
-                "aggregate_peak_working_set_bytes": result["process_tree_resources"]["aggregate_peak_working_set_bytes"],
+                "aggregate_peak_working_set_bytes": result["process_tree_resources"][
+                    "aggregate_peak_working_set_bytes"
+                ],
                 "report": str(REPORT_MARKDOWN),
             },
             indent=2,

@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from gridlab.accounting.allocation import (
     AllocationProjection,
@@ -237,9 +237,10 @@ def _quantities_match(left: float, right: float) -> bool:
     return abs(left - right) <= _QUANTITY_TOLERANCE * max(1.0, abs(right))
 
 
-def _computed(item_type: type[Any], **fields: Any) -> Any:
+def _computed(item_type: type[Any], **fields: Any) -> GridTradeComputed[Any]:
     """Build the parameterised computed dimension so discriminated unions validate it."""
-    return GridTradeComputed[item_type](**fields)
+    computed_type: Any = GridTradeComputed.__class_getitem__(item_type)
+    return computed_type(**fields)
 
 
 def build_grid_trade_evidence(
@@ -404,7 +405,7 @@ def build_grid_trade_evidence(
         cumulative[fill.order_id] += fill.qty
         remaining = order_quantity.get(fill.order_id)
         if remaining is None:
-            fill_kind = "unknown"
+            fill_kind: Literal["partial", "complete", "unknown"] = "unknown"
         elif cumulative[fill.order_id] >= remaining - _QUANTITY_TOLERANCE * max(
             1.0, remaining
         ):
@@ -842,12 +843,13 @@ def build_grid_trade_evidence(
                 interval.last_bar_index,
                 f"posture-interval:{interval.first_record_index}-{interval.last_record_index}",
             )
+    epoch_records = epochs or ()
     for index in (
         i
-        for i, record in enumerate(epochs or ())
+        for i, record in enumerate(epoch_records)
         if record.had_late_fill_during_cancellation
     ):
-        anchor(epochs[index].bar_index, f"late-fill-record:{index}")
+        anchor(epoch_records[index].bar_index, f"late-fill-record:{index}")
     for bar in list(anchors):
         anchors[bar] = list(dict.fromkeys(anchors[bar]))
     if bar_count <= EXACT_SOURCE_BAR_BUDGET:
@@ -936,7 +938,10 @@ def build_grid_trade_evidence(
         items=points,
     )
     sampling = GridTradeSampling(
-        policy=GRID_TRADE_SAMPLING_POLICY,
+        policy=cast(
+            Literal["event-anchored-ohlcv-buckets/v1"],
+            GRID_TRADE_SAMPLING_POLICY,
+        ),
         point_budget=point_budget,
         source_bar_count=bar_count,
         retained_point_count=len(points),
@@ -976,7 +981,9 @@ def build_grid_trade_evidence(
         source_trace_identity=trace_identity,
     )
     section = GridTradeEvidenceSection(
-        schema_version=GRID_TRADE_EVIDENCE_SCHEMA_VERSION,
+        schema_version=cast(
+            Literal["grid-trade-evidence/v1"], GRID_TRADE_EVIDENCE_SCHEMA_VERSION
+        ),
         identity=identity,
         sampling=sampling,
         candles=candles_dimension,

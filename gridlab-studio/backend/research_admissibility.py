@@ -114,7 +114,9 @@ def evaluate_search_trial_admissibility(
             hard_gate_state="NOT_EVALUATED",
         )
     result = trial.result_summary
-    interval_evidence = result.get("interval_evidence") if isinstance(result, dict) else None
+    interval_evidence = (
+        result.get("interval_evidence") if isinstance(result, dict) else None
+    )
     if isinstance(interval_evidence, dict):
         required_interval = interval_evidence.get("required_interval")
         if not isinstance(required_interval, str) or not required_interval:
@@ -158,15 +160,12 @@ def evaluate_search_trial_admissibility(
                 hard_gate_state="NOT_EVALUATED",
             )
     if unverified:
-        detail = (
-            ", ".join(unverified)
-        )
+        detail = ", ".join(unverified)
         return SearchTrialAdmissibility(
             ranking_admissible=False,
             eligibility_state="INELIGIBLE",
             eligibility_reason=(
-                "Search trial provenance contains unverified sections: "
-                f"{detail}."
+                f"Search trial provenance contains unverified sections: {detail}."
             ),
             hard_gate_state="NOT_EVALUATED",
         )
@@ -182,8 +181,7 @@ def evaluate_search_trial_admissibility(
             )
         if (
             trial.planned_execution_identity is not None
-            and provenance.get("execution_identity")
-            != trial.planned_execution_identity
+            and provenance.get("execution_identity") != trial.planned_execution_identity
         ):
             return SearchTrialAdmissibility(
                 ranking_admissible=False,

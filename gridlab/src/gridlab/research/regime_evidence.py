@@ -54,9 +54,7 @@ def _context_value(source: Any, field: str) -> Any:
     return getattr(source, field, None)
 
 
-def _snapshot_value(
-    snapshot: Any, field: str, context: Sequence[Any] | None, position: int
-) -> Any:
+def _snapshot_value(snapshot: Any, field: str, context: Sequence[Any] | None, position: int) -> Any:
     value = _value(snapshot, field)
     if value is not _MISSING:
         return value
@@ -97,9 +95,7 @@ def build_indicator_series_payload(
             if all(value == values[0] for value in values[1:])
         }
         variable_columns = {
-            field: values
-            for field, values in columns.items()
-            if field not in constant_columns
+            field: values for field, values in columns.items() if field not in constant_columns
         }
         chunks.append(
             {
@@ -118,9 +114,7 @@ def build_indicator_series_payload(
     }
     return {
         **without_identity,
-        "evidence_id": content_identity(
-            INDICATOR_SERIES_SCHEMA_VERSION, without_identity
-        ),
+        "evidence_id": content_identity(INDICATOR_SERIES_SCHEMA_VERSION, without_identity),
     }
 
 
@@ -141,9 +135,7 @@ def _event(
         "last_source_record_index": last_source_index,
         "first_bar_index": record.get("bar_index"),
         "last_bar_index": (
-            last_bar_index
-            if last_bar_index is not None
-            else record.get("bar_index")
+            last_bar_index if last_bar_index is not None else record.get("bar_index")
         ),
         "timestamp": record.get("timestamp"),
         "last_timestamp": (
@@ -218,9 +210,7 @@ def contract_regime_evidence(
     posture_payload: dict[str, Any] | None
     if complete:
         epoch_records = tuple(
-            dict(record)
-            for record in records
-            if record.get("grid_plan_epoch_id") is not None
+            dict(record) for record in records if record.get("grid_plan_epoch_id") is not None
         )
         transition_records = tuple(
             dict(record)
@@ -248,9 +238,7 @@ def contract_regime_evidence(
         if record.get("grid_plan_epoch_id") is not None:
             epoch_source_indexes[source_index] = next_epoch
             next_epoch += 1
-        elif (
-            record.get("status") is not None and record.get("status") != "blocked"
-        ):
+        elif record.get("status") is not None and record.get("status") != "blocked":
             transition_source_indexes[source_index] = next_transition
             next_transition += 1
 
@@ -299,8 +287,10 @@ def contract_regime_evidence(
                 )
 
     ordered_events = tuple(events)
-    retained_event_count = len(epoch_records) + len(transition_records) + len(
-        (posture_payload or {}).get("blocked_postures", [])
+    retained_event_count = (
+        len(epoch_records)
+        + len(transition_records)
+        + len((posture_payload or {}).get("blocked_postures", []))
     )
     identity_payload = {
         "schema_version": REGIME_EVIDENCE_SCHEMA_VERSION,

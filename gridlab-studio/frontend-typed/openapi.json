@@ -447,6 +447,17 @@
       "BacktestRequest": {
         "description": "A full declarative backtest spec accepted by the API.",
         "properties": {
+          "base_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Asset"
+          },
           "bootstrap": {
             "$ref": "#/components/schemas/BootstrapSpec"
           },
@@ -505,6 +516,11 @@
               }
             ],
             "title": "Periods Per Year"
+          },
+          "quote_asset": {
+            "default": "USDT",
+            "title": "Quote Asset",
+            "type": "string"
           },
           "sizing": {
             "$ref": "#/components/schemas/SizingSpec"
@@ -21684,6 +21700,17 @@
             "title": "Archive Id",
             "type": "string"
           },
+          "base_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Asset"
+          },
           "blocking_reasons": {
             "items": {
               "type": "string"
@@ -22100,6 +22127,17 @@
             },
             "title": "Analysis Ranges",
             "type": "array"
+          },
+          "base_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Asset"
           },
           "coverage": {
             "$ref": "#/components/schemas/ArchiveCoverageEvidence"
@@ -25051,6 +25089,234 @@
           }
         },
         "summary": "Cancel Gridlab Run Job"
+      }
+    },
+    "/api/studio/legacy/experiments-job": {
+      "get": {
+        "description": "Read an exact historical Experiments job ID without path-segment parsing.",
+        "operationId": "get_legacy_experiments_job_api_studio_legacy_experiments_job_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentsJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Legacy Experiments Job"
+      }
+    },
+    "/api/studio/legacy/gridlab-run": {
+      "get": {
+        "description": "Read an exact historical Grid Lab run ID without path-segment parsing.",
+        "operationId": "get_legacy_gridlab_run_job_api_studio_legacy_gridlab_run_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GridLabRunJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Legacy Gridlab Run Job"
+      }
+    },
+    "/api/studio/legacy/panel-robustness-job": {
+      "get": {
+        "description": "Read an exact historical panel job ID without path-segment parsing.",
+        "operationId": "get_legacy_panel_robustness_job_api_studio_legacy_panel_robustness_job_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PanelRobustnessJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Legacy Panel Robustness Job"
+      }
+    },
+    "/api/studio/legacy/research-job": {
+      "get": {
+        "description": "Read an exact historical adaptive research job ID without path parsing.",
+        "operationId": "get_legacy_research_job_api_studio_legacy_research_job_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Legacy Research Job"
       }
     },
     "/api/studio/operator-controls": {
@@ -28224,6 +28490,22 @@
             }
           },
           {
+            "in": "query",
+            "name": "expected_job_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Job Id"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,
@@ -28263,6 +28545,89 @@
           }
         },
         "summary": "Cancel Ticket16 Candidate Evidence Job"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/trials/{ordinal}/ticket16-job/{expected_job_id}/cancel": {
+      "post": {
+        "description": "Cancel only the job selected by the caller, including on stale screens.",
+        "operationId": "cancel_exact_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job__expected_job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "expected_job_id",
+            "required": true,
+            "schema": {
+              "title": "Expected Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket16CandidateEvidenceJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Exact Ticket16 Candidate Evidence Job"
       }
     },
     "/api/studio/research/projects/{project_id}/search/preview": {

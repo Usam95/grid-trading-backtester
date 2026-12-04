@@ -99,7 +99,10 @@ def _ticket17_development_search_binding(artifact: Any) -> dict[str, Any] | None
     if identity is None or not isinstance(search, dict):
         return None
     top_level_search = artifact.get("development_search")
-    if top_level_search is not None and development_search_binding_identity(top_level_search) != identity:
+    if (
+        top_level_search is not None
+        and development_search_binding_identity(top_level_search) != identity
+    ):
         return None
     fields = (
         "family_identity",
@@ -235,7 +238,10 @@ def _artifact_for_identity(
         return None, "upstream artifact identity is missing"
     actual = identity.get("execution_configuration_identity")
     if actual != execution_identity:
-        return None, f"execution identity mismatch: expected {execution_identity}, received {actual!r}"
+        return (
+            None,
+            f"execution identity mismatch: expected {execution_identity}, received {actual!r}",
+        )
     return artifact, None
 
 
@@ -269,7 +275,10 @@ def _development_identity_is_bound(
         return False, "upstream development dataset identity is missing"
     actual = identity.get("development_dataset_identity")
     if actual != dataset_identity:
-        return False, f"development dataset identity mismatch: expected {dataset_identity!r}, received {actual!r}"
+        return (
+            False,
+            f"development dataset identity mismatch: expected {dataset_identity!r}, received {actual!r}",
+        )
     return True, "development dataset identity matches"
 
 
@@ -288,9 +297,7 @@ def _ticket17_panel_datasets_are_bound(
         contract = contracts.get(symbol)
         development = contract.get("development") if isinstance(contract, dict) else None
         dataset_identity = (
-            development.get("dataset_identity")
-            if isinstance(development, dict)
-            else None
+            development.get("dataset_identity") if isinstance(development, dict) else None
         )
         if (
             not isinstance(contract, dict)
@@ -302,9 +309,18 @@ def _ticket17_panel_datasets_are_bound(
             or not dataset_identity
             or identities.get(symbol) != dataset_identity
         ):
-            return False, f"ticket17 development dataset identity for {symbol} is missing or mismatched"
-    if contracts[proposed_symbol]["development"].get("dataset_identity") != primary_dataset_identity:
-        return False, "ticket17 proposed-symbol development dataset identity does not match this trial"
+            return (
+                False,
+                f"ticket17 development dataset identity for {symbol} is missing or mismatched",
+            )
+    if (
+        contracts[proposed_symbol]["development"].get("dataset_identity")
+        != primary_dataset_identity
+    ):
+        return (
+            False,
+            "ticket17 proposed-symbol development dataset identity does not match this trial",
+        )
     return True, "ticket17 panel development dataset identities match"
 
 
@@ -350,17 +366,17 @@ def _required_manifest_gates(
         value = _path_value(artifact, str(descriptor["path"]))
         mode = descriptor["check"]
         passed = False
-        gate_detail = (
-            f"{source} required gate {name} is missing, incomplete, or failed"
-        )
+        gate_detail = f"{source} required gate {name} is missing, incomplete, or failed"
         if mode == "passed":
             passed = isinstance(value, dict) and value.get("passed") is True
         elif mode == "true":
             passed = value is True
         elif mode == "fields":
             expected_fields = descriptor.get("fields", {})
-            passed = isinstance(value, dict) and bool(expected_fields) and all(
-                value.get(field) is expected for field, expected in expected_fields.items()
+            passed = (
+                isinstance(value, dict)
+                and bool(expected_fields)
+                and all(value.get(field) is expected for field, expected in expected_fields.items())
             )
         elif mode == "named_values":
             rows = value if isinstance(value, list) else []
@@ -398,10 +414,13 @@ def _required_manifest_gates(
             )
         elif mode == "children_passed":
             names = list(descriptor.get("names") or [])
-            passed = isinstance(value, dict) and bool(names) and all(
-                isinstance(value.get(item), dict)
-                and value[item].get("passed") is True
-                for item in names
+            passed = (
+                isinstance(value, dict)
+                and bool(names)
+                and all(
+                    isinstance(value.get(item), dict) and value[item].get("passed") is True
+                    for item in names
+                )
             )
         elif mode == "positive_paired_cycles":
             cycle_provenance = value.get("cycle_provenance") if isinstance(value, dict) else None
@@ -412,7 +431,9 @@ def _required_manifest_gates(
                 if isinstance(cycle_provenance, dict)
                 else None
             )
-            cycle_ids = cycle_provenance.get("cycle_ids") if isinstance(cycle_provenance, dict) else None
+            cycle_ids = (
+                cycle_provenance.get("cycle_ids") if isinstance(cycle_provenance, dict) else None
+            )
             obligation_ids = (
                 cycle_provenance.get("paired_obligation_ids")
                 if isinstance(cycle_provenance, dict)
@@ -446,9 +467,7 @@ def _required_manifest_gates(
         elif mode == "computed_provenance":
             prov = value if isinstance(value, dict) else {}
             required_sections = set(
-                TICKET17_REQUIRED_SECTIONS
-                if source == "ticket17"
-                else TICKET16_REQUIRED_SECTIONS
+                TICKET17_REQUIRED_SECTIONS if source == "ticket17" else TICKET16_REQUIRED_SECTIONS
             )
             passed = (
                 prov.get("computed") is True
@@ -511,12 +530,8 @@ def _candidate_cycle_provenance_is_valid(result: dict[str, Any]) -> bool:
     if not isinstance(provenance, dict) or not isinstance(cycles, list):
         return False
     count = _finite_number(provenance.get("count"))
-    cycle_ids = [
-        item.get("cycle_id") for item in cycles if isinstance(item, dict)
-    ]
-    obligation_ids = [
-        item.get("paired_obligation_id") for item in cycles if isinstance(item, dict)
-    ]
+    cycle_ids = [item.get("cycle_id") for item in cycles if isinstance(item, dict)]
+    obligation_ids = [item.get("paired_obligation_id") for item in cycles if isinstance(item, dict)]
     return (
         provenance.get("available") is True
         and provenance.get("source") == "canonical-allocation-projection/v1"
@@ -539,7 +554,8 @@ def _candidate_cycle_provenance_is_valid(result: dict[str, Any]) -> bool:
 def _development_input(base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return a candidate base containing only verified development candles."""
     source_spec = dict(base)
-    source_data = source_spec.get("data") if isinstance(source_spec.get("data"), dict) else {}
+    raw_source_data = source_spec.get("data")
+    source_data: dict[str, Any] = raw_source_data if isinstance(raw_source_data, dict) else {}
     source_records = source_data.get("records")
     normalization_spec = dict(source_spec)
     normalization_spec["data"] = {
@@ -559,9 +575,8 @@ def _development_input(base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, 
             "holdout_exposed": True,
         }
 
-    declared_contract = (
-        spec.get("development_holdout_contract")
-        or data.get("development_holdout_contract")
+    declared_contract = spec.get("development_holdout_contract") or data.get(
+        "development_holdout_contract"
     )
     source_start = data.get("start") or records[0].get("timestamp")
     if source_start is None:
@@ -629,8 +644,8 @@ def select_candidates(
     ticket16 = ticket16 if isinstance(ticket16, dict) else {}
     ticket17 = ticket17 if isinstance(ticket17, dict) else {}
     development_base, data_window_contract = _development_input(base)
-    development_dataset_identity = (
-        data_window_contract.get("development", {}).get("dataset_identity")
+    development_dataset_identity = data_window_contract.get("development", {}).get(
+        "dataset_identity"
     )
     development_interval = data_window_contract.get("interval")
     trials = enumerate_trials(search_space, seed=seed, budget=trial_budget)
@@ -657,17 +672,14 @@ def select_candidates(
             interval=development_interval,
         )
         ticket17_candidate, _ = _artifact_for_identity(ticket17, expected_identity)
-        candidate_search_bindings.append(
-            _ticket17_development_search_binding(ticket17_candidate)
-        )
+        candidate_search_bindings.append(_ticket17_development_search_binding(ticket17_candidate))
     available_search_bindings = [
         binding for binding in candidate_search_bindings if binding is not None
     ]
     binding_identities = {binding["identity"] for binding in available_search_bindings}
     source_search = (
         available_search_bindings[0]
-        if available_search_bindings
-        and len(binding_identities) == 1
+        if available_search_bindings and len(binding_identities) == 1
         else None
     )
     outcomes: list[dict[str, Any]] = []
@@ -722,9 +734,7 @@ def select_candidates(
                 ticket17_evidence
             )
             ticket17_search = _ticket17_development_search_binding(ticket17_evidence)
-            ticket17_search_bound = (
-                source_search is not None and ticket17_search == source_search
-            )
+            ticket17_search_bound = source_search is not None and ticket17_search == source_search
             gates = _gate_values(ticket16_evidence or {}, "ticket16") + _gate_values(
                 ticket17_evidence or {}, "ticket17"
             )
@@ -861,15 +871,9 @@ def select_candidates(
                     ),
                 ]
             )
-            final_equity = _finite_number(
-                metrics.get("final_equity", result.get("final_equity"))
-            )
-            drawdown = _finite_number(
-                metrics.get("max_drawdown", result.get("max_drawdown"))
-            )
-            total_return = _finite_number(
-                metrics.get("total_return", result.get("total_return"))
-            )
+            final_equity = _finite_number(metrics.get("final_equity", result.get("final_equity")))
+            drawdown = _finite_number(metrics.get("max_drawdown", result.get("max_drawdown")))
+            total_return = _finite_number(metrics.get("total_return", result.get("total_return")))
             trade_count = _finite_number(metrics.get("n_trades", result.get("n_trades")))
             dsr_value = _finite_number(dsr)
             development = data_window_contract.get("development")
@@ -941,9 +945,7 @@ def select_candidates(
                         "execution_configuration_identity": expected_execution_identity,
                         "development_dataset_identity": development_dataset_identity,
                         "development_search_identity": (
-                            ticket17_search.get("identity")
-                            if ticket17_search is not None
-                            else None
+                            ticket17_search.get("identity") if ticket17_search is not None else None
                         ),
                     },
                     "methodology": {
@@ -1039,8 +1041,7 @@ def select_candidates(
         independent_methodology if isinstance(independent_methodology, dict) else {}
     )
     upstream_independent = (
-        independent_methodology.get("classification")
-        == "independent_out_of_sample_evidence"
+        independent_methodology.get("classification") == "independent_out_of_sample_evidence"
         and independent_methodology.get("eligible") is True
         and independent_methodology.get("selection_exposed") is False
         and isinstance(independent_methodology.get("source_search"), dict)
@@ -1053,9 +1054,7 @@ def select_candidates(
             "Upstream evidence is not independently selected fold-local evidence."
         )
     elif not finalist:
-        methodology_reason = (
-            "Independent methodology requirements passed; no Ticket 18 candidate passed all backend hard gates."
-        )
+        methodology_reason = "Independent methodology requirements passed; no Ticket 18 candidate passed all backend hard gates."
     else:
         methodology_reason = methodology_reason or (
             "The candidate uses independent, past-only rolling fold selection."

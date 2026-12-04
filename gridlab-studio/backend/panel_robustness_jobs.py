@@ -35,7 +35,9 @@ from gridlab.research.development_holdout import (
 )
 
 
-PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = "gridlab/ticket-59/development-only-panel-robustness-job/v6"
+PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = (
+    "gridlab/ticket-59/development-only-panel-robustness-job/v6"
+)
 TARGET_INTERVAL = "1d"
 SOURCE_INTERVAL = "1m"
 FINAL_PARTIAL_BUCKET_POLICY = "drop"
@@ -50,6 +52,36 @@ class ResolvedPanelSymbol:
     status: str
     reason: str | None = None
     holdout_status: str = "NOT_READY"
+    base_asset: str | None = None
+    quote_asset: str | None = None
+
+
+def _admitted_assets(dataset: dict[str, Any]) -> tuple[str | None, str | None]:
+    metadata = dataset.get("symbol_metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    base_candidates = {
+        value.strip().upper()
+        for value in (dataset.get("base_asset"), metadata.get("base_asset"))
+        if isinstance(value, str) and value.strip()
+    }
+    quote_candidates = {
+        value.strip().upper()
+        for value in (dataset.get("quote_asset"), metadata.get("quote_asset"))
+        if isinstance(value, str) and value.strip()
+    }
+    if len(base_candidates) > 1 or len(quote_candidates) > 1:
+        raise ValueError("admitted dataset asset identities disagree")
+    base_asset = next(iter(base_candidates), None)
+    quote_asset = next(iter(quote_candidates), None)
+    symbol = str(dataset.get("symbol") or "").strip().upper()
+    if base_asset and quote_asset:
+        if base_asset == quote_asset:
+            raise ValueError("admitted dataset base and quote assets must differ")
+        if symbol and symbol != f"{base_asset}{quote_asset}":
+            raise ValueError(
+                "admitted dataset symbol conflicts with its base/quote asset identities"
+            )
+    return base_asset, quote_asset
 
 
 @dataclass(frozen=True)
@@ -108,15 +140,17 @@ def _resolve_candidate_calendar(
         ranges: list[dict[str, str]] = []
         if isinstance(raw_ranges, list):
             for item in raw_ranges:
-                if not isinstance(item, dict) or not item.get("start") or not item.get("end"):
+                if (
+                    not isinstance(item, dict)
+                    or not item.get("start")
+                    or not item.get("end")
+                ):
                     continue
                 start = _as_utc(datetime.fromisoformat(str(item["start"])))
                 end = _as_utc(datetime.fromisoformat(str(item["end"])))
                 if end <= start:
                     continue
-                ranges.append(
-                    {"start": start.isoformat(), "end": end.isoformat()}
-                )
+                ranges.append({"start": start.isoformat(), "end": end.isoformat()})
                 range_bounds.append((start, end))
         analysis_ranges[symbol] = ranges
 
@@ -159,11 +193,18 @@ def _resolve_candidate_calendar(
                 )
             )
             partition_ids = (
-                _overlapping_partition_identities(dataset, source_start, development_end)
+                _overlapping_partition_identities(
+                    dataset, source_start, development_end
+                )
                 if dataset is not None
                 else ()
             )
-            if covered and isinstance(dataset.get("partitions"), list) and not partition_ids:
+            if (
+                covered
+                and dataset is not None
+                and isinstance(dataset.get("partitions"), list)
+                and not partition_ids
+            ):
                 covered = False
             if covered:
                 covered_symbols.append(symbol)
@@ -171,13 +212,17 @@ def _resolve_candidate_calendar(
                 failures: list[str] = []
             elif dataset is None:
                 status = "unavailable"
-                failures = ["the frozen production archive has no dataset for this symbol"]
+                failures = [
+                    "the frozen production archive has no dataset for this symbol"
+                ]
             elif not ranges:
                 status = "unavailable"
                 failures = [
                     "local analysis_ranges metadata is unavailable; strict replay ranges are not substituted"
                 ]
-            elif not any(_range_covers(item, source_start, source_end) for item in ranges):
+            elif not any(
+                _range_covers(item, source_start, source_end) for item in ranges
+            ):
                 status = "insufficient_coverage"
                 failures = [
                     f"available analysis ranges do not cover the required {source_months}-month calendar "
@@ -207,16 +252,18 @@ def _resolve_candidate_calendar(
                 "end": source_end,
                 "development_end": development_end,
                 "covered_symbols": covered_symbols,
-            "canonical_covered_symbols": [
-                symbol for symbol in PANEL_SYMBOLS if symbol in covered_symbols
-            ],
-            "proposed_symbol_covered": proposed_symbol in covered_symbols,
+                "canonical_covered_symbols": [
+                    symbol for symbol in PANEL_SYMBOLS if symbol in covered_symbols
+                ],
+                "proposed_symbol_covered": proposed_symbol in covered_symbols,
                 "symbol_facts": symbol_facts,
                 "search_in_development": search_in_development,
             }
         )
 
-    fitting = [candidate for candidate in candidates if candidate["search_in_development"]]
+    fitting = [
+        candidate for candidate in candidates if candidate["search_in_development"]
+    ]
     pool = fitting or candidates
     admissible = [
         candidate
@@ -236,7 +283,14 @@ def _resolve_candidate_calendar(
     window_start = selected["start"]
     window_end = selected["end"]
     development_end = selected["development_end"]
-    eligible_symbols = list(selected["canonical_covered_symbols"])
+    # When no archive calendar contains the exact Search range, the selected
+    # window is diagnostic only. Its source ranges may cover the calendar, but
+    # those symbols are not eligible for this candidate's requested Search.
+    eligible_symbols = (
+        list(selected["canonical_covered_symbols"])
+        if selected["search_in_development"]
+        else []
+    )
     proposed_symbol_covered = bool(selected["proposed_symbol_covered"])
     search_in_development = bool(selected["search_in_development"])
 
@@ -285,9 +339,7 @@ def _resolve_candidate_calendar(
         },
         "source_datasets": selected["symbol_facts"],
     }
-    calendar_identity = content_identity(
-        "panel-robustness-calendar/v2", calendar_facts
-    )
+    calendar_identity = content_identity("panel-robustness-calendar/v2", calendar_facts)
     readiness = PanelRobustnessCalendarReadiness(
         status="ready" if ready else "blocked",
         calendar_identity=calendar_identity,
@@ -349,16 +401,21 @@ def _resolve_candidate_calendar(
     for fact in selected["symbol_facts"]:
         symbol = str(fact["symbol"])
         dataset = symbols.get(symbol)
+        base_asset, quote_asset = (
+            _admitted_assets(dataset) if dataset is not None else (None, None)
+        )
         resolved_symbols.append(
             ResolvedPanelSymbol(
                 symbol=symbol,
                 dataset_id=str(dataset["dataset_id"]) if dataset is not None else None,
-                partition_identities=tuple(
-                    fact["development_partition_identities"]
-                ),
-                status="VERIFIED" if fact["status"] == "covered" else "INSUFFICIENT_COVERAGE",
+                partition_identities=tuple(fact["development_partition_identities"]),
+                status="VERIFIED"
+                if fact["status"] == "covered"
+                else "INSUFFICIENT_COVERAGE",
                 reason="; ".join(fact["failure_reasons"]) or None,
                 holdout_status="NOT_EVALUATED",
+                base_asset=base_asset,
+                quote_asset=quote_asset,
             )
         )
     return ResolvedPanelRobustnessExecution(
@@ -408,6 +465,36 @@ def resolve_panel_robustness_request(
     proposed_symbol = str(proposed_dataset["symbol"]).upper()
     specification = request.base.to_spec()
     specification["symbol"] = proposed_symbol
+    archive_base_asset, archive_quote_asset = _admitted_assets(proposed_dataset)
+    explicitly_set = request.base.model_fields_set
+    requested_quote_asset = str(request.base.quote_asset or "").upper()
+    requested_base_asset = str(request.base.base_asset or "").upper()
+    if (
+        "quote_asset" in explicitly_set
+        and requested_quote_asset
+        and requested_quote_asset != archive_quote_asset
+    ):
+        raise ValueError(
+            f"requested quote asset {requested_quote_asset} conflicts with "
+            f"production dataset quote asset {archive_quote_asset or 'unavailable'} for {proposed_symbol}"
+        )
+    if (
+        "base_asset" in explicitly_set
+        and requested_base_asset
+        and requested_base_asset != archive_base_asset
+    ):
+        raise ValueError(
+            f"requested base asset {requested_base_asset} conflicts with "
+            f"production dataset base asset {archive_base_asset or 'unavailable'} for {proposed_symbol}"
+        )
+    if archive_quote_asset:
+        specification["quote_asset"] = archive_quote_asset
+    else:
+        specification.pop("quote_asset", None)
+    if archive_base_asset:
+        specification["base_asset"] = archive_base_asset
+    else:
+        specification.pop("base_asset", None)
     if candidate_calendar:
         return _resolve_candidate_calendar(
             request,
@@ -424,9 +511,9 @@ def resolve_panel_robustness_request(
             "the selected verified range does not contain a full closed month for Ticket 17 evidence"
         )
     window_start = add_months(window_end, -REQUIRED_MONTHS)
-    development_months = window_month_counts(
-        TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS
-    )[0]
+    development_months = window_month_counts(TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS)[
+        0
+    ]
     development_end = add_months(window_start, development_months)
 
     contract = {
@@ -460,10 +547,13 @@ def resolve_panel_robustness_request(
                 )
             )
             continue
+        base_asset, quote_asset = _admitted_assets(dataset)
         # Ticket 49: use daily-analysis-interval admission (analysis_ranges) instead of
         # 1-minute strict verified_ranges for window selection. This is the declared
         # daily-coverage gate distinct from strict replay (Ticket 19).
-        coverage_ranges = dataset.get("analysis_ranges") or dataset.get("verified_ranges", [])
+        coverage_ranges = dataset.get("analysis_ranges") or dataset.get(
+            "verified_ranges", []
+        )
         if not any(
             _range_covers(item, window_start, development_end)
             for item in coverage_ranges
@@ -486,6 +576,8 @@ def resolve_panel_robustness_request(
                         f"{window_start.isoformat()}..{development_end.isoformat()}; "
                         f"available verified ranges: {available}"
                     ),
+                    base_asset=base_asset,
+                    quote_asset=quote_asset,
                 )
             )
             continue
@@ -505,6 +597,8 @@ def resolve_panel_robustness_request(
                     )
                     else "NOT_READY"
                 ),
+                base_asset=base_asset,
+                quote_asset=quote_asset,
             )
         )
 
@@ -518,6 +612,35 @@ def resolve_panel_robustness_request(
         resampling_contract=contract,
         symbols=tuple(resolved_symbols),
     )
+
+
+def request_with_admitted_assets(
+    request: PanelRobustnessJobRequest,
+    resolved: ResolvedPanelRobustnessExecution,
+) -> PanelRobustnessJobRequest:
+    proposed = next(
+        (item for item in resolved.symbols if item.symbol == resolved.proposed_symbol),
+        None,
+    )
+    base_asset = (
+        proposed.base_asset
+        if proposed is not None
+        else resolved.specification.get("base_asset")
+    )
+    quote_asset = (
+        proposed.quote_asset
+        if proposed is not None
+        else resolved.specification.get("quote_asset")
+    )
+    if not base_asset or not quote_asset:
+        return request
+    base = request.base.model_copy(
+        update={
+            "base_asset": base_asset,
+            "quote_asset": quote_asset,
+        }
+    )
+    return request.model_copy(update={"base": base})
 
 
 def identity_for(
@@ -548,6 +671,8 @@ def identity_for(
         "datasets": [
             {
                 "symbol": item.symbol,
+                "base_asset": item.base_asset,
+                "quote_asset": item.quote_asset,
                 "dataset_id": item.dataset_id,
                 "status": item.status,
                 "reason": item.reason,
@@ -679,13 +804,9 @@ def resample_panel_minutes(
         source_range_identity=source_range_identity,
         source_interval=str(contract.get("source_interval", SOURCE_INTERVAL)),
         target_interval=str(contract.get("target_interval", TARGET_INTERVAL)),
-        algorithm=str(
-            contract.get("algorithm", "ohlcv_utc_bucket_aggregation")
-        ),
+        algorithm=str(contract.get("algorithm", "ohlcv_utc_bucket_aggregation")),
         algorithm_version=str(contract.get("algorithm_version", "v1")),
-        aggregation_boundary=str(
-            contract.get("aggregation_boundary", "utc_day_start")
-        ),
+        aggregation_boundary=str(contract.get("aggregation_boundary", "utc_day_start")),
         aggregation_timezone=str(contract.get("aggregation_timezone", "UTC")),
         requested_start=start,
         requested_end=end,
@@ -769,6 +890,10 @@ def build_panel_robustness_base(
             panel_data[item.symbol] = {
                 "kind": "dataframe",
                 "records": [],
+                "symbol_metadata": {
+                    "base_asset": item.base_asset,
+                    "quote_asset": item.quote_asset,
+                },
                 "status": item.status,
                 "reason": item.reason,
                 "calendar": {
@@ -801,6 +926,10 @@ def build_panel_robustness_base(
             contract=resampling_contract,
         )
         series = panel_data[item.symbol]
+        series["symbol_metadata"] = {
+            "base_asset": item.base_asset,
+            "quote_asset": item.quote_asset,
+        }
         series["holdout_archive_status"] = item.holdout_status
         split = split_records(
             list(series.get("records") or []),
@@ -838,9 +967,7 @@ def build_panel_robustness_base(
         # receives a development-only snapshot. Keep the two identities
         # separate so no partial development sequence is mislabeled as a
         # full-window source identity.
-        development_contract["source_dataset_identity"] = series.get(
-            "dataset_identity"
-        )
+        development_contract["source_dataset_identity"] = series.get("dataset_identity")
         development_contract["source_range_identity"] = series.get("range_identity")
         development_contract["source_sequence_identity"] = resampling_identity.get(
             "sequence_identity"
@@ -854,7 +981,9 @@ def build_panel_robustness_base(
         development_contract["locked_holdout"] = {
             "start": development_contract["locked_holdout"]["start"],
             "end_exclusive": development_contract["locked_holdout"]["end_exclusive"],
-            "required_months": development_contract["locked_holdout"]["required_months"],
+            "required_months": development_contract["locked_holdout"][
+                "required_months"
+            ],
             "status": "NOT_EVALUATED",
             "archive_status": item.holdout_status,
             "values_read": False,
@@ -869,6 +998,13 @@ def build_panel_robustness_base(
         **resolved.resampling_contract,
         "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
         "evaluation_symbols": list(resolved.evaluation_symbols),
+        "asset_metadata": {
+            item.symbol: {
+                "base_asset": item.base_asset,
+                "quote_asset": item.quote_asset,
+            }
+            for item in resolved.symbols
+        },
         "coverage_window": {
             "start": resolved.window_start.isoformat(),
             "end": resolved.window_end.isoformat(),

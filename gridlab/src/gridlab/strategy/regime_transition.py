@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Sequence
 
+import numpy as np
+
 from gridlab.config.regime import RegimeActionPolicyConfig, RegimeGateConfig
 from gridlab.indicators.regime import RegimeIndicatorSnapshot, RegimeState
 
@@ -34,6 +36,14 @@ class GateEvidence:
     observed: Any
     threshold: Any
     reason: str
+
+    def __post_init__(self) -> None:
+        # Numeric comparisons against NumPy-backed observations may return
+        # numpy.bool_. Keep the public decision evidence JSON-native.
+        if isinstance(self.passed, np.bool_):
+            object.__setattr__(self, "passed", bool(self.passed))
+        elif not isinstance(self.passed, bool):
+            raise TypeError("gate evidence passed must be a boolean")
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,9 +105,7 @@ class RegimeTransitionState:
             if snapshot.bar_index == self.processed_bar_index:
                 return self
             if snapshot.bar_index != self.processed_bar_index + 1:
-                raise ValueError(
-                    "incremental regime snapshots must be contiguous and time-ordered"
-                )
+                raise ValueError("incremental regime snapshots must be contiguous and time-ordered")
 
         raw_state = snapshot.state
         if self.processed_bar_index is None:

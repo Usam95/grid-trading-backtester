@@ -50,15 +50,35 @@ POOL_IDLE_WALL_CATEGORY = "pool_startup_dispatch_idle"
 ELAPSED_SCOPE_DEFINITIONS = {
     "serial_trial_body_through_seal/v1": {
         "includes": ["trial execution", "coordinator processing through durable seal"],
-        "excludes": ["queue wait before trial claim", "dispatch", "pipe wait", "result receipt"],
+        "excludes": [
+            "queue wait before trial claim",
+            "dispatch",
+            "pipe wait",
+            "result receipt",
+        ],
     },
     "process_worker_function_through_staging/v1": {
         "includes": ["worker function from task start through artifact staging"],
-        "excludes": ["queue wait", "dispatch", "pipe wait", "result receipt", "coordinator processing"],
+        "excludes": [
+            "queue wait",
+            "dispatch",
+            "pipe wait",
+            "result receipt",
+            "coordinator processing",
+        ],
     },
     "process_worker_plus_post_receipt_coordinator/v1": {
-        "includes": ["worker function elapsed", "coordinator callback after result receipt through artifact seal"],
-        "excludes": ["queue wait", "dispatch", "pipe wait", "result receipt latency", "final diagnostic write"],
+        "includes": [
+            "worker function elapsed",
+            "coordinator callback after result receipt through artifact seal",
+        ],
+        "excludes": [
+            "queue wait",
+            "dispatch",
+            "pipe wait",
+            "result receipt latency",
+            "final diagnostic write",
+        ],
     },
 }
 
@@ -155,18 +175,14 @@ class ResearchTimingRecorder:
                 float(getattr(timing, "compiled_matcher_execution_seconds", 0.0)), 0.0
             ),
             "compiled_match_result_projection_seconds": max(
-                float(
-                    getattr(timing, "compiled_match_result_projection_seconds", 0.0)
-                ),
+                float(getattr(timing, "compiled_match_result_projection_seconds", 0.0)),
                 0.0,
             ),
             "compiled_match_calls": max(
                 int(getattr(timing, "compiled_match_calls", 0)), 0
             ),
             "compiled_small_order_reference_seconds": max(
-                float(
-                    getattr(timing, "compiled_small_order_reference_seconds", 0.0)
-                ),
+                float(getattr(timing, "compiled_small_order_reference_seconds", 0.0)),
                 0.0,
             ),
             "compiled_small_order_reference_calls": max(
@@ -196,7 +212,9 @@ class ResearchTimingRecorder:
         ):
             if isinstance(source, dict):
                 target.update({str(k): max(int(v), 0) for k, v in source.items()})
-        self._engine_timings = dict(diagnostics.get("engine_timings", self._engine_timings))
+        self._engine_timings = dict(
+            diagnostics.get("engine_timings", self._engine_timings)
+        )
         intervals = diagnostics.get("wall_intervals")
         if isinstance(intervals, list):
             self._wall_intervals = [list(item) for item in intervals]
@@ -225,7 +243,9 @@ class ResearchTimingRecorder:
         if process_elapsed_seconds is not None:
             self._process_elapsed_seconds = max(float(process_elapsed_seconds), 0.0)
         if end_to_end_elapsed_seconds is not None:
-            self._end_to_end_elapsed_seconds = max(float(end_to_end_elapsed_seconds), 0.0)
+            self._end_to_end_elapsed_seconds = max(
+                float(end_to_end_elapsed_seconds), 0.0
+            )
         if peak_working_set_bytes is not None:
             self.update_peak_working_set(peak_working_set_bytes)
         if self._worker_elapsed_seconds is None:

@@ -95,6 +95,7 @@ export type ResearchGridTradeBarsResponse =
   | components["schemas"]["ResearchGridTradeBarsComputed"]
   | components["schemas"]["ResearchGridTradeBarsUnavailable"];
 export type ResearchCandidateEvidence = components["schemas"]["ResearchCandidateEvidence"];
+export type Ticket16CandidateEvidenceJob = components["schemas"]["Ticket16CandidateEvidenceJob"];
 export type ResearchEvidenceAuditRecord = components["schemas"]["ResearchEvidenceAuditRecord"];
 export type ResearchCandidateRobustnessEvidence = components["schemas"]["ResearchCandidateRobustnessEvidence"];
 export type ResearchCandidateGate = components["schemas"]["ResearchCandidateGate"];
@@ -238,6 +239,28 @@ export interface ResearchResultsPort {
     ordinal: number,
     resultId: string,
   ): Promise<ResearchCandidateEvidence>;
+  /** Loads Ticket 16 lifecycle state for the exact selected Search result. */
+  getTicket16CandidateEvidenceJob(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<Ticket16CandidateEvidenceJob>;
+  /** Starts or reattaches to the backend-owned Ticket 16 job for one candidate. */
+  createTicket16CandidateEvidenceJob(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+  ): Promise<Ticket16CandidateEvidenceJob>;
+  /** Requests cancellation for the exact selected candidate's Ticket 16 job. */
+  cancelTicket16CandidateEvidenceJob(
+    projectId: string,
+    jobId: string,
+    ordinal: number,
+    resultId: string,
+    expectedJobId: string,
+  ): Promise<Ticket16CandidateEvidenceJob>;
   compareSearchCandidates(
     projectId: string,
     request: ResearchCandidateComparisonRequest,
@@ -297,6 +320,9 @@ export function isResearchResultsPort(port: ResearchProjectPort): port is Resear
     typeof candidate.getSearchResultBars === "function" &&
     typeof candidate.getCandidateEvidence === "function" &&
     typeof candidate.submitCandidateRobustnessJob === "function" &&
+    typeof candidate.getTicket16CandidateEvidenceJob === "function" &&
+    typeof candidate.createTicket16CandidateEvidenceJob === "function" &&
+    typeof candidate.cancelTicket16CandidateEvidenceJob === "function" &&
     typeof candidate.compareSearchCandidates === "function";
 }
 

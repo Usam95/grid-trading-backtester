@@ -233,13 +233,11 @@ def _accumulate_staged_phase_diagnostics(
         },
     )
     phase["batch_count"] += 1
-    phase["parallel_batch_wall_seconds"] += max(
-        float(parallel_batch_wall_seconds), 0.0
-    )
+    phase["parallel_batch_wall_seconds"] += max(float(parallel_batch_wall_seconds), 0.0)
     for key, value in (batch.get("worker_cache_diagnostics") or {}).items():
-        phase["worker_cache_diagnostics"][str(key)] = (
-            phase["worker_cache_diagnostics"].get(str(key), 0) + int(value)
-        )
+        phase["worker_cache_diagnostics"][str(key)] = phase[
+            "worker_cache_diagnostics"
+        ].get(str(key), 0) + int(value)
     pool = phase["pool"]
     for key, value in batch.items():
         if key in {"worker_cache_diagnostics", "diagnostics", *_WALL_BATCH_KEYS}:
@@ -271,7 +269,7 @@ def _merge_process_diagnostics(
     current: dict[str, Any] | None, incoming: dict[str, Any]
 ) -> dict[str, Any]:
     """Keep one stage-local process summary without nested cumulative trials."""
-    result = {
+    result: dict[str, Any] = {
         key: incoming.get(key, (current or {}).get(key))
         for key in ("mode", "allocation_tracing_enabled", "process_memory_metric")
         if key in incoming or key in (current or {})
@@ -362,10 +360,7 @@ def _accumulate_process_summary(
     summary["active_workers_high_water"] = max(
         summary["active_workers_high_water"],
         int(
-            batch.get(
-                "active_workers_high_water", batch.get("active_workers", 0)
-            )
-            or 0
+            batch.get("active_workers_high_water", batch.get("active_workers", 0)) or 0
         ),
     )
     memory = summary["memory"]
@@ -1016,9 +1011,7 @@ class ResearchSearchApplicationService:
             peak_memory = max(int(getattr(result, "peak_memory_bytes", 0)), 0)
             if result.status == "COMPLETED":
                 timing = ResearchTimingRecorder(
-                    elapsed_scope_id=(
-                        "process_worker_plus_post_receipt_coordinator/v1"
-                    )
+                    elapsed_scope_id=("process_worker_plus_post_receipt_coordinator/v1")
                 )
                 timing.merge(getattr(result, "diagnostics", None))
                 parent_started = time.perf_counter()
@@ -1027,13 +1020,18 @@ class ResearchSearchApplicationService:
                     raise ResearchSearchProgressError(
                         f"worker completed trial {result.ordinal} without an artifact reference"
                     )
-                with _coordinator_leaf(
-                    coordinator_leaves,
-                    "coordinator_artifact_verification",
-                    enabled=record_wall_intervals,
-                ), timing.phase("verification"):
+                with (
+                    _coordinator_leaf(
+                        coordinator_leaves,
+                        "coordinator_artifact_verification",
+                        enabled=record_wall_intervals,
+                    ),
+                    timing.phase("verification"),
+                ):
                     record = read_staged_artifact(
-                        reference, expected_job_id=job_id, expected_ordinal=result.ordinal
+                        reference,
+                        expected_job_id=job_id,
+                        expected_ordinal=result.ordinal,
                     )
                     timing.update_counts(
                         artifact_sections=len(record.get("sections", {}))
@@ -1088,7 +1086,9 @@ class ResearchSearchApplicationService:
                         update={
                             "status": "FAILED",
                             "engine_configuration_identity": result.engine_configuration_identity,
-                            "execution_identity": getattr(result, "execution_identity", None),
+                            "execution_identity": getattr(
+                                result, "execution_identity", None
+                            ),
                             "execution_state": "failed",
                             "result_summary": copy.deepcopy(record["summary"]),
                             "error": mismatch,
@@ -1123,17 +1123,22 @@ class ResearchSearchApplicationService:
                         "status": "COMPLETED",
                         "execution_state": "executed",
                         "engine_configuration_identity": result.engine_configuration_identity,
-                        "execution_identity": getattr(result, "execution_identity", None),
+                        "execution_identity": getattr(
+                            result, "execution_identity", None
+                        ),
                         "result": None,
                         "result_summary": copy.deepcopy(record["summary"]),
                         "diagnostics": getattr(result, "diagnostics", None) or {},
                     }
                 )
-                with _coordinator_leaf(
-                    coordinator_leaves,
-                    "coordinator_durable_persistence",
-                    enabled=record_wall_intervals,
-                ), timing.phase("persistence"):
+                with (
+                    _coordinator_leaf(
+                        coordinator_leaves,
+                        "coordinator_durable_persistence",
+                        enabled=record_wall_intervals,
+                    ),
+                    timing.phase("persistence"),
+                ):
                     with SqliteStudioRunStore(database) as store:
                         updated = store.seal_research_search_trial(
                             job_id,
@@ -1155,19 +1160,21 @@ class ResearchSearchApplicationService:
                     worker_elapsed_seconds=worker_elapsed,
                     process_elapsed_seconds=worker_elapsed,
                     end_to_end_elapsed_seconds=(
-                        worker_elapsed
-                        + (time.perf_counter() - parent_started)
+                        worker_elapsed + (time.perf_counter() - parent_started)
                     ),
                     peak_working_set_bytes=max(
                         peak_memory,
                         current_process_peak_working_set_bytes(),
                     ),
                 )
-                with _coordinator_leaf(
-                    coordinator_leaves,
-                    "coordinator_durable_persistence",
-                    enabled=record_wall_intervals,
-                ), SqliteStudioRunStore(database) as store:
+                with (
+                    _coordinator_leaf(
+                        coordinator_leaves,
+                        "coordinator_durable_persistence",
+                        enabled=record_wall_intervals,
+                    ),
+                    SqliteStudioRunStore(database) as store,
+                ):
                     stored = store.record_research_search_trial_diagnostics(
                         job_id,
                         result.ordinal,
@@ -1209,9 +1216,7 @@ class ResearchSearchApplicationService:
                 completed_results += 1
             elif result.status == "FAILED":
                 timing = ResearchTimingRecorder(
-                    elapsed_scope_id=(
-                        "process_worker_plus_post_receipt_coordinator/v1"
-                    )
+                    elapsed_scope_id=("process_worker_plus_post_receipt_coordinator/v1")
                 )
                 timing.merge(getattr(result, "diagnostics", None))
                 parent_started = time.perf_counter()
@@ -1243,8 +1248,7 @@ class ResearchSearchApplicationService:
                     worker_elapsed_seconds=worker_elapsed,
                     process_elapsed_seconds=worker_elapsed,
                     end_to_end_elapsed_seconds=(
-                        worker_elapsed
-                        + (time.perf_counter() - parent_started)
+                        worker_elapsed + (time.perf_counter() - parent_started)
                     ),
                     peak_working_set_bytes=max(
                         peak_memory,
@@ -1331,9 +1335,7 @@ class ResearchSearchApplicationService:
                 tasks,
                 should_cancel=cancelled,
                 on_progress=on_worker_progress,
-                on_result=(
-                    on_result_timed if record_wall_intervals else on_result
-                ),
+                on_result=(on_result_timed if record_wall_intervals else on_result),
             )
             pool_ended = time.perf_counter() if record_wall_intervals else None
         except ResearchSearchIdentityMismatch:
@@ -1575,9 +1577,12 @@ class ResearchSearchApplicationService:
                                 "error": mismatch,
                                 "diagnostics": timing.finalize(
                                     status="FAILED",
-                                    worker_elapsed_seconds=time.perf_counter() - trial_started,
-                                    process_elapsed_seconds=time.perf_counter() - trial_started,
-                                    end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                                    worker_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
+                                    process_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
+                                    end_to_end_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
                                     peak_working_set_bytes=current_process_peak_working_set_bytes(),
                                 ),
                             }
@@ -1625,9 +1630,12 @@ class ResearchSearchApplicationService:
                                 "error": mismatch,
                                 "diagnostics": timing.finalize(
                                     status="FAILED",
-                                    worker_elapsed_seconds=time.perf_counter() - trial_started,
-                                    process_elapsed_seconds=time.perf_counter() - trial_started,
-                                    end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                                    worker_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
+                                    process_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
+                                    end_to_end_elapsed_seconds=time.perf_counter()
+                                    - trial_started,
                                     peak_working_set_bytes=current_process_peak_working_set_bytes(),
                                 ),
                             }
@@ -1709,7 +1717,9 @@ class ResearchSearchApplicationService:
                             expected_trial=sealed,
                             sections_to_verify=ARTIFACT_IDENTITY_SECTIONS,
                         )
-                    timing.update_raw_bytes(result=artifact_record["result_byte_length"])
+                    timing.update_raw_bytes(
+                        result=artifact_record["result_byte_length"]
+                    )
                     timing.update_compressed_bytes(
                         artifact=sum(
                             item["byte_length"]
@@ -1726,7 +1736,8 @@ class ResearchSearchApplicationService:
                             status=sealed.status,
                             worker_elapsed_seconds=time.perf_counter() - trial_started,
                             process_elapsed_seconds=time.perf_counter() - trial_started,
-                            end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                            end_to_end_elapsed_seconds=time.perf_counter()
+                            - trial_started,
                             peak_working_set_bytes=current_process_peak_working_set_bytes(),
                         )
                     }
@@ -1746,6 +1757,8 @@ class ResearchSearchApplicationService:
                                 else None
                             ),
                         )
+                if updated is None:
+                    return
                 if _stop_after_seal_cancellation(database, job_id, updated):
                     return
                 final_diagnostics = timing.finalize(
@@ -1868,6 +1881,11 @@ class ResearchSearchApplicationService:
                 ):
                     if len(local_trials) >= local_budget:
                         break
+                    build_provenance = current.preview.build_provenance
+                    if build_provenance is None:
+                        raise ResearchSearchServiceError(
+                            "local refinement requires admitted build provenance"
+                        )
                     local_trials.append(
                         _trial_for_parameters(
                             ordinal=len(current.trials) + len(local_trials),
@@ -1879,7 +1897,7 @@ class ResearchSearchApplicationService:
                             configuration=configuration,
                             benchmark=benchmark,
                             execution_defaults=defaults,
-                            build_provenance=current.preview.build_provenance,
+                            build_provenance=build_provenance,
                             seen_identities=seen_identities,
                             neighborhood_id=decision.get("neighborhood_id"),
                             neighborhood_decision="entered from hard-gated development seed",
@@ -2184,8 +2202,7 @@ class ResearchSearchApplicationService:
                         aggregate_parallel,
                         current.stage,
                         diagnostics,
-                        parallel_batch_wall_seconds=time.perf_counter()
-                        - phase_started,
+                        parallel_batch_wall_seconds=time.perf_counter() - phase_started,
                     )
                     aggregate_parallel.update(
                         {
@@ -2212,9 +2229,9 @@ class ResearchSearchApplicationService:
                             "active_workers_high_water": process_summary[
                                 "active_workers_high_water"
                             ],
-                            "memory_high_water_bytes": process_summary[
-                                "memory"
-                            ]["per_process_lifetime_peak_working_set_bytes"],
+                            "memory_high_water_bytes": process_summary["memory"][
+                                "per_process_lifetime_peak_working_set_bytes"
+                            ],
                             "process_message_bytes": process_summary[
                                 "process_message_bytes"
                             ],
@@ -2354,9 +2371,7 @@ class ResearchSearchApplicationService:
                         "staged_phases": staged_phase_diagnostics,
                     }
                     if "process_summary" in aggregate_parallel:
-                        diagnostics["process"] = aggregate_parallel[
-                            "process_summary"
-                        ]
+                        diagnostics["process"] = aggregate_parallel["process_summary"]
                     store.save_research_search_job(
                         final.model_copy(
                             update={
@@ -2590,9 +2605,12 @@ class ResearchSearchApplicationService:
                                     ],
                                     "diagnostics": timing.finalize(
                                         status="REUSED",
-                                        worker_elapsed_seconds=time.perf_counter() - trial_started,
-                                        process_elapsed_seconds=time.perf_counter() - trial_started,
-                                        end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                                        worker_elapsed_seconds=time.perf_counter()
+                                        - trial_started,
+                                        process_elapsed_seconds=time.perf_counter()
+                                        - trial_started,
+                                        end_to_end_elapsed_seconds=time.perf_counter()
+                                        - trial_started,
                                         peak_working_set_bytes=current_process_peak_working_set_bytes(),
                                     ),
                                 }
@@ -2716,6 +2734,8 @@ class ResearchSearchApplicationService:
                                 request,
                                 defaults,
                                 symbol=selection.symbol,
+                                base_asset=selection.base_asset,
+                                quote_asset=selection.quote_asset,
                             ).effective_identity
                         )
                     if actual_engine_identity != expected_engine_identity:
@@ -2873,7 +2893,9 @@ class ResearchSearchApplicationService:
                             expected_trial=sealed,
                             sections_to_verify=ARTIFACT_IDENTITY_SECTIONS,
                         )
-                    timing.update_raw_bytes(result=artifact_record["result_byte_length"])
+                    timing.update_raw_bytes(
+                        result=artifact_record["result_byte_length"]
+                    )
                     timing.update_compressed_bytes(
                         artifact=sum(
                             item["byte_length"]
@@ -2890,7 +2912,8 @@ class ResearchSearchApplicationService:
                             status=sealed.status,
                             worker_elapsed_seconds=time.perf_counter() - trial_started,
                             process_elapsed_seconds=time.perf_counter() - trial_started,
-                            end_to_end_elapsed_seconds=time.perf_counter() - trial_started,
+                            end_to_end_elapsed_seconds=time.perf_counter()
+                            - trial_started,
                             peak_working_set_bytes=current_process_peak_working_set_bytes(),
                         )
                     }
@@ -2961,9 +2984,7 @@ class ResearchSearchApplicationService:
                         **RESEARCH_CACHE.scope_diagnostics(cache_scope),
                         **parallel_diagnostics.pop("worker_cache_diagnostics", {}),
                     }
-                    process_diagnostics = parallel_diagnostics.pop(
-                        "diagnostics", None
-                    )
+                    process_diagnostics = parallel_diagnostics.pop("diagnostics", None)
                     updates: dict[str, Any] = {
                         "cache_diagnostics": cache_diagnostics,
                         "updated_at": datetime.now(timezone.utc),

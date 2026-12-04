@@ -42,7 +42,7 @@ class ATRSpacing:
         step = self.atr_mult * atr
         if step <= 0:
             return list(np.linspace(lower, upper, n))
-        levels = []
+        levels: list[float] = []
         p = lower
         while p <= upper and len(levels) < n:
             levels.append(p)
