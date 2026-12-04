@@ -11,12 +11,18 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Sequence
 
+from gridlab.canonical._identity import content_identity
 from gridlab.config.config import BacktestConfig
 from gridlab.config.models import GridConfig
 from gridlab.config.regime import RegimeAdaptationConfig
 from gridlab.core.enums import Side
 from gridlab.core.models import Candle
-from gridlab.indicators.regime import RegimeIndicatorSnapshot, classify_regime_snapshots
+from gridlab.indicators.regime import (
+    REGIME_CLASSIFIER_VERSION,
+    REGIME_SNAPSHOT_SCHEMA_VERSION,
+    RegimeIndicatorSnapshot,
+    classify_regime_snapshots,
+)
 from gridlab.strategy.base import StrategyContext
 from gridlab.strategy.policies.base import FilterPolicy, GridPlan, RecenterPolicy
 from gridlab.strategy.regime_transition import (
@@ -24,6 +30,10 @@ from gridlab.strategy.regime_transition import (
     RegimeTransitionDecision,
     RegimeTransitionState,
     decide_regime_transition_incremental,
+)
+
+_VALID_REGIME_STATES = frozenset(
+    {"RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "UNCERTAIN"}
 )
 
 
@@ -97,10 +107,64 @@ class RegimeAwareTransitionPolicy(FilterPolicy, RecenterPolicy):
         return self.transition_state
 
     def allow(self, side: Side, ctx: StrategyContext) -> bool:
-        state = ctx.candle.extra.get("regime_state")
-        if state in {"TREND_DOWN", "UNCERTAIN"} and side is Side.BUY:
+        if side is not Side.BUY:
+            return True
+        matched = self._matching_snapshot(ctx)
+        if matched is None:
             return False
-        return True
+        state, _snapshot = matched
+        return state not in {"TREND_DOWN", "UNCERTAIN"}
+
+    def _matching_snapshot(
+        self, ctx: StrategyContext
+    ) -> tuple[str, RegimeIndicatorSnapshot] | None:
+        snapshot = self.snapshot_for(ctx.bar_index)
+        if (
+            snapshot is None
+            or snapshot.schema_version != REGIME_SNAPSHOT_SCHEMA_VERSION
+            or snapshot.classifier_version != REGIME_CLASSIFIER_VERSION
+            or snapshot.bar_index != ctx.bar_index
+            or snapshot.timestamp != ctx.candle.timestamp
+            or snapshot.state not in _VALID_REGIME_STATES
+        ):
+            return None
+        if "regime_state" in ctx.candle.extra:
+            explicit_state = ctx.candle.extra["regime_state"]
+            if (
+                not isinstance(explicit_state, str)
+                or explicit_state not in _VALID_REGIME_STATES
+                or explicit_state != snapshot.state
+            ):
+                return None
+        return snapshot.state, snapshot
+
+    def replacement_buy_denial(self, ctx: StrategyContext) -> dict[str, str | int] | None:
+        """Return deterministic evidence only for this policy's BUY refusal."""
+        matched = self._matching_snapshot(ctx)
+        if matched is None:
+            return None
+        state, snapshot = matched
+        if state not in {"TREND_DOWN", "UNCERTAIN"}:
+            return None
+        bar_index = ctx.bar_index
+        reason = "adaptation_policy_blocks_exposure_increasing_buy"
+        decision = {
+            "policy_id": "regime-aware-filter/v1",
+            "reason": reason,
+            "observed_state": str(state),
+            "bar_index": bar_index,
+            "classifier_version": snapshot.classifier_version,
+            "policy_config_id": self.regime.fingerprint,
+            "snapshot_identity": content_identity("regime-indicator-snapshot/v1", snapshot),
+        }
+        decision["policy_decision_id"] = content_identity(
+            "regime-filter-decision/v1",
+            {
+                **decision,
+                "side": "BUY",
+            },
+        )
+        return decision
 
     def should_recenter(self, plan: GridPlan, ctx: StrategyContext) -> bool:
         # The strategy owns the guarded transition state machine. This hook is

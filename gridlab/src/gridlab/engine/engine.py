@@ -722,6 +722,8 @@ class BacktestEngine:
         def apply_actions(
             actions: list[EngineAction], candle: Candle, idx: int, created_bar: int
         ) -> None:
+            if accounting is not None:
+                accounting.begin_order_batch(idx)
             for a in actions:
                 if a.type is ActionType.PLACE_ORDER:
                     place_order(a, candle, idx, created_bar)
@@ -732,6 +734,12 @@ class BacktestEngine:
                         cancel_order(oid, idx, candle.timestamp)
                 elif a.type is ActionType.FLATTEN:
                     _flatten(candle, idx)
+                elif a.type is ActionType.SUPPRESS_REPLACEMENT and accounting is not None:
+                    accounting.suppress_replacement(
+                        a.replacement_suppression, event_time=DomainTime(candle.timestamp)
+                    )
+            if accounting is not None:
+                accounting.end_order_batch()
 
         def _flatten(candle: Candle, idx: int) -> None:
             net = ledger.net_qty

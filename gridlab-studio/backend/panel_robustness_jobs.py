@@ -36,7 +36,7 @@ from gridlab.research.development_holdout import (
 
 
 PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = (
-    "gridlab/ticket-59/development-only-panel-robustness-job/v7"
+    "gridlab/ticket-59/development-only-panel-robustness-job/v8"
 )
 TARGET_INTERVAL = "1d"
 SOURCE_INTERVAL = "1m"

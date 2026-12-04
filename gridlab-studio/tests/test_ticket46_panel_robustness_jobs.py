@@ -1286,7 +1286,7 @@ def test_ticket59_panel_identity_cannot_reuse_ticket46_full_window_cache(
     ticket46_identity = identity_for(resolved)
 
     assert development_only_identity.code == (
-        "gridlab/ticket-59/development-only-panel-robustness-job/v7"
+        "gridlab/ticket-59/development-only-panel-robustness-job/v8"
     )
     assert development_only_identity.cache_key != ticket46_identity.cache_key
 

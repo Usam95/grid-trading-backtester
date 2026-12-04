@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from dataclasses import replace
 import sqlite3
 
 import pytest
@@ -128,6 +129,9 @@ def test_legacy_v1_batch_and_projection_fingerprints_remain_compatible() -> None
             "last_invariants": projection.last_invariants,
         },
     )
+    bar_tagged = replace(legacy_batch, source_bar_index=7)
+    assert bar_tagged.batch_id == legacy_batch.batch_id
+    assert apply_posting_batch(AllocationProjection.initial(RUN_ID, ALLOCATION_ID), bar_tagged).fingerprint == projection.fingerprint
 
 
 def test_historical_managed_order_v2_identity_and_projection_fingerprint_remain_golden() -> None:
