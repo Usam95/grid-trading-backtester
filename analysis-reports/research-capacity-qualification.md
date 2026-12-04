@@ -3,9 +3,9 @@
 - Qualification schema: `research-capacity-qualification/v1`
 - Boundary schema: `research-capacity-boundaries/v1`
 - Workload declaration: `research-capacity-workloads/v1`
-- Report identity: `sha256:e28a64d9d3ed07c7624bf62c93ba52f4190bfd2ccc1b9cbe35949f5f3765afc7`
+- Report identity: `sha256:35c7d5d77a8830fefc62d5d066a96189fef4a74582e69526bf116f0ab817bc12`
 - Workstation identity: `sha256:9139b69176fd9203bf2e25aa3f2ca1c328694740621dbf105a988fe3c65724aa`
-- Capacity-scope identity: `sha256:4c223ea2a6f9b82c6ca626135481f9b2bb319a3de4c85beef2df7ebe16073553`
+- Capacity-scope identity: `sha256:8a65def8b9a1662b2b102a40a1d94a66469fc0ed1f81103475d45038cb02caf2`
 - Decision: **BOUNDED**
 
 This is a bounded local research-capacity decision. Capacity evidence is not profitability evidence, does not validate a strategy, and grants no Paper, Testnet, live, or real-funds authority.
@@ -29,23 +29,23 @@ Ticket 79's expensive raw measurements are retained with their source/report ide
 
 | Evidence | Measurement | Interpretation |
 | --- | ---: | --- |
-| Warm 93,000-bar canonical replay | 0.821807s; RSS 475385856 B | Ticket 79 raw measurement; exact current-host inputs |
-| Warm 525,600-bar canonical replay | 4.795647s; RSS 1939345408 B | Ticket 79 raw measurement; exact current-host inputs |
-| 512-trial / 90-day family | 665.258471s; CPU 772.140%; memory 559943680 B | Ticket 79 raw measurement; exact current-host inputs |
-| Bounded production path | 5.866882s; 32 trials; 32 artifact bindings | current scoped implementation |
+| Warm 93,000-bar canonical replay | 0.757166s; RSS 475598848 B | Ticket 79 raw measurement; exact current-host inputs |
+| Warm 525,600-bar canonical replay | 4.813599s; RSS 1941184512 B | Ticket 79 raw measurement; exact current-host inputs |
+| 512-trial / 90-day family | 715.507138s; CPU 766.272%; memory 560963584 B | Ticket 79 raw measurement; exact current-host inputs |
+| Bounded production path | 5.666671s; 32 trials; 32 artifact bindings | current scoped implementation |
 | Restart/cache reuse | executed 0; reused 32; cache reuse `True` | proven |
-| Artifact sealing / disk growth | 0.377076s; 25579520 B | raw staged evidence |
-| Heartbeat | max 936.260 ms vs 50.0 ms target | bounded lifecycle policy; target missed |
-| Lifecycle metadata | full snapshot 7,744 B; Ticket 81 operator projection 91,557 B | polling uses compact projection; full snapshot target not supported |
-| Cancellation / retry | 66.278 ms; worker retry `True` | proven in predecessor controls |
+| Artifact sealing / disk growth | 0.298822s; 25579520 B | raw staged evidence |
+| Heartbeat | max 1661.683 ms vs 50.0 ms target | bounded lifecycle policy; target missed |
+| Lifecycle metadata | full snapshot 7,744 B; Ticket 81 operator projection 91,511 B | polling uses compact projection; full snapshot target not supported |
+| Cancellation / retry | 63.400 ms; worker retry `True` | proven in predecessor controls |
 
 ## Identity and reuse rules
 
-Ticket 79 raw report `sha256:9696253035eff4fd5925470b1d24eff596b05f7fd51cab99aa02398ae7dc5901` is the source-bound predecessor input to this Ticket 92 qualification. Its workstation `sha256:9139b69176fd9203bf2e25aa3f2ca1c328694740621dbf105a988fe3c65724aa`, source revision `64c7293dbb119822c0c3cae2e5a496f053d1868b`, capacity-scope identity `sha256:4c223ea2a6f9b82c6ca626135481f9b2bb319a3de4c85beef2df7ebe16073553`, and dependency identity `sha256:6de9f27afd4830b1cc03ce9a3072db00b5b17df1e86fccd88c5e6f57fff534b5` match the current qualification inputs. Here, `predecessor` describes pipeline order, not a measurement from a prior workstation. The Ticket 79 benchmark uses a deterministic synthetic fixture; Ticket 59's candidate evidence uses the checksum-verified production archive.
+Ticket 79 raw report `sha256:d7cb111190a4b8bc013f5219c043223bc6982166e248da493dff17e3b210c7b2` is the source-bound predecessor input to this Ticket 92 qualification. Its workstation `sha256:9139b69176fd9203bf2e25aa3f2ca1c328694740621dbf105a988fe3c65724aa`, source revision `1e3286e7476358e01c18317fa291c0c1c61b181d`, capacity-scope identity `sha256:8a65def8b9a1662b2b102a40a1d94a66469fc0ed1f81103475d45038cb02caf2`, and dependency identity `sha256:6de9f27afd4830b1cc03ce9a3072db00b5b17df1e86fccd88c5e6f57fff534b5` match the current qualification inputs. Here, `predecessor` describes pipeline order, not a measurement from a prior workstation. The Ticket 79 benchmark uses a deterministic synthetic fixture; Ticket 59's candidate evidence uses the checksum-verified production archive.
 
-- Raw measurement source revision: `64c7293dbb119822c0c3cae2e5a496f053d1868b`; Ticket 92 qualification source revision: `64c7293dbb119822c0c3cae2e5a496f053d1868b`; capacity-scope identity: `sha256:4c223ea2a6f9b82c6ca626135481f9b2bb319a3de4c85beef2df7ebe16073553`.
+- Raw measurement source revision: `1e3286e7476358e01c18317fa291c0c1c61b181d`; Ticket 92 qualification source revision: `1e3286e7476358e01c18317fa291c0c1c61b181d`; capacity-scope identity: `sha256:8a65def8b9a1662b2b102a40a1d94a66469fc0ed1f81103475d45038cb02caf2`.
 - Dependency identity: `sha256:6de9f27afd4830b1cc03ce9a3072db00b5b17df1e86fccd88c5e6f57fff534b5`; workload identity: `sha256:8d5108f70a6e0a5f8156224257d2e9597c845b29465194795f8a0b2f98a605c3`; data/input identity: `sha256:9af71ac8f337e3f5241f169f6eada0fa18fae11451b4ef0d792b10ec6a070f07`; search identity: `sha256:3208a19e1bdda12418acca33baba430dad922ecbaf5f333f6ddcd84026d335d7`.
-- Reused exact-input Ticket 79 raw report `sha256:9696253035eff4fd5925470b1d24eff596b05f7fd51cab99aa02398ae7dc5901` as the Ticket 92 predecessor input. Here `predecessor` describes pipeline order, not a prior-workstation measurement. A changed economic, engine, build, dependency, data, or search identity invalidates artifact reuse; the existing exact cache identity remains authoritative.
+- Reused exact-input Ticket 79 raw report `sha256:d7cb111190a4b8bc013f5219c043223bc6982166e248da493dff17e3b210c7b2` as the Ticket 92 predecessor input. Here `predecessor` describes pipeline order, not a prior-workstation measurement. A changed economic, engine, build, dependency, data, or search identity invalidates artifact reuse; the existing exact cache identity remains authoritative.
 - Capacity source status at measurement: `clean`. Only the declared Search source paths and `uv.lock` determine this status; unrelated documentation, frontend, test, and report edits do not mark capacity inputs dirty.
 
 ## Operational measurement scope
@@ -76,7 +76,7 @@ This qualification does not prove profitability, robustness, candidate eligibili
 - Absolute wall-clock and resource measurements are workstation-specific and must be requalified after material host, dependency, engine, or workload changes.
 - Trial-family reference parity covers ordinal 0 once per family; bar-level reference parity covers every repeated bar workload.
 - Unqualified capacity: staged-10000-full-canonical-replay was not measured.
-- Missed budget: heartbeat-latency observed 936.2600999884307 milliseconds against 50.0.
+- Missed budget: heartbeat-latency observed 1661.6831999854185 milliseconds against 50.0.
 - Ticket 92 decision is BOUNDED: only the declared workload classes are admitted before execution.
 - The full 10,000-trial canonical replay remains UNQUALIFIED and is rejected before durable job creation.
 - Heartbeat target was missed; bounded lifecycle status uses compact projections and slow/stale states rather than claiming the 50 ms target.
