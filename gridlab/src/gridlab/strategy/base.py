@@ -8,10 +8,13 @@ unit-testable and keeps the engine the single authority over state.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
 from gridlab.core.actions import EngineAction
 from gridlab.core.models import AccountState, Candle, Fill, Order
+
+if TYPE_CHECKING:
+    from gridlab.canonical.order_decisions import OrderDecisionInput
 
 
 @dataclass(slots=True)
@@ -22,6 +25,11 @@ class StrategyContext:
     open_orders: Sequence[Order]
     fills_this_bar: Sequence[Fill] = field(default_factory=tuple)
     bar_index: int = -1
+    # Exact decisions are supplied by the run boundary. Strategies must not
+    # derive canonical epochs, event identities, or allocation state from the
+    # historical candle/fill projection.
+    exact_order_decision_inputs: Sequence["OrderDecisionInput"] = field(default_factory=tuple)
+    exact_decision_mode: bool = False
 
     def indicator(self, name: str, default: float = 0.0) -> float:
         """Read a precomputed indicator value attached to the candle."""
