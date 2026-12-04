@@ -159,3 +159,21 @@ legacy repositories, and main integration remain outstanding. Historical nested
 repositories contain uncommitted changes and data and must be preserved while
 their archival/removal is assessed. No ticket acceptance box is closed by this
 checkpoint, and no production holdout or runtime authority was granted.
+
+## Verification checkpoint (2026-12-04, capacity skipped)
+
+The user directed that no more 512-candidate workloads be run and that capacity
+qualification be skipped. The in-progress capacity benchmark was stopped; its
+partial work is not a qualification result. The existing capacity report is
+bound to earlier source and is stale after the replay-accounting fixes. The
+capacity guard therefore rejects fresh Search jobs, including small searches;
+the guard has not been bypassed. Full merge verification was not run because it
+can include workloads outside the user's requested limit.
+
+Two recorded BTCEUR candidates were replayed against the read-only June 2025
+development archive. Their stored economic results matched, and projection
+accounting was available. The static quality baseline passed, as did 23 focused
+venue-quantization and panel-identity tests. The isolated Ticket 60 synthetic
+browser checks passed two tests for decision persistence and immutable handoff;
+they do not prove a fresh production Search workflow. The ticket remains claimed
+and unmerged pending a decision on the Search limitation.
