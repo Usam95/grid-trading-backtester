@@ -160,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
             "--locked",
             "--all-packages",
             "--all-groups",
+            "--extra",
+            "fast",
             "--no-editable",
         ],
     ]
