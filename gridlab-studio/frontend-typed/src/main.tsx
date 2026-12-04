@@ -2,9 +2,9 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
-import { FastApiResearchClient } from "./research/api";
+import { FastApiOperationsClient } from "./operations/api";
 import "./styles.css";
 
 createRoot(document.getElementById("root")!).render(
-  <StrictMode><App research={new FastApiResearchClient()} /></StrictMode>,
+  <StrictMode><App operations={new FastApiOperationsClient()} /></StrictMode>,
 );

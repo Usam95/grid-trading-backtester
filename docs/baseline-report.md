@@ -4,6 +4,11 @@ Status: frozen Ticket 01 baseline
 Measured: 2026-07-19  
 Canonical scope: `gridlab`, `gridlab-studio`, and the top-level verification contract
 
+> **Historical boundary:** This frozen baseline predates the 2026-12-04 removal
+> of `backtester_old`, `grid-backtest-core`, and `grid-backtest-saas` from the
+> workspace. Their nested histories and local data were removed too; the
+> boundary statements below describe the measured state at baseline time.
+
 ## Reproduce it
 
 From the top-level `backtester` repository, run exactly:
@@ -25,10 +30,9 @@ and tool identities, commands, exit codes, and duration for that invocation.
 - The top-level Git repository is the only canonical implementation boundary.
 - `gridlab` owns the engine and research foundation.
 - `gridlab-studio` owns the product, FastAPI, and Studio boundary.
-- `backtester_old`, `grid-backtest-core`, and `grid-backtest-saas` are useful
-  **read-only** characterization, requirement, and UX sources. Their nested Git
-  histories remain unchanged; they are ignored by and are not members of the
-  canonical workspace.
+- At baseline time, `backtester_old`, `grid-backtest-core`, and
+  `grid-backtest-saas` were ignored read-only characterization, requirement,
+  and UX sources. They were removed from the workspace on 2026-12-04.
 - The root `VERSION`, `.python-version`, `pyproject.toml`, and `uv.lock` identify
   the product, interpreter, dependency graph, and exact resolution.
 

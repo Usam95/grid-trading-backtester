@@ -165,7 +165,7 @@ export function ProductHeader({
           <span className="visually-hidden">{status.description}</span>
         </span>
         <a className="app-header__operations" href="/studio/#/operations">
-          Classic Studio Operations
+          Operations Studio
         </a>
       </div>
     </header>

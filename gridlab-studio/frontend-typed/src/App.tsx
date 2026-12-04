@@ -2,41 +2,15 @@ import { useEffect, useState } from "react";
 
 import type {
   OperatorControlsPresentation,
-  ResearchPort,
+  OperationsPort,
   SafetyPosturePresentation,
-} from "./research/port";
+} from "./operations/port";
 
 type OperationsView = "command-center" | "qualification" | "reconciliation" | "incidents" | "evidence-audit";
 
 type StudioRoute = { operationsView: OperationsView; researchRedirectTo?: string };
 
-export function researchV2Href(classicHash: string): string {
-  if (!classicHash.startsWith("#/research/")) return "/research-v2/";
-  const segments = classicHash.slice(2).split("/");
-  const [area, view, third, fourth] = segments;
-  const encodedId = (rawSegments: string[]) => {
-    const rawId = rawSegments.join("/");
-    try {
-      return encodeURIComponent(decodeURIComponent(rawId));
-    } catch {
-      return encodeURIComponent(rawId);
-    }
-  };
-  if (area === "research" && view === "grid-lab" && third) {
-    return `/research-v2/#/legacy/gridlab/${encodedId(segments.slice(2))}`;
-  }
-  if (area === "research" && view === "experiments" && third && third !== "jobs") {
-    return `/research-v2/#/research/runs/${encodedId(segments.slice(2))}`;
-  }
-  if (view === "experiments" && third === "jobs" && fourth) {
-    return `/research-v2/#/research/experiments/jobs/${encodedId(segments.slice(3))}`;
-  }
-  if (view === "runs" && third) {
-    return `/research-v2/#/research/runs/${encodedId(segments.slice(2))}`;
-  }
-  if (view === "evidence-audit" && third === "panel-jobs" && fourth) {
-    return `/research-v2/#/research/evidence-audit/panel-jobs/${encodedId(segments.slice(3))}`;
-  }
+export function researchV2Href(_classicHash: string): string {
   return "/research-v2/";
 }
 function parseOperationsView(value: string | undefined): OperationsView {
@@ -83,25 +57,25 @@ function Navigation({ operationsView }: { operationsView: OperationsView }) {
 }
 
 
-function OperationsWorkspace({ research, view }: { research: ResearchPort; view: OperationsView }) {
+function OperationsWorkspace({ operations, view }: { operations: OperationsPort; view: OperationsView }) {
   const [presentation, setPresentation] = useState<SafetyPosturePresentation>();
   const [controls, setControls] = useState<OperatorControlsPresentation>();
   const [error, setError] = useState<string>();
 
   useEffect(() => {
     let current = true;
-    research.getSafetyPosture()
+    operations.getSafetyPosture()
       .then((value) => current && setPresentation(value))
       .catch((reason: unknown) => current && setError(
         reason instanceof Error ? reason.message : "Safety posture unavailable",
       ));
-    research.getOperatorControls()
+    operations.getOperatorControls()
       .then((value) => current && setControls(value))
       .catch((reason: unknown) => current && setError(
         reason instanceof Error ? reason.message : "Operator controls unavailable",
       ));
     return () => { current = false; };
-  }, [research]);
+  }, [operations]);
 
   const commandCards = controls ? [
     {
@@ -301,7 +275,7 @@ function OperationsWorkspace({ research, view }: { research: ResearchPort; view:
 }
 
 
-export function App({ research }: { research: ResearchPort }) {
+export function App({ operations }: { operations: OperationsPort }) {
   const initialRoute = routeFromHash(window.location.hash);
   const [operationsView, setOperationsView] = useState<OperationsView>(initialRoute.operationsView);
   useEffect(() => {
@@ -317,5 +291,5 @@ export function App({ research }: { research: ResearchPort }) {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
-  return <div className="shell"><a className="skip-link" href="#main-content">Skip to content</a><aside><div className="brand"><span>GRIDLAB</span><strong>Operator Studio</strong></div><Navigation operationsView={operationsView} /></aside><div className="main" id="main-content" tabIndex={-1}><AuthorityHeader /><OperationsWorkspace research={research} view={operationsView} /></div></div>;
+  return <div className="shell"><a className="skip-link" href="#main-content">Skip to content</a><aside><div className="brand"><span>GRIDLAB</span><strong>Operator Studio</strong></div><Navigation operationsView={operationsView} /></aside><div className="main" id="main-content" tabIndex={-1}><AuthorityHeader /><OperationsWorkspace operations={operations} view={operationsView} /></div></div>;
 }

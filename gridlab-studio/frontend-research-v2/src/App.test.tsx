@@ -88,13 +88,13 @@ beforeEach(() => {
 });
 
 describe("Research Studio V2 shell", () => {
-  it("renders a Research-only header with a Classic Operations link and no live control", async () => {
+  it("renders a Research-only header with an Operations link and no live control", async () => {
     const { port } = fakeBackend();
     render(<App port={port} />);
 
     const header = screen.getByRole("banner");
     expect(within(header).getByText("GridLab Research Studio")).toBeTruthy();
-    const operations = within(header).getByRole("link", { name: /Classic Studio Operations/i });
+    const operations = within(header).getByRole("link", { name: "Operations Studio" });
     expect(operations.getAttribute("href")).toContain("/studio/");
     // No runtime/live activation control is present anywhere in the shell.
     expect(screen.queryByRole("button", { name: /go live|activate|start trading|paper|testnet/i })).toBeNull();

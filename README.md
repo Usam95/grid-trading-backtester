@@ -22,6 +22,8 @@ The command bootstraps the pinned `uv` version when necessary, synchronizes the
 exact committed lock without editable installs, checks version and architecture
 contracts, and runs the canonical engine and Studio suites.
 
-`backtester_old`, `grid-backtest-core`, and `grid-backtest-saas` are read-only
-characterization sources. They are not workspace members, runtime dependencies,
-or alternative authorities.
+The old `backtester_old`, `grid-backtest-core`, and `grid-backtest-saas`
+repositories were removed from the workspace on 2026-12-04, including their
+nested histories and local data archives. Older reports retain historical path
+references; they are not current source locations, runtime dependencies, or
+alternative authorities.

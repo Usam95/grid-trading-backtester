@@ -1,8 +1,11 @@
-export type OperationsConnection = {
-  state: "not_configured";
-  commandAuthority: "unavailable";
-};
+import type { components } from "../api/schema";
+
+export type SafetyPosturePresentation =
+  components["schemas"]["SafetyPosturePresentation"];
+export type OperatorControlsPresentation =
+  components["schemas"]["OperatorControlsPresentation"];
 
 export interface OperationsPort {
-  connection(): Promise<OperationsConnection>;
+  getSafetyPosture(): Promise<SafetyPosturePresentation>;
+  getOperatorControls(): Promise<OperatorControlsPresentation>;
 }

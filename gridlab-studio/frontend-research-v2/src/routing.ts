@@ -10,8 +10,6 @@ import { WORKFLOW_DESTINATIONS, type WorkflowDestination } from "./research/port
  */
 export type Route =
   | { kind: "projects" }
-  | { kind: "legacy_run"; family: "experiments" | "gridlab" | "panel" | "adaptive"; jobId: string }
-  | { kind: "legacy_invalid"; error: string }
   | {
       kind: "project";
       projectId: string;
@@ -56,49 +54,6 @@ export function parseRoute(hash: string): Route {
   const clean = hash.replace(/^#\/?/, "");
   const [pathname, query = ""] = clean.split("?", 2);
   const segments = pathname.replace(/\/+$/, "").split("/").filter(Boolean);
-
-  // Classic job links use these hashes. Preserve the exact durable job ID
-  // when a copied hash is opened in V2, without inventing a project binding.
-  if (segments[0] === "research" && (
-    (segments[1] === "experiments" && segments[2] === "jobs") || segments[1] === "runs"
-  )) {
-    const encodedId = segments[1] === "runs" ? segments[2] : segments[3];
-    const expectedLength = segments[1] === "runs" ? 3 : 4;
-    if (!encodedId || segments.length !== expectedLength) return { kind: "legacy_invalid", error: "This legacy record link is incomplete." };
-    try {
-      return { kind: "legacy_run", family: "experiments", jobId: decodeURIComponent(encodedId) };
-    } catch {
-      return { kind: "legacy_invalid", error: "This legacy record link has an invalid encoded ID." };
-    }
-  }
-
-  if (segments[0] === "legacy" && (segments[1] === "experiments" || segments[1] === "gridlab")) {
-    if (!segments[2] || segments.length !== 3) return { kind: "legacy_invalid", error: "This legacy record link is incomplete." };
-    try {
-      return { kind: "legacy_run", family: segments[1], jobId: decodeURIComponent(segments[2]) };
-    } catch {
-      return { kind: "legacy_invalid", error: "This legacy record link has an invalid encoded ID." };
-    }
-  }
-  if (segments[0] === "research" && segments[1] === "evidence-audit" && segments[2] === "panel-jobs") {
-    if (!segments[3] || segments.length !== 4) return { kind: "legacy_invalid", error: "This legacy record link is incomplete." };
-    try {
-      return { kind: "legacy_run", family: "panel", jobId: decodeURIComponent(segments[3]) };
-    } catch {
-      return { kind: "legacy_invalid", error: "This legacy record link has an invalid encoded ID." };
-    }
-  }
-  if (segments[0] === "legacy" && segments[1] === "adaptive") {
-    if (!segments[2] || segments.length !== 3) return { kind: "legacy_invalid", error: "This legacy record link is incomplete." };
-    try {
-      return { kind: "legacy_run", family: "adaptive", jobId: decodeURIComponent(segments[2]) };
-    } catch {
-      return { kind: "legacy_invalid", error: "This legacy record link has an invalid encoded ID." };
-    }
-  }
-  if (segments[0] === "legacy") {
-    return { kind: "legacy_invalid", error: "This legacy record family is not supported by this view." };
-  }
 
   if (segments[0] === "projects" && segments[1]) {
     const destination = isDestination(segments[2]) ? segments[2] : undefined;
@@ -207,10 +162,6 @@ export function researchJobHref(
 
 export function projectsHref(): string {
   return "#/projects";
-}
-
-export function legacyRunHref(family: "experiments" | "gridlab" | "panel" | "adaptive", jobId: string): string {
-  return `#/legacy/${family}/${encodeURIComponent(jobId)}`;
 }
 
 export function projectHref(projectId: string, destination?: WorkflowDestination): string {

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   benchmarkResultHref,
-  legacyRunHref,
   parseRoute,
   projectHref,
   projectsHref,
@@ -11,36 +10,6 @@ import {
 } from "./routing";
 
 describe("hash route parsing", () => {
-  it("routes exact legacy job family and ID globally, without a project", () => {
-    expect(parseRoute("#/research/experiments/jobs/old%2Fjob")).toEqual({
-      kind: "legacy_run", family: "experiments", jobId: "old/job",
-    });
-    expect(parseRoute("#/research/runs/old%2Fjob")).toEqual({
-      kind: "legacy_run", family: "experiments", jobId: "old/job",
-    });
-    expect(parseRoute("#/research/evidence-audit/panel-jobs/old%2Fpanel")).toEqual({
-      kind: "legacy_run", family: "panel", jobId: "old/panel",
-    });
-    expect(parseRoute("#/legacy/adaptive/old%2Fresearch")).toEqual({
-      kind: "legacy_run", family: "adaptive", jobId: "old/research",
-    });
-    expect(legacyRunHref("experiments", "old job/1")).toBe("#/legacy/experiments/old%20job%2F1");
-    expect(parseRoute(legacyRunHref("experiments", "old job/1"))).toEqual({
-      kind: "legacy_run", family: "experiments", jobId: "old job/1",
-    });
-    expect(parseRoute(legacyRunHref("gridlab", "run-7"))).toEqual({
-      kind: "legacy_run", family: "gridlab", jobId: "run-7",
-    });
-    expect(parseRoute("#/legacy/unknown/run-7")).toEqual({
-      kind: "legacy_invalid", error: "This legacy record family is not supported by this view.",
-    });
-    expect(parseRoute("#/legacy/gridlab/%E0%A4%A")).toEqual({
-      kind: "legacy_invalid", error: "This legacy record link has an invalid encoded ID.",
-    });
-    expect(parseRoute("#/legacy/experiments")).toEqual({
-      kind: "legacy_invalid", error: "This legacy record link is incomplete.",
-    });
-  });
   it("defaults to the projects landing", () => {
     expect(parseRoute("")).toEqual({ kind: "projects" });
     expect(parseRoute("#/")).toEqual({ kind: "projects" });

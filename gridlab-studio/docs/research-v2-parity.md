@@ -6,6 +6,15 @@ Research Studio V2 application. This is a source and test inventory, not a
 claim that the two applications have been run side by side or produce equivalent
 identities and evidence.
 
+**Retirement update (2026-12-04):** Per the user's follow-up direction, the old
+vanilla Studio, V2 historical-record compatibility screen, frontend route
+adapters, and `/api/studio/legacy/*` read endpoints have been removed. Sections
+below that describe those adapters record the state when this inventory was
+written and are not current behavior. Old V1 bookmarks no longer resolve to a
+historical record in V2. The Classic/V2 comparison fixtures and browser runners
+were also removed after parity was waived; test references below describe the
+historical audit run only.
+
 The original Ticket 61 required parity for every accepted current Research capability,
 including equivalent requests, identities, durable artifacts, gate outcomes,
 and preserved deep links before the old paths are removed. A V2 component or a
@@ -89,7 +98,10 @@ The Ticket 61 feature worktree does not contain `backtester_old`,
 `grid-backtest-core`, or `grid-backtest-saas`. A read-only inventory found them
 as ignored nested Git repositories in the sibling checkout
 `C:\Users\W4TV5V8\PROJECTS\Codex\backtester`; they are not files tracked by the
-canonical parent repository. The sizes below exclude nested `.git`, caches, and
+canonical parent repository. A later user-directed cleanup removed all three
+directories from that checkout on 2026-12-04, including nested histories,
+uncommitted source changes, and local data. The sizes and statuses below were
+measured before that deletion. The figures exclude nested `.git`, caches, and
 `node_modules` from source size; the separate history size is included for
 removal-risk visibility.
 
@@ -110,13 +122,12 @@ overview `CODE.md`, `TEACH_SKILL_PROMPT.md`, and historical reports/specs under
 migration findings. Preserve historical findings or move them with a stable
 archive link; do not make those reports appear to describe current runtime.
 
-Ticket 61 is a frontend parity-gated retirement ticket. Its non-goals say not to
-remove historical artifacts or production archive data. Directory deletion is
-not a normal parent-repository diff because these are ignored nested repos. Any
-separate later archival/removal task must first review nested Git history and
-dirty work, decide how to retain runs/logs/reports and SaaS market data, and
-check all historical source citations. No legacy directory was changed or
-deleted for this matrix.
+Ticket 61 was a frontend parity-gated retirement ticket. Its original non-goals
+said not to remove historical artifacts or production archive data. The later
+user-directed cleanup removed the three ignored repositories after reviewing
+their histories, dirty work, local reports, and data inventory. Historical
+source citations in this report remain as evidence of the prior audit; they do
+not imply those directories are still available.
 
 ## Verification state
 

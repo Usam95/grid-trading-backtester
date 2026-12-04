@@ -3,6 +3,13 @@
 > **Purpose of this file:** Persistent context for AI coding sessions. Read this before making any changes.
 > Last updated: 2026-06-07.
 
+> **Historical snapshot:** This document describes the former legacy project
+> layout and priorities as of 2026-06-07. The `backtester_old`,
+> `grid-backtest-core`, and `grid-backtest-saas` repositories were removed from
+> the workspace on 2026-12-04, including their nested histories and local data.
+> Treat the paths and status claims below as historical context, not current
+> architecture or available source trees.
+
 ---
 
 ## 1. Purpose of this Repository
@@ -595,7 +602,7 @@ This is a Python algorithmic trading project split into three folders:
 | `grid-backtest-core/` | Active development ⭐ | Pure Python backtesting library (no I/O, no exchange) |
 | `grid-backtest-saas/` | Secondary priority | FastAPI + Next.js SaaS wrapper around core |
 
-**The current priority is `grid-backtest-core`.**
+**The priority stated in this 2026-06-07 snapshot was `grid-backtest-core`.**
 
 Key architecture rule: **Core has zero I/O and zero exchange knowledge.** It accepts a pandas DataFrame, returns a `BacktestResult`. Everything else (file loading, YAML config, web framework, DB, exchange API) belongs in the app layers.
 
