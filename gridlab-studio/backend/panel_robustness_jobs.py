@@ -6,7 +6,7 @@ import copy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from backend.schemas import (
     PanelRobustnessCandidateBinding,
@@ -17,7 +17,7 @@ from backend.schemas import (
 )
 from gridlab.canonical._identity import content_identity
 from gridlab.core.models import Candle
-from gridlab.data.binance_panel import load_production_analysis_snapshot_candles
+from gridlab.data.binance_panel import iter_production_analysis_snapshot_candles
 from gridlab.data.derived_interval import derived_interval_identity
 from gridlab.research.panel_robustness import (
     EvidenceCancelled,
@@ -36,7 +36,7 @@ from gridlab.research.development_holdout import (
 
 
 PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = (
-    "gridlab/ticket-59/development-only-panel-robustness-job/v6"
+    "gridlab/ticket-59/development-only-panel-robustness-job/v7"
 )
 TARGET_INTERVAL = "1d"
 SOURCE_INTERVAL = "1m"
@@ -716,7 +716,7 @@ def resample_panel_minutes(
     partition_identities: list[str],
     start: datetime,
     end: datetime,
-    candles: list[Any],
+    candles: Iterable[Any],
     contract: dict[str, Any],
 ) -> dict[str, Any]:
     records: list[dict[str, Any]] = []
@@ -731,19 +731,40 @@ def resample_panel_minutes(
         expected_bucket_starts.append(cursor)
         cursor += bucket_size
 
-    by_bucket: dict[datetime, list[Any]] = {}
+    by_bucket: dict[datetime, dict[str, Any]] = {}
+    previous_stamp: datetime | None = None
     for candle in candles:
         stamp = candle.timestamp.astimezone(timezone.utc)
+        if previous_stamp is not None and stamp <= previous_stamp:
+            raise ValueError(
+                "panel resampling requires strictly increasing, unique minute timestamps"
+            )
+        previous_stamp = stamp
         bucket = datetime(stamp.year, stamp.month, stamp.day, tzinfo=timezone.utc)
-        by_bucket.setdefault(bucket, []).append(candle)
+        aggregate = by_bucket.get(bucket)
+        if aggregate is None:
+            by_bucket[bucket] = {
+                "count": 1,
+                "first": candle,
+                "last": candle,
+                "high": float(candle.high),
+                "low": float(candle.low),
+                "volume": float(candle.volume),
+            }
+        else:
+            aggregate["count"] += 1
+            aggregate["last"] = candle
+            aggregate["high"] = max(aggregate["high"], float(candle.high))
+            aggregate["low"] = min(aggregate["low"], float(candle.low))
+            aggregate["volume"] += float(candle.volume)
 
     for bucket_start in expected_bucket_starts:
-        bucket_candles = by_bucket.get(bucket_start, [])
+        aggregate = by_bucket.get(bucket_start)
         expected_minutes = int(bucket_size.total_seconds() // 60)
-        if not bucket_candles:
+        if aggregate is None:
             missing_bucket_starts.append(bucket_start.isoformat())
             continue
-        if len(bucket_candles) < expected_minutes:
+        if aggregate["count"] < expected_minutes:
             if (
                 bucket_start + bucket_size >= end
                 and FINAL_PARTIAL_BUCKET_POLICY == "drop"
@@ -752,19 +773,19 @@ def resample_panel_minutes(
                 continue
             # Otherwise: emit daily bar with sub-daily gap tracking
             sub_daily_gap_days += 1
-            sub_daily_gap_minutes += expected_minutes - len(bucket_candles)
+            sub_daily_gap_minutes += expected_minutes - aggregate["count"]
 
         # Emit the daily OHLCV record (for full and partial days >= 1 minute)
-        first = bucket_candles[0]
-        last = bucket_candles[-1]
+        first = aggregate["first"]
+        last = aggregate["last"]
         records.append(
             {
                 "timestamp": bucket_start.isoformat(),
                 "open": float(first.open),
-                "high": max(float(item.high) for item in bucket_candles),
-                "low": min(float(item.low) for item in bucket_candles),
+                "high": aggregate["high"],
+                "low": aggregate["low"],
                 "close": float(last.close),
-                "volume": sum(float(item.volume) for item in bucket_candles),
+                "volume": aggregate["volume"],
             }
         )
 
@@ -908,7 +929,7 @@ def build_panel_robustness_base(
         snapshot = panel_repository.create_analysis_snapshot(
             item.dataset_id, resolved.window_start, snapshot_end
         )
-        minute_candles = load_production_analysis_snapshot_candles(
+        minute_candles = iter_production_analysis_snapshot_candles(
             Path(snapshot["manifest_path"])
         )
         resampling_contract = {

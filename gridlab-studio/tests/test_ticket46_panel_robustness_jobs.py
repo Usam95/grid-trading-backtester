@@ -1197,8 +1197,8 @@ def test_ticket59_panel_input_never_snapshots_ready_locked_holdout(
 
     monkeypatch.setattr(
         pr_jobs,
-        "load_production_analysis_snapshot_candles",
-        lambda _path: development_candles,
+        "iter_production_analysis_snapshot_candles",
+        lambda _path: iter(development_candles),
     )
     resolved = ResolvedPanelRobustnessExecution(
         specification={"symbol": "BTCEUR", "initial_cash": 250.0},
@@ -1286,7 +1286,7 @@ def test_ticket59_panel_identity_cannot_reuse_ticket46_full_window_cache(
     ticket46_identity = identity_for(resolved)
 
     assert development_only_identity.code == (
-        "gridlab/ticket-59/development-only-panel-robustness-job/v6"
+        "gridlab/ticket-59/development-only-panel-robustness-job/v7"
     )
     assert development_only_identity.cache_key != ticket46_identity.cache_key
 
@@ -1418,7 +1418,7 @@ def test_ticket49_partial_day_emits_daily_bar_with_gap_tracking() -> None:
         partition_identities=["partition-a"],
         start=datetime(2025, 1, 1, tzinfo=timezone.utc),
         end=datetime(2025, 1, 4, tzinfo=timezone.utc),
-        candles=candles,
+        candles=iter(candles),
         contract={
             "kind": "production-panel-resampling/v1",
             "source_interval": "1m",
@@ -1436,6 +1436,32 @@ def test_ticket49_partial_day_emits_daily_bar_with_gap_tracking() -> None:
     assert result["calendar"]["coverage_complete"] is True
     assert result["calendar"]["sub_daily_gap_days"] == 1
     assert result["calendar"]["sub_daily_gap_minutes"] == 40
+    assert result["records"] == [
+        {
+            "timestamp": "2025-01-01T00:00:00+00:00",
+            "open": 100.0,
+            "high": 1539.0,
+            "low": 100.0,
+            "close": 1539.0,
+            "volume": 1440.0,
+        },
+        {
+            "timestamp": "2025-01-02T00:00:00+00:00",
+            "open": 100.0,
+            "high": 1499.0,
+            "low": 100.0,
+            "close": 1499.0,
+            "volume": 1400.0,
+        },
+        {
+            "timestamp": "2025-01-03T00:00:00+00:00",
+            "open": 100.0,
+            "high": 1539.0,
+            "low": 100.0,
+            "close": 1539.0,
+            "volume": 1440.0,
+        },
+    ]
 
 
 def test_ticket49_zero_minute_day_fails_closed() -> None:
@@ -1499,6 +1525,35 @@ def test_ticket49_zero_minute_day_fails_closed() -> None:
     assert len(result["records"]) == 2, (
         f"Expected 2 daily bars (missing day not emitted), got {len(result['records'])}"
     )
+
+
+def test_ticket49_duplicate_minute_fails_closed_before_gap_accounting() -> None:
+    candle = Candle(
+        timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        open=100.0,
+        high=101.0,
+        low=99.0,
+        close=100.5,
+        volume=1.0,
+        index=0,
+    )
+
+    with pytest.raises(ValueError, match="strictly increasing, unique minute timestamps"):
+        resample_panel_minutes(
+            symbol="BTCEUR",
+            source_dataset_id="source-dataset",
+            source_manifest_identity="source-manifest",
+            partition_identities=["partition-a"],
+            start=datetime(2025, 1, 1, tzinfo=timezone.utc),
+            end=datetime(2025, 1, 2, tzinfo=timezone.utc),
+            candles=iter((candle, candle)),
+            contract={
+                "source_interval": "1m",
+                "target_interval": "1d",
+                "calendar_gap_policy": "preserve_missing_buckets",
+                "final_partial_bucket_policy": "drop",
+            },
+        )
 
 
 def test_ticket49_preflight_admission_uses_analysis_ranges() -> None:

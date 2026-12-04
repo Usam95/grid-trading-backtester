@@ -11,6 +11,8 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from gridlab.data.binance_catalog import ArchiveCoverage
 from gridlab.data.binance_panel import (
@@ -18,17 +20,99 @@ from gridlab.data.binance_panel import (
     FROZEN_EUR_SYMBOLS,
     ProductionArchiveError,
     _source_plans,
+    _iter_analysis_snapshot_rows,
     create_production_analysis_snapshot_manifest,
     create_production_snapshot_manifest,
+    iter_production_analysis_snapshot_candles,
     load_production_activation_observation,
     load_production_analysis_snapshot_candles,
     load_production_snapshot_candles,
+    _sequence_identity,
     preview_synchronized_production_archive,
     read_synchronized_production_archive,
     synchronize_synchronized_production_archive,
 )
 
 NOW = datetime(2025, 2, 4, tzinfo=timezone.utc)
+
+
+def test_streaming_sequence_identity_matches_legacy_json_list_encoding() -> None:
+    records = [
+        {
+            "open_time": datetime(2025, 1, 1, tzinfo=timezone.utc),
+            "open": Decimal("1.25"),
+            "high": Decimal("2.5"),
+            "low": Decimal("1.0"),
+            "close": Decimal("2.0"),
+            "volume": Decimal("3.75"),
+        },
+        {
+            "open_time": datetime(2025, 1, 1, 0, 1, tzinfo=timezone.utc),
+            "open": Decimal("2.0"),
+            "high": Decimal("2.25"),
+            "low": Decimal("1.75"),
+            "close": Decimal("2.125"),
+            "volume": Decimal("0.5"),
+        },
+    ]
+    legacy_identity = [
+        [
+            record["open_time"].isoformat(),
+            format(record["open"], ".18f"),
+            format(record["high"], ".18f"),
+            format(record["low"], ".18f"),
+            format(record["close"], ".18f"),
+            format(record["volume"], ".18f"),
+        ]
+        for record in records
+    ]
+    expected = hashlib.sha256(
+        json.dumps(legacy_identity, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+    assert _sequence_identity(iter(records)) == expected
+
+
+def test_analysis_snapshot_stream_merges_overlapping_partitions_in_legacy_order(
+    tmp_path: Path,
+) -> None:
+    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    partitions = []
+    for name, minute_offsets, source_sha in (
+        ("first", (0, 2, 4), "a"),
+        ("second", (1, 3, 5), "b"),
+    ):
+        path = tmp_path / f"{name}.parquet"
+        rows = [
+            {
+                "open_time": start + timedelta(minutes=offset),
+                "open": 1,
+                "high": 2,
+                "low": 0,
+                "close": 1,
+                "volume": 1,
+                "source_sha256": source_sha,
+                "source_row": offset,
+            }
+            for offset in minute_offsets
+        ]
+        pq.write_table(pa.Table.from_pylist(rows), path)
+        partitions.append(
+            {"path": path.name, "coverage_start": start.isoformat()}
+        )
+
+    rows = list(
+        _iter_analysis_snapshot_rows(
+            tmp_path,
+            partitions,
+            start=start,
+            end=start + timedelta(minutes=6),
+        )
+    )
+
+    assert [row["open_time"] for row in rows] == [
+        start + timedelta(minutes=offset) for offset in range(6)
+    ]
 FIRST_DATES = {
     "BTCEUR": date(2024, 12, 31),
     "ETHEUR": date(2025, 1, 1),
@@ -664,8 +748,31 @@ def test_analysis_snapshot_admits_checksum_verified_gaps_that_strict_replay_reje
     )
 
     candles = load_production_analysis_snapshot_candles(Path(snapshot["manifest_path"]))
+    streamed_candles = list(
+        iter_production_analysis_snapshot_candles(Path(snapshot["manifest_path"]))
+    )
     assert len(candles) == snapshot["candle_count"]
     assert len(candles) < expected_minutes
+    assert streamed_candles == candles
+
+    tampered_manifest_path = Path(snapshot["manifest_path"]).with_name(
+        "tampered-sequence-manifest.json"
+    )
+    tampered_manifest = json.loads(
+        Path(snapshot["manifest_path"]).read_text(encoding="utf-8")
+    )
+    tampered_manifest["candle_sequence_sha256"] = "0" * 64
+    tampered_manifest.pop("manifest_sha256")
+    tampered_manifest["manifest_sha256"] = hashlib.sha256(
+        json.dumps(
+            tampered_manifest, sort_keys=True, separators=(",", ":"), default=str
+        ).encode()
+    ).hexdigest()
+    tampered_manifest_path.write_text(
+        json.dumps(tampered_manifest), encoding="utf-8"
+    )
+    with pytest.raises(ProductionArchiveError, match="snapshot candle sequence checksum"):
+        next(iter_production_analysis_snapshot_candles(tampered_manifest_path))
 
 
 def test_selected_symbol_sync_does_not_replan_unrelated_symbols(tmp_path: Path) -> None:
