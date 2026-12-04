@@ -483,28 +483,20 @@ def test_canonical_adaptive_boundary_rejects_ambiguous_numeric_payloads() -> Non
     assert wrong_quote.status_code == 422
 
 
-def test_typed_studio_is_default_and_legacy_frontend_is_sealed(
+def test_typed_studio_is_default_and_legacy_frontend_is_removed(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
-    monkeypatch.delenv("GRIDLAB_ENABLE_LEGACY_STUDIO", raising=False)
     with TestClient(app) as client:
         typed = client.get("/studio/")
         root = client.get("/", follow_redirects=False)
-        sealed_legacy = client.get("/legacy/")
-        sealed_legacy_asset = client.get("/legacy/js/app.js")
+        legacy = client.get("/legacy/")
+        legacy_asset = client.get("/legacy/js/app.js")
 
     assert typed.status_code == 200
     assert "Gridlab Operator Studio" in typed.text
     assert root.status_code == 307
     assert root.headers["location"] == "/studio/"
-    assert sealed_legacy.status_code == 404
-    assert sealed_legacy_asset.status_code == 404
-
-    monkeypatch.setenv("GRIDLAB_ENABLE_LEGACY_STUDIO", "1")
-    with TestClient(app) as client:
-        deliberate_legacy = client.get("/legacy/")
-
-    assert deliberate_legacy.status_code == 200
-    assert "gridlab studio" in deliberate_legacy.text.lower()
+    assert legacy.status_code == 404
+    assert legacy_asset.status_code == 404

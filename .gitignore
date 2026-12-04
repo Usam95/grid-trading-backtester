@@ -26,11 +26,10 @@ gridlab-studio/.studio/
 **/test-results/
 agentic_outputs/
 
-# Useful legacy repositories are read-only characterization sources. They are
-# deliberately outside the canonical repository and dependency graph.
+# Generated/reference binaries are not canonical source.
+*.pdf
+
+# Retired nested archives stay excluded from the canonical source tree.
 backtester_old/
 grid-backtest-core/
 grid-backtest-saas/
-
-# Generated/reference binaries are not canonical source.
-*.pdf

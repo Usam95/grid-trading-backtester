@@ -22,13 +22,10 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
-    PlainTextResponse,
     RedirectResponse,
-    Response,
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from starlette.types import Scope
 
 from backend import __version__
 from backend import service
@@ -263,28 +260,9 @@ from backend.research_search_service import (
 )
 from gridlab.research.panel_robustness import EvidenceCancelled
 
-FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 TYPED_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend-typed-dist"
-# Ticket 62: the independently built Research Studio V2 frontend. It shares this
-# same backend authority but ships its own shell, routes, and build. Its hash
-# routing keeps deep links inside the mount root, so the static host needs no
-# per-path fallback. Classic /studio/ stays the default surface; cutover has not
-# occurred.
+# Research Studio V2 shares this backend authority and ships as a separate build.
 RESEARCH_V2_DIR = Path(__file__).resolve().parent.parent / "frontend-research-v2-dist"
-
-
-def _legacy_studio_enabled() -> bool:
-    """Return whether the retired vanilla Studio was deliberately unsealed."""
-    return os.environ.get("GRIDLAB_ENABLE_LEGACY_STUDIO") == "1"
-
-
-class _SealedLegacyStudioFiles(StaticFiles):
-    """Serve legacy files only behind the explicit local opt-in switch."""
-
-    async def get_response(self, path: str, scope: Scope) -> Response:
-        if not _legacy_studio_enabled():
-            return PlainTextResponse("Not Found", status_code=404)
-        return await super().get_response(path, scope)
 
 
 # BE-02: this Studio is designed to run on one operator's own machine
@@ -5505,18 +5483,6 @@ def get_experiments_job(
     return _materialize_experiments_job(job)
 
 
-@app.get("/api/studio/legacy/experiments-job", response_model=ExperimentsJob)
-def get_legacy_experiments_job(
-    job_id: str = Query(min_length=1),
-    store: SqliteStudioRunStore = Depends(studio_run_store),
-) -> ExperimentsJob:
-    """Read an exact historical Experiments job ID without path-segment parsing."""
-    job = store.get_experiments_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Experiments job not found")
-    return _materialize_experiments_job(job)
-
-
 @app.post("/api/studio/experiments/jobs/{job_id}/cancel", response_model=ExperimentsJob)
 def cancel_experiments_job(
     job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
@@ -5663,42 +5629,6 @@ def get_gridlab_run_job(
     if job is None:
         raise HTTPException(status_code=404, detail="Grid Lab run job not found")
     return materialize_gridlab_run_job(job)
-
-
-@app.get("/api/studio/legacy/gridlab-run", response_model=GridLabRunJob)
-def get_legacy_gridlab_run_job(
-    job_id: str = Query(min_length=1),
-    store: SqliteStudioRunStore = Depends(studio_run_store),
-) -> GridLabRunJob:
-    """Read an exact historical Grid Lab run ID without path-segment parsing."""
-    job = store.get_gridlab_run_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Grid Lab run job not found")
-    return materialize_gridlab_run_job(job)
-
-
-@app.get("/api/studio/legacy/panel-robustness-job", response_model=PanelRobustnessJob)
-def get_legacy_panel_robustness_job(
-    job_id: str = Query(min_length=1),
-    store: SqliteStudioRunStore = Depends(studio_run_store),
-) -> PanelRobustnessJob:
-    """Read an exact historical panel job ID without path-segment parsing."""
-    job = store.get_panel_robustness_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Panel robustness job not found")
-    return _materialize_panel_robustness_job(job)
-
-
-@app.get("/api/studio/legacy/research-job", response_model=ResearchJob)
-def get_legacy_research_job(
-    job_id: str = Query(min_length=1),
-    store: SqliteStudioRunStore = Depends(studio_run_store),
-) -> ResearchJob:
-    """Read an exact historical adaptive research job ID without path parsing."""
-    job = store.get_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Research job not found")
-    return job
 
 
 @app.post("/api/studio/gridlab/runs/{job_id}/cancel", response_model=GridLabRunJob)
@@ -5921,14 +5851,6 @@ if RESEARCH_V2_DIR.exists():
         StaticFiles(directory=str(RESEARCH_V2_DIR), html=True),
         name="research-v2-frontend",
     )
-
-if FRONTEND_DIR.exists():
-    app.mount(
-        "/legacy",
-        _SealedLegacyStudioFiles(directory=str(FRONTEND_DIR), html=True),
-        name="legacy-frontend",
-    )
-
 
 def main() -> None:
     import uvicorn

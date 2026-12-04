@@ -15,6 +15,10 @@ active branches, and worktrees before reserving a number.
   user's explicit direction to retire Classic Research, skip capacity testing,
   and merge with fresh Search blocked. The source-bound capacity report is stale;
   no current 512-trial qualification or complete-gate pass is claimed.
+  A follow-up also removed the opt-in vanilla Studio and historical read-only
+  job lookup routes; existing V1 bookmarks no longer resolve in V2. The three
+  ignored archival repositories were removed from the sibling checkout too;
+  dated audit reports retain historical citations.
 
 - Ticket 118 — resolved on `codex/ticket-118-research-calendar-v2`: version the
   research method for the verified 44-month nine-symbol source interval, with

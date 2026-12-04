@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests/browser",
-  testIgnore: ["**/ticket-60-selection-persistence.spec.ts", "**/ticket-61-*.spec.ts"],
+  testIgnore: ["**/ticket-60-selection-persistence.spec.ts"],
   globalSetup: "./tests/global-setup.ts",
   workers: 1,
   reporter: "line",

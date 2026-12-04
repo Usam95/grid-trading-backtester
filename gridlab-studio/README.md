@@ -7,9 +7,8 @@ evidence; the React/TypeScript frontend renders those backend-owned results.
 The default browser surface is `http://127.0.0.1:8000/studio/`. Research is now
 served by Research Studio V2; the superseded Classic Research shell and routes
 have been removed. The existing Operations workspace remains a separate surface
-in the typed Studio. The retired vanilla-JavaScript Strategy Lab is sealed and
-returns HTTP 404 at `/legacy/` unless the operator deliberately enables it for a
-local session.
+in the typed Studio. The retired vanilla Studio and its historical read-only job
+lookup routes have been removed.
 
 ### Frontend surfaces
 
@@ -25,9 +24,8 @@ The Research and Operations frontends share one authoritative backend:
   local URLs, build/test commands, and backend-sharing boundary.
 
 Both are static builds mounted by `backend/app.py`. The **Shared Studio backend**
-stays authoritative for both. Ticket 61 is claimed and remains incomplete while
-its required full checks and completion evidence are outstanding; do not treat
-the Research cutover as a completed Ticket 61 acceptance.
+stays authoritative for both. Old V1 job links and the `/api/studio/legacy/*`
+lookup paths are no longer supported.
 
 ---
 
@@ -80,21 +78,6 @@ uvicorn backend.app:app --port 8000
 gridlab-studio
 ```
 
-### Deliberate legacy access
-
-The old vanilla Strategy Lab remains as a characterization reference, but it is
-not started or reachable by default. For a single deliberate local session:
-
-```powershell
-$env:GRIDLAB_ENABLE_LEGACY_STUDIO='1'
-python run.py --no-open
-```
-
-Then open `http://127.0.0.1:8000/legacy/`. Remove the environment variable or
-restart without it to seal the legacy surface again.
-
----
-
 ## Architecture
 
 ```
@@ -102,13 +85,13 @@ restart without it to seal the legacy surface again.
   Browser  ◄───►│  FastAPI (backend/app.py)                  │
   (typed SPA)   │   /api/*   → backend services → gridlab     │
                 │   /studio/ → typed React build              │
-                │   /legacy/ → sealed legacy reference       │
+                │   /research-v2/ → Research Studio V2        │
                 └────────────────────────────────────────────┘
 ```
 
 - **`backend/app.py`** — FastAPI routes (`/api/*`) plus static mounts for the typed
-  Studio and explicitly gated legacy reference. The mounts are added *last* so
-  API routes always win. A `_guard` wrapper turns
+  Operations Studio and Research Studio V2. The mounts are added *last* so API
+  routes always win. A `_guard` wrapper turns
   engine `ValueError`/`KeyError` into clean HTTP 400s; Pydantic field violations return
   422 automatically.
 - **`backend/schemas.py`** — Pydantic request models. Every nested config block mirrors a
@@ -127,20 +110,6 @@ restart without it to seal the legacy surface again.
 - **`frontend-typed-dist/`** — the built typed Studio served under `/studio/`.
 - **`frontend-research-v2/`** — the current Research Studio source; build it
   before serving so the ignored `frontend-research-v2-dist/` mount exists.
-- **`frontend/`** — the sealed vanilla-JavaScript characterization reference,
-  available under `/legacy/` only with explicit local opt-in.
-
-### Frontend modules
-
-| File | Responsibility |
-|------|----------------|
-| `js/app.js` | App controller: state, routing (Lab / Research / Learn), dashboard assembly |
-| `js/charts.js` | Chart.js builders (all in down-sampled "position space" so curves + markers align) |
-| `js/schema.js` | Declarative field schema → config accordion + live grid-ladder preview |
-| `js/ui.js` | Reusable components (KPI, verdict banner, sortable table, accordion, toasts…) |
-| `js/api.js` | Tiny REST client + report blob download |
-| `js/format.js` | Number/price/percent formatters + DOM helpers |
-
 ---
 
 ## API reference
@@ -259,13 +228,13 @@ pip install playwright && python -m playwright install chromium
 ```
 gridlab-studio/
 ├── backend/
-│   ├── app.py          # FastAPI routes + typed and gated-legacy mounts
+│   ├── app.py          # FastAPI routes + Operations and Research V2 mounts
 │   ├── schemas.py      # Pydantic request models (all-optional → exclude_none)
 │   ├── service.py      # the only module that talks to gridlab
 │   └── presets.py      # presets, metric metadata, grid-trading guide
 ├── frontend-typed/     # canonical React/TypeScript source
-├── frontend-typed-dist/# built typed Studio served at /studio/
-├── frontend/           # sealed vanilla-JS legacy reference
+├── frontend-typed-dist/# built Operations Studio served at /studio/
+├── frontend-research-v2/# Research Studio V2 source
 ├── tests/test_api.py
 ├── run.py              # launcher (opens /studio/)
 └── pyproject.toml

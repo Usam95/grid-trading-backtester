@@ -4,6 +4,11 @@ Date: 2026-07-13
 Scope: `gridlab`, `gridlab-studio`, `grid-backtest-core`, `grid-backtest-saas`, and `backtester_old`  
 Method: primary local source, tests, package/configuration files, and project documentation. This is an inventory and migration decision aid, not a certification of trading correctness.
 
+> **Historical inventory:** The three legacy repositories listed in this report
+> were removed from the workspace on 2026-12-04, including their nested Git
+> histories, uncommitted changes, and local data. Findings and path citations
+> below describe the source trees as they existed during the 2026-07-13 audit.
+
 ## Executive conclusion
 
 `gridlab` is the best canonical engine. It is the only generation explicitly organized around one fill stream, one ledger, an I/O-free event loop, conservative fill eligibility, venue constraints, realistic fees/slippage, and research validation. `gridlab-studio` is the best canonical application shell because it already consumes the engine's JSON facade and is comparatively small. Neither is an online trading system.

@@ -93,7 +93,6 @@ aside {
 .nav-groups h2 { margin: 0 9px 7px; color: var(--soft); font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; }
 .nav-groups a { padding: 9px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 14px; }
 .nav-groups a.active { color: var(--text); background: rgba(240, 185, 11, 0.12); box-shadow: inset 2px 0 var(--brand); }
-.nav-groups .legacy-link { margin-top: auto; color: var(--brand-soft); border: 1px solid var(--border); text-align: center; }
 
 .main { min-width: 0; display: flex; flex-direction: column; }
 
@@ -1430,7 +1429,6 @@ legend b { margin-right: 8px; color: var(--brand-soft); font-size: 11px; letter-
   .nav-groups section { display: contents; }
   .nav-groups h2 { display: none; }
   .nav-groups a { min-width: 0; font-size: 11px; padding: 8px 7px; }
-  .nav-groups .legacy-link { grid-column: 1 / -1; margin-top: 4px; }
   .authority { position: static; }
   .workspace { width: calc(100% - 28px); margin-top: 24px; margin-bottom: 40px; }
   .workflow-steps { grid-template-columns: 1fr; }

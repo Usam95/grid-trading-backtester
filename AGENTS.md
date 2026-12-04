@@ -50,9 +50,10 @@ Important paths:
 - `analysis-reports/` — research/audit reports; preserve historical findings.
 - `analysis/` — research specifications and supporting analysis.
 - `docs/domain/` — context-specific vocabulary and decisions.
-- `backtester_old/`, `grid-backtest-core/`, and `grid-backtest-saas/` — read-only
-  characterization sources. They are not authorities, workspace members, or
-  runtime dependencies.
+- The old `backtester_old`, `grid-backtest-core`, and `grid-backtest-saas`
+  repositories were removed from the workspace on 2026-12-04, including their
+  nested histories and local data. Historical reports may retain path citations;
+  treat them as records of past audits, not available source trees.
 
 The root `README.md`, `MISSION.md`, `CONTEXT-MAP.md`, and
 `docs/agents/{issue-tracker,triage-labels,domain}.md` are also part of the

@@ -175,15 +175,17 @@ development archive. Their stored economic results matched, and projection
 accounting was available. The static quality baseline passed, as did 23 focused
 venue-quantization and panel-identity tests. The isolated Ticket 60 synthetic
 browser checks passed two tests for decision persistence and immutable handoff;
-they do not prove a fresh production Search workflow. The ticket remains claimed
-and unmerged at this checkpoint pending a decision on the Search limitation.
+they do not prove a fresh production Search workflow. This checkpoint predates
+the user's approval to close and merge with Search blocked.
 
 ## Answer
 
 The user approved closing and merging with fresh Search blocked, directed that
 capacity qualification be skipped, and waived Classic-to-V2 parity. The
 superseded Classic Research interface was removed and Research navigation opens
-V2; Operations and the existing backend compatibility routes remain. The
+V2. Operations remains. A follow-up removed the opt-in vanilla Studio, V2
+historical-record compatibility screen and routing, `/api/studio/legacy/*`
+lookup endpoints, and the typed client's exact-ID fallback calls. The
 replay-accounting fix records a policy-suppressed replacement explicitly rather
 than treating it as an accepted order.
 
@@ -199,6 +201,9 @@ research engine, so the existing fail-closed guard blocks fresh Search planning
 and job creation. Do not treat the old 512-trial capacity envelope as qualified
 for this source. Restoring fresh Search requires a separately approved, truthful
 qualification approach; no safety guard or evidence requirement was bypassed.
-The retained backend compatibility routes can be removed only when their callers
-and historical records no longer require them. This closure does not qualify
-trading or grant runtime authority.
+Historical V1 bookmarks no longer resolve in V2. Persistence readers that decode
+older stored schemas remain because they support existing durable records rather
+than the removed V1 interface. The follow-up also removed the three ignored
+legacy repositories from the sibling checkout, including their nested histories,
+uncommitted changes, and local data; audit reports preserve dated historical
+citations. This closure does not qualify trading or grant runtime authority.
