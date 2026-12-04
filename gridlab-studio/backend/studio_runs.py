@@ -7,7 +7,7 @@ import json
 import math
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -21,6 +21,7 @@ from backend.schemas import (
     GridLabRunJob,
     ExperimentsJob,
     PanelRobustnessJob,
+    Ticket16CandidateEvidenceJob,
     ResearchJob,
     ResearchProject,
     ResearchDataSelection,
@@ -181,6 +182,7 @@ HEAVY_STUDIO_JOB_FAMILIES = (
     "experiments",
     "archive_sync",
     "panel_robustness",
+    "ticket16_candidate",
     "gridlab_runs",
     "benchmarks",
     "research_search",
@@ -193,6 +195,10 @@ _HEAVY_FAMILY_TABLES = {
     "experiments": ("studio_experiments_jobs", "payload_json"),
     "archive_sync": ("studio_archive_sync_jobs", "payload_json"),
     "panel_robustness": ("studio_panel_robustness_jobs", "payload_json"),
+    "ticket16_candidate": (
+        "studio_ticket16_candidate_evidence_jobs",
+        "payload_json",
+    ),
     "gridlab_runs": ("studio_gridlab_run_jobs", "payload_json"),
     "benchmarks": ("studio_research_benchmark_jobs", "payload_json"),
     "research_search": (
@@ -215,6 +221,8 @@ class HeavyJobAdmission:
     blocking_job_id: str | None
     lease_token: str | None
     lease_expires_at: datetime | None
+
+
 _SEARCH_RESULT_MIGRATION_STAGES = frozenset(
     {
         "SOURCE_PRESERVED",
@@ -260,8 +268,173 @@ class ProjectRevisionConflictError(RuntimeError):
         )
 
 
+class ImmutableResearchRecordConflictError(ValueError):
+    """An immutable project record identity was reused for different content."""
+
+    def __init__(self, record_kind: str, record_id: str) -> None:
+        self.record_kind = record_kind
+        self.record_id = record_id
+        super().__init__(
+            f"{record_kind} identity already exists with different canonical content: {record_id}"
+        )
+
+
 class ArchiveJobOverlapError(RuntimeError):
     """A new archive writer conflicts with already-active acquisition work."""
+
+
+def _validate_ticket16_development_artifact(artifact: Any) -> None:
+    """Check Ticket 16's producer envelope and internal content bindings.
+
+    This verifies artifact integrity and development scope. Economic gates and
+    qualification eligibility remain separate backend decisions.
+    """
+    required = {
+        "artifact_kind",
+        "project_id",
+        "search_job_id",
+        "trial_ordinal",
+        "search_family_identity",
+        "candidate_configuration_identity",
+        "engine_configuration_identity",
+        "selection_id",
+        "source_dataset_identity",
+        "source_range_identity",
+        "development_dataset_identity",
+        "development_range_identity",
+        "data_role",
+        "development_interval_policy",
+        "execution_configuration_identity",
+        "search_candidate_binding",
+        "evidence",
+    }
+    if not isinstance(artifact, Mapping) or set(artifact) != required:
+        raise ValueError("standalone Ticket 16 artifact has an invalid envelope")
+    if artifact.get("artifact_kind") != "ticket16-standalone-development/v1":
+        raise ValueError("only standalone Ticket 16 development artifacts are accepted")
+    if artifact.get("data_role") != "development":
+        raise ValueError("Ticket 16 artifact must be development scoped")
+    if artifact.get("development_interval_policy") != (
+        "ticket16-production-strict-snapshot/v1"
+    ):
+        raise ValueError("Ticket 16 development interval policy is unsupported")
+    identity_fields = (
+        "project_id",
+        "search_job_id",
+        "search_family_identity",
+        "candidate_configuration_identity",
+        "engine_configuration_identity",
+        "selection_id",
+        "source_dataset_identity",
+        "source_range_identity",
+        "development_dataset_identity",
+        "development_range_identity",
+        "development_interval_policy",
+        "execution_configuration_identity",
+    )
+    if any(
+        not isinstance(artifact.get(key), str) or not artifact[key]
+        for key in identity_fields
+    ):
+        raise ValueError("Ticket 16 artifact identity fields are required")
+    ordinal = artifact.get("trial_ordinal")
+    if isinstance(ordinal, bool) or not isinstance(ordinal, int) or ordinal < 0:
+        raise ValueError("Ticket 16 trial ordinal must be a non-negative integer")
+    evidence = artifact.get("evidence")
+    if not isinstance(evidence, Mapping) or evidence.get("schema") != (
+        "walk-forward-return-activity-evidence/v1"
+    ):
+        raise ValueError(
+            "Ticket 16 artifact must contain canonical walk-forward evidence"
+        )
+    from gridlab.research.methodology import stable_identity
+    from gridlab.research.walk_forward import REQUIRED_SECTIONS
+
+    evidence_identity = evidence.get("identity")
+    evidence_identity = (
+        evidence_identity if isinstance(evidence_identity, Mapping) else {}
+    )
+    evidence_payload = {
+        key: value for key, value in evidence.items() if key != "identity"
+    }
+    if evidence_identity.get("artifact_id") != stable_identity(
+        "sha256", evidence_payload
+    ) or evidence_identity.get("report_id") != stable_identity(
+        "sha256", {"report": evidence_payload}
+    ):
+        raise ValueError("Ticket 16 evidence content identity is missing or invalid")
+
+    execution_identity = evidence_identity.get("execution_configuration_identity")
+    evidence_dataset_identity = evidence_identity.get("development_dataset_identity")
+    expected_search_binding = {
+        "schema": "ticket60-search-candidate-binding/v1",
+        "search_job_id": artifact["search_job_id"],
+        "trial_ordinal": artifact["trial_ordinal"],
+        "search_family_identity": artifact["search_family_identity"],
+        "candidate_configuration_identity": artifact[
+            "candidate_configuration_identity"
+        ],
+        "engine_configuration_identity": artifact["engine_configuration_identity"],
+    }
+    contract = evidence.get("data_window_contract")
+    contract = contract if isinstance(contract, Mapping) else {}
+    development = contract.get("development")
+    development = development if isinstance(development, Mapping) else {}
+    snapshot = evidence.get("development_snapshot")
+    snapshot = snapshot if isinstance(snapshot, Mapping) else {}
+    methodology = evidence.get("methodology")
+    methodology = methodology if isinstance(methodology, Mapping) else {}
+    methodology_identity = methodology.get("identity")
+    methodology_payload = {
+        key: value for key, value in methodology.items() if key != "identity"
+    }
+    evidence_binding = methodology.get("evidence_binding")
+    evidence_binding = evidence_binding if isinstance(evidence_binding, Mapping) else {}
+    if (
+        not isinstance(execution_identity, str)
+        or not execution_identity
+        or execution_identity != artifact["execution_configuration_identity"]
+        or evidence_binding.get("execution_configuration_identity")
+        != execution_identity
+        or not isinstance(evidence_dataset_identity, str)
+        or evidence_dataset_identity != artifact["development_dataset_identity"]
+        or evidence_binding.get("development_dataset_identity")
+        != evidence_dataset_identity
+        or development.get("dataset_identity") != evidence_dataset_identity
+        or development.get("range_identity") != artifact["development_range_identity"]
+        or snapshot.get("dataset_identity") != evidence_dataset_identity
+        or snapshot.get("range_identity") != artifact["development_range_identity"]
+        or methodology_identity
+        != stable_identity("walk-forward-methodology/v1", methodology_payload)
+        or artifact.get("search_candidate_binding") != expected_search_binding
+        or methodology.get("development_search") != expected_search_binding
+    ):
+        raise ValueError(
+            "Ticket 16 evidence identities do not match its development snapshot"
+        )
+
+    provenance = evidence.get("provenance")
+    provenance = provenance if isinstance(provenance, Mapping) else {}
+    required_sections = set(REQUIRED_SECTIONS)
+    computed_sections = provenance.get("computed_sections")
+    declared_sections = provenance.get("required_sections")
+    unverified_sections = provenance.get("unverified_sections")
+    holdout = contract.get("locked_holdout")
+    holdout = holdout if isinstance(holdout, Mapping) else {}
+    if (
+        provenance.get("computed") is not True
+        or provenance.get("development_only") is not True
+        or provenance.get("holdout_exposed") is not False
+        or not isinstance(computed_sections, list)
+        or set(computed_sections) != required_sections
+        or not isinstance(declared_sections, list)
+        or set(declared_sections) != required_sections
+        or unverified_sections != []
+        or holdout.get("status") != "NOT_EVALUATED"
+        or holdout.get("values_read") is not False
+        or holdout.get("values_exposed") is not False
+    ):
+        raise ValueError("Ticket 16 evidence is incomplete or not development only")
 
 
 class SqliteStudioRunStore:
@@ -291,6 +464,7 @@ class SqliteStudioRunStore:
         # idempotent bootstrap below exactly once, then takes this read-only
         # fast path thereafter.
         if self._schema_is_initialized():
+            self._ensure_ticket16_candidate_jobs_schema()
             return
         self._connection.execute(
             """
@@ -591,6 +765,63 @@ class SqliteStudioRunStore:
         )
         self._connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS studio_research_candidate_decisions (
+                project_id TEXT NOT NULL,
+                decision_id TEXT NOT NULL,
+                content_digest TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (project_id, decision_id)
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_candidate_decisions_scope_idx
+            ON studio_research_candidate_decisions (project_id, created_at DESC)
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_candidate_handoffs (
+                project_id TEXT NOT NULL,
+                handoff_id TEXT NOT NULL,
+                content_digest TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (project_id, handoff_id)
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_ticket16_artifacts (
+                project_id TEXT NOT NULL,
+                search_job_id TEXT NOT NULL,
+                trial_ordinal INTEGER NOT NULL,
+                search_family_identity TEXT NOT NULL,
+                candidate_configuration_identity TEXT NOT NULL,
+                engine_configuration_identity TEXT NOT NULL,
+                selection_id TEXT NOT NULL,
+                source_dataset_identity TEXT NOT NULL,
+                source_range_identity TEXT NOT NULL,
+                development_dataset_identity TEXT NOT NULL,
+                development_range_identity TEXT NOT NULL,
+                content_digest TEXT NOT NULL,
+                artifact_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, search_job_id, trial_ordinal)
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_candidate_handoffs_scope_idx
+            ON studio_research_candidate_handoffs (project_id, created_at DESC)
+            """
+        )
+        self._connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS studio_research_trial_artifacts (
                 artifact_id TEXT PRIMARY KEY,
                 source_job_id TEXT NOT NULL,
@@ -693,7 +924,37 @@ class SqliteStudioRunStore:
         self._ensure_search_artifact_schema()
         self._ensure_search_artifact_identity_schema()
         self._backfill_search_lifecycle_rows()
+        self._ensure_ticket16_candidate_jobs_schema()
         self._connection.commit()
+
+    def _ensure_ticket16_candidate_jobs_schema(self) -> None:
+        """Add the Ticket 60 durable producer table to existing databases."""
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_ticket16_candidate_evidence_jobs (
+                job_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                search_job_id TEXT NOT NULL,
+                candidate_ordinal INTEGER NOT NULL,
+                result_id TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                cache_key TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                lease_token TEXT,
+                lease_expires_at TEXT
+            )
+            """
+        )
+        self._connection.execute(
+            "CREATE INDEX IF NOT EXISTS studio_ticket16_candidate_jobs_scope_idx "
+            "ON studio_ticket16_candidate_evidence_jobs "
+            "(project_id, search_job_id, candidate_ordinal, updated_at DESC)"
+        )
+        self._connection.execute(
+            "CREATE INDEX IF NOT EXISTS studio_ticket16_candidate_jobs_cache_idx "
+            "ON studio_ticket16_candidate_evidence_jobs (cache_key, updated_at DESC)"
+        )
 
     def _schema_is_initialized(self) -> bool:
         row = self._connection.execute(
@@ -734,6 +995,18 @@ class SqliteStudioRunStore:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'studio_research_trial_result_migrations'"
         ).fetchone()
+        candidate_decisions = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_candidate_decisions'"
+        ).fetchone()
+        candidate_handoffs = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_candidate_handoffs'"
+        ).fetchone()
+        ticket16_artifacts = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_ticket16_artifacts'"
+        ).fetchone()
         capacity = self._connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
             (_HEAVY_CAPACITY_TABLE,),
@@ -746,6 +1019,9 @@ class SqliteStudioRunStore:
             or legacy_payloads is None
             or result_migrations is None
             or trial_result_migrations is None
+            or candidate_decisions is None
+            or candidate_handoffs is None
+            or ticket16_artifacts is None
             or capacity is None
         ):
             return False
@@ -1772,7 +2048,9 @@ class SqliteStudioRunStore:
         except ValueError:
             return None
 
-    def _capacity_job_status_in_transaction(self, family: str, job_id: str) -> str | None:
+    def _capacity_job_status_in_transaction(
+        self, family: str, job_id: str
+    ) -> str | None:
         if family == "research_search":
             row = self._connection.execute(
                 f"SELECT status FROM {_SEARCH_LIFECYCLE_TABLE} WHERE job_id = ?",
@@ -1793,9 +2071,7 @@ class SqliteStudioRunStore:
                 ).fetchone()
         return None if row is None else str(row[0])
 
-    def _capacity_model_in_transaction(
-        self, row: tuple[Any, ...]
-    ) -> StudioJobCapacity:
+    def _capacity_model_in_transaction(self, row: tuple[Any, ...]) -> StudioJobCapacity:
         (
             sequence,
             job_id,
@@ -1857,9 +2133,7 @@ class SqliteStudioRunStore:
         """Attach the durable capacity projection to an API job model."""
         if family not in HEAVY_STUDIO_JOB_FAMILIES:
             raise ValueError(f"unclassified Studio job family: {family}")
-        return job.model_copy(
-            update={"capacity": self.get_heavy_job_capacity(job.id)}
-        )
+        return job.model_copy(update={"capacity": self.get_heavy_job_capacity(job.id)})
 
     def register_heavy_job(
         self, family: str, job_id: str, *, created_at: datetime
@@ -1945,7 +2219,11 @@ class SqliteStudioRunStore:
                         "updated_at = ?, reason = ? WHERE job_id = ?",
                         (now_text, "owner interrupted during restart", row[1]),
                     )
-            for job_id, family, created_at in self._unfinished_heavy_job_rows_in_transaction():
+            for (
+                job_id,
+                family,
+                created_at,
+            ) in self._unfinished_heavy_job_rows_in_transaction():
                 row = existing.get(job_id)
                 if row is None:
                     self._connection.execute(
@@ -2029,16 +2307,29 @@ class SqliteStudioRunStore:
                     capacity = self._capacity_model_in_transaction(row)
                     self._connection.commit()
                     return HeavyJobAdmission(
-                        job_id, family, capacity.state, False,
-                        capacity.admission_sequence or 0, capacity.queue_position,
-                        str(owner[1]), None, owner_expiry
+                        job_id,
+                        family,
+                        capacity.state,
+                        False,
+                        capacity.admission_sequence or 0,
+                        capacity.queue_position,
+                        str(owner[1]),
+                        None,
+                        owner_expiry,
                     )
             if row[3] == "RUNNING":
                 if row[6] == lease_token:
                     self._connection.commit()
                     return HeavyJobAdmission(
-                        job_id, family, "RUNNING", True, int(row[0]), None, None,
-                        lease_token, self._capacity_datetime(row[9])
+                        job_id,
+                        family,
+                        "RUNNING",
+                        True,
+                        int(row[0]),
+                        None,
+                        None,
+                        lease_token,
+                        self._capacity_datetime(row[9]),
                     )
                 current_expiry = self._capacity_datetime(row[9])
                 if current_expiry is None or current_expiry <= now:
@@ -2054,9 +2345,15 @@ class SqliteStudioRunStore:
                     self._connection.commit()
                     capacity = self._capacity_model_in_transaction(row)
                     return HeavyJobAdmission(
-                        job_id, family, capacity.state, False,
-                        capacity.admission_sequence or 0, capacity.queue_position,
-                        capacity.blocking_job_id, None, capacity.lease_expires_at
+                        job_id,
+                        family,
+                        capacity.state,
+                        False,
+                        capacity.admission_sequence or 0,
+                        capacity.queue_position,
+                        capacity.blocking_job_id,
+                        None,
+                        capacity.lease_expires_at,
                     )
             status = self._capacity_job_status_in_transaction(family, job_id)
             if status in {"CANCELLED", "COMPLETED", "FAILED"}:
@@ -2081,9 +2378,15 @@ class SqliteStudioRunStore:
                 capacity = self._capacity_model_in_transaction(row)
                 self._connection.commit()
                 return HeavyJobAdmission(
-                    job_id, family, capacity.state, False,
-                    capacity.admission_sequence or 0, capacity.queue_position,
-                    capacity.blocking_job_id, None, capacity.lease_expires_at
+                    job_id,
+                    family,
+                    capacity.state,
+                    False,
+                    capacity.admission_sequence or 0,
+                    capacity.queue_position,
+                    capacity.blocking_job_id,
+                    None,
+                    capacity.lease_expires_at,
                 )
             self._connection.execute(
                 f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'RUNNING', "
@@ -2100,8 +2403,15 @@ class SqliteStudioRunStore:
             )
             self._connection.commit()
             return HeavyJobAdmission(
-                job_id, family, "RUNNING", True, int(row[0]), None, None,
-                lease_token, expires
+                job_id,
+                family,
+                "RUNNING",
+                True,
+                int(row[0]),
+                None,
+                None,
+                lease_token,
+                expires,
             )
         except Exception:
             self._connection.rollback()
@@ -2242,6 +2552,534 @@ class SqliteStudioRunStore:
         return (
             None if row is None else ResearchProject.model_validate(json.loads(row[0]))
         )
+
+    def _save_immutable_candidate_record(
+        self,
+        *,
+        table: str,
+        id_column: str,
+        record_kind: str,
+        project_id: str,
+        record_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Insert one project-owned immutable record, or verify its exact reuse."""
+        if not project_id or not record_id:
+            raise ValueError("project_id and backend-assigned record_id are required")
+        if not isinstance(payload, dict):
+            raise TypeError("immutable candidate record payload must be a JSON object")
+        payload_json = canonical_json(payload).decode("utf-8")
+        identity_bytes = canonical_json(
+            {"project_id": project_id, "record_id": record_id, "payload": payload}
+        )
+        digest = "sha256:" + hashlib.sha256(identity_bytes).hexdigest()
+        created_at = datetime.now(timezone.utc).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            project = self._connection.execute(
+                "SELECT 1 FROM studio_research_projects WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+            if project is None:
+                raise KeyError(project_id)
+            existing = self._connection.execute(
+                f"SELECT content_digest, created_at, payload_json FROM {table} "
+                f"WHERE project_id = ? AND {id_column} = ?",
+                (project_id, record_id),
+            ).fetchone()
+            if existing is not None:
+                existing_digest, existing_created_at, existing_payload = existing
+                if existing_digest != digest or existing_payload != payload_json:
+                    raise ImmutableResearchRecordConflictError(record_kind, record_id)
+                self._connection.commit()
+                return {
+                    "project_id": project_id,
+                    f"{record_kind}_id": record_id,
+                    "content_digest": digest,
+                    "created_at": str(existing_created_at),
+                    "payload": json.loads(existing_payload),
+                }
+            self._connection.execute(
+                f"INSERT INTO {table} "
+                f"(project_id, {id_column}, content_digest, created_at, payload_json) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (project_id, record_id, digest, created_at, payload_json),
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+        return {
+            "project_id": project_id,
+            f"{record_kind}_id": record_id,
+            "content_digest": digest,
+            "created_at": created_at,
+            "payload": json.loads(payload_json),
+        }
+
+    def _get_immutable_candidate_record(
+        self,
+        *,
+        table: str,
+        id_column: str,
+        record_kind: str,
+        project_id: str,
+        record_id: str,
+    ) -> dict[str, Any] | None:
+        row = self._connection.execute(
+            f"SELECT content_digest, created_at, payload_json FROM {table} "
+            f"WHERE project_id = ? AND {id_column} = ?",
+            (project_id, record_id),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            payload = json.loads(row[2])
+            expected_digest = "sha256:" + hashlib.sha256(canonical_json({
+                "project_id": project_id, "record_id": record_id, "payload": payload,
+            })).hexdigest()
+        except (ValueError, TypeError) as exc:
+            raise ResultArtifactIntegrityError("immutable candidate record is malformed") from exc
+        if expected_digest != str(row[0]):
+            raise ResultArtifactIntegrityError("immutable candidate record content digest mismatch")
+        return {
+            "project_id": project_id,
+            f"{record_kind}_id": record_id,
+            "content_digest": str(row[0]),
+            "created_at": str(row[1]),
+            "payload": payload,
+        }
+
+    def save_ticket16_development_artifact(
+        self, artifact: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Insert one standalone development Ticket 16 artifact, or verify reuse.
+
+        This intentionally has its own namespace and exact identity tuple. A
+        Ticket 17 panel projection or an ordinary Search trial artifact cannot
+        be stored through this seam.
+        """
+        _validate_ticket16_development_artifact(artifact)
+        identity_fields = (
+            "project_id",
+            "search_job_id",
+            "trial_ordinal",
+            "search_family_identity",
+            "candidate_configuration_identity",
+            "engine_configuration_identity",
+            "selection_id",
+            "source_dataset_identity",
+            "source_range_identity",
+            "development_dataset_identity",
+            "development_range_identity",
+        )
+        payload_json = canonical_json(dict(artifact)).decode("utf-8")
+        digest = "sha256:" + hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+        created_at = datetime.now(timezone.utc).isoformat()
+        identity = tuple(artifact[field] for field in identity_fields)
+        (
+            project_id,
+            search_job_id,
+            trial_ordinal,
+            family,
+            candidate,
+            engine,
+            selection_id,
+            source_dataset,
+            source_range,
+            development_dataset,
+            development_range,
+        ) = identity
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            if (
+                self._connection.execute(
+                    "SELECT 1 FROM studio_research_projects WHERE project_id = ?",
+                    (project_id,),
+                ).fetchone()
+                is None
+            ):
+                raise KeyError(project_id)
+            existing = self._connection.execute(
+                "SELECT search_family_identity, candidate_configuration_identity, "
+                "engine_configuration_identity, selection_id, source_dataset_identity, "
+                "source_range_identity, "
+                "development_dataset_identity, development_range_identity, content_digest, "
+                "artifact_json, created_at "
+                "FROM studio_research_ticket16_artifacts "
+                "WHERE project_id = ? AND search_job_id = ? AND trial_ordinal = ?",
+                (project_id, search_job_id, trial_ordinal),
+            ).fetchone()
+            if existing is not None:
+                existing_identity = tuple(existing[:8])
+                if (
+                    existing_identity
+                    != (
+                        family,
+                        candidate,
+                        engine,
+                        selection_id,
+                        source_dataset,
+                        source_range,
+                        development_dataset,
+                        development_range,
+                    )
+                    or existing[8] != digest
+                    or existing[9] != payload_json
+                ):
+                    raise ImmutableResearchRecordConflictError(
+                        "ticket16 artifact", f"{search_job_id}:{trial_ordinal}"
+                    )
+                self._connection.commit()
+                return {
+                    **dict(artifact),
+                    "content_digest": digest,
+                    "created_at": str(existing[10]),
+                }
+            self._connection.execute(
+                "INSERT INTO studio_research_ticket16_artifacts "
+                "(project_id, search_job_id, trial_ordinal, search_family_identity, "
+                "candidate_configuration_identity, engine_configuration_identity, "
+                "selection_id, source_dataset_identity, source_range_identity, "
+                "development_dataset_identity, development_range_identity, content_digest, "
+                "artifact_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*identity, digest, payload_json, created_at),
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+        return {**dict(artifact), "content_digest": digest, "created_at": created_at}
+
+    def get_ticket16_development_artifact(self, lookup: Any) -> dict[str, Any] | None:
+        """Retrieve only the artifact matching every supplied development identity."""
+
+        def field(name: str) -> Any:
+            return (
+                lookup.get(name)
+                if isinstance(lookup, Mapping)
+                else getattr(lookup, name, None)
+            )
+
+        if field("artifact_kind") != "ticket16-standalone-development/v1":
+            return None
+        names = (
+            "project_id",
+            "search_job_id",
+            "trial_ordinal",
+            "search_family_identity",
+            "candidate_configuration_identity",
+            "engine_configuration_identity",
+            "selection_id",
+            "source_dataset_identity",
+            "source_range_identity",
+        )
+        identity = tuple(field(name) for name in names)
+        if any(value is None for value in identity):
+            return None
+        row = self._connection.execute(
+            "SELECT content_digest, artifact_json FROM studio_research_ticket16_artifacts "
+            "WHERE project_id = ? AND search_job_id = ? AND trial_ordinal = ? "
+            "AND search_family_identity = ? AND candidate_configuration_identity = ? "
+            "AND engine_configuration_identity = ? AND selection_id = ? "
+            "AND source_dataset_identity = ? AND source_range_identity = ?",
+            identity,
+        ).fetchone()
+        if row is None:
+            return None
+        digest, payload_json = str(row[0]), str(row[1])
+        artifact = json.loads(payload_json)
+        if not isinstance(artifact, dict):
+            raise ResultArtifactIntegrityError(
+                "standalone Ticket 16 artifact is not an object"
+            )
+        canonical_payload = canonical_json(artifact)
+        actual = "sha256:" + hashlib.sha256(canonical_payload).hexdigest()
+        if canonical_payload.decode("utf-8") != payload_json or actual != digest:
+            raise ResultArtifactIntegrityError(
+                "standalone Ticket 16 artifact digest mismatch"
+            )
+        artifact_identity = (
+            artifact.get("project_id"),
+            artifact.get("search_job_id"),
+            artifact.get("trial_ordinal"),
+            artifact.get("search_family_identity"),
+            artifact.get("candidate_configuration_identity"),
+            artifact.get("engine_configuration_identity"),
+            artifact.get("selection_id"),
+            artifact.get("source_dataset_identity"),
+            artifact.get("source_range_identity"),
+        )
+        if artifact_identity != identity:
+            raise ResultArtifactIntegrityError(
+                "standalone Ticket 16 artifact content identity mismatch"
+            )
+        try:
+            _validate_ticket16_development_artifact(artifact)
+        except ValueError as exc:
+            raise ResultArtifactIntegrityError(
+                "standalone Ticket 16 artifact content is invalid"
+            ) from exc
+        return {**artifact, "content_digest": digest}
+
+    def save_candidate_decision(
+        self, project_id: str, decision_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Persist a project-scoped immutable decision; identity is backend-assigned."""
+        return self._save_immutable_candidate_record(
+            table="studio_research_candidate_decisions",
+            id_column="decision_id",
+            record_kind="decision",
+            project_id=project_id,
+            record_id=decision_id,
+            payload=payload,
+        )
+
+    def bind_candidate_decision_atomic(
+        self,
+        project: ResearchProject,
+        decision_id: str,
+        payload: dict[str, Any],
+        *,
+        expected_revision: int,
+        precommit_revalidate: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        """Insert a decision and bind its project state in one CAS transaction.
+
+        The supplied project is the proposed next revision. Its identity,
+        candidate reference, and lifecycle are checked here so callers cannot
+        persist a decision without atomically publishing the matching project
+        state. A retry is accepted only when the exact immutable record is
+        already bound at the next revision.
+        """
+        if project.revision != expected_revision + 1:
+            raise ValueError("candidate decision project revision must increment by one")
+        if project.lifecycle_state != "candidate_selected":
+            raise ValueError("candidate decision must transition project to candidate_selected")
+        if project.references.candidate != decision_id:
+            raise ValueError("candidate decision project reference must match decision_id")
+        return self._bind_candidate_record_atomic(
+            table="studio_research_candidate_decisions",
+            id_column="decision_id",
+            record_kind="decision",
+            project=project,
+            record_id=decision_id,
+            payload=payload,
+            expected_revision=expected_revision,
+            precommit_revalidate=precommit_revalidate,
+        )
+
+    def bind_candidate_handoff_atomic(
+        self,
+        project: ResearchProject,
+        handoff_id: str,
+        payload: dict[str, Any],
+        *,
+        expected_revision: int,
+        precommit_revalidate: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        """Insert a preparation-only handoff and advance project state atomically."""
+        if project.revision != expected_revision + 1:
+            raise ValueError("candidate handoff project revision must increment by one")
+        if project.lifecycle_state != "handed_off":
+            raise ValueError("candidate handoff must transition project to handed_off")
+        if not project.references.candidate:
+            raise ValueError("candidate handoff requires a bound candidate decision")
+        if payload.get("decision_id") != project.references.candidate:
+            raise ValueError("candidate handoff decision_id must match project reference")
+        if payload.get("preparation_only") is not True:
+            raise ValueError("candidate handoff must be marked preparation_only")
+        return self._bind_candidate_record_atomic(
+            table="studio_research_candidate_handoffs",
+            id_column="handoff_id",
+            record_kind="handoff",
+            project=project,
+            record_id=handoff_id,
+            payload=payload,
+            expected_revision=expected_revision,
+            precommit_revalidate=precommit_revalidate,
+        )
+
+    def _bind_candidate_record_atomic(
+        self,
+        *,
+        table: str,
+        id_column: str,
+        record_kind: str,
+        project: ResearchProject,
+        record_id: str,
+        payload: dict[str, Any],
+        expected_revision: int,
+        precommit_revalidate: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        """CAS a project update and immutable candidate record as one unit."""
+        project_id = project.id
+        if not record_id:
+            raise ValueError("backend-assigned record_id is required")
+        if not isinstance(payload, dict):
+            raise TypeError("immutable candidate record payload must be a JSON object")
+        payload_json = canonical_json(payload).decode("utf-8")
+        digest = "sha256:" + hashlib.sha256(
+            canonical_json({"project_id": project_id, "record_id": record_id, "payload": payload})
+        ).hexdigest()
+        created_at = datetime.now(timezone.utc).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_projects WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(project_id)
+            current = ResearchProject.model_validate(json.loads(row[0]))
+            existing = self._connection.execute(
+                f"SELECT content_digest, created_at, payload_json FROM {table} "
+                f"WHERE project_id = ? AND {id_column} = ?",
+                (project_id, record_id),
+            ).fetchone()
+            if existing is not None:
+                old_digest, old_created_at, old_payload = existing
+                if old_digest != digest or old_payload != payload_json:
+                    raise ImmutableResearchRecordConflictError(record_kind, record_id)
+                already_bound = (
+                    current.revision == project.revision
+                    and current.lifecycle_state == project.lifecycle_state
+                    and current == project
+                )
+                if already_bound:
+                    self._connection.commit()
+                    return {
+                        "project_id": project_id,
+                        f"{record_kind}_id": record_id,
+                        "content_digest": digest,
+                        "created_at": str(old_created_at),
+                        "payload": json.loads(old_payload),
+                    }
+            if current.revision != expected_revision:
+                raise ProjectRevisionConflictError(expected_revision, current.revision)
+            if project.revision != expected_revision + 1:
+                raise ValueError("candidate project revision must increment by one")
+            if record_kind == "decision":
+                if current.lifecycle_state != "completed" or current.references.candidate:
+                    raise ValueError("candidate decision requires an unselected completed project")
+                expected_references = current.references.model_copy(
+                    update={"candidate": record_id}
+                )
+                if project.references != expected_references:
+                    raise ValueError("candidate decision cannot change unrelated project references")
+                if project.resume_step != current.resume_step or project.name != current.name:
+                    raise ValueError("candidate decision cannot change unrelated project fields")
+            elif record_kind == "handoff":
+                if (
+                    current.lifecycle_state != "candidate_selected"
+                    or current.references.candidate != project.references.candidate
+                ):
+                    raise ValueError("candidate handoff requires the currently selected decision")
+                if project.references != current.references:
+                    raise ValueError("candidate handoff cannot change project references")
+                if project.resume_step != current.resume_step or project.name != current.name:
+                    raise ValueError("candidate handoff cannot change unrelated project fields")
+            if record_kind == "handoff":
+                decision_id = project.references.candidate
+                decision = self._connection.execute(
+                    "SELECT 1 FROM studio_research_candidate_decisions "
+                    "WHERE project_id = ? AND decision_id = ?",
+                    (project_id, decision_id),
+                ).fetchone()
+                if decision is None:
+                    raise ValueError("candidate handoff references an unknown decision")
+            if precommit_revalidate is not None:
+                precommit_revalidate()
+                if not self._connection.in_transaction:
+                    raise RuntimeError(
+                        "candidate evidence revalidation released the Studio transaction"
+                    )
+            if existing is None:
+                self._connection.execute(
+                    f"INSERT INTO {table} "
+                    f"(project_id, {id_column}, content_digest, created_at, payload_json) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (project_id, record_id, digest, created_at, payload_json),
+                )
+            self._connection.execute(
+                "UPDATE studio_research_projects SET updated_at = ?, payload_json = ? "
+                "WHERE project_id = ?",
+                (project.updated_at.isoformat(), project.model_dump_json(), project_id),
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+        return {
+            "project_id": project_id,
+            f"{record_kind}_id": record_id,
+            "content_digest": digest,
+            "created_at": created_at,
+            "payload": json.loads(payload_json),
+        }
+
+    def get_candidate_decision(
+        self, project_id: str, decision_id: str
+    ) -> dict[str, Any] | None:
+        """Read one immutable candidate decision within its project boundary."""
+        return self._get_immutable_candidate_record(
+            table="studio_research_candidate_decisions",
+            id_column="decision_id",
+            record_kind="decision",
+            project_id=project_id,
+            record_id=decision_id,
+        )
+
+    def list_candidate_decisions(self, project_id: str) -> list[dict[str, Any]]:
+        rows = self._connection.execute(
+            "SELECT decision_id FROM studio_research_candidate_decisions "
+            "WHERE project_id = ? ORDER BY created_at, decision_id",
+            (project_id,),
+        ).fetchall()
+        return [
+            record
+            for (decision_id,) in rows
+            if (record := self.get_candidate_decision(project_id, str(decision_id)))
+            is not None
+        ]
+
+    def save_candidate_handoff(
+        self, project_id: str, handoff_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Persist a prepared immutable handoff manifest, without runtime actions."""
+        return self._save_immutable_candidate_record(
+            table="studio_research_candidate_handoffs",
+            id_column="handoff_id",
+            record_kind="handoff",
+            project_id=project_id,
+            record_id=handoff_id,
+            payload=payload,
+        )
+
+    def get_candidate_handoff(
+        self, project_id: str, handoff_id: str
+    ) -> dict[str, Any] | None:
+        """Read one prepared handoff manifest within its project boundary."""
+        return self._get_immutable_candidate_record(
+            table="studio_research_candidate_handoffs",
+            id_column="handoff_id",
+            record_kind="handoff",
+            project_id=project_id,
+            record_id=handoff_id,
+        )
+
+    def list_candidate_handoffs(self, project_id: str) -> list[dict[str, Any]]:
+        rows = self._connection.execute(
+            "SELECT handoff_id FROM studio_research_candidate_handoffs "
+            "WHERE project_id = ? ORDER BY created_at, handoff_id",
+            (project_id,),
+        ).fetchall()
+        return [
+            record
+            for (handoff_id,) in rows
+            if (record := self.get_candidate_handoff(project_id, str(handoff_id)))
+            is not None
+        ]
 
     def list_projects(self) -> list[ResearchProject]:
         rows = self._connection.execute(
@@ -2421,12 +3259,9 @@ class SqliteStudioRunStore:
         ).fetchall()
         for candidate in rows:
             artifact = ResearchBenchmarkArtifact.model_validate_json(candidate[0])
-            if (
-                project_id is None
-                or (
-                    artifact.request is not None
-                    and artifact.request.project_id == project_id
-                )
+            if project_id is None or (
+                artifact.request is not None
+                and artifact.request.project_id == project_id
             ):
                 return artifact
         return None
@@ -2458,7 +3293,9 @@ class SqliteStudioRunStore:
             (job_id,),
         ).fetchone()
         job = None if row is None else ResearchBenchmarkJob.model_validate_json(row[0])
-        return None if job is None else self.attach_heavy_job_capacity(job, "benchmarks")
+        return (
+            None if job is None else self.attach_heavy_job_capacity(job, "benchmarks")
+        )
 
     def list_benchmark_jobs(self) -> list[ResearchBenchmarkJob]:
         rows = self._connection.execute(
@@ -2812,9 +3649,7 @@ class SqliteStudioRunStore:
                     # but the durable ledger owns the terminal transition and
                     # closes its current unfinished trials.
                     self._connection.commit()
-                    self.cancel_research_search_job(
-                        job.id, include_details=False
-                    )
+                    self.cancel_research_search_job(job.id, include_details=False)
                     self.finalize_cancelling_research_search_job(job.id)
                     return
                 if current.status == "CANCELLING":
@@ -2830,9 +3665,7 @@ class SqliteStudioRunStore:
                         and job.status == current.status
                         and existing_job.result_storage == "embedded"
                         and job.result_storage == "artifacts"
-                        and job.model_copy(
-                            update={"result_storage": "embedded"}
-                        )
+                        and job.model_copy(update={"result_storage": "embedded"})
                         == existing_job
                     )
                     if job.status != current.status or not terminal_artifact_migration:
@@ -4288,7 +5121,11 @@ class SqliteStudioRunStore:
                 f"immutable result artifact section is missing: {artifact_id}:"
                 f"{sorted(missing)[0] if missing else 'unknown'}"
             )
-        for metadata_key, metadata_digest, metadata_byte_length in section_metadata_rows:
+        for (
+            metadata_key,
+            metadata_digest,
+            metadata_byte_length,
+        ) in section_metadata_rows:
             descriptor = sections.get(str(metadata_key))
             try:
                 metadata_length = int(metadata_byte_length)
@@ -4306,9 +5143,7 @@ class SqliteStudioRunStore:
                     f"{artifact_id}:{metadata_key}"
                 )
         verification_sections = (
-            set(ARTIFACT_SECTIONS)
-            if verify_all_sections
-            else {"overview", section}
+            set(ARTIFACT_SECTIONS) if verify_all_sections else {"overview", section}
         )
         section_placeholders = ", ".join("?" for _ in verification_sections)
         section_rows = self._connection.execute(
@@ -4637,10 +5472,9 @@ class SqliteStudioRunStore:
                     f"exact bar chunk metadata disagrees with its manifest: {chunk_index}"
                 )
             compressed = bytes(payload_blob)
-            if (
-                len(compressed) != int(payload_byte_length)
-                or hashlib.sha256(compressed).hexdigest() != str(payload_digest)
-            ):
+            if len(compressed) != int(payload_byte_length) or hashlib.sha256(
+                compressed
+            ).hexdigest() != str(payload_digest):
                 raise ResultArtifactIntegrityError(
                     f"exact bar chunk payload failed integrity check: {chunk_index}"
                 )
@@ -5498,8 +6332,7 @@ class SqliteStudioRunStore:
                 self._connection.commit()
                 return merged_summary
             payload_row = self._connection.execute(
-                "SELECT payload_json FROM studio_research_search_jobs "
-                "WHERE job_id = ?",
+                "SELECT payload_json FROM studio_research_search_jobs WHERE job_id = ?",
                 (job_id,),
             ).fetchone()
             if payload_row is None:
@@ -5927,7 +6760,11 @@ class SqliteStudioRunStore:
             return None
         summary = self._read_search_summary_in_transaction(job_id)
         self._connection.commit()
-        result = None if summary is None else self._merge_search_lifecycle(summary, lifecycle)
+        result = (
+            None
+            if summary is None
+            else self._merge_search_lifecycle(summary, lifecycle)
+        )
         return (
             None
             if result is None
@@ -6019,7 +6856,11 @@ class SqliteStudioRunStore:
             self.attach_heavy_job_capacity(
                 (
                     self._merge_search_lifecycle(summary, lifecycle)
-                    if (lifecycle := self._read_search_lifecycle_in_transaction(summary.id))
+                    if (
+                        lifecycle := self._read_search_lifecycle_in_transaction(
+                            summary.id
+                        )
+                    )
                     is not None
                     else summary
                 ),
@@ -6203,7 +7044,9 @@ class SqliteStudioRunStore:
             (job_id,),
         ).fetchone()
         job = None if row is None else ExperimentsJob.model_validate(json.loads(row[0]))
-        return None if job is None else self.attach_heavy_job_capacity(job, "experiments")
+        return (
+            None if job is None else self.attach_heavy_job_capacity(job, "experiments")
+        )
 
     def list_experiments_jobs(self) -> list[ExperimentsJob]:
         rows = self._connection.execute(
@@ -6309,13 +7152,224 @@ class SqliteStudioRunStore:
         )
         self._connection.commit()
 
+    def save_ticket16_candidate_evidence_job(
+        self,
+        job: Ticket16CandidateEvidenceJob,
+        *,
+        lease_token: str | None = None,
+        lease_seconds: int = 60,
+    ) -> bool:
+        """Persist a job; worker updates must prove ownership and renew the lease."""
+        now = job.updated_at
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._connection.execute(
+                "SELECT payload_json, lease_token FROM "
+                "studio_ticket16_candidate_evidence_jobs WHERE job_id = ?",
+                (job.id,),
+            ).fetchone()
+            if row is None:
+                if job.status != "QUEUED" or lease_token is not None:
+                    self._connection.rollback()
+                    return False
+                self._connection.execute(
+                    "INSERT INTO studio_ticket16_candidate_evidence_jobs "
+                    "(job_id, project_id, search_job_id, candidate_ordinal, result_id, "
+                    "updated_at, status, cache_key, payload_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        job.id,
+                        job.request.project_id,
+                        job.request.search_job_id,
+                        job.request.candidate_ordinal,
+                        job.request.result_id,
+                        job.updated_at.isoformat(),
+                        job.status,
+                        job.identity.cache_key,
+                        job.model_dump_json(),
+                    ),
+                )
+            else:
+                current = Ticket16CandidateEvidenceJob.model_validate_json(row[0])
+                if current.identity != job.identity:
+                    self._connection.rollback()
+                    raise ValueError("Ticket 16 job identity is immutable")
+                if current.cancellation_requested and job.status != "CANCELLED":
+                    self._connection.rollback()
+                    return False
+                if lease_token is None or row[1] != lease_token:
+                    self._connection.rollback()
+                    return False
+                terminal = job.status in {"COMPLETED", "FAILED", "CANCELLED"}
+                updated = self._connection.execute(
+                    "UPDATE studio_ticket16_candidate_evidence_jobs SET updated_at = ?, "
+                    "status = ?, payload_json = ?, lease_token = ?, lease_expires_at = ? "
+                    "WHERE job_id = ? AND lease_token = ?",
+                    (
+                        job.updated_at.isoformat(),
+                        job.status,
+                        job.model_dump_json(),
+                        None if terminal else lease_token,
+                        None if terminal else (now + timedelta(seconds=lease_seconds)).isoformat(),
+                        job.id,
+                        lease_token,
+                    ),
+                ).rowcount
+                if updated != 1:
+                    self._connection.rollback()
+                    return False
+            self._connection.commit()
+            return True
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def claim_ticket16_candidate_evidence_job(
+        self,
+        job_id: str,
+        *,
+        lease_token: str,
+        lease_seconds: int = 60,
+        now: datetime | None = None,
+    ) -> Ticket16CandidateEvidenceJob | None:
+        """Claim queued/resumable work or reclaim an expired worker lease."""
+        now = now or datetime.now(timezone.utc)
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._connection.execute(
+                "SELECT payload_json, status, lease_expires_at FROM "
+                "studio_ticket16_candidate_evidence_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                self._connection.commit()
+                return None
+            status, expiry = row[1], self._capacity_datetime(row[2])
+            if status not in {"QUEUED", "RESUMABLE", "RUNNING"} or (
+                status == "RUNNING" and expiry is not None and expiry > now
+            ):
+                self._connection.commit()
+                return None
+            previous = Ticket16CandidateEvidenceJob.model_validate_json(row[0])
+            job = previous.model_copy(
+                update={
+                    "status": "RUNNING",
+                    "updated_at": now,
+                    "started_at": previous.started_at or now,
+                    "phase": previous.phase if status == "RUNNING" else "running",
+                    "checkpoint": previous.checkpoint or "worker-claimed",
+                }
+            )
+            changed = self._connection.execute(
+                "UPDATE studio_ticket16_candidate_evidence_jobs SET status = 'RUNNING', "
+                "updated_at = ?, payload_json = ?, lease_token = ?, lease_expires_at = ? "
+                "WHERE job_id = ? AND status = ?",
+                (
+                    now.isoformat(),
+                    job.model_dump_json(),
+                    lease_token,
+                    (now + timedelta(seconds=lease_seconds)).isoformat(),
+                    job_id,
+                    status,
+                ),
+            ).rowcount
+            self._connection.commit()
+            return job if changed == 1 else None
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def get_ticket16_candidate_evidence_job(
+        self, job_id: str
+    ) -> Ticket16CandidateEvidenceJob | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_ticket16_candidate_evidence_jobs "
+            "WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        return None if row is None else Ticket16CandidateEvidenceJob.model_validate_json(row[0])
+
+    def list_ticket16_candidate_evidence_jobs(
+        self, *, project_id: str | None = None
+    ) -> list[Ticket16CandidateEvidenceJob]:
+        if project_id is None:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_ticket16_candidate_evidence_jobs "
+                "ORDER BY updated_at DESC"
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_ticket16_candidate_evidence_jobs "
+                "WHERE project_id = ? ORDER BY updated_at DESC",
+                (project_id,),
+            ).fetchall()
+        return [Ticket16CandidateEvidenceJob.model_validate_json(row[0]) for row in rows]
+
+    def latest_ticket16_candidate_evidence_job(
+        self, *, cache_key: str
+    ) -> Ticket16CandidateEvidenceJob | None:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_ticket16_candidate_evidence_jobs "
+            "WHERE cache_key = ? ORDER BY updated_at DESC LIMIT 1",
+            (cache_key,),
+        ).fetchone()
+        return (
+            None
+            if row is None
+            else Ticket16CandidateEvidenceJob.model_validate_json(row[0])
+        )
+
+    def cancel_ticket16_candidate_evidence_job(
+        self, job_id: str, *, now: datetime | None = None
+    ) -> Ticket16CandidateEvidenceJob | None:
+        now = now or datetime.now(timezone.utc)
+        job = self.get_ticket16_candidate_evidence_job(job_id)
+        if job is None or job.status in {"COMPLETED", "FAILED", "CANCELLED"}:
+            return job
+        if job.status == "QUEUED":
+            job = job.model_copy(
+                update={
+                    "status": "CANCELLED",
+                    "updated_at": now,
+                    "completed_at": now,
+                    "phase": "cancelled",
+                    "checkpoint": "cancelled-before-start",
+                    "cancellation_requested": True,
+                }
+            )
+            self._connection.execute(
+                "UPDATE studio_ticket16_candidate_evidence_jobs SET status = ?, "
+                "updated_at = ?, payload_json = ? WHERE job_id = ? AND status = 'QUEUED'",
+                (job.status, now.isoformat(), job.model_dump_json(), job_id),
+            )
+            self._connection.commit()
+            return self.get_ticket16_candidate_evidence_job(job_id)
+        job = job.model_copy(
+            update={"updated_at": now, "cancellation_requested": True}
+        )
+        self._connection.execute(
+            "UPDATE studio_ticket16_candidate_evidence_jobs SET updated_at = ?, "
+            "payload_json = ? WHERE job_id = ? AND status IN ('RUNNING', 'RESUMABLE')",
+            (now.isoformat(), job.model_dump_json(), job_id),
+        )
+        self._connection.commit()
+        return self.get_ticket16_candidate_evidence_job(job_id)
+
     def get_panel_robustness_job(self, job_id: str) -> PanelRobustnessJob | None:
         row = self._connection.execute(
             "SELECT payload_json FROM studio_panel_robustness_jobs WHERE job_id = ?",
             (job_id,),
         ).fetchone()
-        job = None if row is None else PanelRobustnessJob.model_validate(json.loads(row[0]))
-        return None if job is None else self.attach_heavy_job_capacity(job, "panel_robustness")
+        job = (
+            None
+            if row is None
+            else PanelRobustnessJob.model_validate(json.loads(row[0]))
+        )
+        return (
+            None
+            if job is None
+            else self.attach_heavy_job_capacity(job, "panel_robustness")
+        )
 
     def list_panel_robustness_jobs(self) -> list[PanelRobustnessJob]:
         rows = self._connection.execute(
@@ -6414,7 +7468,9 @@ class SqliteStudioRunStore:
                 _migrate_gridlab_run_job_payload(json.loads(row[0]))
             )
         )
-        return None if job is None else self.attach_heavy_job_capacity(job, "gridlab_runs")
+        return (
+            None if job is None else self.attach_heavy_job_capacity(job, "gridlab_runs")
+        )
 
     def list_gridlab_run_jobs(self) -> list[GridLabRunJob]:
         rows = self._connection.execute(
@@ -6565,7 +7621,9 @@ class SqliteStudioRunStore:
             (job_id,),
         ).fetchone()
         job = None if row is None else ArchiveSyncJob.model_validate(json.loads(row[0]))
-        return None if job is None else self.attach_heavy_job_capacity(job, "archive_sync")
+        return (
+            None if job is None else self.attach_heavy_job_capacity(job, "archive_sync")
+        )
 
     def list_archive_jobs(self) -> list[ArchiveSyncJob]:
         rows = self._connection.execute(

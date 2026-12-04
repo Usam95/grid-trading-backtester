@@ -245,7 +245,8 @@ def _trades_to_dicts(trades, limit: int = 1000) -> list[dict]:
 
 
 def result_to_dict(result: EngineResult, metrics: dict, benchmarks: dict,
-                   *, include_trades: bool = True) -> dict:
+                   *, include_trades: bool = True,
+                   include_full_equity_observations: bool = False) -> dict:
     projection = result.allocation_projection
     paired_cycles = []
     if projection is not None:
@@ -277,7 +278,7 @@ def result_to_dict(result: EngineResult, metrics: dict, benchmarks: dict,
         "count": len(paired_cycles),
         "unavailable_reason": result.paired_cycle_evidence_unavailable_reason,
     }
-    return {
+    payload = {
         "symbol": result.symbol,
         "bars": result.bars,
         "start": result.timestamps[0].isoformat() if result.timestamps else None,
@@ -291,9 +292,18 @@ def result_to_dict(result: EngineResult, metrics: dict, benchmarks: dict,
         "paired_cycles": paired_cycles,
         "paired_cycle_provenance": paired_cycle_provenance,
         "liquidated": result.liquidated,
+        "executed_quote_notional": result.executed_quote_notional,
+        "turnover_ratio": result.turnover_ratio,
+        "max_concurrent_effective_orders": result.max_concurrent_effective_orders,
         "economic_fingerprint": result.economic_fingerprint,
         "execution_provenance": result.execution_provenance.as_dict(),
     }
+    if include_full_equity_observations:
+        payload["full_equity_observations"] = [
+            {"timestamp": timestamp.isoformat(), "equity": float(equity)}
+            for timestamp, equity in zip(result.timestamps, result.equity, strict=True)
+        ]
+    return payload
 
 # --------------------------------------------------------------------------
 # Public entry point
@@ -301,7 +311,8 @@ def result_to_dict(result: EngineResult, metrics: dict, benchmarks: dict,
 
 def run_backtest(spec: dict | BacktestSpec, *, with_report: bool = False,
                  include_trades: bool = True, execution: str | None = None,
-                 include_paired_cycle_evidence: bool = False) -> dict:
+                 include_paired_cycle_evidence: bool = False,
+                 include_full_equity_observations: bool = False) -> dict:
     """Run a single backtest from a declarative spec. Returns a JSON-ready dict."""
     if isinstance(spec, dict):
         spec = BacktestSpec.from_dict(spec)
@@ -309,12 +320,14 @@ def run_backtest(spec: dict | BacktestSpec, *, with_report: bool = False,
     return run_backtest_with_data(
         spec, data, with_report=with_report, include_trades=include_trades,
         execution=execution,
-        include_paired_cycle_evidence=include_paired_cycle_evidence)
+        include_paired_cycle_evidence=include_paired_cycle_evidence,
+        include_full_equity_observations=include_full_equity_observations)
 
 def run_backtest_with_data(spec: BacktestSpec, data: DataSource, *,
                            with_report: bool, include_trades: bool,
                            execution: str | None = None,
-                           include_paired_cycle_evidence: bool = False) -> dict:
+                           include_paired_cycle_evidence: bool = False,
+                           include_full_equity_observations: bool = False) -> dict:
     """Run a backtest against a caller-supplied, deterministic data source."""
     config = _build_config(spec)
     gc = GridConfig(**spec.grid)
@@ -343,7 +356,10 @@ def run_backtest_with_data(spec: BacktestSpec, data: DataSource, *,
         "buy_and_hold": buy_and_hold(result.close, config.initial_cash, config.fees.taker),
         "dca": dca_benchmark(result.close, config.initial_cash, fee=config.fees.taker),
     }
-    out = result_to_dict(result, metrics, benchmarks, include_trades=include_trades)
+    out = result_to_dict(
+        result, metrics, benchmarks, include_trades=include_trades,
+        include_full_equity_observations=include_full_equity_observations,
+    )
 
     if with_report:
         out["html_report"] = render_html_report(

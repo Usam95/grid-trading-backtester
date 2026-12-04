@@ -64,6 +64,28 @@ def test_missing_project_returns_404(tmp_path: Path) -> None:
         app.dependency_overrides.clear()
 
 
+def test_candidate_reference_requires_verified_decision_endpoint(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    try:
+        project = client.post(
+            "/api/studio/research/projects", json={"name": "Candidate guard"}
+        ).json()
+        response = client.patch(
+            f"/api/studio/research/projects/{project['id']}",
+            json={
+                "expected_revision": project["revision"],
+                "references": {"candidate": "fabricated-selection"},
+            },
+        )
+        assert response.status_code == 400
+        assert "verified candidate-decision endpoint" in response.json()["detail"]
+        current = client.get(f"/api/studio/research/projects/{project['id']}").json()
+        assert current["revision"] == project["revision"]
+        assert current["references"]["candidate"] is None
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_rename_and_non_data_reference_update_increments_revision(tmp_path: Path) -> None:
     client = _client(tmp_path)
     try:
@@ -138,8 +160,6 @@ def test_valid_lifecycle_progression(tmp_path: Path) -> None:
             "ready",
             "running",
             "completed",
-            "candidate_selected",
-            "handed_off",
         ]:
             response = client.patch(
                 f"/api/studio/research/projects/{project['id']}",
@@ -149,6 +169,13 @@ def test_valid_lifecycle_progression(tmp_path: Path) -> None:
             body = response.json()
             assert body["lifecycle_state"] == state
             revision = body["revision"]
+        for state in ("candidate_selected", "handed_off"):
+            response = client.patch(
+                f"/api/studio/research/projects/{project['id']}",
+                json={"expected_revision": revision, "lifecycle_state": state},
+            )
+            assert response.status_code == 400
+            assert "verified decision endpoints" in response.json()["detail"]
     finally:
         app.dependency_overrides.clear()
 
@@ -165,7 +192,7 @@ def test_invalid_lifecycle_transition_fails_closed(tmp_path: Path) -> None:
             json={"expected_revision": 1, "lifecycle_state": "handed_off"},
         )
         assert response.status_code == 400, response.text
-        assert "invalid lifecycle transition" in response.json()["detail"]
+        assert "verified decision endpoints" in response.json()["detail"]
         # The stored record is untouched by the rejected transition.
         current = client.get(
             f"/api/studio/research/projects/{project['id']}"

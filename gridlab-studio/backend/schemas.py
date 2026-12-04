@@ -2169,6 +2169,95 @@ class ResearchCandidateEvidence(_Block):
     robustness: ResearchCandidateRobustnessEvidence
 
 
+class ResearchCandidateDecisionReference(_Block):
+    job_id: str
+    candidate_ordinal: int = Field(ge=0)
+    result_id: str
+
+
+class ResearchCandidateDecisionGate(_Block):
+    id: str
+    label: str
+    state: Literal["passed", "failed", "unavailable"]
+    reason: str
+
+
+class ResearchCandidateDecisionAlternative(_Block):
+    candidate: ResearchCandidateDecisionReference
+    eligibility: Literal["eligible", "rejected"]
+    reasons: list[str]
+
+
+class ResearchCandidateDsrEvidence(_Block):
+    status: Literal["EVALUATED", "NOT_EVALUATED"] = "NOT_EVALUATED"
+    eligible: bool = False
+    dsr_probability: Optional[float] = Field(default=None, ge=0, le=1)
+    threshold: Optional[float] = Field(default=None, ge=0, le=1)
+    nonduplicated_trial_count: int = Field(default=0, ge=0)
+    family_trial_count: int = Field(default=0, ge=0)
+    exposure_snapshot_identity: Optional[str] = None
+    semantics: str = ""
+    blockers: list[str] = Field(default_factory=list)
+
+
+class ResearchCandidateDecisionCandidate(ResearchCandidateDecisionAlternative):
+    symbol: str
+    configuration_identity: str
+    eligibility_reasons: list[str]
+    gates: list[ResearchCandidateDecisionGate]
+    evidence_identities: dict[str, str]
+    fixed_assumptions: list[dict[str, str]]
+    practical_equivalence: Optional[dict[str, str]] = None
+    plateau: Optional[dict[str, str]] = None
+    dsr: ResearchCandidateDsrEvidence = Field(default_factory=ResearchCandidateDsrEvidence)
+
+
+class ResearchCandidateSelectionRecord(_Block):
+    id: str
+    candidate: ResearchCandidateDecisionReference
+    rationale: str
+    recorded_at: AwareDatetime
+    ranking_policy_identity: str
+    evidence_identities: dict[str, str]
+    alternatives: list[ResearchCandidateDecisionAlternative]
+
+
+class ResearchCandidateHandoffManifest(_Block):
+    id: str
+    content_identity: str
+    prepared_at: AwareDatetime
+    selection_id: str
+    immutable: Literal[True] = True
+
+
+class ResearchCandidateHandoffState(_Block):
+    eligible: bool
+    blocking_reasons: list[str]
+    manifest: Optional[ResearchCandidateHandoffManifest] = None
+
+
+class ResearchCandidateDecisionView(_Block):
+    project_id: str
+    project_revision: int = Field(ge=1)
+    search_family_identity: str
+    ranking_policy: dict[str, str]
+    evidence_identities: dict[str, str]
+    candidates: list[ResearchCandidateDecisionCandidate]
+    selection: Optional[ResearchCandidateSelectionRecord] = None
+    handoff: ResearchCandidateHandoffState
+
+
+class ResearchCandidateDecisionRequest(_Block):
+    expected_revision: int = Field(ge=1)
+    candidate: ResearchCandidateDecisionReference
+    rationale: str = Field(min_length=1, max_length=4000)
+
+
+class ResearchCandidateHandoffRequest(_Block):
+    expected_revision: int = Field(ge=1)
+    selection_id: str
+
+
 class ResearchGridTradeSectionResponse(_Block):
     """The typed Ticket 58 section envelope; the payload is never an untyped dict."""
 
@@ -2363,6 +2452,75 @@ class PanelRobustnessJob(_Block):
     cached_from_job_id: Optional[str] = None
     result: Optional[dict[str, Any]] = None
     capacity: Optional[StudioJobCapacity] = None
+
+
+class Ticket16CandidateEvidenceRequest(_Block):
+    """Exact project and Search candidate binding for standalone Ticket 16."""
+
+    project_id: str = Field(min_length=1)
+    search_job_id: str = Field(min_length=1)
+    candidate_ordinal: int = Field(ge=0)
+    result_id: str = Field(min_length=1)
+    selection_id: str = Field(min_length=1)
+    search_family_identity: str = Field(min_length=1)
+    candidate_configuration_identity: str = Field(min_length=1)
+    engine_configuration_identity: str = Field(min_length=1)
+    source_dataset_identity: str = Field(min_length=1)
+    source_range_identity: str = Field(min_length=1)
+
+
+class Ticket16CandidateEvidenceIdentity(_Block):
+    project_id: str
+    search_job_id: str
+    candidate_ordinal: int
+    result_id: str
+    selection_id: str
+    search_family_identity: str
+    candidate_configuration_identity: str
+    engine_configuration_identity: str
+    source_dataset_identity: str
+    source_range_identity: str
+    request_digest: str
+    cache_key: str
+
+
+class Ticket16CandidateEvidenceJob(_Block):
+    """Durable lifecycle for producing one exact candidate's Ticket 16 evidence."""
+
+    id: str
+    status: Literal["QUEUED", "RUNNING", "RESUMABLE", "COMPLETED", "FAILED", "CANCELLED"]
+    created_at: datetime
+    updated_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    elapsed_seconds: int = Field(default=0, ge=0)
+    progress: int = Field(default=0, ge=0, le=100)
+    phase: str = "queued"
+    checkpoint: Optional[str] = None
+    error: Optional[str] = None
+    cancellation_requested: bool = False
+    request: Ticket16CandidateEvidenceRequest
+    identity: Ticket16CandidateEvidenceIdentity
+    artifact_id: Optional[str] = None
+    capacity: Optional[StudioJobCapacity] = None
+
+    @model_validator(mode="after")
+    def request_matches_identity(self) -> "Ticket16CandidateEvidenceJob":
+        for field_name in (
+            "project_id",
+            "search_job_id",
+            "candidate_ordinal",
+            "result_id",
+            "selection_id",
+            "search_family_identity",
+            "candidate_configuration_identity",
+            "engine_configuration_identity",
+            "source_dataset_identity",
+            "source_range_identity",
+        ):
+            if getattr(self.request, field_name) != getattr(self.identity, field_name):
+                raise ValueError(f"request and identity disagree on {field_name}")
+        return self
 
 
 class ArchiveSyncJob(_Block):

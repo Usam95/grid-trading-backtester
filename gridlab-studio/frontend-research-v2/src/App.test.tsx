@@ -210,7 +210,10 @@ describe("Research Studio V2 shell", () => {
 
     await screen.findByRole("heading", { name: "Bad move" });
     fireEvent.click(screen.getByRole("button", { name: "Manage project" }));
-    fireEvent.change(await screen.findByLabelText("Lifecycle state"), { target: { value: "handed_off" } });
+    const lifecycle = await screen.findByLabelText("Lifecycle state");
+    expect(within(lifecycle).queryByRole("option", { name: "Candidate selected" })).toBeNull();
+    expect(within(lifecycle).queryByRole("option", { name: "Handed off" })).toBeNull();
+    fireEvent.change(lifecycle, { target: { value: "completed" } });
     fireEvent.click(screen.getByRole("button", { name: "Update state" }));
 
     const alert = await screen.findByRole("alert");

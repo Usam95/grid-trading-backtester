@@ -9,7 +9,7 @@ import { expect, test } from "@playwright/test";
  * stale-revision refusal, narrow-viewport behaviour, and a probe that both
  * `/research-v2/` and the unchanged Classic `/studio/` are served.
  */
-test("creates, navigates, refreshes, and reopens a durable backend project", async ({ page }) => {
+test("creates, navigates, refreshes, and reopens a durable backend project", async ({ page, request }) => {
   const name = `Ticket63 project ${Date.now()}`;
 
   await page.goto("/research-v2/#/projects");
@@ -66,12 +66,28 @@ test("creates, navigates, refreshes, and reopens a durable backend project", asy
   await dialog.getByRole("button", { name: "Update state" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  // An invalid transition fails closed with the backend reason and stays open.
+  // Candidate decision/handoff states stay out of manual lifecycle controls.
   await page.getByRole("button", { name: "Manage project" }).click();
   const dialogAgain = page.getByRole("dialog");
-  await dialogAgain.getByLabel("Lifecycle state").selectOption("handed_off");
-  await dialogAgain.getByRole("button", { name: "Update state" }).click();
-  await expect(dialogAgain.getByRole("alert")).toContainText("invalid lifecycle transition");
+  await expect(dialogAgain.locator('option[value="candidate_selected"]')).toHaveCount(0);
+  await expect(dialogAgain.locator('option[value="handed_off"]')).toHaveCount(0);
+
+  // The backend independently refuses a forged authority-bearing lifecycle
+  // update with the exact verified-endpoint requirement.
+  const projectResponse = await request.get(`/api/studio/research/projects/${projectId}`);
+  expect(projectResponse.ok()).toBeTruthy();
+  const project = await projectResponse.json() as { revision: number; lifecycle_state: string };
+  expect(project.lifecycle_state).toBe("ready");
+  const forgedTransition = await request.patch(`/api/studio/research/projects/${projectId}`, {
+    data: { expected_revision: project.revision, lifecycle_state: "handed_off" },
+  });
+  expect(forgedTransition.status()).toBe(400);
+  expect((await forgedTransition.json()).detail).toBe(
+    "Candidate selection and handoff states require their verified decision endpoints.",
+  );
+  const unchanged = await (await request.get(`/api/studio/research/projects/${projectId}`)).json();
+  expect(unchanged.revision).toBe(project.revision);
+  expect(unchanged.lifecycle_state).toBe("ready");
 });
 
 test("preserves the current destination and reading order at a narrow viewport", async ({ page }) => {

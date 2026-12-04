@@ -1046,6 +1046,14 @@ Only the first criterion that materially distinguishes the candidates decides. L
 
 Selected by the operator on 2026-07-15: two median quarterly returns are economically equivalent for ranking when their absolute difference is no more than `0.25` percentage points. This is an absolute return difference, not a relative percentage: 2.10% and 2.02% differ by 0.08 percentage points and are equivalent, while 2.10% and 2.40% differ by 0.30 percentage points and are not.
 
+Ticket 60's versioned backend ordering makes this a deterministic total order:
+each equivalence group is anchored at the highest remaining median return,
+includes candidates within the band of that anchor, and uses the remaining
+declared criteria within the group. It then repeats for the remaining candidates.
+This prevents a chain of near-equalities from merging endpoints farther apart
+than the frozen band. The ranking policy identity records this interpretation;
+existing immutable selection records retain their original policy identity.
+
 On the fixed `250 USDT` allocation denominator, 0.25% corresponds to `0.625 USDT` per quarter. The band acknowledges that smaller simulated differences are not a sound reason to accept higher drawdown. It is a deterministic selection tolerance, not a confidence interval, statistical-significance claim, accounting tolerance, or permission to round reported results.
 
 Apply the band only to the first median-return comparison. Subsequent values retain their exact declared comparisons and tie-break rules; the band is not repeatedly added across a chain of candidates. To prevent non-transitive grouping, rank against the currently highest eligible median-return value: candidates within 0.25 percentage points of that value form the close-return set, and lower-return candidates cannot enter through a chain of pairwise closeness.
@@ -1096,6 +1104,8 @@ A candidate must answer all three successfully. Strong DSR cannot rescue inadequ
 - Freeze the formula/version, return frequency, annualization, serial-dependence treatment, skew/kurtosis handling, benchmark Sharpe, trial-family identity, and numerical tests in the experiment manifest. Existing canonical DSR code is reused only after conformance tests prove these semantics.
 - Require DSR probability `>= 0.95` before historical promotion. A lower value fails the credibility gate; it does not trigger a new seed, larger search, alternative trial count, or runner-up holdout attempt.
 - Report raw net returns, ordinary Sharpe inputs, trial count, DSR inputs, and DSR output. DSR never hides the economic return series behind one number.
+
+Ticket 60 calculation contract (`ticket60-daily-newey-west-dsr/v1`, 2026-12-03): use the last full-resolution canonical equity observation on each UTC day of each primary rolling OOS fold. The first daily change in each fold starts from that fold's declared 250 USDT allocation; fold resets never enter the return series. Divide each daily equity change by 250 USDT. Require consecutive, unique dates and exact reconciliation of each fold's daily returns with its flow-adjusted quarterly return. Daily Sharpe uses population mean and standard deviation; annualized Sharpe is daily Sharpe multiplied by `sqrt(365)` for display only. The DSR probability uses the nonannualized daily Sharpe, a zero single-trial benchmark, Pearson non-excess kurtosis and population skew. For multiple trials, the expected-maximum normal benchmark uses Euler's constant and the complete unique inspected trial count. The Newey–West Bartlett variance inflation uses `floor(4 * (T / 100)^(2/9))` lags, at least one, and is floored at 1 so negative serial correlation cannot increase effective observations. The resulting effective count is `T / inflation`; fewer than three effective observations, fewer than 30 daily returns, zero variance, nonfinite values, or invalid skew/kurtosis variance fail closed. A numerical result remains provisional until cross-research performance-selection exposure is proven complete; the Search job's own trial ledger alone does not establish that fact.
 
 The 0.95 result is not a claim of a 95% probability of future profit. It is model-dependent evidence that the selected risk-adjusted return exceeds the multiple-testing-adjusted benchmark under the frozen calculation.
 

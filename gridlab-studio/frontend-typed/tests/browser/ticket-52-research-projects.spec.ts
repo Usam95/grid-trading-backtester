@@ -41,8 +41,10 @@ test("creates, refreshes, and reopens a durable backend research project", async
   await page.getByRole("button", { name: "Update state" }).click();
   await expect(page.locator(".page-title-actions").getByText("ready")).toBeVisible();
 
-  // An invalid transition fails closed with an actionable backend reason.
+  // Candidate decision/handoff lifecycle states require their verified routes.
   await page.getByLabel("Lifecycle state").selectOption("handed_off");
   await page.getByRole("button", { name: "Update state" }).click();
-  await expect(page.getByRole("alert")).toContainText("invalid lifecycle transition");
+  await expect(page.getByRole("alert")).toContainText(
+    "Candidate selection and handoff states require their verified decision endpoints.",
+  );
 });

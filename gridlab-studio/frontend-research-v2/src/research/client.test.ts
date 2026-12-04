@@ -165,6 +165,55 @@ describe("FastApiResearchProjectClient results workspace", () => {
   });
 });
 
+describe("FastApiResearchProjectClient candidate decision workspace", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("loads the exact project candidate view and forwards selection and handoff commands", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new FastApiResearchProjectClient();
+    const decisionRequest = {
+      expected_revision: 9,
+      candidate: { job_id: "search-60", candidate_ordinal: 2, result_id: "result-2" },
+      rationale: "Stable neighborhood and complete evidence.",
+    };
+    const handoffRequest = { expected_revision: 10, selection_id: "selection-60" };
+
+    await client.getCandidateDecisionView("project 60");
+    await client.recordCandidateDecision("project 60", decisionRequest);
+    await client.prepareCandidateHandoff("project 60", handoffRequest);
+
+    expect(fetchMock.mock.calls).toEqual([
+      ["/api/studio/research/projects/project%2060/candidates", undefined],
+      ["/api/studio/research/projects/project%2060/candidates/decision", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(decisionRequest),
+      }],
+      ["/api/studio/research/projects/project%2060/candidates/handoff", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(handoffRequest),
+      }],
+    ]);
+  });
+
+  it("explains when a connected backend has no Ticket 60 candidate routes", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 })),
+    );
+
+    const error = await new FastApiResearchProjectClient()
+      .getCandidateDecisionView("project-60")
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(ProjectError);
+    expect((error as ProjectError).kind).toBe("outdated");
+    expect((error as ProjectError).message).toContain("Ticket 60 integration branch");
+  });
+});
+
 describe("FastApiResearchProjectClient durable-job visibility", () => {
   afterEach(() => vi.unstubAllGlobals());
 

@@ -37,6 +37,12 @@ import {
   type ResearchCandidateEvidence,
   type ResearchCandidateComparison,
   type ResearchCandidateComparisonRequest,
+  type ResearchCandidateDecisionView,
+  type ResearchCandidatesPort,
+  type CandidateSelectionRecord,
+  type CandidateHandoffManifest,
+  type RecordCandidateDecisionRequest,
+  type PrepareCandidateHandoffRequest,
   type ResearchResultsCatalogue,
   type ResearchSelectedResult,
 } from "./port";
@@ -98,6 +104,14 @@ async function readError(response: Response, input: string): Promise<ProjectErro
       "Research Studio V2 Results is unavailable on the connected backend. Restart the backend from the Ticket 57 branch, then refresh this page.",
     );
   }
+  const missingCandidatesRoute = response.status === 404 &&
+    (path.endsWith("/candidates") || path.endsWith("/candidates/decision") || path.endsWith("/candidates/handoff"));
+  if (missingCandidatesRoute) {
+    return new ProjectError(
+      "outdated",
+      "Research Studio V2 candidate review is unavailable on the connected backend. Restart the backend from the Ticket 60 integration branch, then refresh this page.",
+    );
+  }
   if (response.status === 404) return new ProjectError("not_found", message);
   if (response.status === 409) {
     return new ProjectError(message.toLowerCase().includes("stale project revision") ? "stale" : "conflict", message);
@@ -141,7 +155,7 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
  * project endpoints on the Shared Studio backend. It introduces no V2-only
  * record, store, or policy — every durable fact lives in the backend.
  */
-export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort, ResearchConfigurationPort, ResearchBenchmarkPort, ResearchSearchPort, ResearchJobVisibilityPort, ResearchResultsPort {
+export class FastApiResearchProjectClient implements ResearchProjectPort, ResearchDataPort, ResearchConfigurationPort, ResearchBenchmarkPort, ResearchSearchPort, ResearchJobVisibilityPort, ResearchResultsPort, ResearchCandidatesPort {
   async checkConnection(): Promise<boolean> {
     try {
       const response = await fetch("/api/health");
@@ -406,6 +420,32 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(request),
       },
+    );
+  }
+
+  getCandidateDecisionView(projectId: string): Promise<ResearchCandidateDecisionView> {
+    return requestJson<ResearchCandidateDecisionView>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/candidates`,
+    );
+  }
+
+  recordCandidateDecision(
+    projectId: string,
+    request: RecordCandidateDecisionRequest,
+  ): Promise<CandidateSelectionRecord> {
+    return requestJson<CandidateSelectionRecord>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/candidates/decision`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) },
+    );
+  }
+
+  prepareCandidateHandoff(
+    projectId: string,
+    request: PrepareCandidateHandoffRequest,
+  ): Promise<CandidateHandoffManifest> {
+    return requestJson<CandidateHandoffManifest>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/candidates/handoff`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) },
     );
   }
 

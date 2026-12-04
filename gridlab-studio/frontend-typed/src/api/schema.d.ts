@@ -211,7 +211,7 @@ export interface paths {
         put?: never;
         /**
          * Research Walk Forward Evidence
-         * @description Return strict eight-fold Ticket 16 return/activity evidence.
+         * @description Return strict four-fold Ticket 16 return/activity evidence.
          */
         post: operations["research_walk_forward_evidence_api_research_walk_forward_evidence_post"];
         delete?: never;
@@ -1056,6 +1056,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/research/projects/{project_id}/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Research Candidate Decision View
+         * @description Review the complete backend Search ledger with fail-closed evidence gates.
+         */
+        get: operations["get_research_candidate_decision_view_api_studio_research_projects__project_id__candidates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/candidates/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Research Candidate Decision
+         * @description Record one backend-eligible candidate from the complete Search family.
+         */
+        post: operations["record_research_candidate_decision_api_studio_research_projects__project_id__candidates_decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/candidates/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prepare Research Candidate Handoff
+         * @description Persist a preparation-only handoff after fresh evidence/lifecycle checks.
+         */
+        post: operations["prepare_research_candidate_handoff_api_studio_research_projects__project_id__candidates_handoff_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/research/projects/{project_id}/configuration": {
         parameters: {
             query?: never;
@@ -1390,6 +1450,44 @@ export interface paths {
         put?: never;
         /** Cancel Research Search Job */
         post: operations["cancel_research_search_job_api_studio_research_projects__project_id__search_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/trials/{ordinal}/ticket16-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Ticket16 Candidate Evidence Job */
+        get: operations["get_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job_get"];
+        put?: never;
+        /**
+         * Create Ticket16 Candidate Evidence Job
+         * @description Queue exact standalone development evidence for a completed Search trial.
+         */
+        post: operations["create_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/trials/{ordinal}/ticket16-job/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Ticket16 Candidate Evidence Job */
+        post: operations["cancel_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job_cancel_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6436,6 +6534,142 @@ export interface components {
             /** Ranking Eligible */
             ranking_eligible: boolean;
         };
+        /** ResearchCandidateDecisionAlternative */
+        ResearchCandidateDecisionAlternative: {
+            candidate: components["schemas"]["ResearchCandidateDecisionReference"];
+            /**
+             * Eligibility
+             * @enum {string}
+             */
+            eligibility: "eligible" | "rejected";
+            /** Reasons */
+            reasons: string[];
+        };
+        /** ResearchCandidateDecisionCandidate */
+        ResearchCandidateDecisionCandidate: {
+            candidate: components["schemas"]["ResearchCandidateDecisionReference"];
+            /** Configuration Identity */
+            configuration_identity: string;
+            dsr?: components["schemas"]["ResearchCandidateDsrEvidence"];
+            /**
+             * Eligibility
+             * @enum {string}
+             */
+            eligibility: "eligible" | "rejected";
+            /** Eligibility Reasons */
+            eligibility_reasons: string[];
+            /** Evidence Identities */
+            evidence_identities: {
+                [key: string]: string;
+            };
+            /** Fixed Assumptions */
+            fixed_assumptions: {
+                [key: string]: string;
+            }[];
+            /** Gates */
+            gates: components["schemas"]["ResearchCandidateDecisionGate"][];
+            /** Plateau */
+            plateau?: {
+                [key: string]: string;
+            } | null;
+            /** Practical Equivalence */
+            practical_equivalence?: {
+                [key: string]: string;
+            } | null;
+            /** Reasons */
+            reasons: string[];
+            /** Symbol */
+            symbol: string;
+        };
+        /** ResearchCandidateDecisionGate */
+        ResearchCandidateDecisionGate: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Reason */
+            reason: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "passed" | "failed" | "unavailable";
+        };
+        /** ResearchCandidateDecisionReference */
+        ResearchCandidateDecisionReference: {
+            /** Candidate Ordinal */
+            candidate_ordinal: number;
+            /** Job Id */
+            job_id: string;
+            /** Result Id */
+            result_id: string;
+        };
+        /** ResearchCandidateDecisionRequest */
+        ResearchCandidateDecisionRequest: {
+            candidate: components["schemas"]["ResearchCandidateDecisionReference"];
+            /** Expected Revision */
+            expected_revision: number;
+            /** Rationale */
+            rationale: string;
+        };
+        /** ResearchCandidateDecisionView */
+        ResearchCandidateDecisionView: {
+            /** Candidates */
+            candidates: components["schemas"]["ResearchCandidateDecisionCandidate"][];
+            /** Evidence Identities */
+            evidence_identities: {
+                [key: string]: string;
+            };
+            handoff: components["schemas"]["ResearchCandidateHandoffState"];
+            /** Project Id */
+            project_id: string;
+            /** Project Revision */
+            project_revision: number;
+            /** Ranking Policy */
+            ranking_policy: {
+                [key: string]: string;
+            };
+            /** Search Family Identity */
+            search_family_identity: string;
+            selection?: components["schemas"]["ResearchCandidateSelectionRecord"] | null;
+        };
+        /** ResearchCandidateDsrEvidence */
+        ResearchCandidateDsrEvidence: {
+            /** Blockers */
+            blockers?: string[];
+            /** Dsr Probability */
+            dsr_probability?: number | null;
+            /**
+             * Eligible
+             * @default false
+             */
+            eligible: boolean;
+            /** Exposure Snapshot Identity */
+            exposure_snapshot_identity?: string | null;
+            /**
+             * Family Trial Count
+             * @default 0
+             */
+            family_trial_count: number;
+            /**
+             * Nonduplicated Trial Count
+             * @default 0
+             */
+            nonduplicated_trial_count: number;
+            /**
+             * Semantics
+             * @default
+             */
+            semantics: string;
+            /**
+             * Status
+             * @default NOT_EVALUATED
+             * @enum {string}
+             */
+            status: "EVALUATED" | "NOT_EVALUATED";
+            /** Threshold */
+            threshold?: number | null;
+        };
         /**
          * ResearchCandidateEvidence
          * @description Composed Results evidence for one selected Search candidate.
@@ -6480,6 +6714,41 @@ export interface components {
              * @enum {string}
              */
             status: "PASSED" | "FAILED" | "MISSING";
+        };
+        /** ResearchCandidateHandoffManifest */
+        ResearchCandidateHandoffManifest: {
+            /** Content Identity */
+            content_identity: string;
+            /** Id */
+            id: string;
+            /**
+             * Immutable
+             * @default true
+             * @constant
+             */
+            immutable: true;
+            /**
+             * Prepared At
+             * Format: date-time
+             */
+            prepared_at: string;
+            /** Selection Id */
+            selection_id: string;
+        };
+        /** ResearchCandidateHandoffRequest */
+        ResearchCandidateHandoffRequest: {
+            /** Expected Revision */
+            expected_revision: number;
+            /** Selection Id */
+            selection_id: string;
+        };
+        /** ResearchCandidateHandoffState */
+        ResearchCandidateHandoffState: {
+            /** Blocking Reasons */
+            blocking_reasons: string[];
+            /** Eligible */
+            eligible: boolean;
+            manifest?: components["schemas"]["ResearchCandidateHandoffManifest"] | null;
         };
         /**
          * ResearchCandidateRobustnessEvidence
@@ -6582,6 +6851,27 @@ export interface components {
             walk_forward?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** ResearchCandidateSelectionRecord */
+        ResearchCandidateSelectionRecord: {
+            /** Alternatives */
+            alternatives: components["schemas"]["ResearchCandidateDecisionAlternative"][];
+            candidate: components["schemas"]["ResearchCandidateDecisionReference"];
+            /** Evidence Identities */
+            evidence_identities: {
+                [key: string]: string;
+            };
+            /** Id */
+            id: string;
+            /** Ranking Policy Identity */
+            ranking_policy_identity: string;
+            /** Rationale */
+            rationale: string;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
         };
         /**
          * ResearchCapacityCalibration
@@ -9212,6 +9502,115 @@ export interface components {
             /** Replay Fingerprint */
             replay_fingerprint: string;
         };
+        /** Ticket16CandidateEvidenceIdentity */
+        Ticket16CandidateEvidenceIdentity: {
+            /** Cache Key */
+            cache_key: string;
+            /** Candidate Configuration Identity */
+            candidate_configuration_identity: string;
+            /** Candidate Ordinal */
+            candidate_ordinal: number;
+            /** Engine Configuration Identity */
+            engine_configuration_identity: string;
+            /** Project Id */
+            project_id: string;
+            /** Request Digest */
+            request_digest: string;
+            /** Result Id */
+            result_id: string;
+            /** Search Family Identity */
+            search_family_identity: string;
+            /** Search Job Id */
+            search_job_id: string;
+            /** Selection Id */
+            selection_id: string;
+            /** Source Dataset Identity */
+            source_dataset_identity: string;
+            /** Source Range Identity */
+            source_range_identity: string;
+        };
+        /**
+         * Ticket16CandidateEvidenceJob
+         * @description Durable lifecycle for producing one exact candidate's Ticket 16 evidence.
+         */
+        Ticket16CandidateEvidenceJob: {
+            /** Artifact Id */
+            artifact_id?: string | null;
+            /**
+             * Cancellation Requested
+             * @default false
+             */
+            cancellation_requested: boolean;
+            capacity?: components["schemas"]["StudioJobCapacity"] | null;
+            /** Checkpoint */
+            checkpoint?: string | null;
+            /** Completed At */
+            completed_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Elapsed Seconds
+             * @default 0
+             */
+            elapsed_seconds: number;
+            /** Error */
+            error?: string | null;
+            /** Id */
+            id: string;
+            identity: components["schemas"]["Ticket16CandidateEvidenceIdentity"];
+            /**
+             * Phase
+             * @default queued
+             */
+            phase: string;
+            /**
+             * Progress
+             * @default 0
+             */
+            progress: number;
+            request: components["schemas"]["Ticket16CandidateEvidenceRequest"];
+            /** Started At */
+            started_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "QUEUED" | "RUNNING" | "RESUMABLE" | "COMPLETED" | "FAILED" | "CANCELLED";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * Ticket16CandidateEvidenceRequest
+         * @description Exact project and Search candidate binding for standalone Ticket 16.
+         */
+        Ticket16CandidateEvidenceRequest: {
+            /** Candidate Configuration Identity */
+            candidate_configuration_identity: string;
+            /** Candidate Ordinal */
+            candidate_ordinal: number;
+            /** Engine Configuration Identity */
+            engine_configuration_identity: string;
+            /** Project Id */
+            project_id: string;
+            /** Result Id */
+            result_id: string;
+            /** Search Family Identity */
+            search_family_identity: string;
+            /** Search Job Id */
+            search_job_id: string;
+            /** Selection Id */
+            selection_id: string;
+            /** Source Dataset Identity */
+            source_dataset_identity: string;
+            /** Source Range Identity */
+            source_range_identity: string;
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -11457,6 +11856,113 @@ export interface operations {
             };
         };
     };
+    get_research_candidate_decision_view_api_studio_research_projects__project_id__candidates_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchCandidateDecisionView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_research_candidate_decision_api_studio_research_projects__project_id__candidates_decision_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchCandidateDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchCandidateSelectionRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    prepare_research_candidate_handoff_api_studio_research_projects__project_id__candidates_handoff_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchCandidateHandoffRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchCandidateHandoffManifest"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_research_configuration_api_studio_research_projects__project_id__configuration_get: {
         parameters: {
             query?: never;
@@ -12187,6 +12693,111 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchSearchJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+                ordinal: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ticket16CandidateEvidenceJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+                ordinal: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ticket16CandidateEvidenceJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job_cancel_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+                job_id: string;
+                ordinal: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ticket16CandidateEvidenceJob"];
                 };
             };
             /** @description Validation Error */

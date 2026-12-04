@@ -430,8 +430,26 @@ def build_archive_inventory(
     return payload
 
 
-def production_archive_inventory(root: Path) -> dict[str, Any]:
+def production_archive_inventory(
+    root: Path, *, symbol: str | None = None,
+    start: datetime | None = None, end_exclusive: datetime | None = None,
+) -> dict[str, Any]:
+    """Inventory metadata and verify disk manifests in the declared scope.
+
+    Default calls retain archive-wide verification. Scoped callers receive only
+    the selected symbol, with explicit integrity bounds in the content identity.
+    Market values are never parsed by this boundary.
+    """
+    if (start is None) != (end_exclusive is None):
+        raise ArchiveInventoryError("integrity interval requires both boundaries")
+    if start is not None and end_exclusive is not None:
+        if not symbol or start.tzinfo is None or end_exclusive.tzinfo is None or end_exclusive <= start:
+            raise ArchiveInventoryError("integrity interval requires a symbol and valid aware boundaries")
+    requested_symbol = symbol
     index = read_archive_metadata(root)
+    if requested_symbol is not None:
+        index = {**index, "datasets": [row for row in index["datasets"]
+                 if isinstance(row, dict) and row.get("symbol") == requested_symbol]}
     disk_findings: dict[str, dict[str, str]] = {}
     for dataset in index["datasets"]:
         if not isinstance(dataset, dict):
@@ -441,6 +459,15 @@ def production_archive_inventory(root: Path) -> dict[str, Any]:
             if not isinstance(partition, dict) or partition.get("active") is not True:
                 continue
             month = str(partition.get("month", "unknown"))
+            if start is not None and end_exclusive is not None:
+                try:
+                    first = datetime.strptime(month, "%Y-%m").replace(tzinfo=timezone.utc)
+                    following = datetime(first.year + (first.month == 12), first.month % 12 + 1, 1, tzinfo=timezone.utc)
+                except ValueError:
+                    pass  # malformed scope metadata is checked, never skipped
+                else:
+                    if following <= start or first >= end_exclusive:
+                        continue
             paths = [partition.get("path"), partition.get("manifest_path")]
             try:
                 if any(not isinstance(value, str) for value in paths):
@@ -483,7 +510,18 @@ def production_archive_inventory(root: Path) -> dict[str, Any]:
                     else ""
                 )
                 disk_findings.setdefault(symbol, {})[month] = f"{exc}{suffix}"
-    return build_archive_inventory(index, disk_findings_by_symbol=disk_findings)
+    payload = build_archive_inventory(index, disk_findings_by_symbol=disk_findings)
+    if requested_symbol is not None:
+        payload["integrity_scope"] = {
+            "symbol": requested_symbol,
+            "start": start.isoformat() if start else None,
+            "end_exclusive": end_exclusive.isoformat() if end_exclusive else None,
+        }
+        payload["inventory_identity"] = _identity({
+            key: value for key, value in payload.items()
+            if key not in {"observed_at", "inventory_identity"}
+        })
+    return payload
 
 
 def _source_is_after_snapshot(source: dict[str, Any], retrieved_at: object) -> bool:

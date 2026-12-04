@@ -14415,6 +14415,365 @@
         "title": "ResearchCandidateComparisonRow",
         "type": "object"
       },
+      "ResearchCandidateDecisionAlternative": {
+        "properties": {
+          "candidate": {
+            "$ref": "#/components/schemas/ResearchCandidateDecisionReference"
+          },
+          "eligibility": {
+            "enum": [
+              "eligible",
+              "rejected"
+            ],
+            "title": "Eligibility",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "candidate",
+          "eligibility",
+          "reasons"
+        ],
+        "title": "ResearchCandidateDecisionAlternative",
+        "type": "object"
+      },
+      "ResearchCandidateDecisionCandidate": {
+        "properties": {
+          "candidate": {
+            "$ref": "#/components/schemas/ResearchCandidateDecisionReference"
+          },
+          "configuration_identity": {
+            "title": "Configuration Identity",
+            "type": "string"
+          },
+          "dsr": {
+            "$ref": "#/components/schemas/ResearchCandidateDsrEvidence"
+          },
+          "eligibility": {
+            "enum": [
+              "eligible",
+              "rejected"
+            ],
+            "title": "Eligibility",
+            "type": "string"
+          },
+          "eligibility_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Eligibility Reasons",
+            "type": "array"
+          },
+          "evidence_identities": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Evidence Identities",
+            "type": "object"
+          },
+          "fixed_assumptions": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Fixed Assumptions",
+            "type": "array"
+          },
+          "gates": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCandidateDecisionGate"
+            },
+            "title": "Gates",
+            "type": "array"
+          },
+          "plateau": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plateau"
+          },
+          "practical_equivalence": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Practical Equivalence"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidate",
+          "eligibility",
+          "reasons",
+          "symbol",
+          "configuration_identity",
+          "eligibility_reasons",
+          "gates",
+          "evidence_identities",
+          "fixed_assumptions"
+        ],
+        "title": "ResearchCandidateDecisionCandidate",
+        "type": "object"
+      },
+      "ResearchCandidateDecisionGate": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "passed",
+              "failed",
+              "unavailable"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "state",
+          "reason"
+        ],
+        "title": "ResearchCandidateDecisionGate",
+        "type": "object"
+      },
+      "ResearchCandidateDecisionReference": {
+        "properties": {
+          "candidate_ordinal": {
+            "minimum": 0.0,
+            "title": "Candidate Ordinal",
+            "type": "integer"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "result_id": {
+            "title": "Result Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "candidate_ordinal",
+          "result_id"
+        ],
+        "title": "ResearchCandidateDecisionReference",
+        "type": "object"
+      },
+      "ResearchCandidateDecisionRequest": {
+        "properties": {
+          "candidate": {
+            "$ref": "#/components/schemas/ResearchCandidateDecisionReference"
+          },
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "rationale": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Rationale",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "candidate",
+          "rationale"
+        ],
+        "title": "ResearchCandidateDecisionRequest",
+        "type": "object"
+      },
+      "ResearchCandidateDecisionView": {
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCandidateDecisionCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "evidence_identities": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Evidence Identities",
+            "type": "object"
+          },
+          "handoff": {
+            "$ref": "#/components/schemas/ResearchCandidateHandoffState"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "project_revision": {
+            "minimum": 1.0,
+            "title": "Project Revision",
+            "type": "integer"
+          },
+          "ranking_policy": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Ranking Policy",
+            "type": "object"
+          },
+          "search_family_identity": {
+            "title": "Search Family Identity",
+            "type": "string"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchCandidateSelectionRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "project_id",
+          "project_revision",
+          "search_family_identity",
+          "ranking_policy",
+          "evidence_identities",
+          "candidates",
+          "handoff"
+        ],
+        "title": "ResearchCandidateDecisionView",
+        "type": "object"
+      },
+      "ResearchCandidateDsrEvidence": {
+        "properties": {
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "dsr_probability": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dsr Probability"
+          },
+          "eligible": {
+            "default": false,
+            "title": "Eligible",
+            "type": "boolean"
+          },
+          "exposure_snapshot_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exposure Snapshot Identity"
+          },
+          "family_trial_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Family Trial Count",
+            "type": "integer"
+          },
+          "nonduplicated_trial_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Nonduplicated Trial Count",
+            "type": "integer"
+          },
+          "semantics": {
+            "default": "",
+            "title": "Semantics",
+            "type": "string"
+          },
+          "status": {
+            "default": "NOT_EVALUATED",
+            "enum": [
+              "EVALUATED",
+              "NOT_EVALUATED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          }
+        },
+        "title": "ResearchCandidateDsrEvidence",
+        "type": "object"
+      },
       "ResearchCandidateEvidence": {
         "description": "Composed Results evidence for one selected Search candidate.",
         "properties": {
@@ -14531,6 +14890,91 @@
           "reason"
         ],
         "title": "ResearchCandidateGate",
+        "type": "object"
+      },
+      "ResearchCandidateHandoffManifest": {
+        "properties": {
+          "content_identity": {
+            "title": "Content Identity",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "immutable": {
+            "const": true,
+            "default": true,
+            "title": "Immutable",
+            "type": "boolean"
+          },
+          "prepared_at": {
+            "format": "date-time",
+            "title": "Prepared At",
+            "type": "string"
+          },
+          "selection_id": {
+            "title": "Selection Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "content_identity",
+          "prepared_at",
+          "selection_id"
+        ],
+        "title": "ResearchCandidateHandoffManifest",
+        "type": "object"
+      },
+      "ResearchCandidateHandoffRequest": {
+        "properties": {
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "selection_id": {
+            "title": "Selection Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "selection_id"
+        ],
+        "title": "ResearchCandidateHandoffRequest",
+        "type": "object"
+      },
+      "ResearchCandidateHandoffState": {
+        "properties": {
+          "blocking_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocking Reasons",
+            "type": "array"
+          },
+          "eligible": {
+            "title": "Eligible",
+            "type": "boolean"
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchCandidateHandoffManifest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "eligible",
+          "blocking_reasons"
+        ],
+        "title": "ResearchCandidateHandoffState",
         "type": "object"
       },
       "ResearchCandidateRobustnessEvidence": {
@@ -14851,6 +15295,55 @@
           "reason"
         ],
         "title": "ResearchCandidateRobustnessEvidence",
+        "type": "object"
+      },
+      "ResearchCandidateSelectionRecord": {
+        "properties": {
+          "alternatives": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCandidateDecisionAlternative"
+            },
+            "title": "Alternatives",
+            "type": "array"
+          },
+          "candidate": {
+            "$ref": "#/components/schemas/ResearchCandidateDecisionReference"
+          },
+          "evidence_identities": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Evidence Identities",
+            "type": "object"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "ranking_policy_identity": {
+            "title": "Ranking Policy Identity",
+            "type": "string"
+          },
+          "rationale": {
+            "title": "Rationale",
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "candidate",
+          "rationale",
+          "recorded_at",
+          "ranking_policy_identity",
+          "evidence_identities",
+          "alternatives"
+        ],
+        "title": "ResearchCandidateSelectionRecord",
         "type": "object"
       },
       "ResearchCapacityCalibration": {
@@ -21891,6 +22384,280 @@
         "title": "TerminalGoldenReplayPresentation",
         "type": "object"
       },
+      "Ticket16CandidateEvidenceIdentity": {
+        "properties": {
+          "cache_key": {
+            "title": "Cache Key",
+            "type": "string"
+          },
+          "candidate_configuration_identity": {
+            "title": "Candidate Configuration Identity",
+            "type": "string"
+          },
+          "candidate_ordinal": {
+            "title": "Candidate Ordinal",
+            "type": "integer"
+          },
+          "engine_configuration_identity": {
+            "title": "Engine Configuration Identity",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "request_digest": {
+            "title": "Request Digest",
+            "type": "string"
+          },
+          "result_id": {
+            "title": "Result Id",
+            "type": "string"
+          },
+          "search_family_identity": {
+            "title": "Search Family Identity",
+            "type": "string"
+          },
+          "search_job_id": {
+            "title": "Search Job Id",
+            "type": "string"
+          },
+          "selection_id": {
+            "title": "Selection Id",
+            "type": "string"
+          },
+          "source_dataset_identity": {
+            "title": "Source Dataset Identity",
+            "type": "string"
+          },
+          "source_range_identity": {
+            "title": "Source Range Identity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "search_job_id",
+          "candidate_ordinal",
+          "result_id",
+          "selection_id",
+          "search_family_identity",
+          "candidate_configuration_identity",
+          "engine_configuration_identity",
+          "source_dataset_identity",
+          "source_range_identity",
+          "request_digest",
+          "cache_key"
+        ],
+        "title": "Ticket16CandidateEvidenceIdentity",
+        "type": "object"
+      },
+      "Ticket16CandidateEvidenceJob": {
+        "description": "Durable lifecycle for producing one exact candidate's Ticket 16 evidence.",
+        "properties": {
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
+          "cancellation_requested": {
+            "default": false,
+            "title": "Cancellation Requested",
+            "type": "boolean"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioJobCapacity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "elapsed_seconds": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Elapsed Seconds",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/Ticket16CandidateEvidenceIdentity"
+          },
+          "phase": {
+            "default": "queued",
+            "title": "Phase",
+            "type": "string"
+          },
+          "progress": {
+            "default": 0,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "integer"
+          },
+          "request": {
+            "$ref": "#/components/schemas/Ticket16CandidateEvidenceRequest"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "RESUMABLE",
+              "COMPLETED",
+              "FAILED",
+              "CANCELLED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "created_at",
+          "updated_at",
+          "request",
+          "identity"
+        ],
+        "title": "Ticket16CandidateEvidenceJob",
+        "type": "object"
+      },
+      "Ticket16CandidateEvidenceRequest": {
+        "description": "Exact project and Search candidate binding for standalone Ticket 16.",
+        "properties": {
+          "candidate_configuration_identity": {
+            "minLength": 1,
+            "title": "Candidate Configuration Identity",
+            "type": "string"
+          },
+          "candidate_ordinal": {
+            "minimum": 0.0,
+            "title": "Candidate Ordinal",
+            "type": "integer"
+          },
+          "engine_configuration_identity": {
+            "minLength": 1,
+            "title": "Engine Configuration Identity",
+            "type": "string"
+          },
+          "project_id": {
+            "minLength": 1,
+            "title": "Project Id",
+            "type": "string"
+          },
+          "result_id": {
+            "minLength": 1,
+            "title": "Result Id",
+            "type": "string"
+          },
+          "search_family_identity": {
+            "minLength": 1,
+            "title": "Search Family Identity",
+            "type": "string"
+          },
+          "search_job_id": {
+            "minLength": 1,
+            "title": "Search Job Id",
+            "type": "string"
+          },
+          "selection_id": {
+            "minLength": 1,
+            "title": "Selection Id",
+            "type": "string"
+          },
+          "source_dataset_identity": {
+            "minLength": 1,
+            "title": "Source Dataset Identity",
+            "type": "string"
+          },
+          "source_range_identity": {
+            "minLength": 1,
+            "title": "Source Range Identity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "search_job_id",
+          "candidate_ordinal",
+          "result_id",
+          "selection_id",
+          "search_family_identity",
+          "candidate_configuration_identity",
+          "engine_configuration_identity",
+          "source_dataset_identity",
+          "source_range_identity"
+        ],
+        "title": "Ticket16CandidateEvidenceRequest",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -22639,7 +23406,7 @@
     },
     "/api/research/walk-forward-evidence": {
       "post": {
-        "description": "Return strict eight-fold Ticket 16 return/activity evidence.",
+        "description": "Return strict four-fold Ticket 16 return/activity evidence.",
         "operationId": "research_walk_forward_evidence_api_research_walk_forward_evidence_post",
         "parameters": [
           {
@@ -25585,6 +26352,194 @@
         "summary": "Compare Research Benchmarks"
       }
     },
+    "/api/studio/research/projects/{project_id}/candidates": {
+      "get": {
+        "description": "Review the complete backend Search ledger with fail-closed evidence gates.",
+        "operationId": "get_research_candidate_decision_view_api_studio_research_projects__project_id__candidates_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchCandidateDecisionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Candidate Decision View"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/candidates/decision": {
+      "post": {
+        "description": "Record one backend-eligible candidate from the complete Search family.",
+        "operationId": "record_research_candidate_decision_api_studio_research_projects__project_id__candidates_decision_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchCandidateDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchCandidateSelectionRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Record Research Candidate Decision"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/candidates/handoff": {
+      "post": {
+        "description": "Persist a preparation-only handoff after fresh evidence/lifecycle checks.",
+        "operationId": "prepare_research_candidate_handoff_api_studio_research_projects__project_id__candidates_handoff_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchCandidateHandoffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchCandidateHandoffManifest"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prepare Research Candidate Handoff"
+      }
+    },
     "/api/studio/research/projects/{project_id}/configuration": {
       "get": {
         "operationId": "get_research_configuration_api_studio_research_projects__project_id__configuration_get",
@@ -27090,6 +28045,224 @@
           }
         },
         "summary": "Cancel Research Search Job"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/trials/{ordinal}/ticket16-job": {
+      "get": {
+        "operationId": "get_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket16CandidateEvidenceJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Ticket16 Candidate Evidence Job"
+      },
+      "post": {
+        "description": "Queue exact standalone development evidence for a completed Search trial.",
+        "operationId": "create_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket16CandidateEvidenceJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Ticket16 Candidate Evidence Job"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/trials/{ordinal}/ticket16-job/cancel": {
+      "post": {
+        "operationId": "cancel_ticket16_candidate_evidence_job_api_studio_research_projects__project_id__search_jobs__job_id__trials__ordinal__ticket16_job_cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket16CandidateEvidenceJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Ticket16 Candidate Evidence Job"
       }
     },
     "/api/studio/research/projects/{project_id}/search/preview": {

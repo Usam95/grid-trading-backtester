@@ -22,8 +22,8 @@ active branches, and worktrees before reserving a number.
 - Ticket 58 — resolved and locally integrated at `13f859b` on
   `codex/regime-aware-research-studio-migration` on 2026-12-03. Canonical
   fills, native base-asset buy fees, exact evidence, paired-cycle availability,
-  and full-history V2 drill-down passed focused validation. Ticket 60 is the
-  next Research Studio implementation ticket; Ticket 61 remains blocked by 60.
+  and full-history V2 drill-down passed focused validation. Ticket 60's software
+  workflow is now resolved; Ticket 61 is the next Research Studio ticket.
   See [Ticket 58](issues/58-grid-trade-evidence-explorer.md).
 
 - Ticket 100 — resolved on `codex/ticket-100-causal-research-execution`, based
@@ -523,12 +523,12 @@ status snapshot above are authoritative for today’s frontier.
 - [Ticket 68 — Surface live research progress and runtime estimates](issues/68-live-research-progress-feedback.md) — resolved; durable replay heartbeats, range-scaled estimates, and truthful V2 activity states verified.
 - [Ticket 58 — Add the interactive grid and trade evidence explorer](issues/58-grid-trade-evidence-explorer.md) — resolved and locally integrated at `13f859b`; canonical partial fills and explicit unavailable-cycle states passed focused backend and V2 verification.
 - [Ticket 59 — Integrate comparison, robustness, and audit evidence](issues/59-comparison-robustness-evidence.md) — **resolved** on `codex/ticket-59-robustness-evidence`; archive-derived calendar readiness, current-workstation bounded Search, two actual candidate-bound computed Ticket 17 artifacts, durable reconnect/exact reuse, gate presentation, and per-summary-cell upstream audit navigation passed focused and real-backend browser verification. Both candidates correctly failed economic gates; Search comparison explicitly excluded summaries whose paired-cycle provenance was unverified. See the latest Ticket 59 Answer and the appended research workflow audit.
-- [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — ready-for-agent; Tickets 58, 59, 112, and 113 are resolved and integrated. Ticket 60 must resolve the complete Search family and full standalone Ticket 16 evidence for the exact candidate before handoff.
+- [Ticket 60 — Record candidate decisions and prepare handoff](issues/60-candidate-decision-handoff.md) — resolved; complete-family decisions, reviewed inspection history, and immutable preparation-only handoff. Current campaign exposure and research gates still fail closed; this is software acceptance, not qualification.
 - Ticket 59 follow-up: the two bounded Search results were excluded from Compare
   for both unavailable paired-cycle evidence and dirty-source provenance. The
   full identities and reproduction are in the [follow-up report](../../analysis-reports/ticket-59-follow-up-paired-cycle-provenance.md);
   Ticket 59 itself remains resolved.
-- [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — future; blocked by 53–60.
+- [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — ready-for-agent once Ticket 60's closing merge is present; prove migration parity before retiring routes or cutting over main.
 - [Ticket 112 — Align canonical paired-cycle obligations with venue-accepted rung prices](issues/112-align-canonical-paired-cycle-obligations-with-venue-accepted-rung-prices.md) — **resolved and integrated** at `095d9c8f7108b1c950557599f0376d97901f5e64`. The possible archive-wide holdout-summary exposure is transferred to Ticket 114 and is not a Ticket 112 blocker.
 - [Ticket 115 — Preserve side-specific activation-rung prices in canonical grid plans](issues/115-preserve-side-specific-activation-rung-prices.md) — resolved after local integration and operator closeout; follows Ticket 112 and supplies Ticket 108's accepted-order price contract. The exact plan retains directional prices and v1 replay remains frozen where needed. Ticket 108 still owns its online order producer and economic persistence.
   - [Ticket 117 — Emit exact canonical grid order decisions for historical and online execution](issues/117-emit-exact-canonical-grid-order-decisions.md) — resolved on the isolated feature branch at `ba392581ffcc36a54db79ca395686f3a961e6d64`, pending integration review. The additive exact producer and opt-in historical adapter cover initial and full-cycle decisions, canonical adaptation/transition safety, and direct producer parity. Ticket 108 still owns actual online-runtime consumption and parity before Paper effects, plus SQLite economic recovery.
@@ -567,9 +567,10 @@ strict replay, project isolation, and the research-only boundary. The primary
 V2 feature sequence remains `58 -> 59 -> 60 -> 61`; Ticket 59 is resolved and
 merged into `codex/regime-aware-research-studio-migration` at
 `d5579ee8055b72ae05519ff1f11b59563d018315`. Ticket 58 is resolved and
-integrated at `13f859b`, as are Tickets 112 and 113. Ticket 60 is claimed on
-its feature branch and remains incomplete for the evidence and holdout reasons
-recorded there.
+integrated at `13f859b`, as are Tickets 112 and 113. Ticket 60's software
+acceptance is resolved on its continuation branch. Its closing merge belongs on
+the research integration branch; current campaign eligibility remains a separate
+fail-closed research decision. See its final Answer and verification report.
 
 ### Current status snapshot
 
@@ -577,11 +578,11 @@ The older sections of this map retain historical planning narrative. For the
 current checkout, the ticket files and this snapshot are authoritative:
 
 - Ticket 58 is **resolved and integrated** at `13f859b`; Ticket 59 is **resolved and merged** at
-  `d5579ee8055b72ae05519ff1f11b59563d018315`, with an
-  archive-derived `[2021-07-01, 2026-07-01)` source calendar and a separate
-  48-month development window. Ticket 58 no longer blocks Ticket 60.
-  Ticket 61 is future and remains blocked by the V2
-  sequence.
+  `d5579ee8055b72ae05519ff1f11b59563d018315`. Ticket 118 supersedes the older
+  calendar with 44 source months, 34 development months, and 10 reserved months;
+  the reserved interval remains exposed under Ticket 114. Ticket 60 resolves the
+  software workflow without granting qualification. Ticket 61 is the next V2
+  frontier after the closing integration merge.
 - Ticket 112 is **resolved and integrated** at
   `095d9c8f7108b1c950557599f0376d97901f5e64`. The possible legacy
   audit-summary exposure is handled separately by Ticket 114 and does not block
@@ -589,8 +590,8 @@ current checkout, the ticket files and this snapshot are authoritative:
   unavailable states.
   Ticket 113 is resolved and locally integrated. Ticket 60 owns the Candidates
   decision workflow and exact evidence lookup. Ticket 114 is resolved and
-  integrated; it blocks no current ticket and must not be
-  implemented before approval.
+  integrated; its exposure finding remains authoritative for current
+  qualification and must not be weakened to close a software ticket.
   Ticket 116 is resolved for production-archive inventory and explicit repair
   execution. Remaining archive findings are documented; no research restarted.
 - Tickets 62–66, 68–92 are resolved; Ticket 67 is `wontfix` by user decision.

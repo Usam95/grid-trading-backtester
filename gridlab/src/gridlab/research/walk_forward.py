@@ -244,6 +244,40 @@ def _completed_cycle_evidence(result: dict[str, Any], spec: dict[str, Any]) -> d
     }
 
 
+def _daily_flow_adjusted_returns(
+    observations: Any, *, initial_equity: Decimal, allocation: Decimal,
+) -> list[dict[str, str]] | None:
+    """Use each UTC day's final canonical equity observation exactly once.
+
+    A fold's initial allocation is an external reset. Its first daily return
+    starts from that allocation; the next fold never inherits the prior fold's
+    terminal equity. The observations are full resolution, not chart samples.
+    """
+    if observations is None:
+        return None
+    if not isinstance(observations, list) or not observations or allocation <= 0:
+        raise ValueError("primary rolling path has no full equity observations")
+    daily_close: dict[str, Decimal] = {}
+    previous_timestamp: datetime | None = None
+    for row in observations:
+        if not isinstance(row, dict):
+            raise ValueError("primary rolling equity observation is malformed")
+        stamp = _utc_datetime(row.get("timestamp"))
+        if previous_timestamp is not None and stamp <= previous_timestamp:
+            raise ValueError("primary rolling equity timestamps are not strictly ordered")
+        equity = Decimal(str(row.get("equity")))
+        if not equity.is_finite():
+            raise ValueError("primary rolling equity is not finite")
+        daily_close[stamp.date().isoformat()] = equity
+        previous_timestamp = stamp
+    previous_equity = initial_equity
+    returns: list[dict[str, str]] = []
+    for day, equity in daily_close.items():
+        returns.append({"date": day, "return": str((equity - previous_equity) / allocation)})
+        previous_equity = equity
+    return returns
+
+
 def _fold_result(
     result: dict[str, Any],
     spec: dict[str, Any],
@@ -262,6 +296,10 @@ def _fold_result(
     final_equity = Decimal(str(result.get("final_equity", metrics.get("final_equity", denominator))))
     initial_equity = Decimal(str(spec.get("initial_cash", 10_000.0)))
     flow_return = (final_equity - initial_equity) / denominator
+    daily_returns = _daily_flow_adjusted_returns(
+        result.get("full_equity_observations"), initial_equity=initial_equity,
+        allocation=denominator,
+    ) if path == "rolling_primary" else None
     cycles = _completed_cycle_evidence(result, spec)
     spec_configuration = {
         key: value
@@ -365,7 +403,16 @@ def _fold_result(
         "allocation_denominator": {"kind": "common_initial_allocation", "value": denominator, "currency": "quote"},
         "results": {
             "flow_adjusted_return": flow_return,
+            **({"daily_flow_adjusted_returns": daily_returns} if daily_returns is not None else {}),
             "drawdown": Decimal(str(metrics.get("max_drawdown", 0.0))),
+            **({
+                "max_concurrent_effective_orders": result["max_concurrent_effective_orders"],
+                "gross_quote_turnover": Decimal(str(result["executed_quote_notional"])),
+            } if (
+                type(result.get("max_concurrent_effective_orders")) is int
+                and result["max_concurrent_effective_orders"] >= 0
+                and result.get("executed_quote_notional") is not None
+            ) else {}),
             "completed_cycles": cycles["completed_cycle_count"],
             "final_equity": final_equity,
             "fees_paid": Decimal(str(result.get("fees_paid", metrics.get("fees_paid", 0.0)))),
@@ -760,6 +807,7 @@ def walk_forward_evidence(
             rolling_spec,
             include_trades=True,
             include_paired_cycle_evidence=True,
+            include_full_equity_observations=True,
         )
         report_engine_run(f"fold:{window['fold']}:rolling:test")
         test_records = _candles_to_records(test)
@@ -923,6 +971,15 @@ def walk_forward_evidence(
         median = ((ordered[len(ordered) // 2 - 1] + ordered[len(ordered) // 2]) / 2
                   if len(ordered) % 2 == 0 and ordered else (ordered[len(ordered) // 2] if ordered else None))
         drawdowns = [f["results"]["drawdown"] for f in path_folds]
+        order_peaks = [f["results"].get("max_concurrent_effective_orders") for f in path_folds]
+        quote_turnovers = [f["results"].get("gross_quote_turnover") for f in path_folds]
+        order_metrics_complete = len(path_folds) == ROLLING_FOLDS and all(
+            type(value) is int and value >= 0 for value in order_peaks
+        )
+        turnover_metrics_complete = len(path_folds) == ROLLING_FOLDS and all(
+            value is not None and Decimal(str(value)).is_finite() and Decimal(str(value)) >= 0
+            for value in quote_turnovers
+        )
         worst_drawdown = min(drawdowns) if any(value < 0 for value in drawdowns) else max(drawdowns, default=0.0)
         return {
             "quarterly_positive": sum(r > 0 for r in path_returns),
@@ -930,6 +987,10 @@ def walk_forward_evidence(
             "linked_return": path_linked,
             "linked_annualized_return": annualized_return,
             "drawdown": worst_drawdown,
+            "max_concurrent_effective_orders": max(order_peaks) if order_metrics_complete else None,
+            "gross_quote_turnover": sum(
+                (Decimal(str(value)) for value in quote_turnovers), Decimal("0")
+            ) if turnover_metrics_complete else None,
             "completed_cycle_breadth": {
                 "total_finalized_cycles": sum(f["results"]["completed_cycles"] for f in path_folds),
                 "folds_with_finalized_cycles": sum(f["results"]["completed_cycles"] > 0 for f in path_folds),

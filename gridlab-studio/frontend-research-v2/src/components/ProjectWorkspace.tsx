@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { DestinationPanel } from "./DestinationPanel";
+import { CandidatesWorkspace } from "./CandidatesWorkspace";
 import { DataWorkspace } from "./DataWorkspace";
 import { ResearchWorkspace } from "./ResearchWorkspace";
 import { ResultsWorkspace } from "./ResultsWorkspace";
@@ -17,6 +18,7 @@ import {
   isResearchDataPort,
   isResearchConfigurationPort,
   isResearchResultsPort,
+  isResearchCandidatesPort,
 } from "../research/port";
 import { rememberLastProject } from "../research/storage";
 import { workflowState } from "../research/workflow";
@@ -255,6 +257,8 @@ export function ProjectWorkspace({
             auditRecordKey={auditRecordKey}
             onResultsAvailable={markResultsAvailable}
           />
+        ) : activeDestination === "candidates" && isResearchCandidatesPort(port) ? (
+          <CandidatesWorkspace port={port} projectId={project.id} />
         ) : (
           <DestinationPanel
             destination={activeDestination}
