@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { CandidatesWorkspace } from "./CandidatesWorkspace";
@@ -29,6 +29,9 @@ const initialView: ResearchCandidateDecisionView = {
       fixed_assumptions: [{ label: "Quote allocation", value: "250 EUR" }],
       practical_equivalence: { group: "equivalent-a", summary: "Within the backend-declared equivalence band." },
       plateau: { state: "stable", summary: "Neighbourhood evidence is available." },
+      dsr: { status: "EVALUATED", eligible: true, dsr_probability: 0.98,
+        threshold: 0.95, nonduplicated_trial_count: 12, family_trial_count: 3,
+        exposure_snapshot_identity: "inspection-snapshot-fixture", semantics: "fixture-dsr/v2", blockers: [] },
     },
     {
       candidate: { job_id: "search-60", candidate_ordinal: 0, result_id: "result-0" },
@@ -56,7 +59,7 @@ const initialView: ResearchCandidateDecisionView = {
     },
   ],
   selection: null,
-  handoff: { eligible: false, blocking_reasons: ["Promotion holdout has not been evaluated."], manifest: null },
+  handoff: { eligible: false, blocking_reasons: ["Authoritative holdout source metadata is unavailable."], manifest: null },
 };
 
 function selectionRecord(): CandidateSelectionRecord {
@@ -102,6 +105,14 @@ function mockPort(): ResearchCandidatesPort & { calls: { decision: ReturnType<ty
 }
 
 describe("CandidatesWorkspace", () => {
+  it("renders the backend multiple-testing result and inventory identity", async () => {
+    render(<CandidatesWorkspace port={mockPort()} projectId="project-60" />);
+    const region = within(await screen.findByRole("region", { name: "Multiple-testing evidence" }));
+    expect(region.getByText("0.98")).toBeTruthy();
+    expect(region.getByText("0.95")).toBeTruthy();
+    expect(region.getByText("12")).toBeTruthy();
+    expect(region.getByText("inspection-snapshot-fixture")).toBeTruthy();
+  });
   it("preserves backend order and gate outcomes, records exact selection, and retains alternatives", async () => {
     const port = mockPort();
     render(<CandidatesWorkspace port={port} projectId="project-60" />);
@@ -133,7 +144,7 @@ describe("CandidatesWorkspace", () => {
     expect(screen.getByText("selection-60")).toBeTruthy();
     expect(screen.getAllByText(/candidate 1 · result-0/).length).toBeGreaterThan(0);
     expect(screen.getAllByText("Multiple-testing credibility gate failed.").length).toBeGreaterThan(0);
-    expect(screen.getByText("Promotion holdout has not been evaluated.")).toBeTruthy();
+    expect(screen.getByText("Authoritative holdout source metadata is unavailable.")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Prepare handoff manifest" }) as HTMLButtonElement).disabled).toBe(true);
   });
 

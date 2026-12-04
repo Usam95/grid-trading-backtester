@@ -2188,6 +2188,18 @@ class ResearchCandidateDecisionAlternative(_Block):
     reasons: list[str]
 
 
+class ResearchCandidateDsrEvidence(_Block):
+    status: Literal["EVALUATED", "NOT_EVALUATED"] = "NOT_EVALUATED"
+    eligible: bool = False
+    dsr_probability: Optional[float] = Field(default=None, ge=0, le=1)
+    threshold: Optional[float] = Field(default=None, ge=0, le=1)
+    nonduplicated_trial_count: int = Field(default=0, ge=0)
+    family_trial_count: int = Field(default=0, ge=0)
+    exposure_snapshot_identity: Optional[str] = None
+    semantics: str = ""
+    blockers: list[str] = Field(default_factory=list)
+
+
 class ResearchCandidateDecisionCandidate(ResearchCandidateDecisionAlternative):
     symbol: str
     configuration_identity: str
@@ -2197,6 +2209,7 @@ class ResearchCandidateDecisionCandidate(ResearchCandidateDecisionAlternative):
     fixed_assumptions: list[dict[str, str]]
     practical_equivalence: Optional[dict[str, str]] = None
     plateau: Optional[dict[str, str]] = None
+    dsr: ResearchCandidateDsrEvidence = Field(default_factory=ResearchCandidateDsrEvidence)
 
 
 class ResearchCandidateSelectionRecord(_Block):

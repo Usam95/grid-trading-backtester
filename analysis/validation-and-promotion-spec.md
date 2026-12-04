@@ -1046,6 +1046,14 @@ Only the first criterion that materially distinguishes the candidates decides. L
 
 Selected by the operator on 2026-07-15: two median quarterly returns are economically equivalent for ranking when their absolute difference is no more than `0.25` percentage points. This is an absolute return difference, not a relative percentage: 2.10% and 2.02% differ by 0.08 percentage points and are equivalent, while 2.10% and 2.40% differ by 0.30 percentage points and are not.
 
+Ticket 60's versioned backend ordering makes this a deterministic total order:
+each equivalence group is anchored at the highest remaining median return,
+includes candidates within the band of that anchor, and uses the remaining
+declared criteria within the group. It then repeats for the remaining candidates.
+This prevents a chain of near-equalities from merging endpoints farther apart
+than the frozen band. The ranking policy identity records this interpretation;
+existing immutable selection records retain their original policy identity.
+
 On the fixed `250 USDT` allocation denominator, 0.25% corresponds to `0.625 USDT` per quarter. The band acknowledges that smaller simulated differences are not a sound reason to accept higher drawdown. It is a deterministic selection tolerance, not a confidence interval, statistical-significance claim, accounting tolerance, or permission to round reported results.
 
 Apply the band only to the first median-return comparison. Subsequent values retain their exact declared comparisons and tie-break rules; the band is not repeatedly added across a chain of candidates. To prevent non-transitive grouping, rank against the currently highest eligible median-return value: candidates within 0.25 percentage points of that value form the close-return set, and lower-return candidates cannot enter through a chain of pairwise closeness.

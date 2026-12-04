@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import sqlite3
 
 import pytest
 
@@ -12,7 +13,10 @@ from backend.research_candidate_dsr import (
 from backend.research_performance_exposure import (
     PerformanceInspection,
     build_performance_exposure_ledger,
+    PerformanceInventoryCoverage,
+    REQUIRED_INVENTORY_SOURCES,
 )
+from backend.research_performance_exposure_registry import PerformanceExposureRegistry
 from backend.schemas import ResearchSearchJob
 
 
@@ -304,3 +308,64 @@ def test_zero_mean_single_trial_has_half_probability() -> None:
     assert result["benchmark_daily_sharpe"] == 0
     assert result["probability"] == pytest.approx(0.5)
     assert deflated_sharpe_daily(balanced, 20)["probability"] < 0.5
+
+
+def _daily_artifact(mean: float) -> dict:
+    start = datetime(2023, 4, 1, tzinfo=timezone.utc)
+    folds = []
+    for fold in range(4):
+        month_index = start.year * 12 + start.month - 1 + fold * 3
+        fold_start = datetime(month_index // 12, month_index % 12 + 1, 1, tzinfo=timezone.utc)
+        end_index = month_index + 3
+        fold_end = datetime(end_index // 12, end_index % 12 + 1, 1, tzinfo=timezone.utc)
+        days = (fold_end - fold_start).days
+        daily = [{
+            "date": (fold_start + timedelta(days=day)).date().isoformat(),
+            "return": str(mean + (0.001 if day % 2 else -0.001)),
+        } for day in range(days)]
+        folds.append({
+            "path": "rolling_primary",
+            "test": {"start": fold_start.isoformat(), "end_exclusive": fold_end.isoformat()},
+            "results": {
+                "daily_flow_adjusted_returns": daily,
+                "flow_adjusted_return": str(sum(float(row["return"]) for row in daily)),
+            },
+        })
+    return {"evidence": {"data_window_contract": _v2_calendar(), "folds": folds}}
+
+
+def _complete_exposure(job: ResearchSearchJob):
+    connection = sqlite3.connect(":memory:")
+    registry = PerformanceExposureRegistry(connection)
+    ids = ["a", "b", "c"]
+    records = [PerformanceInspection(
+        inspection_id=inspection_id,
+        configuration_identity=f"outside-{index}",
+        research_job_id=f"historic-job-{index}", result_identity=f"result-{index}",
+        state="inspected", source_identities=(f"dataset-{index}",),
+    ) for index, inspection_id in enumerate(ids)]
+    sources = tuple((name, f"{name}-inventory-sha") for name in sorted(REQUIRED_INVENTORY_SOURCES))
+    return registry.record_inventory(
+        scope_identity="project-a/all-performance/v1",
+        coverage=PerformanceInventoryCoverage("cross-research-inventory/v1", sources),
+        expected_inspection_ids=ids, records=records,
+    )
+
+
+def test_complete_verified_inventory_enables_dsr_and_applies_probability_threshold() -> None:
+    job = _job()
+    exposure = _complete_exposure(job)
+    assert exposure.is_usable_for_complete_dsr
+
+    high = evaluate_search_family_dsr(
+        job, candidate_ordinal=0, ticket16_artifact=_daily_artifact(0.01), exposure_ledger=exposure,
+    )
+    low = evaluate_search_family_dsr(
+        job, candidate_ordinal=0, ticket16_artifact=_daily_artifact(0.0), exposure_ledger=exposure,
+    )
+    assert high["status"] == "EVALUATED"
+    assert high["dsr_probability"] >= high["threshold"]
+    assert high["eligible"] is True
+    assert low["status"] == "EVALUATED"
+    assert low["dsr_probability"] < low["threshold"]
+    assert low["eligible"] is False

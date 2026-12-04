@@ -70,15 +70,24 @@ def _resolve_inputs(
     if project.id != request.project_id:
         raise Ticket16CandidateWorkerError("project identity does not match the job")
     if project.references.search != request.search_job_id:
-        raise Ticket16CandidateWorkerError("project no longer references this Search job")
+        raise Ticket16CandidateWorkerError(
+            "project no longer references this Search job"
+        )
     if project.references.data != request.selection_id:
-        raise Ticket16CandidateWorkerError("project no longer references this data selection")
+        raise Ticket16CandidateWorkerError(
+            "project no longer references this data selection"
+        )
 
     selection = store.get_data_selection(request.selection_id)
     if selection is None or selection.project_id != project.id:
         raise Ticket16CandidateWorkerError("project data selection is unavailable")
-    if selection.role != "strict_replay" or selection.strict_replay_readiness != "ready":
-        raise Ticket16CandidateWorkerError("project data selection is not strict-replay ready")
+    if (
+        selection.role != "strict_replay"
+        or selection.strict_replay_readiness != "ready"
+    ):
+        raise Ticket16CandidateWorkerError(
+            "project data selection is not strict-replay ready"
+        )
 
     search_job = store.get_research_search_job(request.search_job_id)
     if search_job is None or search_job.project_id != project.id:
@@ -89,12 +98,18 @@ def _resolve_inputs(
         request.search_job_id, request.candidate_ordinal
     )
     if trial is None or trial.status != "COMPLETED":
-        raise Ticket16CandidateWorkerError("exact completed Search trial is unavailable")
+        raise Ticket16CandidateWorkerError(
+            "exact completed Search trial is unavailable"
+        )
     if trial.ordinal != request.candidate_ordinal:
-        raise Ticket16CandidateWorkerError("Search trial ordinal does not match the job")
+        raise Ticket16CandidateWorkerError(
+            "Search trial ordinal does not match the job"
+        )
     result_id = trial.result_id or _trial_result_id(search_job, trial)
     if result_id != request.result_id:
-        raise Ticket16CandidateWorkerError("Search result identity does not match the job")
+        raise Ticket16CandidateWorkerError(
+            "Search result identity does not match the job"
+        )
 
     configuration_id = project.references.configuration
     if not configuration_id:
@@ -178,7 +193,8 @@ def _resolve_inputs(
         identity.search_family_identity != request.search_family_identity
         or identity.candidate_configuration_identity
         != request.candidate_configuration_identity
-        or identity.engine_configuration_identity != request.engine_configuration_identity
+        or identity.engine_configuration_identity
+        != request.engine_configuration_identity
         or identity.source_dataset_identity != request.source_dataset_identity
         or identity.source_range_identity != request.source_range_identity
     ):
@@ -196,10 +212,18 @@ def _resolve_inputs(
     )
     if resolution.retrieved:
         existing = dict(resolution.artifact or {})
-        return _ResolvedInputs(identity, selection, base.model_dump(exclude_none=True), fold_selection["parameter_space"],
-                               fold_selection["candidate_configurations"], existing)
+        return _ResolvedInputs(
+            identity,
+            selection,
+            base.model_dump(exclude_none=True),
+            fold_selection["parameter_space"],
+            fold_selection["candidate_configurations"],
+            existing,
+        )
     if resolution.blocker != "standalone Ticket 16 development artifact is unavailable":
-        raise Ticket16CandidateWorkerError(resolution.blocker or "Ticket 16 binding failed")
+        raise Ticket16CandidateWorkerError(
+            resolution.blocker or "Ticket 16 binding failed"
+        )
     return _ResolvedInputs(
         identity=identity,
         selection=selection,
@@ -237,7 +261,9 @@ def _job_update(
                 "status": status,
                 "updated_at": now,
                 "completed_at": now if terminal else current.completed_at,
-                "elapsed_seconds": max(current.elapsed_seconds, int(time.monotonic() - started)),
+                "elapsed_seconds": max(
+                    current.elapsed_seconds, int(time.monotonic() - started)
+                ),
                 "progress": progress,
                 "phase": phase,
                 "checkpoint": checkpoint,
@@ -311,7 +337,9 @@ def execute_ticket16_candidate_evidence_job(
             return
         capacity = store.get_heavy_job_capacity(job_id)
         if capacity is None or capacity.family != TICKET16_CANDIDATE_FAMILY:
-            raise Ticket16CandidateWorkerError("Ticket 16 heavy-capacity admission is missing")
+            raise Ticket16CandidateWorkerError(
+                "Ticket 16 heavy-capacity admission is missing"
+            )
         if capacity.state != "RUNNING":
             return
         claimed = store.claim_ticket16_candidate_evidence_job(
@@ -340,8 +368,13 @@ def execute_ticket16_candidate_evidence_job(
         heartbeat.start()
         try:
             _job_update(
-                store, job_id, lease_token, phase="resolving-inputs", progress=1,
-                checkpoint=claimed.checkpoint or "worker-claimed", started=started,
+                store,
+                job_id,
+                lease_token,
+                phase="resolving-inputs",
+                progress=1,
+                checkpoint=claimed.checkpoint or "worker-claimed",
+                started=started,
                 update_lock=update_lock,
             )
             resolved = _resolve_inputs(claimed, store)
@@ -349,8 +382,13 @@ def execute_ticket16_candidate_evidence_job(
                 saved = resolved.reusable_artifact
             else:
                 _job_update(
-                    store, job_id, lease_token, phase="development-snapshot",
-                    progress=3, checkpoint="exact-inputs-resolved", started=started,
+                    store,
+                    job_id,
+                    lease_token,
+                    phase="development-snapshot",
+                    progress=3,
+                    checkpoint="exact-inputs-resolved",
+                    started=started,
                     update_lock=update_lock,
                 )
 

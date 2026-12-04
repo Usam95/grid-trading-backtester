@@ -1107,11 +1107,7 @@ export interface paths {
         put?: never;
         /**
          * Prepare Research Candidate Handoff
-         * @description Reject preparation until authoritative holdout state can be verified.
-         *
-         *     The existing Search and development contracts do not prove that the
-         *     historical range was never exposed by another research workflow. No
-         *     caller-supplied holdout flag can grant this authority.
+         * @description Persist a preparation-only handoff after fresh evidence/lifecycle checks.
          */
         post: operations["prepare_research_candidate_handoff_api_studio_research_projects__project_id__candidates_handoff_post"];
         delete?: never;
@@ -6554,6 +6550,7 @@ export interface components {
             candidate: components["schemas"]["ResearchCandidateDecisionReference"];
             /** Configuration Identity */
             configuration_identity: string;
+            dsr?: components["schemas"]["ResearchCandidateDsrEvidence"];
             /**
              * Eligibility
              * @enum {string}
@@ -6635,6 +6632,43 @@ export interface components {
             /** Search Family Identity */
             search_family_identity: string;
             selection?: components["schemas"]["ResearchCandidateSelectionRecord"] | null;
+        };
+        /** ResearchCandidateDsrEvidence */
+        ResearchCandidateDsrEvidence: {
+            /** Blockers */
+            blockers?: string[];
+            /** Dsr Probability */
+            dsr_probability?: number | null;
+            /**
+             * Eligible
+             * @default false
+             */
+            eligible: boolean;
+            /** Exposure Snapshot Identity */
+            exposure_snapshot_identity?: string | null;
+            /**
+             * Family Trial Count
+             * @default 0
+             */
+            family_trial_count: number;
+            /**
+             * Nonduplicated Trial Count
+             * @default 0
+             */
+            nonduplicated_trial_count: number;
+            /**
+             * Semantics
+             * @default
+             */
+            semantics: string;
+            /**
+             * Status
+             * @default NOT_EVALUATED
+             * @enum {string}
+             */
+            status: "EVALUATED" | "NOT_EVALUATED";
+            /** Threshold */
+            threshold?: number | null;
         };
         /**
          * ResearchCandidateEvidence

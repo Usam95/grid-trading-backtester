@@ -97,16 +97,23 @@ def resolve_ticket16_artifact(
     range_identity = _read(development_selection, "range_identity")
 
     if not project_id or not job_id or _read(search_job, "project_id") != project_id:
-        raise Ticket16ArtifactBindingError("Search job is not bound to the exact project")
+        raise Ticket16ArtifactBindingError(
+            "Search job is not bound to the exact project"
+        )
     if selection_project != project_id:
-        raise Ticket16ArtifactBindingError("development selection belongs to another project")
+        raise Ticket16ArtifactBindingError(
+            "development selection belongs to another project"
+        )
     if selection_role != "strict_replay":
-        raise Ticket16ArtifactBindingError("project development selection is not strict replay")
-    if (
-        _read(references, "search") != job_id
-        or _read(references, "data") != _read(development_selection, "selection_id")
+        raise Ticket16ArtifactBindingError(
+            "project development selection is not strict replay"
+        )
+    if _read(references, "search") != job_id or _read(references, "data") != _read(
+        development_selection, "selection_id"
     ):
-        raise Ticket16ArtifactBindingError("project does not reference this Search job and data selection")
+        raise Ticket16ArtifactBindingError(
+            "project does not reference this Search job and data selection"
+        )
     if _read(search_job, "status") != "COMPLETED":
         raise Ticket16ArtifactBindingError("Search job is not complete")
 
@@ -115,13 +122,18 @@ def resolve_ticket16_artifact(
         (item for item in trials if _read(item, "ordinal") == trial_ordinal), None
     )
     if trial is None or _read(trial, "status") != "COMPLETED":
-        raise Ticket16ArtifactBindingError("exact completed Search trial is unavailable")
+        raise Ticket16ArtifactBindingError(
+            "exact completed Search trial is unavailable"
+        )
     family_identity = _read(preview, "family_identity") or _read(identity, "family")
     if not family_identity:
         raise Ticket16ArtifactBindingError("Search family identity is missing")
     if _read(identity, "family") != family_identity:
         raise Ticket16ArtifactBindingError("Search family identities disagree")
-    if _read(preview, "project_id") != project_id or _read(identity, "project") != project_id:
+    if (
+        _read(preview, "project_id") != project_id
+        or _read(identity, "project") != project_id
+    ):
         raise Ticket16ArtifactBindingError("Search family belongs to another project")
     if (
         _read(preview, "dataset_identity") != dataset_identity
@@ -129,17 +141,28 @@ def resolve_ticket16_artifact(
         or _read(identity, "dataset") != dataset_identity
         or _read(identity, "range") != range_identity
     ):
-        raise Ticket16ArtifactBindingError("Search data identities do not match development selection")
+        raise Ticket16ArtifactBindingError(
+            "Search data identities do not match development selection"
+        )
     if not isinstance(effective_configuration, Mapping):
-        raise Ticket16ArtifactBindingError("effective candidate configuration is unavailable")
-    if effective_configuration.get("symbol", "").upper() != str(
-        _read(development_selection, "symbol", default="")
-    ).upper():
-        raise Ticket16ArtifactBindingError("candidate configuration symbol does not match selection")
+        raise Ticket16ArtifactBindingError(
+            "effective candidate configuration is unavailable"
+        )
+    if (
+        effective_configuration.get("symbol", "").upper()
+        != str(_read(development_selection, "symbol", default="")).upper()
+    ):
+        raise Ticket16ArtifactBindingError(
+            "candidate configuration symbol does not match selection"
+        )
     if _read(trial, "configuration_identity") != candidate_configuration_identity:
-        raise Ticket16ArtifactBindingError("candidate configuration identity does not match Search trial")
+        raise Ticket16ArtifactBindingError(
+            "candidate configuration identity does not match Search trial"
+        )
     if _read(trial, "engine_configuration_identity") != engine_configuration_identity:
-        raise Ticket16ArtifactBindingError("engine configuration identity does not match Search trial")
+        raise Ticket16ArtifactBindingError(
+            "engine configuration identity does not match Search trial"
+        )
 
     lookup = Ticket16ArtifactLookup(
         artifact_kind=TICKET16_ARTIFACT_KIND,
@@ -160,7 +183,10 @@ def resolve_ticket16_artifact(
             artifact=None,
             blocker="standalone Ticket 16 development artifact is unavailable",
         )
-    if not isinstance(found, Mapping) or found.get("artifact_kind") != TICKET16_ARTIFACT_KIND:
+    if (
+        not isinstance(found, Mapping)
+        or found.get("artifact_kind") != TICKET16_ARTIFACT_KIND
+    ):
         return Ticket16ArtifactResolution(
             lookup=lookup,
             artifact=None,
@@ -183,16 +209,22 @@ def resolve_ticket16_artifact(
             blocker="standalone Ticket 16 artifact identity does not match Search trial",
         )
     evidence = found.get("evidence")
-    data_window = evidence.get("data_window_contract") if isinstance(evidence, Mapping) else None
+    data_window = (
+        evidence.get("data_window_contract") if isinstance(evidence, Mapping) else None
+    )
     development_window = (
         data_window.get("development") if isinstance(data_window, Mapping) else None
     )
     derived_dataset_identity = found.get("development_dataset_identity")
     derived_range_identity = found.get("development_range_identity")
-    evidence_identity = evidence.get("identity") if isinstance(evidence, Mapping) else None
+    evidence_identity = (
+        evidence.get("identity") if isinstance(evidence, Mapping) else None
+    )
     methodology = evidence.get("methodology") if isinstance(evidence, Mapping) else None
     search_binding = (
-        methodology.get("development_search") if isinstance(methodology, Mapping) else None
+        methodology.get("development_search")
+        if isinstance(methodology, Mapping)
+        else None
     )
     expected_search_binding = {
         "schema": "ticket60-search-candidate-binding/v1",

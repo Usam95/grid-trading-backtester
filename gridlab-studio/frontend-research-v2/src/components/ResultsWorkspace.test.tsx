@@ -526,7 +526,7 @@ describe("ResultsWorkspace", () => {
     expect(screen.getByText("2023-04-01T00:00:00Z – 2026-02-01T00:00:00Z")).toBeTruthy();
     expect(screen.getByText(/34 months · 22-month training · 4 × 3-month rolling tests/)).toBeTruthy();
     expect(screen.getByText("NOT_EVALUATED · 10 months · values exposed: No")).toBeTruthy();
-    expect(screen.getByText("The reserved interval has historical exposure and does not qualify as an unseen holdout. Its values remain unevaluated here.")).toBeTruthy();
+    expect(screen.getByText("This calendar does not establish an unseen holdout. Historical exposure must be checked separately; reserved values remain unevaluated here.")).toBeTruthy();
     expect(screen.getByText(/BTCEUR, ETHEUR, SOLEUR, XRPEUR, ADAEUR/)).toBeTruthy();
   });
 

@@ -14,8 +14,8 @@ import math
 from statistics import NormalDist
 from typing import Any
 
-from gridlab.research.candidate_selection import DSR_THRESHOLD
-from gridlab.research.development_holdout import (
+from gridlab.research.candidate_selection import DSR_THRESHOLD  # type: ignore[import-untyped]
+from gridlab.research.development_holdout import (  # type: ignore[import-untyped]
     CONTRACT_SCHEMA as DEVELOPMENT_CALENDAR_SCHEMA,
     DERIVATION_POLICY as DEVELOPMENT_CALENDAR_POLICY,
     HOLDOUT_MONTHS,
@@ -40,7 +40,9 @@ _NORMAL = NormalDist()
 def daily_dsr_inputs(ticket16_artifact: Mapping[str, Any]) -> list[float]:
     """Validate Ticket 118 v2 geometry and its primary rolling daily OOS path."""
     evidence = ticket16_artifact.get("evidence")
-    window = evidence.get("data_window_contract") if isinstance(evidence, Mapping) else None
+    window = (
+        evidence.get("data_window_contract") if isinstance(evidence, Mapping) else None
+    )
     geometry = window.get("geometry") if isinstance(window, Mapping) else None
     development_months, source_months = window_month_counts(
         TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS, HOLDOUT_MONTHS
@@ -59,7 +61,9 @@ def daily_dsr_inputs(ticket16_artifact: Mapping[str, Any]) -> list[float]:
         or window.get("policy") != DSR_CALENDAR_POLICY
         or geometry != expected_geometry
     ):
-        raise ValueError("Ticket 16 development calendar is stale or does not match v2 geometry")
+        raise ValueError(
+            "Ticket 16 development calendar is stale or does not match v2 geometry"
+        )
     folds = evidence.get("folds") if isinstance(evidence, Mapping) else None
     if not isinstance(folds, list) or len(folds) != ROLLING_FOLDS:
         raise ValueError("Ticket 16 v2 primary rolling path must contain four folds")
@@ -70,24 +74,34 @@ def daily_dsr_inputs(ticket16_artifact: Mapping[str, Any]) -> list[float]:
             raise ValueError("Ticket 16 fold is not on the primary rolling path")
         result = fold.get("results")
         test_window = fold.get("test")
+        if not isinstance(result, Mapping):
+            raise ValueError("Ticket 16 primary fold results are missing")
         if not isinstance(test_window, Mapping):
             raise ValueError("Ticket 16 primary fold test interval is missing")
         try:
             test_start = date.fromisoformat(str(test_window["start"])[:10])
             test_end = date.fromisoformat(str(test_window["end_exclusive"])[:10])
         except (KeyError, ValueError) as exc:
-            raise ValueError("Ticket 16 primary fold test interval is malformed") from exc
-        month_span = (test_end.year - test_start.year) * 12 + test_end.month - test_start.month
+            raise ValueError(
+                "Ticket 16 primary fold test interval is malformed"
+            ) from exc
+        month_span = (
+            (test_end.year - test_start.year) * 12 + test_end.month - test_start.month
+        )
         if (
             test_start.day != 1
             or test_end.day != 1
             or month_span != TEST_MONTHS
             or (previous_day is not None and (test_start - previous_day).days != 1)
         ):
-            raise ValueError("Ticket 16 v2 primary folds must be contiguous three-month tests")
-        daily = result.get("daily_flow_adjusted_returns") if isinstance(result, Mapping) else None
+            raise ValueError(
+                "Ticket 16 v2 primary folds must be contiguous three-month tests"
+            )
+        daily = result.get("daily_flow_adjusted_returns")
         if not isinstance(daily, list) or not daily:
-            raise ValueError("Ticket 16 primary rolling daily return evidence is absent")
+            raise ValueError(
+                "Ticket 16 primary rolling daily return evidence is absent"
+            )
         fold_total = Decimal("0")
         for row in daily:
             if not isinstance(row, Mapping):
@@ -100,20 +114,29 @@ def daily_dsr_inputs(ticket16_artifact: Mapping[str, Any]) -> list[float]:
             if not value.is_finite():
                 raise ValueError("Ticket 16 daily return is not finite")
             if previous_day is not None and (day - previous_day).days != 1:
-                raise ValueError("Ticket 16 primary daily returns have duplicate or missing dates")
+                raise ValueError(
+                    "Ticket 16 primary daily returns have duplicate or missing dates"
+                )
             if not test_start <= day < test_end:
-                raise ValueError("Ticket 16 daily return falls outside its primary fold")
+                raise ValueError(
+                    "Ticket 16 daily return falls outside its primary fold"
+                )
             previous_day = day
             fold_total += value
             returns.append(float(value))
-        if (
-            date.fromisoformat(str(daily[0]["date"])) != test_start
-            or date.fromisoformat(str(daily[-1]["date"])) != test_end - timedelta(days=1)
-        ):
-            raise ValueError("Ticket 16 daily returns do not cover the full three-month test fold")
+        if date.fromisoformat(
+            str(daily[0]["date"])
+        ) != test_start or date.fromisoformat(
+            str(daily[-1]["date"])
+        ) != test_end - timedelta(days=1):
+            raise ValueError(
+                "Ticket 16 daily returns do not cover the full three-month test fold"
+            )
         quarterly = Decimal(str(result.get("flow_adjusted_return")))
         if abs(fold_total - quarterly) > Decimal("0.0000000001"):
-            raise ValueError("Ticket 16 daily returns do not reconcile to the fold return")
+            raise ValueError(
+                "Ticket 16 daily returns do not reconcile to the fold return"
+            )
     return returns
 
 
@@ -127,7 +150,9 @@ def deflated_sharpe_daily(returns: Sequence[float], trial_count: int) -> dict[st
     values = [float(value) for value in returns]
     n = len(values)
     if n < 30 or trial_count < 1 or any(not math.isfinite(v) for v in values):
-        raise ValueError("DSR requires at least 30 finite daily returns and one inspected trial")
+        raise ValueError(
+            "DSR requires at least 30 finite daily returns and one inspected trial"
+        )
     mean = sum(values) / n
     deviations = [value - mean for value in values]
     variance = sum(value * value for value in deviations) / n
@@ -140,15 +165,20 @@ def deflated_sharpe_daily(returns: Sequence[float], trial_count: int) -> dict[st
     lag = min(n - 1, max(1, math.floor(4 * (n / 100) ** (2 / 9))))
     long_run_variance = variance
     for offset in range(1, lag + 1):
-        covariance = sum(
-            deviations[index] * deviations[index - offset]
-            for index in range(offset, n)
-        ) / n
+        covariance = (
+            sum(
+                deviations[index] * deviations[index - offset]
+                for index in range(offset, n)
+            )
+            / n
+        )
         long_run_variance += 2 * (1 - offset / (lag + 1)) * covariance
     inflation = max(1.0, long_run_variance / variance)
     effective_n = n / inflation
     if effective_n < 3:
-        raise ValueError("serial dependence leaves too few effective daily observations")
+        raise ValueError(
+            "serial dependence leaves too few effective daily observations"
+        )
     if trial_count == 1:
         benchmark = DSR_BENCHMARK_SHARPE
     else:
@@ -160,7 +190,9 @@ def deflated_sharpe_daily(returns: Sequence[float], trial_count: int) -> dict[st
     shape_variance = 1 - skew * sharpe + (kurtosis - 1) * sharpe * sharpe / 4
     if shape_variance <= 0 or not math.isfinite(shape_variance):
         raise ValueError("DSR skew/kurtosis variance is invalid")
-    statistic = (sharpe - benchmark) * math.sqrt(effective_n - 1) / math.sqrt(shape_variance)
+    statistic = (
+        (sharpe - benchmark) * math.sqrt(effective_n - 1) / math.sqrt(shape_variance)
+    )
     probability = _NORMAL.cdf(statistic)
     return {
         "method": DSR_METHOD,
@@ -247,12 +279,18 @@ def evaluate_search_family_dsr(
         raise ValueError("complete Search family has no trial ledger")
 
     ordinals = [_value(trial, "ordinal") for trial in trials]
-    if any(type(ordinal) is not int for ordinal in ordinals) or len(set(ordinals)) != len(ordinals):
-        raise ValueError("complete Search family contains missing or duplicate trial ordinals")
+    if any(type(ordinal) is not int for ordinal in ordinals) or len(
+        set(ordinals)
+    ) != len(ordinals):
+        raise ValueError(
+            "complete Search family contains missing or duplicate trial ordinals"
+        )
 
     planned_count = _value(search_job, "planned_trials")
     if type(planned_count) is not int or planned_count != len(trials):
-        raise ValueError("complete Search family ledger does not match its planned trial count")
+        raise ValueError(
+            "complete Search family ledger does not match its planned trial count"
+        )
     if any(_value(trial, "status") in {"PENDING", "RUNNING"} for trial in trials):
         raise ValueError("complete Search family contains a nonterminal trial")
 
@@ -261,7 +299,9 @@ def evaluate_search_family_dsr(
         None,
     )
     if selected is None:
-        raise ValueError("selected candidate is not present in the complete Search family")
+        raise ValueError(
+            "selected candidate is not present in the complete Search family"
+        )
 
     search_identities = _inspected_configuration_identities(trials)
     search_count = len(search_identities)
@@ -277,9 +317,22 @@ def evaluate_search_family_dsr(
             and row.configuration_identity
         )
     family_count = len(known_identities)
-    blockers = [
-        "complete cross-research performance-selection exposure is not proven by this Search job alone"
-    ]
+    inventory_proven = bool(
+        exposure_ledger and exposure_ledger.is_usable_for_complete_dsr
+    )
+    blockers = (
+        []
+        if inventory_proven
+        else [
+            "complete cross-research performance-selection exposure is not proven by this Search job alone"
+        ]
+    )
+    if not inventory_proven and exposure_ledger is not None:
+        blockers.extend(
+            reason
+            for reason in exposure_ledger.unknown_reasons
+            if reason not in blockers
+        )
     calculation: dict[str, Any] | None = None
     if not isinstance(ticket16_artifact, Mapping):
         blockers.insert(0, "standalone Ticket 16 development artifact is unavailable")
@@ -291,9 +344,17 @@ def evaluate_search_family_dsr(
         except ValueError as exc:
             blockers.insert(0, str(exc))
 
+    probability = (
+        calculation.get("probability") if calculation and inventory_proven else None
+    )
+    eligible = probability is not None and probability >= DSR_THRESHOLD
+    if probability is not None and not eligible:
+        blockers.append(
+            "Deflated Sharpe probability is below the declared credibility threshold"
+        )
     return {
-        "status": "NOT_EVALUATED",
-        "eligible": False,
+        "status": "EVALUATED" if probability is not None else "NOT_EVALUATED",
+        "eligible": eligible,
         "candidate_ordinal": candidate_ordinal,
         "search_family_identity": _value(
             _value(search_job, "preview"), "family_identity"
@@ -305,7 +366,7 @@ def evaluate_search_family_dsr(
             exposure_ledger.snapshot_identity if exposure_ledger else None
         ),
         "threshold": DSR_THRESHOLD,
-        "dsr_probability": None,
+        "dsr_probability": probability,
         "provisional_calculation": calculation,
         "semantics": DSR_METHOD,
         "blockers": blockers,

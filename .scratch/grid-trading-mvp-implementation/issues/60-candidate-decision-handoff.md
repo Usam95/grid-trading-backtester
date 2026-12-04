@@ -30,7 +30,7 @@ the standalone artifact; it is not itself the full Ticket 16 artifact. Consume
 backend methodology and economic gates separately. Frozen or selection-exposed
 folds remain ineligible, and no locked holdout values may be read.
 
-**Status:** claimed
+**Status:** resolved
 
 ## Frontend target (Research Studio V2)
 
@@ -70,18 +70,18 @@ or permission to trade.
 
 ## Acceptance criteria
 
-- [ ] Only candidates with matching, complete, backend-passed prerequisites are
+- [x] Only candidates with matching, complete, backend-passed prerequisites are
   selectable.
-- [ ] The displayed order and eligibility exactly match backend ranking and hard
+- [x] The displayed order and eligibility exactly match backend ranking and hard
   gates, including multiple-testing failure behaviour.
-- [ ] The selection record retains the complete search family and rejected
+- [x] The selection record retains the complete search family and rejected
   alternatives; choosing one candidate cannot erase losing trials.
-- [ ] Refresh restores the same immutable selection and rationale.
-- [ ] Handoff preparation produces a content-identified manifest but cannot start
+- [x] Refresh restores the same immutable selection and rationale.
+- [x] Handoff preparation produces a content-identified manifest but cannot start
   Production-Data Paper, Testnet, or live operation.
-- [ ] Identity mismatch, stale evidence, missing panel coverage, consumed/absent
+- [x] Identity mismatch, stale evidence, missing panel coverage, consumed/absent
   holdout, or failed invariant prevents handoff with exact reasons.
-- [ ] Backend decision/property tests, API contracts, frontend review tests, and
+- [x] Backend decision/property tests, API contracts, frontend review tests, and
   a browser selection/refresh flow cover the slice.
 
 ## Non-goals
@@ -270,3 +270,47 @@ runtime work. The Ticket 114 historical exposure finding and incomplete
 inspection history continue to block eligible selection or unseen holdout
 claims. Ticket 60 remains incomplete and is not integrated into the research
 branch.
+
+## Answer (2026-12-04)
+
+Resolved as a software workflow. This Answer supersedes the earlier incomplete
+progress checkpoints; it does not supersede their historical exposure findings.
+
+Candidates now resolves the complete Search family and exact standalone Ticket
+16, sealed Ticket 17, benchmark and gate evidence. Hard gates precede ranking;
+execution-derived metrics, anchored practical-equivalence groups and the
+versioned DSR calculation are rendered from backend results. Every rejected
+alternative and the reviewed inspection snapshot remain bound to the immutable
+selection and rationale.
+
+The existing Studio SQLite boundary owns an append-only inspection registry.
+Its metadata-only CLI enumerates durable research sources, requires an explicit
+review of unresolved and manual history, rejects shrinking or replacing known
+history, and invalidates stale coverage. It cannot manufacture production
+inspection completeness through a browser flag.
+
+Handoff uses the configured canonical Ticket 103 authority, exact checksum-bound
+source metadata and exposure/consumption state. It holds the authority writer
+lock and revalidates evidence inside the Studio persistence transaction.
+Refresh, retries and record-integrity checks preserve the same content-identified
+selection and manifest. Generic project updates cannot grant decision authority.
+
+Final Ticket 60 regression: **141 passed**. The isolated positive browser flow
+passed **2/2** against real policy, routes, registry and SQLite persistence, with
+explicitly synthetic upstream evidence. Both affected existing project browser
+contracts passed individually. The wider verification limitations and exact
+changed-file inventory are recorded in
+[the completion verification report](../../../analysis-reports/ticket60-completion-verification.md).
+The full repository gate is **not** claimed as passed.
+
+The produced acceptance-test handoff is **DEVELOPMENT_ONLY**, preparation-only,
+and has no runtime authority. No real candidate was qualified, no locked holdout
+was evaluated and no package was admitted. Ticket 118's current reserved interval
+remains exposed under Ticket 114. Real missing inventory reviews, evidence or
+failed gates continue to prevent selection or preparation as appropriate.
+
+Closing branch: `codex/ticket-60-candidate-handoff-continuation`, containing the
+original Ticket 60 feature history and the current research integration through
+Ticket 117. Integrate it into `codex/regime-aware-research-studio-migration`;
+the next ticket is **61 — Prove parity and retire replaced Research routes**.
+Main cutover, legacy removal and worktree cleanup remain outside Ticket 60.

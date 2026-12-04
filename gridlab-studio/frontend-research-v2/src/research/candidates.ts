@@ -33,6 +33,17 @@ export type CandidateDecisionCandidate = {
   fixed_assumptions: Array<{ label: string; value: string }>;
   practical_equivalence?: { group: string; summary: string } | null;
   plateau?: { state: string; summary: string } | null;
+  dsr?: {
+    status: "EVALUATED" | "NOT_EVALUATED";
+    eligible: boolean;
+    dsr_probability: number | null;
+    threshold: number | null;
+    nonduplicated_trial_count: number;
+    family_trial_count: number;
+    exposure_snapshot_identity: string | null;
+    semantics: string;
+    blockers: string[];
+  } | null;
 };
 
 export type CandidateSelectionRecord = {

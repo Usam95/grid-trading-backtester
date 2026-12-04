@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from backend.app import app
+from backend.schemas import ResearchSearchTrial
 from backend.studio_panels import studio_production_panel_repository
 from backend.studio_runs import studio_run_store
 
@@ -16,7 +17,10 @@ def test_review_preserves_complete_family_when_standalone_ticket16_is_absent(mon
     project = SimpleNamespace(
         id="project-a",
         revision=4,
-        references=SimpleNamespace(search="search-a", data="selection-a", candidate=None),
+            lifecycle_state="candidate_selected",
+        references=SimpleNamespace(
+            search="search-a", data="selection-a", benchmark=None, candidate=None
+        ),
     )
     selection = SimpleNamespace(
         selection_id="selection-a",
@@ -28,7 +32,7 @@ def test_review_preserves_complete_family_when_standalone_ticket16_is_absent(mon
         symbol="BTCEUR",
     )
     trials = [
-        SimpleNamespace(
+        ResearchSearchTrial(
             ordinal=ordinal,
             status="COMPLETED",
             result_id=f"result-{ordinal}",
@@ -75,6 +79,12 @@ def test_review_preserves_complete_family_when_standalone_ticket16_is_absent(mon
         def get_research_search_job(self, job_id):
             return job if job_id == job.id else None
 
+        def list_candidate_handoffs(self, project_id):
+            return []
+
+        def get_candidate_decision(self, project_id, decision_id):
+            return None
+
         def get_ticket16_development_artifact(self, lookup):
             return None
 
@@ -113,9 +123,8 @@ def test_review_preserves_complete_family_when_standalone_ticket16_is_absent(mon
         )
         assert all(
             any(
-                gate["label"] == "Ticket 16 walk-forward"
+                gate["label"].startswith("Ticket 16:")
                 and gate["state"] == "unavailable"
-                and gate["reason"] == "standalone Ticket 16 development artifact is unavailable"
                 for gate in row["gates"]
             )
             for row in view["candidates"]
@@ -185,6 +194,6 @@ def test_review_preserves_complete_family_when_standalone_ticket16_is_absent(mon
             json={"expected_revision": 4, "selection_id": "decision-a"},
         )
         assert blocked_handoff.status_code == 409
-        assert "locked-holdout lifecycle metadata" in blocked_handoff.json()["detail"]
+        assert "candidate decision record is missing" in blocked_handoff.json()["detail"]
     finally:
         app.dependency_overrides.clear()

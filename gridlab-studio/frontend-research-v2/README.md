@@ -62,19 +62,35 @@ disposal when describing evidence.
 
 ## Remaining V2 product frontier
 
-Tickets 58–61 are the primary remaining product sequence. Their absence is
-intentional and must remain visible:
+Tickets 58 and 59 are integrated. Ticket 60 supplies the Candidates workflow;
+Ticket 61 owns the remaining parity and retirement decision:
 
-- [Ticket 58 — interactive grid and trade evidence explorer](../../.scratch/grid-trading-mvp-implementation/issues/58-grid-trade-evidence-explorer.md): not implemented in V2. The current Results detail does not yet provide a synchronized candle/grid-plan-epoch/order/fill/fee/inventory/terminal-disposal explorer, exact event drill-down, or a large-result downsampling contract.
-- [Ticket 59 — comparison, robustness, and audit evidence](../../.scratch/grid-trading-mvp-implementation/issues/59-comparison-robustness-evidence.md): not composed in V2. The required walk-forward, cross-symbol panel, regime/adaptation, adverse-execution, stress, concentration, compatibility, provenance, and non-compensating gate presentation remains unavailable or incomplete.
-- [Ticket 60 — candidate decision and handoff](../../.scratch/grid-trading-mvp-implementation/issues/60-candidate-decision-handoff.md): not implemented in V2. Candidates has no project-scoped backend decision/handoff port; the legacy candidate-selection route is development-only and is not a promotion workflow.
+- [Ticket 58 — interactive grid and trade evidence explorer](../../.scratch/grid-trading-mvp-implementation/issues/58-grid-trade-evidence-explorer.md): integrated; immutable selected-result evidence, exact drill-down, bounded market-series loading and explicit unavailable-cycle states.
+- [Ticket 59 — comparison, robustness, and audit evidence](../../.scratch/grid-trading-mvp-implementation/issues/59-comparison-robustness-evidence.md): integrated; exact candidate-bound evidence, backend gates and audit navigation. Failed economic gates remain visible.
+- [Ticket 60 — candidate decision and handoff](../../.scratch/grid-trading-mvp-implementation/issues/60-candidate-decision-handoff.md): backend-ranked Candidates review, immutable rationale and alternatives, and preparation-only handoff. Missing or stale evidence, incomplete inspection coverage and exposed or consumed holdouts block eligibility.
 - [Ticket 61 — migration parity and retirement](../../.scratch/grid-trading-mvp-implementation/issues/61-migration-parity-retirement.md): not started. Classic remains available until parity, deep-link/error/accessibility/responsive coverage, compatibility, and retirement evidence are proven.
 
 The complete evidence-product claim is therefore **not ready**. Candidate
 decision and promotion readiness are also **not ready**: an attractive result,
 a populated section, or a UI state cannot substitute for backend-ranked
 admissibility, complete evidence, hard gates, immutable identities, and the
-required handoff record.
+required handoff record. Ticket 118's current reserved historical interval is
+exposed under Ticket 114; software workflow verification does not make that
+interval unseen or grant qualification.
+
+Candidate handoff uses only an explicitly configured existing canonical holdout
+database (`GRIDLAB_HOLDOUT_DATABASE`). An absent or invalid authority remains
+unavailable. Complete inspection coverage requires an immutable backend inventory
+proof for the project and Search family; the browser cannot supply that proof.
+Unknown legacy or manual inspection history remains incomplete.
+See [candidate decisions and handoff](../docs/candidate-decisions.md) for the
+inventory review commands and the separate holdout authority boundary.
+
+The normal browser command also runs the isolated Ticket 60 selection test.
+Its separate `playwright.ticket60.config.ts` server supplies clearly labelled
+synthetic upstream evidence while exercising real candidate policy, API and
+SQLite decision persistence. These fixtures are software tests, not research
+or promotion evidence.
 
 ## Capacity and audit follow-up
 

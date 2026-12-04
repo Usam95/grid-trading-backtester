@@ -1565,9 +1565,11 @@ class SQLiteHoldoutPackageStore:
 
     _states = ("PREPARED", "SEALED", "TRANSFERRED", "ADMITTED")
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, check_same_thread: bool = True) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._connection = sqlite3.connect(path, timeout=30)
+        self._connection = sqlite3.connect(
+            path, timeout=30, check_same_thread=check_same_thread
+        )
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA journal_mode=WAL")
         self._connection.execute("PRAGMA busy_timeout=30000")

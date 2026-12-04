@@ -97,6 +97,31 @@ def _index(*, stored_bytes: int = 100, pending_bytes: int = 40) -> dict[str, Any
     }
 
 
+def test_scoped_integrity_reads_only_requested_symbol_and_month(monkeypatch, tmp_path):
+    import copy
+    index = _index()
+    dataset = index["datasets"][0]
+    original = {**dataset["partitions"][0], "path": "partition.parquet", "manifest_path": "manifest.json"}
+    dataset["partitions"] = [
+        {**original, "active": True, "month": "2025-01"},
+        {**original, "active": True, "month": "2025-02"},
+    ]
+    other = copy.deepcopy(dataset)
+    other["symbol"] = "ETHEUR"
+    index["datasets"].append(other)
+    observed = []
+    monkeypatch.setattr("backend.archive_inventory.read_archive_metadata", lambda _: index)
+    monkeypatch.setattr("backend.archive_inventory._read_verified_partition_manifest",
+                        lambda root, partition, **kwargs: observed.append((kwargs["expected_symbol"], partition["month"])))
+    scoped = production_archive_inventory(
+        tmp_path, symbol="BTCEUR", start=datetime(2025, 2, 1, tzinfo=timezone.utc),
+        end_exclusive=datetime(2025, 3, 1, tzinfo=timezone.utc),
+    )
+    assert observed == [("BTCEUR", "2025-02")]
+    assert [row["symbol"] for row in scoped["datasets"]] == ["BTCEUR"]
+    assert scoped["integrity_scope"]["start"] == "2025-02-01T00:00:00+00:00"
+
+
 def test_metadata_changes_change_inventory_and_repair_plan() -> None:
     first = build_archive_inventory(_index())
     changed_index = _index(stored_bytes=250, pending_bytes=900)

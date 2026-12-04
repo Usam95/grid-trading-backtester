@@ -39,20 +39,26 @@ def project_ticket16_ranking_metrics(
             {name: None for name in RANKING_METRICS}, tuple(RANKING_METRICS)
         )
     folds = evidence.get("folds") if isinstance(evidence, Mapping) else None
-    rolling = [
-        fold for fold in folds
-        if isinstance(fold, Mapping) and fold.get("path") == "rolling_primary"
-    ] if isinstance(folds, list) else []
+    rolling = (
+        [
+            fold
+            for fold in folds
+            if isinstance(fold, Mapping) and fold.get("path") == "rolling_primary"
+        ]
+        if isinstance(folds, list)
+        else []
+    )
     values: dict[str, Decimal | None] = {name: None for name in RANKING_METRICS}
     missing: list[str] = []
     if len(rolling) != ROLLING_FOLDS:
-        return CandidateRankingMetricProjection(
-            values, tuple(RANKING_METRICS)
-        )
+        return CandidateRankingMetricProjection(values, tuple(RANKING_METRICS))
 
     quarterly = [_decimal_at(fold, "results.flow_adjusted_return") for fold in rolling]
     drawdowns = [_decimal_at(fold, "results.drawdown") for fold in rolling]
-    orders = [_decimal_at(fold, "results.max_concurrent_effective_orders", integer=True) for fold in rolling]
+    orders = [
+        _decimal_at(fold, "results.max_concurrent_effective_orders", integer=True)
+        for fold in rolling
+    ]
     turnover = [_decimal_at(fold, "results.gross_quote_turnover") for fold in rolling]
 
     if all(value is not None for value in quarterly):
@@ -62,18 +68,26 @@ def project_ticket16_ranking_metrics(
     else:
         missing.extend(("median_quarterly_return", "worst_quarterly_return"))
     if all(value is not None for value in drawdowns):
-        values["max_drawdown"] = max(abs(value) for value in drawdowns if value is not None)
+        values["max_drawdown"] = max(
+            abs(value) for value in drawdowns if value is not None
+        )
     else:
         missing.append("max_drawdown")
     if all(value is not None and value >= 0 for value in orders):
-        values["max_concurrent_effective_orders"] = max(value for value in orders if value is not None)
+        values["max_concurrent_effective_orders"] = max(
+            value for value in orders if value is not None
+        )
     else:
         missing.append("max_concurrent_effective_orders")
     if all(value is not None and value >= 0 for value in turnover):
-        values["turnover"] = sum((value for value in turnover if value is not None), Decimal("0"))
+        values["turnover"] = sum(
+            (value for value in turnover if value is not None), Decimal("0")
+        )
     else:
         missing.append("turnover")
-    return CandidateRankingMetricProjection(values, tuple(name for name in RANKING_METRICS if name in missing))
+    return CandidateRankingMetricProjection(
+        values, tuple(name for name in RANKING_METRICS if name in missing)
+    )
 
 
 def apply_ticket16_ranking_metrics(
@@ -88,7 +102,9 @@ def apply_ticket16_ranking_metrics(
     return trial.model_copy(update={"result_summary": summary})
 
 
-def _decimal_at(value: Mapping[str, Any], path: str, *, integer: bool = False) -> Decimal | None:
+def _decimal_at(
+    value: Mapping[str, Any], path: str, *, integer: bool = False
+) -> Decimal | None:
     current: Any = value
     for segment in path.split("."):
         current = current.get(segment) if isinstance(current, Mapping) else None

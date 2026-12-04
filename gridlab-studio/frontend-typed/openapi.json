@@ -14453,6 +14453,9 @@
             "title": "Configuration Identity",
             "type": "string"
           },
+          "dsr": {
+            "$ref": "#/components/schemas/ResearchCandidateDsrEvidence"
+          },
           "eligibility": {
             "enum": [
               "eligible",
@@ -14688,6 +14691,87 @@
           "handoff"
         ],
         "title": "ResearchCandidateDecisionView",
+        "type": "object"
+      },
+      "ResearchCandidateDsrEvidence": {
+        "properties": {
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "dsr_probability": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dsr Probability"
+          },
+          "eligible": {
+            "default": false,
+            "title": "Eligible",
+            "type": "boolean"
+          },
+          "exposure_snapshot_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exposure Snapshot Identity"
+          },
+          "family_trial_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Family Trial Count",
+            "type": "integer"
+          },
+          "nonduplicated_trial_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Nonduplicated Trial Count",
+            "type": "integer"
+          },
+          "semantics": {
+            "default": "",
+            "title": "Semantics",
+            "type": "string"
+          },
+          "status": {
+            "default": "NOT_EVALUATED",
+            "enum": [
+              "EVALUATED",
+              "NOT_EVALUATED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          }
+        },
+        "title": "ResearchCandidateDsrEvidence",
         "type": "object"
       },
       "ResearchCandidateEvidence": {
@@ -23322,7 +23406,7 @@
     },
     "/api/research/walk-forward-evidence": {
       "post": {
-        "description": "Return strict eight-fold Ticket 16 return/activity evidence.",
+        "description": "Return strict four-fold Ticket 16 return/activity evidence.",
         "operationId": "research_walk_forward_evidence_api_research_walk_forward_evidence_post",
         "parameters": [
           {
@@ -26392,7 +26476,7 @@
     },
     "/api/studio/research/projects/{project_id}/candidates/handoff": {
       "post": {
-        "description": "Reject preparation until authoritative holdout state can be verified.\n\nThe existing Search and development contracts do not prove that the\nhistorical range was never exposed by another research workflow. No\ncaller-supplied holdout flag can grant this authority.",
+        "description": "Persist a preparation-only handoff after fresh evidence/lifecycle checks.",
         "operationId": "prepare_research_candidate_handoff_api_studio_research_projects__project_id__candidates_handoff_post",
         "parameters": [
           {

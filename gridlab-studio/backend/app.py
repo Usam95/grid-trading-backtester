@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import io
 import os
+import sqlite3
 import threading
+from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Callable, Literal, cast
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
@@ -30,7 +32,9 @@ from starlette.types import Scope
 
 from backend import __version__
 from backend import service
-from backend.archive_inventory import ArchiveInventoryError, production_archive_inventory
+from backend.archive_inventory import (
+    ArchiveInventoryError, production_archive_inventory,
+)
 from backend.presets import (
     ECONOMICS_METRICS,
     GUIDE,
@@ -120,6 +124,8 @@ from backend.schemas import (
     ResearchSearchRequest,
     ResearchCandidateEvidence,
     ResearchCandidateDecisionView,
+    ResearchCandidateDecisionCandidate,
+    ResearchCandidateHandoffState,
     ResearchCandidateDecisionRequest,
     ResearchCandidateSelectionRecord,
     ResearchCandidateHandoffManifest,
@@ -142,8 +148,18 @@ from backend.research_candidate_binding import (
     bind_candidate_panel_job,
 )
 from backend.research_candidate_evidence import compose_candidate_evidence
-from backend.research_candidate_decision import decide_search_candidates
-from backend.research_performance_exposure import resolve_project_search_performance_exposure
+from backend.research_candidate_decision import (
+    TICKET118_DEVELOPMENT_END, TICKET118_SOURCE_END, decide_search_candidates,
+)
+from backend.research_candidate_gate_view import candidate_gate_view
+from backend.research_candidate_ranking import RANKING_POLICY_IDENTITY
+from backend.research_candidate_handoff import (
+    assess_candidate_handoff, manifest_payload,
+)
+from backend.research_holdout_lifecycle import (
+    locked_project_holdout_lifecycle, resolve_project_holdout_lifecycle,
+)
+from backend.research_performance_exposure_service import resolve_candidate_family_exposure
 from backend.research_ticket16_binding import (
     Ticket16ArtifactBindingError,
     resolve_ticket16_artifact,
@@ -157,6 +173,7 @@ from backend.benchmark_registry import (
     project_benchmark_expectations,
 )
 from gridlab.canonical._identity import content_identity
+from gridlab.research.holdout_package import SQLiteHoldoutPackageStore
 from gridlab.data.binance_panel import (
     create_production_snapshot_manifest,
     load_production_activation_observation,
@@ -635,6 +652,49 @@ def canonical_adaptive(
         body.model_dump(),
     )
     return CanonicalAdaptivePresentation.model_validate(payload)
+
+
+def candidate_holdout_package_store() -> Iterator[SQLiteHoldoutPackageStore | None]:
+    """Open only an explicitly configured, already existing Ticket103 store."""
+    configured = os.environ.get("GRIDLAB_HOLDOUT_DATABASE")
+    if not configured or not Path(configured).is_file():
+        yield None
+        return
+    path = Path(configured)
+    try:
+        with sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True) as probe:
+            tables = {
+                row[0] for row in probe.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if not {
+                "holdout_consumption", "holdout_exposure_active",
+                "holdout_exposure_snapshots",
+            } <= tables:
+                valid_store = False
+            else:
+                active = probe.execute(
+                    "SELECT 1 FROM holdout_exposure_active AS a "
+                    "JOIN holdout_exposure_snapshots AS s ON s.snapshot_id=a.snapshot_id "
+                    "WHERE a.singleton=1"
+                ).fetchone()
+                valid_store = active is not None
+    except (OSError, sqlite3.Error):
+        yield None
+        return
+    if not valid_store:
+        yield None
+        return
+    try:
+        holdout_store = SQLiteHoldoutPackageStore(path, check_same_thread=False)
+    except (OSError, sqlite3.Error):
+        yield None
+        return
+    try:
+        yield holdout_store
+    finally:
+        holdout_store.close()
 
 
 @app.get(
@@ -3469,6 +3529,9 @@ def get_research_candidate_decision_view(
     archives: StudioProductionPanelRepository = Depends(
         studio_production_panel_repository
     ),
+    holdout_store: SQLiteHoldoutPackageStore | None = Depends(
+        candidate_holdout_package_store
+    ),
 ) -> ResearchCandidateDecisionView:
     """Review the complete backend Search ledger with fail-closed evidence gates."""
     project = _project_or_404(project_id, store)
@@ -3479,26 +3542,58 @@ def get_research_candidate_decision_view(
     )
     selection = _bound_configuration_selection(project, store)
     if job is None or selection is None:
+        stored_selection = None
+        bound_decision_id = project.references.candidate
+        if bound_decision_id is not None and hasattr(store, "get_candidate_decision"):
+            decision_id = cast(str, bound_decision_id)
+            stored_selection = _read_ticket60_immutable(
+                lambda: store.get_candidate_decision(project_id, decision_id)
+            )
+        saved = next((record for record in _read_ticket60_immutable(
+                      lambda: store.list_candidate_handoffs(project_id))
+                      if stored_selection is not None
+                      and record["payload"].get("decision_id") == project.references.candidate), None)
+        manifest = None
+        if saved is not None:
+            raw_manifest = saved["payload"].get("manifest") or {}
+            manifest = ResearchCandidateHandoffManifest(
+                id=saved["handoff_id"],
+                content_identity=raw_manifest["content_identity"],
+                prepared_at=raw_manifest["prepared_at"],
+                selection_id=str(project.references.candidate),
+                immutable=True,
+            )
+        selection_record = (
+            ResearchCandidateSelectionRecord.model_validate({
+                "id": stored_selection["decision_id"],
+                "recorded_at": stored_selection["created_at"],
+                **stored_selection["payload"],
+            }) if stored_selection is not None else None
+        )
         return ResearchCandidateDecisionView(
             project_id=project_id,
             project_revision=project.revision,
             search_family_identity="",
             ranking_policy={
-                "identity": "ticket60-hard-gates-then-search-lexicographic/v1",
-                "description": "Complete Search family; hard gates before ranking.",
+                "identity": RANKING_POLICY_IDENTITY,
+                "description": "Hard gates first, then best-return anchored 0.25 percentage-point equivalence groups with deterministic risk tie breakers; groups do not chain.",
             },
             evidence_identities={},
             candidates=[],
-            handoff={
-                "eligible": False,
-                "blocking_reasons": [
+            selection=selection_record,
+            handoff=ResearchCandidateHandoffState(
+                eligible=manifest is not None,
+                blocking_reasons=[] if manifest is not None else [
                     "A backend-bound Search job and strict development selection are required."
                 ],
-                "manifest": None,
-            },
+                manifest=manifest,
+            ),
         )
     if job.project_id != project_id or job.identity.project != project_id:
         raise HTTPException(status_code=409, detail="Search job belongs to another project")
+    per_trial: dict[int, dict[str, Any]] = {}
+    exposure_ledger = None
+    outcomes: list[dict[str, Any]]
     if job.status != "COMPLETED":
         blockers = [f"Search job is {job.status}; the complete family is not final."]
         outcomes = [
@@ -3508,7 +3603,6 @@ def get_research_candidate_decision_view(
         derived_dataset = None
         derived_range = None
     else:
-        per_trial: dict[int, dict[str, Any]] = {}
         derived_dataset = None
         derived_range = None
         derived_identities: set[tuple[str, str]] = set()
@@ -3603,6 +3697,12 @@ def get_research_candidate_decision_view(
                 entry["binding_errors"].append(
                     "Search family has conflicting derived development dataset or range identities"
                 )
+        family_identity = job.preview.family_identity
+        if not isinstance(family_identity, str) or not family_identity:
+            raise HTTPException(status_code=409, detail="Search family identity is unavailable.")
+        exposure_ledger = resolve_candidate_family_exposure(
+            store, project_id, family_identity
+        )
         try:
             decision = decide_search_candidates(
                 job,
@@ -3615,9 +3715,7 @@ def get_research_candidate_decision_view(
                     "derived_dataset_identity": derived_dataset,
                     "derived_range_identity": derived_range,
                 },
-                exposure_ledger=resolve_project_search_performance_exposure(
-                    store, project_id
-                ),
+                exposure_ledger=exposure_ledger,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -3625,11 +3723,35 @@ def get_research_candidate_decision_view(
             *decision["eligible_candidates"], *decision["rejected_candidates"]
         ]
     trial_by_ordinal = {trial.ordinal: trial for trial in job.trials}
-    candidates = []
+    candidates: list[ResearchCandidateDecisionCandidate] = []
     for outcome in outcomes:
         trial = trial_by_ordinal[outcome["ordinal"]]
         reasons = list(outcome["reasons"])
-        candidates.append(
+        candidate_evidence_ids = _ticket60_candidate_artifact_identities(
+            trial=trial,
+            per_trial=per_trial.get(trial.ordinal, {}),
+            benchmark=_ticket60_bound_benchmark(store, project, selection),
+            outcome=outcome,
+        )
+        required_ids = {
+            "candidate_result", "candidate_configuration", "benchmark",
+            "walk_forward", "panel_regime", "adverse_execution", "invariants", "gates",
+            "multiple_testing",
+        }
+        absent_ids = sorted(
+            name for name in required_ids if not candidate_evidence_ids.get(name)
+        )
+        if absent_ids:
+            reasons.append(
+                "Exact backend artifact identities are unavailable: "
+                + ", ".join(absent_ids)
+            )
+        gate_rows = candidate_gate_view(
+            per_trial.get(trial.ordinal, {}).get("ticket16"),
+            per_trial.get(trial.ordinal, {}).get("ticket17"),
+            reasons,
+        )
+        candidates.append(ResearchCandidateDecisionCandidate.model_validate(
             {
                 "candidate": {
                     "job_id": job.id,
@@ -3638,52 +3760,37 @@ def get_research_candidate_decision_view(
                 },
                 "symbol": selection.symbol,
                 "configuration_identity": trial.configuration_identity,
-                "eligibility": "eligible" if outcome["eligible"] else "rejected",
+                "eligibility": "eligible" if outcome["eligible"] and not absent_ids else "rejected",
                 "reasons": reasons,
                 "eligibility_reasons": reasons,
-                "gates": [
-                    {
-                        "id": f"blocker-{index}",
-                        "label": (
-                            "Ticket 16 walk-forward"
-                            if reason.startswith("Ticket 16") or "Ticket 16" in reason
-                            else "Ticket 17 panel and regime"
-                            if reason.startswith("Ticket 17")
-                            else "Candidate eligibility"
-                        ),
-                        "state": (
-                            "unavailable"
-                            if any(term in reason.lower() for term in (
-                                "unavailable", "missing", "incomplete", "unverified",
-                                "not proven", "not evaluated", "not completed",
-                                "absent", "not sealed",
-                            ))
-                            else "failed"
-                        ),
-                        "reason": reason,
-                    }
-                    for index, reason in enumerate(reasons)
-                ] or [{
-                    "id": "eligibility",
-                    "label": "Candidate eligibility",
-                    "state": "passed",
-                    "reason": "All required candidate checks passed for this Search family.",
-                }],
+                "gates": gate_rows,
+                "dsr": _ticket60_dsr_view(outcome.get("dsr")),
+                "practical_equivalence": outcome.get("practical_equivalence"),
                 "evidence_identities": {
                     "configuration": trial.configuration_identity,
                     "engine_configuration": trial.engine_configuration_identity or "",
+                    "multiple_testing": (
+                        content_identity(
+                            "ticket60-multiple-testing-evidence/v2", outcome["dsr"]
+                        )
+                        if isinstance(outcome.get("dsr"), dict) and outcome["dsr"]
+                        else ""
+                    ),
+                    **candidate_evidence_ids,
                 },
                 "fixed_assumptions": [
                     {"label": key, "value": str(value)}
                     for key, value in sorted(job.preview.fixed_parameters.items())
                 ],
             }
+        ))
+    candidate_rows_payload = [row.model_dump(mode="json") for row in candidates]
+    stored_selection = None
+    bound_decision_id = project.references.candidate
+    if bound_decision_id:
+        stored_selection = _read_ticket60_immutable(
+            lambda: store.get_candidate_decision(project_id, bound_decision_id)
         )
-    stored_selection = (
-        store.get_candidate_decision(project_id, project.references.candidate)
-        if project.references.candidate
-        else None
-    )
     if project.references.candidate and stored_selection is None:
         raise HTTPException(
             status_code=409,
@@ -3700,16 +3807,98 @@ def get_research_candidate_decision_view(
         if stored_selection is not None
         else None
     )
+    family_snapshot_identity = content_identity(
+        "ticket60-complete-search-family-snapshot/v1",
+        {
+            "project_id": project_id,
+            "search_job_id": job.id,
+            "family_identity": job.identity.family,
+            "inspection_inventory_identity": (
+                exposure_ledger.snapshot_identity if exposure_ledger is not None else ""
+            ),
+            "trial_ledger": [trial.model_dump(mode="json") for trial in job.trials],
+            "candidate_rows": candidate_rows_payload,
+        },
+    )
+    stored_handoff = next((record for record in _read_ticket60_immutable(
+                           lambda: store.list_candidate_handoffs(project_id))
+                           if record["payload"].get("decision_id") == project.references.candidate), None)
+    handoff_manifest = None
+    if stored_handoff is not None:
+        raw_manifest = stored_handoff["payload"].get("manifest") or {}
+        handoff_manifest = ResearchCandidateHandoffManifest(
+            id=stored_handoff["handoff_id"],
+            content_identity=raw_manifest["content_identity"],
+            prepared_at=raw_manifest["prepared_at"],
+            selection_id=str(stored_handoff["payload"].get("decision_id")),
+            immutable=True,
+        )
+    handoff_blockers: list[str] = []
+    if handoff_manifest is None:
+        if selection_record is None or stored_selection is None:
+            handoff_blockers.append("No verified candidate decision is bound to this project.")
+        else:
+            selection_ref = stored_selection["payload"].get("candidate")
+            selected_for_handoff = next((row for row in candidate_rows_payload
+                                         if row["candidate"] == selection_ref), None)
+            if selected_for_handoff is None:
+                handoff_blockers.append("The bound candidate is absent from the current Search family.")
+            elif selected_for_handoff["eligibility"] != "eligible":
+                handoff_blockers.extend(selected_for_handoff["eligibility_reasons"])
+            else:
+                source = _ticket60_holdout_source(archives, selected_for_handoff["symbol"])
+                lifecycle = resolve_project_holdout_lifecycle(
+                    project=project,
+                    decision_record=stored_selection,
+                    holdout_store=holdout_store,
+                    source_system=source["source_system"] if source else None,
+                    source_lineage=source["source_lineage"] if source else None,
+                    symbol=selected_for_handoff["symbol"] if source else None,
+                    start=TICKET118_DEVELOPMENT_END if source else None,
+                    end_exclusive=TICKET118_SOURCE_END if source else None,
+                    available_dataset_identity=source["dataset_identity"] if source else None,
+                    available_range_identity=source["range_identity"] if source else None,
+                )
+                assessment = _assess_candidate_handoff(
+                    selection_id=stored_selection["decision_id"],
+                    selection_payload=stored_selection["payload"],
+                    selected_candidate=selected_for_handoff,
+                    search_family_identity=job.identity.family,
+                    resolved_evidence_identities={
+                        **{
+                            "search_family": job.identity.family,
+                            "inspection_inventory_identity": (
+                                exposure_ledger.snapshot_identity
+                                if exposure_ledger is not None else ""
+                            ),
+                            "complete_family_snapshot": family_snapshot_identity,
+                            "source_dataset": selection.dataset_identity,
+                            "source_range": selection.range_identity,
+                            "development_dataset": derived_dataset or "",
+                            "development_range": derived_range or "",
+                        },
+                        **selected_for_handoff["evidence_identities"],
+                    },
+                    lifecycle=lifecycle,
+                    source=source,
+                )
+                handoff_blockers.extend(assessment.preparation_blockers)
+                if lifecycle.state != "UNSEEN":
+                    handoff_blockers.extend(lifecycle.reasons)
     return ResearchCandidateDecisionView(
         project_id=project_id,
         project_revision=project.revision,
         search_family_identity=job.identity.family,
         ranking_policy={
-            "identity": "ticket60-hard-gates-then-search-lexicographic/v1",
-            "description": "Complete Search family; hard gates before deterministic lexicographic ranking and family credibility.",
+            "identity": RANKING_POLICY_IDENTITY,
+            "description": "Hard gates first, then best-return anchored 0.25 percentage-point equivalence groups with deterministic risk tie breakers; groups do not chain.",
         },
         evidence_identities={
             "search_family": job.identity.family,
+            "inspection_inventory_identity": (
+                exposure_ledger.snapshot_identity if exposure_ledger is not None else ""
+            ),
+            "complete_family_snapshot": family_snapshot_identity,
             "source_dataset": selection.dataset_identity,
             "source_range": selection.range_identity,
             "development_dataset": derived_dataset or "",
@@ -3717,17 +3906,274 @@ def get_research_candidate_decision_view(
         },
         candidates=candidates,
         selection=selection_record,
-        handoff={
-            "eligible": False,
-            "blocking_reasons": [
-                *([] if selection_record is not None else [
-                    "No verified candidate decision is bound to this project."
-                ]),
-                "Authoritative locked-holdout lifecycle metadata is unavailable; handoff preparation is blocked.",
-            ],
-            "manifest": None,
-        },
+        handoff=ResearchCandidateHandoffState(
+            eligible=handoff_manifest is not None or not handoff_blockers,
+            blocking_reasons=list(dict.fromkeys(handoff_blockers)),
+            manifest=handoff_manifest,
+        ),
     )
+
+
+def _ticket60_candidate_artifact_identities(
+    *, trial: Any, per_trial: dict[str, Any], benchmark: Any,
+    outcome: dict[str, Any],
+) -> dict[str, str]:
+    """Content identities for exact backend-resolved selection evidence."""
+    resolved: dict[str, str] = {
+        "candidate_result": str(trial.result_id or ""),
+        "candidate_configuration": str(trial.configuration_identity or ""),
+    }
+    ticket16 = per_trial.get("ticket16")
+    ticket17_envelope = per_trial.get("ticket17")
+    if isinstance(ticket16, dict):
+        resolved["walk_forward"] = content_identity(
+            "ticket60-ticket16-evidence/v1", ticket16
+        )
+        wf_evidence = ticket16.get("evidence")
+        if isinstance(wf_evidence, dict):
+            invariant_evidence = wf_evidence.get("invariants")
+            if isinstance(invariant_evidence, dict) and invariant_evidence:
+                resolved["invariants"] = content_identity(
+                    "ticket60-invariants/v1", invariant_evidence
+                )
+    if isinstance(ticket17_envelope, dict):
+        panel_artifact = ticket17_envelope.get("artifact")
+        if isinstance(panel_artifact, dict):
+            resolved["panel_regime"] = content_identity(
+                "ticket60-ticket17-panel-regime/v1", panel_artifact
+            )
+            adverse = panel_artifact.get("adverse_execution")
+            if isinstance(adverse, dict):
+                resolved["adverse_execution"] = content_identity(
+                    "ticket60-ticket17-adverse-execution/v1", adverse
+                )
+            invariant_evidence = panel_artifact.get("invariants")
+            if isinstance(invariant_evidence, dict) and invariant_evidence:
+                resolved["invariants"] = content_identity(
+                    "ticket60-invariants/v1", invariant_evidence
+                )
+    gate_rows = candidate_gate_view(
+        per_trial.get("ticket16"), per_trial.get("ticket17"),
+        outcome.get("reasons", []),
+    )
+    if gate_rows and all(row["state"] != "unavailable" for row in gate_rows):
+        resolved["gates"] = content_identity("ticket60-gate-matrix/v1", gate_rows)
+    if benchmark is not None:
+        resolved["benchmark"] = content_identity(
+            "ticket60-benchmark-artifact/v1",
+            [item.model_dump(mode="json") for item in benchmark],
+        )
+    dsr = outcome.get("dsr")
+    if isinstance(dsr, dict) and dsr:
+        resolved["multiple_testing"] = content_identity(
+            "ticket60-multiple-testing-evidence/v2", dsr
+        )
+    return resolved
+
+
+def _ticket60_dsr_view(value: Any) -> dict[str, Any]:
+    """Expose the typed multiple-testing evidence without dropping its identity."""
+    if not isinstance(value, dict):
+        return {"status": "NOT_EVALUATED", "blockers": ["DSR evidence is unavailable"]}
+    return {
+        key: value.get(key)
+        for key in (
+            "status", "eligible", "dsr_probability", "threshold",
+            "nonduplicated_trial_count", "family_trial_count",
+            "exposure_snapshot_identity", "semantics", "blockers",
+        )
+        if key in value
+    }
+
+
+def _read_ticket60_immutable(read: Callable[[], Any]) -> Any:
+    """Turn an immutable-record digest failure into a fail-closed API response."""
+    try:
+        return read()
+    except ResultArtifactIntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Stored candidate decision or handoff failed its integrity check.",
+        ) from exc
+
+
+def _revalidate_candidate_selection_snapshot(
+    *, project_id: str, requested: dict[str, Any], payload: dict[str, Any],
+    store: SqliteStudioRunStore, archives: StudioProductionPanelRepository,
+) -> None:
+    """Re-read all evidence inside the Studio writer transaction before selection."""
+    view = get_research_candidate_decision_view(
+        project_id, store=store, archives=archives, holdout_store=None
+    )
+    selected = next((row for row in view.candidates
+                     if row.candidate.model_dump(mode="json") == requested), None)
+    resolved_ids = ({**view.evidence_identities, **selected.evidence_identities}
+                    if selected is not None else {})
+    stable = (
+        selected is not None
+        and selected.eligibility == "eligible"
+        and resolved_ids == payload.get("evidence_identities")
+        and view.ranking_policy.get("identity") == payload.get("ranking_policy_identity")
+        and view.evidence_identities.get("complete_family_snapshot")
+        == payload.get("complete_family_snapshot_identity")
+        and [row.model_dump(mode="json") for row in view.candidates]
+        == payload.get("complete_family_snapshot")
+    )
+    if not stable:
+        raise HTTPException(
+            status_code=409,
+            detail="Search evidence changed before candidate selection could be persisted.",
+        )
+    if not store._connection.in_transaction:
+        raise RuntimeError("candidate selection revalidation must retain the Studio transaction")
+
+
+def _revalidate_candidate_handoff_snapshot(
+    *, project_id: str, selection_id: str, selected_candidate: Any,
+    evidence_identities: dict[str, str], source: dict[str, str],
+    store: SqliteStudioRunStore, archives: StudioProductionPanelRepository,
+    holdout_store: SQLiteHoldoutPackageStore | None,
+) -> None:
+    """Re-read source and evidence inside Studio CAS while Ticket103 remains locked."""
+    view = get_research_candidate_decision_view(
+        project_id, store=store, archives=archives, holdout_store=holdout_store
+    )
+    candidate_ref = selected_candidate.candidate.model_dump(mode="json")
+    selected = next((row for row in view.candidates
+                     if row.candidate.model_dump(mode="json") == candidate_ref), None)
+    resolved_ids = ({**view.evidence_identities, **selected.evidence_identities}
+                    if selected is not None else {})
+    current_source = _ticket60_holdout_source(archives, selected.symbol) if selected else None
+    if (
+        selected is None or selected.eligibility != "eligible"
+        or view.selection is None or view.selection.id != selection_id
+        or resolved_ids != evidence_identities
+        or current_source != source
+        or not store._connection.in_transaction
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Search or source metadata changed before handoff could be persisted.",
+        )
+
+
+def _assess_candidate_handoff(
+    *, selection_id: str, selection_payload: dict[str, Any],
+    selected_candidate: Any, search_family_identity: str,
+    resolved_evidence_identities: dict[str, str], lifecycle: Any,
+    source: dict[str, str] | None,
+):
+    """Share the read-only eligibility policy between candidate GET and POST."""
+    gates = selected_candidate.get("gates", []) if isinstance(selected_candidate, dict) else selected_candidate.gates
+    gate_state = {
+        str(gate["id"] if isinstance(gate, dict) else gate.id):
+        (gate["state"] if isinstance(gate, dict) else gate.state) == "passed"
+        for gate in gates
+    }
+    invariant_gates = {
+        str(gate["id"] if isinstance(gate, dict) else gate.id):
+        (gate["state"] if isinstance(gate, dict) else gate.state) == "passed"
+        for gate in gates
+        if any(term in f"{gate.get('id', '')} {gate.get('label', '')}".lower()
+               for term in ("invariant", "accounting", "reconciliation"))
+    } if gates and isinstance(gates[0], dict) else {
+        gate.id: gate.state == "passed" for gate in gates
+        if any(term in f"{gate.id} {gate.label}".lower()
+               for term in ("invariant", "accounting", "reconciliation"))
+    }
+    panel_gates = {
+        str(gate["id"] if isinstance(gate, dict) else gate.id):
+        (gate["state"] if isinstance(gate, dict) else gate.state) == "passed"
+        for gate in gates
+        if any(term in f"{gate.get('id', '')} {gate.get('label', '')}".lower()
+               for term in ("panel", "regime", "coverage"))
+    } if gates and isinstance(gates[0], dict) else {
+        gate.id: gate.state == "passed" for gate in gates
+        if any(term in f"{gate.id} {gate.label}".lower()
+               for term in ("panel", "regime", "coverage"))
+    }
+    candidate_ref = selection_payload.get("candidate")
+    selected_payload = {
+        **(candidate_ref if isinstance(candidate_ref, dict) else {}),
+        "configuration_identity": (
+            selected_candidate.get("configuration_identity")
+            if isinstance(selected_candidate, dict)
+            else selected_candidate.configuration_identity
+        ),
+        "eligibility": (
+            selected_candidate.get("eligibility")
+            if isinstance(selected_candidate, dict)
+            else selected_candidate.eligibility
+        ),
+        "result_id": candidate_ref.get("result_id") if isinstance(candidate_ref, dict) else None,
+    }
+    holdout_state = {
+        "authoritative": bool(lifecycle.exposure_snapshot_id),
+        "source_metadata_verified": source is not None,
+        "available": bool(source and lifecycle.available),
+        "consumed": lifecycle.state == "CONSUMED",
+        "exposure_outcome": "UNSEEN" if lifecycle.state == "UNSEEN" else lifecycle.state,
+        "family_identity": lifecycle.family_id,
+        "candidate_identity": lifecycle.candidate_id,
+        "exposure_snapshot_id": lifecycle.exposure_snapshot_id,
+    }
+    if source is not None:
+        holdout_state.update({
+            **source,
+            "symbol": selected_candidate.get("symbol") if isinstance(selected_candidate, dict) else selected_candidate.symbol,
+            "start": TICKET118_DEVELOPMENT_END.isoformat(),
+            "end_exclusive": TICKET118_SOURCE_END.isoformat(),
+        })
+    return assess_candidate_handoff(
+        selection={
+            "id": selection_id,
+            "candidate": candidate_ref,
+            "search_family_identity": search_family_identity,
+            "evidence_identities": selection_payload.get("evidence_identities"),
+        },
+        selected_candidate=selected_payload,
+        evidence_identities=selection_payload.get("evidence_identities") or {},
+        resolved_evidence_identities=resolved_evidence_identities,
+        panel_coverage={"complete": bool(panel_gates) and all(panel_gates.values())},
+        invariant_gates=invariant_gates,
+        hard_gates=gate_state,
+        holdout_state=holdout_state,
+    )
+
+
+def _ticket60_bound_benchmark(
+    store: SqliteStudioRunStore, project: ResearchProject,
+    selection: ResearchDataSelection,
+) -> list[Any] | None:
+    benchmark_selection = _project_benchmark_selection(project, store)
+    if benchmark_selection is None:
+        return None
+    configuration = (
+        store.get_configuration(project.references.configuration)
+        if project.references.configuration else None
+    )
+    if configuration is None or configuration.project_id != project.id:
+        return None
+    try:
+        expected = project_benchmark_expectations(configuration.effective, selection)
+        errors = benchmark_registry.benchmark_selection_admission_errors(
+            benchmark_selection,
+            artifacts=store.list_benchmark_artifacts(),
+            jobs=store.list_benchmark_jobs(),
+            expected=expected,
+        )
+    except ValueError:
+        return None
+    if errors:
+        return None
+    artifact_refs = set(benchmark_selection.artifact_ids)
+    artifacts = [
+        artifact for artifact in store.list_benchmark_artifacts()
+        if artifact.request is not None
+        and artifact.request.project_id == project.id
+        and (artifact.artifact_id in artifact_refs or artifact.identity.cache_key in artifact_refs)
+    ]
+    return artifacts or None
 
 
 @app.post(
@@ -3768,7 +4214,7 @@ def record_research_candidate_decision(
         if body.expected_revision != project.revision:
             raise HTTPException(status_code=409, detail="Stale project revision.")
         view = get_research_candidate_decision_view(
-            project_id, store=store, archives=archives
+            project_id, store=store, archives=archives, holdout_store=None
         )
         requested = body.candidate.model_dump(mode="json")
         selected = next(
@@ -3803,6 +4249,12 @@ def record_research_candidate_decision(
                 }
                 for row in view.candidates
             ],
+            "complete_family_snapshot_identity": view.evidence_identities[
+                "complete_family_snapshot"
+            ],
+            "complete_family_snapshot": [
+                row.model_dump(mode="json") for row in view.candidates
+            ],
         }
         decision_id = content_identity(
             "research-candidate-decision/v1", {"project_id": project_id, **payload}
@@ -3813,12 +4265,18 @@ def record_research_candidate_decision(
                 ResearchProjectUpdateRequest(
                     expected_revision=body.expected_revision,
                     lifecycle_state="candidate_selected",
-                    references={"candidate": decision_id},
+                    references=project.references.model_copy(
+                        update={"candidate": decision_id}
+                    ),
                 ),
                 now=datetime.now(timezone.utc),
             )
             stored = store.bind_candidate_decision_atomic(
-                updated, decision_id, payload, expected_revision=body.expected_revision
+                updated, decision_id, payload, expected_revision=body.expected_revision,
+                precommit_revalidate=lambda: _revalidate_candidate_selection_snapshot(
+                    project_id=project_id, requested=requested, payload=payload,
+                    store=store, archives=archives,
+                ),
             )
         except (
             StaleProjectRevisionError,
@@ -3844,14 +4302,31 @@ def prepare_research_candidate_handoff(
     project_id: str,
     body: ResearchCandidateHandoffRequest,
     store: SqliteStudioRunStore = Depends(studio_run_store),
+    archives: StudioProductionPanelRepository = Depends(
+        studio_production_panel_repository
+    ),
+    holdout_store: SQLiteHoldoutPackageStore | None = Depends(
+        candidate_holdout_package_store
+    ),
 ) -> ResearchCandidateHandoffManifest:
-    """Reject preparation until authoritative holdout state can be verified.
-
-    The existing Search and development contracts do not prove that the
-    historical range was never exposed by another research workflow. No
-    caller-supplied holdout flag can grant this authority.
-    """
+    """Persist a preparation-only handoff after fresh evidence/lifecycle checks."""
     project = _project_or_404(project_id, store)
+    if project.references.candidate == body.selection_id and project.lifecycle_state == "handed_off":
+        for existing in _read_ticket60_immutable(
+            lambda: store.list_candidate_handoffs(project_id)
+        ):
+            if existing["payload"].get("decision_id") != body.selection_id:
+                continue
+            if body.expected_revision + 1 != project.revision:
+                raise HTTPException(status_code=409, detail="Stale project revision.")
+            manifest = existing["payload"].get("manifest") or {}
+            return ResearchCandidateHandoffManifest(
+                id=existing["handoff_id"],
+                content_identity=manifest["content_identity"],
+                prepared_at=manifest["prepared_at"],
+                selection_id=body.selection_id,
+                immutable=True,
+            )
     if body.expected_revision != project.revision:
         raise HTTPException(status_code=409, detail="Stale project revision.")
     if project.references.candidate != body.selection_id:
@@ -3859,10 +4334,237 @@ def prepare_research_candidate_handoff(
             status_code=409,
             detail="The handoff selection does not match the project's immutable candidate decision.",
         )
-    raise HTTPException(
-        status_code=409,
-        detail="Authoritative locked-holdout lifecycle metadata is unavailable; handoff preparation is blocked.",
+    decision = _read_ticket60_immutable(
+        lambda: store.get_candidate_decision(project_id, body.selection_id)
     )
+    if decision is None:
+        raise HTTPException(status_code=409, detail="The bound candidate decision record is missing.")
+    # Re-resolve the complete backend evidence immediately before preparation.
+    view = get_research_candidate_decision_view(
+        project_id, store=store, archives=archives, holdout_store=holdout_store
+    )
+    selection = decision["payload"]
+    selected_ref = selection.get("candidate")
+    selected = next((row for row in view.candidates
+                     if row.candidate.model_dump(mode="json") == selected_ref), None)
+    if selected is None or selected.eligibility != "eligible":
+        raise HTTPException(status_code=409, detail="The selected candidate is no longer backend-eligible.")
+    resolved_ids = {
+        **view.evidence_identities,
+        **selected.evidence_identities,
+    }
+    frozen_ids = selection.get("evidence_identities")
+    if not isinstance(frozen_ids, dict) or frozen_ids != resolved_ids:
+        raise HTTPException(status_code=409, detail="Selection evidence identities are stale or incomplete.")
+    required = {
+        "search_family", "candidate_result", "candidate_configuration", "benchmark",
+        "walk_forward", "panel_regime", "adverse_execution", "invariants", "gates",
+        "multiple_testing",
+    }
+    if required - set(resolved_ids) or any(not resolved_ids.get(key) for key in required):
+        raise HTTPException(status_code=409, detail="Exact required handoff artifact identities are unavailable.")
+
+    source = _ticket60_holdout_source(archives, selected.symbol)
+    if source is None:
+        raise HTTPException(status_code=409, detail="Exact strict verified locked-holdout source range is unavailable.")
+    holdout_start, holdout_end = TICKET118_DEVELOPMENT_END, TICKET118_SOURCE_END
+    with locked_project_holdout_lifecycle(
+        project=project,
+        decision_record=decision,
+        holdout_store=holdout_store,
+        source_system="binance-spot-official",
+        source_lineage=f"binance-spot-official:{selected.symbol}",
+        symbol=selected.symbol,
+        start=holdout_start,
+        end_exclusive=holdout_end,
+        available_dataset_identity=source["dataset_identity"],
+        available_range_identity=source["range_identity"],
+    ) as lifecycle:
+        if lifecycle.state != "UNSEEN" or not lifecycle.available:
+            raise HTTPException(
+                status_code=409,
+                detail="Locked holdout is not authoritatively UNSEEN and available: "
+                + "; ".join(lifecycle.reasons),
+            )
+        holdout_state = {
+            "authoritative": True,
+            "source_metadata_verified": True,
+            "available": lifecycle.available,
+            "consumed": False,
+            "exposure_outcome": lifecycle.state,
+            "family_identity": lifecycle.family_id,
+            "candidate_identity": lifecycle.candidate_id,
+            "exposure_snapshot_id": lifecycle.exposure_snapshot_id,
+            "source_system": source["source_system"],
+            "source_lineage": source["source_lineage"],
+            "symbol": selected.symbol,
+            "start": holdout_start.isoformat(),
+            "end_exclusive": holdout_end.isoformat(),
+            "dataset_identity": source["dataset_identity"],
+            "range_identity": source["range_identity"],
+        }
+        eligibility = _assess_candidate_handoff(
+            selection_id=body.selection_id,
+            selection_payload=selection,
+            selected_candidate=selected,
+            search_family_identity=view.search_family_identity,
+            resolved_evidence_identities=resolved_ids,
+            lifecycle=lifecycle,
+            source=source,
+        )
+        if not eligibility.preparation_eligible or eligibility.manifest is None:
+            raise HTTPException(status_code=409, detail="; ".join(eligibility.preparation_blockers))
+        manifest = eligibility.manifest
+        if _ticket60_holdout_source(archives, selected.symbol) != source:
+            raise HTTPException(status_code=409, detail="Verified holdout source metadata changed during preparation.")
+        payload = {
+            "decision_id": body.selection_id,
+            "preparation_only": True,
+            "manifest": {
+                "schema": manifest.schema,
+                "manifest_id": manifest.manifest_id,
+                "content_identity": manifest.content_identity,
+                "prepared_at": manifest.prepared_at,
+                "preparation_only": manifest.preparation_only,
+                "runtime_authority": manifest.runtime_authority,
+                "payload": manifest_payload(manifest),
+            },
+            "artifact_identities": dict(resolved_ids),
+            "holdout_metadata": {key: value for key, value in holdout_state.items()
+                                 if key not in {"available", "sealed", "consumed"}},
+        }
+        try:
+            updated = apply_project_update(
+                project,
+                ResearchProjectUpdateRequest(
+                    expected_revision=body.expected_revision,
+                    lifecycle_state="handed_off",
+                ),
+                now=datetime.now(timezone.utc),
+            )
+            stored = store.bind_candidate_handoff_atomic(
+                updated, manifest.manifest_id, payload,
+                expected_revision=body.expected_revision,
+                precommit_revalidate=lambda: _revalidate_candidate_handoff_snapshot(
+                    project_id=project_id, selection_id=body.selection_id,
+                    selected_candidate=selected, evidence_identities=resolved_ids,
+                    source=source, store=store, archives=archives,
+                    holdout_store=holdout_store,
+                ),
+            )
+        except (
+            StaleProjectRevisionError, ProjectRevisionConflictError,
+            ImmutableResearchRecordConflictError, ValueError,
+        ) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ResearchCandidateHandoffManifest(
+        id=stored["handoff_id"],
+        content_identity=manifest.content_identity,
+        prepared_at=manifest.prepared_at,
+        selection_id=body.selection_id,
+        immutable=True,
+    )
+
+
+def _ticket60_holdout_source(
+    archives: StudioProductionPanelRepository, symbol: str,
+) -> dict[str, str] | None:
+    """Resolve an exact, local, checksum-verified source interval without network access."""
+    if not (archives.root / "index.json").is_file():
+        return None
+    try:
+        inventory = production_archive_inventory(
+            archives.root,
+            symbol=symbol,
+            start=TICKET118_DEVELOPMENT_END,
+            end_exclusive=TICKET118_SOURCE_END,
+        )
+    except (OSError, ValueError, ArchiveInventoryError):
+        return None
+    if inventory.get("metadata_state") != "current":
+        return None
+    row = next((item for item in inventory.get("datasets", [])
+                if item.get("symbol") == symbol), None)
+    if not isinstance(row, dict) or row.get("metadata_state") != "current":
+        return None
+    start = TICKET118_DEVELOPMENT_END.isoformat()
+    end = TICKET118_SOURCE_END.isoformat()
+    start_dt = TICKET118_DEVELOPMENT_END
+    end_dt = TICKET118_SOURCE_END
+    matched = None
+    for item in row.get("verified_ranges", []):
+        try:
+            range_start = datetime.fromisoformat(str(item["start"]).replace("Z", "+00:00"))
+            range_end = datetime.fromisoformat(str(item["end"]).replace("Z", "+00:00"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if range_start.tzinfo is None or range_end.tzinfo is None:
+            continue
+        if range_start.astimezone(timezone.utc) <= start_dt and end_dt <= range_end.astimezone(timezone.utc):
+            matched = item
+            break
+    if matched is None:
+        return None
+    inventory_identity = inventory.get("inventory_identity")
+    dataset_identity = row.get("dataset_identity")
+    matched_identity = matched.get("identity")
+    if not all(
+        isinstance(value, str) and value.strip()
+        for value in (inventory_identity, dataset_identity, matched_identity)
+    ):
+        return None
+    holdout_months = _ticket60_months(start_dt, end_dt)
+    pending = {str(value) for value in row.get("pending_partitions", [])}
+    if holdout_months & pending:
+        return None
+    for finding in row.get("quality_findings", []):
+        if not isinstance(finding, str):
+            return None
+        prefix, separator, detail = finding.partition(":")
+        if len(prefix) == 7 and prefix[:4].isdigit() and prefix[5:7].isdigit() and prefix[4] == "-":
+            if prefix in holdout_months:
+                return None
+            continue
+        marker = "source coverage: known gap "
+        if finding.startswith(marker):
+            try:
+                gap_date = datetime.fromisoformat(finding[len(marker):]).date()
+            except ValueError:
+                return None
+            if start_dt.date() <= gap_date < end_dt.date():
+                return None
+            continue
+        # An unscoped quality finding cannot be proven irrelevant to the
+        # requested source interval.
+        return None
+    exact_range_identity = content_identity(
+        "ticket60-verified-source-range/v1",
+        {
+            "inventory_identity": inventory_identity,
+            "dataset_identity": dataset_identity,
+            "enclosing_range_identity": matched_identity,
+            "start": start,
+            "end_exclusive": end,
+        },
+    )
+    return {
+        "source_system": "binance-spot-official",
+        "source_lineage": f"binance-spot-official:{symbol}",
+        "dataset_identity": dataset_identity,
+        "range_identity": exact_range_identity,
+    }
+
+
+def _ticket60_months(start: datetime, end_exclusive: datetime) -> set[str]:
+    cursor = start.date().replace(day=1)
+    months: set[str] = set()
+    while cursor < end_exclusive.date():
+        months.add(cursor.strftime("%Y-%m"))
+        cursor = cursor.replace(
+            year=cursor.year + (cursor.month == 12),
+            month=1 if cursor.month == 12 else cursor.month + 1,
+        )
+    return months
 
 
 @app.post(

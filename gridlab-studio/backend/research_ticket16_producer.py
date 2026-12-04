@@ -129,11 +129,18 @@ def build_ticket16_candidate_artifact(
     snapshot ending at the development boundary. The explicit boundary and
     fold-derived contract are checked before any engine call.
     """
-    if not identity.project_id or not identity.search_job_id or identity.trial_ordinal < 0:
+    if (
+        not identity.project_id
+        or not identity.search_job_id
+        or identity.trial_ordinal < 0
+    ):
         raise ValueError("exact project and Search trial identity is required")
     if not identity.search_family_identity:
         raise ValueError("Search family identity is required")
-    if not identity.candidate_configuration_identity or not identity.engine_configuration_identity:
+    if (
+        not identity.candidate_configuration_identity
+        or not identity.engine_configuration_identity
+    ):
         raise ValueError("candidate and engine configuration identities are required")
     if not identity.source_dataset_identity or not identity.source_range_identity:
         raise ValueError("selected source dataset and range identities are required")
@@ -151,15 +158,23 @@ def build_ticket16_candidate_artifact(
         test_months=TEST_MONTHS,
     )
     if end.isoformat() != expected["source"]["end_exclusive"]:
-        raise ValueError("project data range does not match Ticket 16 fold and holdout geometry")
+        raise ValueError(
+            "project data range does not match Ticket 16 fold and holdout geometry"
+        )
     development_end = datetime.fromisoformat(expected["development"]["end_exclusive"])
     if not development_records:
         raise ValueError("backend development snapshot is empty")
     record_times = [_utc(candle.timestamp) for candle in development_records]
-    if record_times != sorted(record_times) or len(record_times) != len(set(record_times)):
-        raise ValueError("backend development snapshot timestamps are not strictly ordered")
+    if record_times != sorted(record_times) or len(record_times) != len(
+        set(record_times)
+    ):
+        raise ValueError(
+            "backend development snapshot timestamps are not strictly ordered"
+        )
     if any(not start <= stamp < development_end for stamp in record_times):
-        raise ValueError("backend snapshot contains a candle outside the development interval")
+        raise ValueError(
+            "backend snapshot contains a candle outside the development interval"
+        )
 
     split = split_records(
         development_records,
@@ -227,9 +242,11 @@ def build_ticket16_candidate_artifact(
         interval=interval,
     )
     evidence_identity = evidence.get("identity")
-    if not isinstance(evidence_identity, dict) or evidence_identity.get(
-        "execution_configuration_identity"
-    ) != expected_execution_identity:
+    if (
+        not isinstance(evidence_identity, dict)
+        or evidence_identity.get("execution_configuration_identity")
+        != expected_execution_identity
+    ):
         raise ValueError(
             "Ticket 16 execution identity does not match the candidate configuration and development snapshot"
         )
@@ -258,9 +275,7 @@ def build_ticket16_candidate_artifact(
         if isinstance(evidence_methodology, dict)
         else None
     )
-    expected_search_binding = runner_kwargs["methodology_context"][
-        "development_search"
-    ]
+    expected_search_binding = runner_kwargs["methodology_context"]["development_search"]
     if (
         not isinstance(evidence_development, dict)
         or evidence_development.get("dataset_identity")
@@ -317,7 +332,9 @@ def produce_ticket16_candidate_artifact(
     selected archive range; the loader receives only ``development_end``.
     """
     if getattr(selection, "role", None) != "strict_replay":
-        raise ValueError("Ticket 16 requires the project's strict-replay data selection")
+        raise ValueError(
+            "Ticket 16 requires the project's strict-replay data selection"
+        )
     if getattr(selection, "dataset_identity", None) is None:
         raise ValueError("project development dataset identity is unavailable")
     if getattr(selection, "range_identity", None) is None:
@@ -327,12 +344,16 @@ def produce_ticket16_candidate_artifact(
     if getattr(selection, "project_id", None) != identity.project_id:
         raise ValueError("development selection belongs to another project")
     if getattr(selection, "selection_id", None) != identity.selection_id:
-        raise ValueError("candidate binding does not match the project's exact data selection")
+        raise ValueError(
+            "candidate binding does not match the project's exact data selection"
+        )
     if (
         selection.dataset_identity != identity.source_dataset_identity
         or selection.range_identity != identity.source_range_identity
     ):
-        raise ValueError("candidate binding does not match the project's development selection")
+        raise ValueError(
+            "candidate binding does not match the project's development selection"
+        )
     start = _utc(selection.requested_start)
     end = _utc(selection.requested_end)
     window = derive_window_contract(
@@ -342,7 +363,9 @@ def produce_ticket16_candidate_artifact(
         test_months=TEST_MONTHS,
     )
     if end.isoformat() != window["source"]["end_exclusive"]:
-        raise ValueError("selected range does not match Ticket 16's declared calendar geometry")
+        raise ValueError(
+            "selected range does not match Ticket 16's declared calendar geometry"
+        )
     development_end = datetime.fromisoformat(window["development"]["end_exclusive"])
     snapshot = archive_repository.create_snapshot(
         selection.dataset_id, start, development_end

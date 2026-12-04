@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import pytest
 
 from backend.schemas import ResearchProject
+from backend.research_artifacts import ResultArtifactIntegrityError
 from backend.studio_runs import (
     ImmutableResearchRecordConflictError,
     SqliteStudioRunStore,
@@ -87,3 +88,23 @@ def test_candidate_records_cannot_be_saved_for_unknown_projects(tmp_path) -> Non
     with pytest.raises(KeyError, match="missing-project"):
         store.save_candidate_handoff("missing-project", "handoff-a", {})
     store.close()
+
+
+@pytest.mark.parametrize("kind", ["decision", "handoff"])
+def test_corrupt_candidate_record_is_rejected_after_reopen(tmp_path, kind):
+    database = tmp_path / "studio.sqlite3"
+    store = SqliteStudioRunStore(database)
+    store.save_project(_project("project-a"))
+    getattr(store, f"save_candidate_{kind}")("project-a", "record-a", {"rationale": "original"})
+    table = "studio_research_candidate_decisions" if kind == "decision" else "studio_research_candidate_handoffs"
+    store._connection.execute(
+        f"UPDATE {table} SET payload_json = ?", ('{"rationale":"altered"}',)
+    )
+    store._connection.commit()
+    store.close()
+    reopened = SqliteStudioRunStore(database)
+    try:
+        with pytest.raises(ResultArtifactIntegrityError, match="digest mismatch"):
+            getattr(reopened, f"get_candidate_{kind}")("project-a", "record-a")
+    finally:
+        reopened.close()

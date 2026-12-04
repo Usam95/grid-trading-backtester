@@ -14,7 +14,7 @@
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run",
     "pretest:browser": "vite build",
-    "test:browser": "playwright test",
+    "test:browser": "playwright test && playwright test --config playwright.ticket60.config.ts",
     "contracts:generate": "openapi-typescript openapi.json -o src/api/schema.d.ts",
     "verify": "pnpm run contracts:generate && pnpm run typecheck && pnpm run test && pnpm run build && pnpm run test:browser"
   },

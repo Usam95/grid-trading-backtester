@@ -300,6 +300,21 @@ function CandidateCard({
       {candidate.practical_equivalence && (
         <p><strong>Practical-equivalence group:</strong> {candidate.practical_equivalence.group}. {candidate.practical_equivalence.summary}</p>
       )}
+      {candidate.dsr && (
+        <section aria-label="Multiple-testing evidence">
+          <h4>Multiple-testing credibility</h4>
+          <dl className="kv">
+            <div><dt>Evaluation</dt><dd>{candidate.dsr.status === "EVALUATED" ? "Evaluated" : "Not evaluated"}</dd></div>
+            <div><dt>DSR probability (0–1)</dt><dd>{candidate.dsr.dsr_probability ?? "Unavailable"}</dd></div>
+            <div><dt>Required probability (0–1)</dt><dd>{candidate.dsr.threshold ?? "Unavailable"}</dd></div>
+            <div><dt>Known unique inspected configurations</dt><dd>{candidate.dsr.nonduplicated_trial_count}</dd></div>
+            <div><dt>Search family trials</dt><dd>{candidate.dsr.family_trial_count}</dd></div>
+            <div><dt>Method</dt><dd>{candidate.dsr.semantics || "Unavailable"}</dd></div>
+            <div><dt>Inspection inventory identity</dt><dd className="tnum">{candidate.dsr.exposure_snapshot_identity ?? "Unavailable"}</dd></div>
+          </dl>
+          {candidate.dsr.blockers.length > 0 && <ul>{candidate.dsr.blockers.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+        </section>
+      )}
       {candidate.plateau && (
         <p><strong>Plateau and stability:</strong> {candidate.plateau.state}. {candidate.plateau.summary}</p>
       )}

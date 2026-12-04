@@ -2633,12 +2633,21 @@ class SqliteStudioRunStore:
         ).fetchone()
         if row is None:
             return None
+        try:
+            payload = json.loads(row[2])
+            expected_digest = "sha256:" + hashlib.sha256(canonical_json({
+                "project_id": project_id, "record_id": record_id, "payload": payload,
+            })).hexdigest()
+        except (ValueError, TypeError) as exc:
+            raise ResultArtifactIntegrityError("immutable candidate record is malformed") from exc
+        if expected_digest != str(row[0]):
+            raise ResultArtifactIntegrityError("immutable candidate record content digest mismatch")
         return {
             "project_id": project_id,
             f"{record_kind}_id": record_id,
             "content_digest": str(row[0]),
             "created_at": str(row[1]),
-            "payload": json.loads(row[2]),
+            "payload": payload,
         }
 
     def save_ticket16_development_artifact(
@@ -2833,6 +2842,7 @@ class SqliteStudioRunStore:
         payload: dict[str, Any],
         *,
         expected_revision: int,
+        precommit_revalidate: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Insert a decision and bind its project state in one CAS transaction.
 
@@ -2856,6 +2866,7 @@ class SqliteStudioRunStore:
             record_id=decision_id,
             payload=payload,
             expected_revision=expected_revision,
+            precommit_revalidate=precommit_revalidate,
         )
 
     def bind_candidate_handoff_atomic(
@@ -2865,6 +2876,7 @@ class SqliteStudioRunStore:
         payload: dict[str, Any],
         *,
         expected_revision: int,
+        precommit_revalidate: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Insert a preparation-only handoff and advance project state atomically."""
         if project.revision != expected_revision + 1:
@@ -2885,6 +2897,7 @@ class SqliteStudioRunStore:
             record_id=handoff_id,
             payload=payload,
             expected_revision=expected_revision,
+            precommit_revalidate=precommit_revalidate,
         )
 
     def _bind_candidate_record_atomic(
@@ -2897,6 +2910,7 @@ class SqliteStudioRunStore:
         record_id: str,
         payload: dict[str, Any],
         expected_revision: int,
+        precommit_revalidate: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """CAS a project update and immutable candidate record as one unit."""
         project_id = project.id
@@ -2974,6 +2988,12 @@ class SqliteStudioRunStore:
                 ).fetchone()
                 if decision is None:
                     raise ValueError("candidate handoff references an unknown decision")
+            if precommit_revalidate is not None:
+                precommit_revalidate()
+                if not self._connection.in_transaction:
+                    raise RuntimeError(
+                        "candidate evidence revalidation released the Studio transaction"
+                    )
             if existing is None:
                 self._connection.execute(
                     f"INSERT INTO {table} "

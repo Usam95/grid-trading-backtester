@@ -21,6 +21,7 @@ def _inputs():
         "adverse_execution": "adverse-a",
         "invariants": "invariants-a",
         "gates": "gates-a",
+        "multiple_testing": "multiple-testing-a",
     }
     selection = {
         "id": "selection-a",
@@ -54,9 +55,10 @@ def _inputs():
 def _available_holdout():
     return {
         "authoritative": True,
-        "sealed": True,
+        "source_metadata_verified": True,
         "available": True,
         "consumed": False,
+        "exposure_outcome": "UNSEEN",
         "family_identity": "family-a",
         "candidate_identity": "config-a",
         # This payload must never be inspected by the eligibility policy.
@@ -71,16 +73,19 @@ def test_prepares_immutable_development_handoff_without_qualification_authority(
     assert result.qualification_eligible is False
     assert any("separate workflow" in reason for reason in result.qualification_blockers)
     assert result.manifest is not None
+    assert result.manifest.schema == "research-candidate-handoff-manifest/v2"
     assert result.manifest.preparation_only is True
     assert result.manifest.runtime_authority is False
     payload = manifest_payload(result.manifest)
     assert payload["authority"]["status"] == "DEVELOPMENT_ONLY"
+    assert payload["schema"] == "research-candidate-handoff-payload/v2"
+    assert "evaluation_bundle_sealed" not in payload["holdout_metadata"]
     assert payload["selection"]["alternatives"] == _inputs()["selection"]["alternatives"]
     with pytest.raises(TypeError):
         result.manifest.payload["authority"]["status"] = "QUALIFIED"
 
 
-def test_authoritative_sealed_available_unconsumed_projection_is_metadata_only():
+def test_authoritative_verified_source_available_unconsumed_projection_is_metadata_only():
     result = assess_candidate_handoff(**_inputs())
 
     assert result.preparation_eligible is True
@@ -122,10 +127,10 @@ def test_absent_holdout_state_fails_closed_before_preparing_handoff():
     assert "authoritative locked-holdout lifecycle state is unavailable" in result.preparation_blockers
 
 
-def test_consumed_or_unsealed_holdout_blocks_handoff_preparation():
+def test_consumed_or_unverified_holdout_source_blocks_handoff_preparation():
     state = _available_holdout()
     state["consumed"] = True
-    state["sealed"] = False
+    state["source_metadata_verified"] = False
 
     arguments = _inputs()
     arguments["holdout_state"] = state
@@ -134,7 +139,7 @@ def test_consumed_or_unsealed_holdout_blocks_handoff_preparation():
     assert result.preparation_eligible is False
     assert result.manifest is None
     assert result.qualification_eligible is False
-    assert any("not sealed" in reason for reason in result.preparation_blockers)
+    assert any("source metadata" in reason for reason in result.preparation_blockers)
     assert any("consumed" in reason for reason in result.preparation_blockers)
 
 
