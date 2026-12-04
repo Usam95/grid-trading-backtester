@@ -1537,6 +1537,27 @@ def _write_transaction(connection: sqlite3.Connection) -> Iterator[None]:
         connection.commit()
 
 
+@dataclass(frozen=True, slots=True)
+class HoldoutConsumptionMetadata:
+    """Metadata-only projection of one durable family consumption row."""
+
+    family_id: str
+    candidate_id: str
+    status: str
+    freeze_id: str | None
+    holdout_start: str | None
+    holdout_end_exclusive: str | None
+    bundle_intent_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class HoldoutLifecycleMetadata:
+    """One SQLite snapshot of exposure lineage and family consumption."""
+
+    snapshot: ExposureSnapshot
+    consumption: HoldoutConsumptionMetadata | None
+
+
 class SQLiteHoldoutPackageStore:
     """Durable single-use holdout and immutable package lifecycle boundary."""
 
@@ -1651,6 +1672,45 @@ class SQLiteHoldoutPackageStore:
 
     def current_exposure_snapshot(self) -> ExposureSnapshot:
         return self._active_exposure_snapshot()
+
+    def lifecycle_metadata(self, family_id: str) -> "HoldoutLifecycleMetadata":
+        """Read the active exposure inventory and family consumption atomically.
+
+        The result contains metadata only. It never includes a sealed bundle or
+        any holdout-derived values, and callers must still bind the result to a
+        backend-resolved project and candidate before using it.
+        """
+        if not family_id:
+            raise ValueError("holdout family identity is required")
+        if self._connection.in_transaction:
+            raise RuntimeError("holdout lifecycle metadata requires an idle store connection")
+        self._connection.execute("BEGIN")
+        try:
+            snapshot = self._active_exposure_snapshot()
+            row = self._connection.execute(
+                "SELECT family_id, candidate_id, status, freeze_id, holdout_start, "
+                "holdout_end_exclusive, bundle_intent_id "
+                "FROM holdout_consumption WHERE family_id = ?",
+                (family_id,),
+            ).fetchone()
+            consumption = (
+                HoldoutConsumptionMetadata(
+                    family_id=str(row["family_id"]),
+                    candidate_id=str(row["candidate_id"]),
+                    status=str(row["status"]),
+                    freeze_id=row["freeze_id"],
+                    holdout_start=row["holdout_start"],
+                    holdout_end_exclusive=row["holdout_end_exclusive"],
+                    bundle_intent_id=row["bundle_intent_id"],
+                )
+                if row is not None
+                else None
+            )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
+        return HoldoutLifecycleMetadata(snapshot=snapshot, consumption=consumption)
 
     def activate_exposure_snapshot(self, snapshot: ExposureSnapshot) -> None:
         """Append a reviewed metadata inventory without erasing prior exposure."""

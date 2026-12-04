@@ -140,6 +140,7 @@ from backend.research_candidate_binding import (
 )
 from backend.research_candidate_evidence import compose_candidate_evidence
 from backend.research_candidate_decision import decide_search_candidates
+from backend.research_performance_exposure import resolve_project_search_performance_exposure
 from backend.research_ticket16_binding import (
     Ticket16ArtifactBindingError,
     resolve_ticket16_artifact,
@@ -3553,6 +3554,9 @@ def get_research_candidate_decision_view(
                     "derived_dataset_identity": derived_dataset,
                     "derived_range_identity": derived_range,
                 },
+                exposure_ledger=resolve_project_search_performance_exposure(
+                    store, project_id
+                ),
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

@@ -219,3 +219,25 @@ half-open UTC holdout `[2027-01-01, 2028-01-01)` and preceding 48 development
 months `[2023-01-01, 2027-01-01)`. This is a source/calendar reservation,
 not an `UNSEEN` classification, a sealed dataset, a holdout evaluation, or
 qualification. The existing exposure and preparation gates remain closed.
+
+## Progress update: partial metadata authorities (2026-12-04)
+
+The continuation branch resolves known project Search inspections from the
+durable Search summaries and includes their distinct configurations in the
+diagnostic count. Missing lineage, duplicate identities, incomplete jobs and
+unenumerated non-Search or legacy history remain explicitly unknown; this
+inventory cannot establish complete selection exposure or pass DSR.
+
+The Ticket 103 store now offers an atomic metadata-only read of its active
+exposure snapshot and family consumption. A project-bound advisory projection
+reports consumed or unknown, never unseen or available. Studio has no configured
+authoritative Ticket 103 store binding, and the current Ticket 16 artifact does
+not establish the required source lineage and holdout quality. The handoff route
+remains fail-closed and does not use this advisory projection as authority.
+
+Focused verification: 26 backend policy, inspection inventory and holdout
+lifecycle tests passed; the candidate review API test passed; three V2 component
+tests passed, including a mock-backed decision remount. These checks do not prove
+a real eligible selection, complete historical exposure or an available holdout.
+Ticket 60 remains claimed, incomplete and not integrated; no acceptance box is
+closed by this checkpoint. The planned 2027–2028 holdout remains future data.

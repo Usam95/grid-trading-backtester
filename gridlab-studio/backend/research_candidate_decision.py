@@ -11,6 +11,7 @@ from typing import Any
 
 from backend.research_candidate_evidence import evaluate_gate_matrix
 from backend.research_candidate_dsr import evaluate_search_family_dsr
+from backend.research_performance_exposure import PerformanceExposureLedger
 from backend.research_search import rank_search_trials
 from backend.schemas import ResearchSearchJob, ResearchSearchTrial
 from gridlab.research.candidate_selection import _fold_cycle_provenance_is_valid
@@ -63,6 +64,7 @@ def _ticket16_gate_passes(evidence: Mapping[str, Any], gate: Mapping[str, Any]) 
 def _ticket16_reasons(
     artifact: Any, *, job: ResearchSearchJob, trial: ResearchSearchTrial,
     development: Mapping[str, Any],
+    exposure_ledger: PerformanceExposureLedger | None = None,
 ) -> list[str]:
     if not isinstance(artifact, Mapping):
         return ["standalone Ticket 16 development evidence is unavailable"]
@@ -136,7 +138,8 @@ def _ticket16_reasons(
             reasons.append(f"Ticket 16 gate {gate['name']} failed or is missing: {detail}")
 
     dsr = evaluate_search_family_dsr(
-        job, candidate_ordinal=trial.ordinal, ticket16_artifact=artifact
+        job, candidate_ordinal=trial.ordinal, ticket16_artifact=artifact,
+        exposure_ledger=exposure_ledger,
     )
     reasons.extend(dsr["blockers"])
     return reasons
@@ -207,6 +210,7 @@ def decide_search_candidates(
     search_job: ResearchSearchJob,
     per_trial_evidence: Mapping[int, Mapping[str, Any]],
     development_identity: Mapping[str, Any],
+    *, exposure_ledger: PerformanceExposureLedger | None = None,
 ) -> dict[str, Any]:
     """Apply identity and hard gates, full-family DSR, then canonical ranking.
 
@@ -245,6 +249,7 @@ def decide_search_candidates(
         search_job,
         candidate_ordinal=search_job.trials[0].ordinal,
         ticket16_artifact=None,
+        exposure_ledger=exposure_ledger,
     )["nonduplicated_trial_count"]
     derived_identity_available = bool(
         development_identity.get("derived_dataset_identity")
@@ -269,7 +274,7 @@ def decide_search_candidates(
         if derived_identity_available:
             reasons.extend(_ticket16_reasons(
                 evidence.get("ticket16"), job=search_job, trial=trial,
-            development=development_identity,
+                development=development_identity, exposure_ledger=exposure_ledger,
             ))
             reasons.extend(_ticket17_reasons(
                 evidence.get("ticket17"), job=search_job, trial=trial,

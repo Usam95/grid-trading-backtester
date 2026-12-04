@@ -5,6 +5,10 @@ from datetime import datetime, timezone
 import pytest
 
 from backend.research_candidate_decision import decide_search_candidates
+from backend.research_performance_exposure import (
+    PerformanceInspection,
+    build_performance_exposure_ledger,
+)
 from backend.schemas import ResearchSearchJob
 
 
@@ -90,6 +94,20 @@ def _development():
     return {"project_id": "project-a", "role": "strict_replay",
             "source_dataset_identity": "dataset-a", "source_range_identity": "range-a",
             "derived_dataset_identity": "derived-dataset-a", "derived_range_identity": "derived-range-a"}
+
+
+def test_known_prior_inspections_increase_count_without_granting_eligibility():
+    job = _job()
+    ledger = build_performance_exposure_ledger([
+        PerformanceInspection(
+            inspection_id="prior:1", configuration_identity="prior-config",
+            research_job_id="prior-job", result_identity="prior-result",
+            state="inspected", source_identities=("dataset:prior",),
+        )
+    ], scope_identity="project-a")
+    result = decide_search_candidates(job, {}, _development(), exposure_ledger=ledger)
+    assert result["nonduplicated_trial_count"] == 3
+    assert result["decision_status"] == "NO_ELIGIBLE_CANDIDATE"
 
 
 def test_missing_canonical_gates_and_family_dsr_fail_closed_with_all_reasons():

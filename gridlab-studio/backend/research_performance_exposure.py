@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import json
-from typing import Literal
+from typing import Any, Literal, Protocol
 
 
 InspectionState = Literal["inspected", "not_inspected", "unknown"]
@@ -140,3 +140,163 @@ def build_performance_exposure_ledger(
         scope_identity=scope_identity,
         unknown_reasons=tuple(derived_reasons),
     )
+
+
+class _ProjectSearchHistory(Protocol):
+    def list_research_search_job_summaries(self, project_id: str) -> list[Any]: ...
+
+
+def resolve_project_search_performance_exposure(
+    store: _ProjectSearchHistory,
+    project_id: str,
+) -> PerformanceExposureLedger:
+    """Resolve metadata for known Search inspections in one durable project.
+
+    This is deliberately not a complete cross-research resolver: the current
+    durable store does not enumerate every historical research surface or
+    legacy selection source. The result therefore always remains incomplete,
+    even when every Search row is readable.
+    """
+    if not isinstance(project_id, str) or not project_id.strip():
+        return build_performance_exposure_ledger(
+            (), unknown_reasons=("project identity is unavailable",)
+        )
+
+    scope = f"project-search-history/v1:{project_id}"
+    try:
+        jobs = store.list_research_search_job_summaries(project_id)
+    except Exception:
+        return build_performance_exposure_ledger(
+            (),
+            scope_identity=scope,
+            unknown_reasons=("durable project Search history could not be enumerated",),
+        )
+
+    records: list[PerformanceInspection] = []
+    unknown_reasons = [
+        "non-Search and legacy performance-selection history is not enumerated"
+    ]
+    seen_job_ids: set[str] = set()
+    for job in jobs:
+        job_id = _history_value(job, "id")
+        if not isinstance(job_id, str) or not job_id:
+            unknown_reasons.append("project Search history contains a job without identity")
+            continue
+        if job_id in seen_job_ids:
+            unknown_reasons.append(f"project Search history contains duplicate job identity {job_id}")
+            continue
+        seen_job_ids.add(job_id)
+        status = _history_value(job, "status")
+        if status != "COMPLETED":
+            unknown_reasons.append(f"Search job {job_id} is not terminal-complete")
+
+        trials = _history_value(job, "trials")
+        if not isinstance(trials, (list, tuple)):
+            unknown_reasons.append(f"Search job {job_id} has no readable trial ledger")
+            continue
+
+        ordinal_counts: dict[int, int] = {}
+        for trial in trials:
+            ordinal = _history_value(trial, "ordinal")
+            if type(ordinal) is not int:
+                unknown_reasons.append(f"Search job {job_id} has a trial without ordinal identity")
+                continue
+            ordinal_counts[ordinal] = ordinal_counts.get(ordinal, 0) + 1
+        duplicate_ordinals = {
+            ordinal for ordinal, count in ordinal_counts.items() if count > 1
+        }
+        if duplicate_ordinals:
+            unknown_reasons.append(f"Search job {job_id} contains duplicate trial ordinals")
+
+        for trial in trials:
+            ordinal = _history_value(trial, "ordinal")
+            if type(ordinal) is not int or ordinal in duplicate_ordinals:
+                continue
+            execution_state = _history_value(trial, "execution_state")
+            result_identity = (
+                _history_value(trial, "result_id")
+                or _history_value(trial, "artifact_id")
+            )
+            inspected = (
+                status == "COMPLETED"
+                and _history_value(trial, "status") == "COMPLETED"
+                and execution_state in {"executed", "reused"}
+                and isinstance(result_identity, str)
+                and bool(result_identity)
+            )
+            configuration_identity = _history_value(trial, "configuration_identity")
+            valid_configuration = (
+                isinstance(configuration_identity, str)
+                and bool(configuration_identity.strip())
+            )
+            if not valid_configuration:
+                unknown_reasons.append(
+                    f"Search job {job_id} trial {ordinal} has no configuration identity"
+                )
+                inspected = False
+            lineage = _search_trial_lineage(job, trial)
+            lineage_state: LineageState = "known" if lineage else "unknown"
+            reason = None if lineage else "Search result source lineage is incomplete"
+            state: InspectionState = "inspected" if inspected else "unknown"
+            if state == "unknown":
+                reason = reason or "Search trial inspection state cannot be established"
+            records.append(
+                PerformanceInspection(
+                    inspection_id=f"search:{job_id}:{ordinal}",
+                    configuration_identity=(
+                        configuration_identity
+                        if valid_configuration
+                        else None
+                    ),
+                    research_job_id=job_id,
+                    result_identity=result_identity if inspected else None,
+                    state=state,
+                    lineage_state=lineage_state,
+                    source_identities=lineage,
+                    unknown_reason=reason,
+                )
+            )
+
+    return build_performance_exposure_ledger(
+        records,
+        scope_identity=scope,
+        unknown_reasons=unknown_reasons,
+    )
+
+
+def _search_trial_lineage(job: Any, trial: Any) -> tuple[str, ...]:
+    """Return complete persisted source lineage; never infer from parameters."""
+    job_identity = _history_value(job, "identity")
+    dataset = _history_value(job_identity, "dataset")
+    source_range = _history_value(job_identity, "range")
+    provenance = {
+        name: _history_value(trial, name)
+        for name in ("execution_identity", "artifact_digest", "artifact_id")
+    }
+    if not all(isinstance(value, str) and value for value in (dataset, source_range)):
+        return ()
+    if not any(isinstance(value, str) and value for value in provenance.values()):
+        return ()
+
+    identities = {
+        f"dataset:{dataset}",
+        f"range:{source_range}",
+    }
+    for name in ("engine_identity", "build_identity"):
+        value = _history_value(job_identity, name)
+        if isinstance(value, str) and value:
+            identities.add(f"{name}:{value}")
+    for name, value in provenance.items():
+        if isinstance(value, str) and value:
+            identities.add(f"{name}:{value}")
+    reused_from = _history_value(trial, "reused_from_job_id")
+    reused_ordinal = _history_value(trial, "reused_from_trial_ordinal")
+    if isinstance(reused_from, str) and type(reused_ordinal) is int:
+        identities.add(f"reused-from:{reused_from}:{reused_ordinal}")
+    return tuple(sorted(identities))
+
+
+def _history_value(value: Any, key: str) -> Any:
+    if isinstance(value, dict):
+        return value.get(key)
+    return getattr(value, key, None)

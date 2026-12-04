@@ -137,6 +137,27 @@ describe("CandidatesWorkspace", () => {
     expect((screen.getByRole("button", { name: "Prepare handoff manifest" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("restores the recorded decision and rationale after remount when returned by the backend", async () => {
+    const port = mockPort();
+    const firstRender = render(<CandidatesWorkspace port={port} projectId="project-60" />);
+
+    await screen.findByRole("list", { name: /candidate outcomes/i });
+    fireEvent.click(screen.getByRole("radio", { name: "Select candidate 3, BTCEUR" }));
+    fireEvent.change(screen.getByLabelText("Decision rationale"), {
+      target: { value: "Stable neighborhood and complete evidence for the intended review." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Record candidate decision" }));
+    await screen.findByRole("heading", { name: "Recorded candidate decision" });
+
+    firstRender.unmount();
+    render(<CandidatesWorkspace port={port} projectId="project-60" />);
+
+    expect(await screen.findByRole("heading", { name: "Recorded candidate decision" })).toBeTruthy();
+    expect(screen.getByText("Stable neighborhood and complete evidence for the intended review.")).toBeTruthy();
+    expect(screen.getByText("selection-60")).toBeTruthy();
+    expect(port.getCandidateDecisionView).toHaveBeenCalledWith("project-60");
+  });
+
   it("prepares an eligible immutable manifest without implying qualification or runtime authority", async () => {
     const port = mockPort();
     const view = { ...initialView, ...{ selection: selectionRecord() }, handoff: { eligible: true, blocking_reasons: [], manifest: null } };
