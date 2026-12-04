@@ -17,7 +17,9 @@ from gridlab.accounting.allocation import (
     ManagedOrderState,
 )
 from gridlab.canonical._identity import content_identity
+from gridlab.canonical.epoch_transition import EpochTransitionEvaluation, TransitionPhase
 from gridlab.canonical.plan import GridPlanEpoch
+from gridlab.canonical.safety import AllowedCommandClass, SafetyEvaluation
 from gridlab.canonical.values import ExactDecimal
 from gridlab.core.enums import Side
 from gridlab.execution.exchange_rules import ExchangeQuantizer
@@ -60,10 +62,16 @@ class OrderDecisionInput:
     cause: DecisionCause
     fee_policy_id: str
     initial_roles: tuple[str, ...]
+    transition_evaluation: EpochTransitionEvaluation | None = None
+    safety_evaluation: SafetyEvaluation | None = None
 
     def __post_init__(self) -> None:
-        if self.schema_version != "order-decision-input/v1":
+        if self.schema_version not in {"order-decision-input/v1", "order-decision-input/v2"}:
             raise ValueError("unsupported order decision input schema")
+        if self.schema_version == "order-decision-input/v1" and self.transition_evaluation is not None:
+            raise ValueError("v1 order decision inputs cannot carry transition evidence")
+        if self.schema_version == "order-decision-input/v1" and self.safety_evaluation is not None:
+            raise ValueError("v1 order decision inputs cannot carry safety evaluation")
         if not self.run_id or not self.allocation_id or not self.fee_policy_id:
             raise ValueError("run, allocation, and fee-policy identities are required")
         object.__setattr__(self, "initial_roles", tuple(self.initial_roles))
@@ -79,7 +87,22 @@ class OrderDecisionInput:
 
     @property
     def fingerprint(self) -> str:
-        return content_identity("order-decision-input/v1", self)
+        if self.schema_version == "order-decision-input/v1":
+            # Preserve the committed v1 payload after adding transition evidence.
+            return content_identity(
+                "order-decision-input/v1",
+                {
+                    "schema_version": self.schema_version,
+                    "run_id": self.run_id,
+                    "allocation_id": self.allocation_id,
+                    "epoch": self.epoch,
+                    "allocation": self.allocation,
+                    "cause": self.cause,
+                    "fee_policy_id": self.fee_policy_id,
+                    "initial_roles": self.initial_roles,
+                },
+            )
+        return content_identity("order-decision-input/v2", self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,6 +393,40 @@ def _venue_terms_valid(
     )
 
 
+def _v2_safety_input_refusal(request: OrderDecisionInput) -> str | None:
+    if request.schema_version != "order-decision-input/v2":
+        return None
+    safety = request.safety_evaluation
+    if safety is None:
+        return "order_decision_safety_evaluation_required"
+    transition = request.transition_evaluation
+    if transition is not None:
+        if safety.decision_time != transition.decision_time:
+            return "safety_transition_time_mismatch"
+        downtrend_recovery = (
+            transition.refusal_reason == "downtrend_recovery_only"
+            and transition.current_phase is TransitionPhase.ACTIVE
+            and transition.decision.state.value == "TREND_DOWN"
+        )
+        if transition.refusal_reason not in {None, "no_change_confirmed"} and not downtrend_recovery:
+            return "transition_evaluation_refused"
+        if transition.proposed_epoch_id == request.epoch.epoch_id:
+            if transition.decision.state.value != request.epoch.decision.state.value:
+                return "transition_adaptation_state_mismatch"
+        elif safety.lifecycle.adaptation_state.value != request.epoch.decision.state.value:
+            return "safety_adaptation_state_mismatch"
+    elif safety.lifecycle.adaptation_state.value != request.epoch.decision.state.value:
+        return "safety_adaptation_state_mismatch"
+    epoch_observation = getattr(request.epoch, "observation", None)
+    if (
+        transition is None
+        and epoch_observation is not None
+        and safety.decision_time.value < epoch_observation.event_time.value
+    ):
+        return "safety_evaluation_stale_for_epoch"
+    return None
+
+
 def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
     """Produce initial plan orders; bootstrap or unbacked SELLs fail closed."""
     if request.cause.kind is not DecisionKind.INITIAL:
@@ -388,6 +445,68 @@ def decide_initial_orders(request: OrderDecisionInput) -> OrderDecision:
                              if order.state in effective_states)
     if any(order.grid_plan_epoch_id != epoch.epoch_id for order in effective_orders):
         return _refuse(request, "prior_epoch_managed_orders_unreconciled")
+    previous_epoch_orders = tuple(
+        order for order in request.allocation.managed_orders
+        if order.grid_plan_epoch_id != epoch.epoch_id
+    )
+    if request.schema_version == "order-decision-input/v2":
+        if epoch.predecessor_epoch_id is None and request.transition_evaluation is not None:
+            return _refuse(request, "transition_evidence_without_predecessor_epoch")
+    if request.schema_version == "order-decision-input/v2" and epoch.predecessor_epoch_id is not None:
+        transition = request.transition_evaluation
+        if transition is None:
+            return _refuse(request, "prior_epoch_transition_evidence_required")
+        if (
+            transition.schema_version != "epoch-transition-evaluation/v1"
+            or transition.active_epoch_id != epoch.predecessor_epoch_id
+            or transition.proposed_epoch_id != epoch.epoch_id
+            or transition.proposed_epoch != epoch
+            or transition.refusal_reason is not None
+            or transition.current_phase is not TransitionPhase.ACTIVE
+            or transition.replacement_activation is None
+            or not transition.replacement_activation.ladder_placement_allowed
+        ):
+            return _refuse(request, "replacement_epoch_not_activated_for_placement")
+        transition_orders = tuple(
+            order for order in previous_epoch_orders
+            if order.grid_plan_epoch_id == transition.active_epoch_id
+        )
+        evaluated_ids = {order.order_id for order in transition.old_orders}
+        transition_order_ids = {order.order_id for order in transition_orders}
+        if not evaluated_ids.issubset(transition_order_ids) or any(
+            not old_order.terminal_proven or old_order.outcome_unknown
+            for old_order in transition.old_orders
+        ):
+            return _refuse(request, "prior_epoch_orders_not_fully_reconciled")
+        allocation_orders_by_id = {order.order_id: order for order in transition_orders}
+        if any(
+            allocation_orders_by_id[old_order.order_id].state.value not in {"CANCELLED", "FILLED"}
+            or allocation_orders_by_id[old_order.order_id].state.value != old_order.state.value
+            for old_order in transition.old_orders
+        ):
+            return _refuse(request, "prior_epoch_order_state_mismatch")
+        if any(
+            posting.posting_epoch_id != posting.original_epoch_id
+            for posting in transition.late_fill_postings
+        ):
+            return _refuse(request, "prior_epoch_late_fill_identity_mismatch")
+    if request.schema_version == "order-decision-input/v2":
+        safety_refusal = _v2_safety_input_refusal(request)
+        if safety_refusal is not None:
+            return _refuse(request, safety_refusal)
+        safety = request.safety_evaluation
+        assert safety is not None
+        if not safety.placement_allowed:
+            return _refuse(request, "safety_policy_blocks_initial_placement")
+        allowed = set(safety.allowed_command_classes)
+        if "BUY" in request.initial_roles and AllowedCommandClass.EXPOSURE_INCREASING not in allowed:
+            return _refuse(request, "safety_policy_blocks_exposure_increasing_buy")
+        if "SELL" in request.initial_roles and AllowedCommandClass.INVENTORY_REDUCING not in allowed:
+            return _refuse(request, "safety_policy_blocks_inventory_reduction")
+        if epoch.decision.state.value == "UNCERTAIN":
+            return _refuse(request, "adaptation_policy_frozen")
+        if "BUY" in request.initial_roles and not epoch.decision.permits_exposure_increasing_buy:
+            return _refuse(request, "adaptation_policy_blocks_exposure_increasing_buy")
     intents: list[ExactOrderIntent] = []
     buy_principal = Decimal("0")
     for obligation in epoch.plan.obligations:
@@ -466,6 +585,51 @@ def _unique(items: tuple, predicate) -> object | None:
 
 def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
     """Describe the canonical paired/replacement order already proven by allocation."""
+    if request.schema_version == "order-decision-input/v2" and request.epoch.decision.state.value == "UNCERTAIN":
+        return _refuse(request, "adaptation_policy_frozen")
+    transition = request.transition_evaluation
+    safety = request.safety_evaluation
+    safety_refusal = _v2_safety_input_refusal(request)
+    if safety_refusal is not None:
+        return _refuse(request, safety_refusal)
+    if request.schema_version == "order-decision-input/v2" and transition is None:
+        return _refuse(request, "fill_decision_transition_evidence_required")
+    if request.schema_version == "order-decision-input/v2" and transition is None:
+        return _refuse(request, "fill_decision_transition_evidence_required")
+    transition_phases = {
+        TransitionPhase.TRANSITION_REQUESTED,
+        TransitionPhase.OLD_EXPOSURE_BLOCKED,
+        TransitionPhase.CANCELLING,
+        TransitionPhase.RECONCILING,
+        TransitionPhase.DERIVING,
+        TransitionPhase.VALIDATING,
+        TransitionPhase.BOOTSTRAPPING,
+        TransitionPhase.ACTIVATING,
+    }
+    transition_in_progress = False
+    if request.schema_version == "order-decision-input/v2" and transition is not None:
+        if transition.current_phase is TransitionPhase.ACTIVE:
+            if transition.proposed_epoch_id not in {None, request.epoch.epoch_id}:
+                return _refuse(request, "fill_reaction_epoch_transition_not_activated")
+            if transition.proposed_epoch_id is not None and transition.active_epoch_id == request.epoch.epoch_id:
+                return _refuse(request, "fill_reaction_epoch_transition_not_activated")
+            if request.epoch.epoch_id != transition.active_epoch_id:
+                if transition.proposed_epoch_id != request.epoch.epoch_id:
+                    return _refuse(request, "transition_evaluation_epoch_mismatch")
+        elif transition.active_epoch_id != request.epoch.epoch_id:
+            return _refuse(request, "transition_evaluation_epoch_mismatch")
+        transition_in_progress = transition.current_phase in transition_phases
+    buy_permission = (
+        transition.decision.permits_exposure_increasing_buy
+        if (
+            transition is not None
+            and (
+                transition_in_progress
+                or transition.refusal_reason == "downtrend_recovery_only"
+            )
+        )
+        else request.epoch.decision.permits_exposure_increasing_buy
+    )
     cause = request.cause
     if cause.kind is not DecisionKind.FILL or cause.fill_id is None:
         return _refuse(request, "fill_decision_requires_fill_cause")
@@ -494,6 +658,14 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
         return _refuse(request, "fill_fee_or_net_base_invalid")
 
     if fill.side == "BUY":
+        if (
+            request.schema_version == "order-decision-input/v2"
+            and safety is not None
+            and AllowedCommandClass.INVENTORY_REDUCING not in safety.allowed_command_classes
+        ):
+            return _refuse(request, "safety_policy_blocks_inventory_reduction")
+        if transition_in_progress and transition is not None and not transition.permissions.inventory_reduction_allowed:
+            return _refuse(request, "transition_blocks_inventory_reduction")
         obligation = _unique(projection.pair_obligations,
                              lambda item: item.origin_order_id == fill.order_id)
         if obligation is None or obligation.origin_order_id != fill.order_id or obligation.lot_id != fill.lot_id:
@@ -546,6 +718,13 @@ def decide_fill_reaction(request: OrderDecisionInput) -> OrderDecision:
         return _decision(request, (intent,))
 
     if fill.side == "SELL":
+        if request.schema_version == "order-decision-input/v2" and safety is not None:
+            if not safety.replacement_allowed or AllowedCommandClass.REPLACEMENT not in safety.allowed_command_classes:
+                return _refuse(request, "safety_policy_blocks_exposure_increasing_replacement")
+        if transition_in_progress and transition is not None and not transition.permissions.replacement_allowed:
+            return _refuse(request, "transition_blocks_exposure_increasing_replacement")
+        if request.schema_version == "order-decision-input/v2" and not buy_permission:
+            return _refuse(request, "adaptation_policy_blocks_exposure_increasing_buy")
         if not fill.paired_obligation_id:
             return _refuse(request, "sell_fill_pair_obligation_missing")
         obligation = _unique(projection.pair_obligations,

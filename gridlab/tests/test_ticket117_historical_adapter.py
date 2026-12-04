@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
 
-from gridlab.accounting.allocation import AllocationProjection
+from gridlab.accounting.allocation import (
+    AllocationProjection,
+    ManagedOrderRecord,
+    ManagedOrderState,
+)
 from gridlab.canonical.order_decisions import (
     DecisionCause,
     DecisionKind,
@@ -17,8 +21,13 @@ from gridlab.canonical.order_decisions import (
     decide_initial_orders,
 )
 from gridlab.canonical.configuration import Spacing
+from gridlab.canonical.adaptation import AdaptationState, PriorDecisionEvidence
 from gridlab.canonical.events import DomainTime
 from gridlab.canonical.initial_epoch import BootstrapEvidence, derive_initial_epoch
+from gridlab.canonical.epoch_transition import (
+    TransitionCrashBoundary,
+    evaluate_epoch_transition,
+)
 from gridlab.canonical.values import ExactDecimal
 from gridlab.config.config import BacktestConfig
 from gridlab.config.models import ExchangeRulesConfig, FeeConfig, FillConfig, SlippageConfig
@@ -40,6 +49,59 @@ import gridlab.strategy.grid as grid_module
 # The canonical epoch fixture already proves admitted exact v2 plan construction.
 from test_initial_epoch import BOUNDARY, derive, exact as canonical_exact
 from test_initial_epoch import observation, strategy as canonical_strategy, venue_rules
+from test_epoch_transition import facts as transition_facts, safety as transition_safety
+
+
+def _no_transition_evaluation(epoch):
+    """Produce real ACTIVE/no-change evidence for canonical v2 fill inputs."""
+    base = transition_facts()
+    decision_at = base.decision_time.value
+    prior = PriorDecisionEvidence(
+        state=epoch.decision.state,
+        decision_id=epoch.decision.decision_id,
+        decision_time=DomainTime(decision_at - timedelta(hours=7)),
+    )
+    observation = replace(
+        base.observation,
+        event_time=DomainTime(decision_at),
+        window_start=DomainTime(decision_at - timedelta(hours=24)),
+        window_end=DomainTime(decision_at),
+        prior_decision=prior,
+        trend=canonical_exact("0.0000", "ratio"),
+        volatility=canonical_exact("0.0100", "ratio"),
+        reference_price=epoch.observation.reference_price,
+        confirmations=tuple(
+            replace(
+                confirmation,
+                state=AdaptationState.RANGE_NORMAL,
+                decision_time=DomainTime(decision_at - timedelta(minutes=2 - index)),
+            )
+            for index, confirmation in enumerate(base.observation.confirmations)
+        ),
+    )
+    facts = replace(
+        base,
+        active_epoch=epoch,
+        active_epoch_started_at=DomainTime(decision_at - timedelta(hours=8)),
+        observation=observation,
+        venue_rules=epoch.venue_rules,
+        old_orders=(),
+        late_fill_postings=(),
+        request_submitted=False,
+        cancellation_submitted=False,
+        reconciliation_complete=False,
+        activation_committed=False,
+        replacement_order_ids=(),
+        transition_requested_at=None,
+    )
+    evaluation = evaluate_epoch_transition(facts)
+    assert evaluation.current_phase.value == "ACTIVE"
+    assert evaluation.active_epoch_id == epoch.epoch_id
+    assert evaluation.proposed_epoch_id is None
+    # `no_change_confirmed` is the evaluator's reason for having no proposed
+    # epoch; it still represents ACTIVE/no-transition status evidence.
+    assert evaluation.refusal_reason == "no_change_confirmed"
+    return evaluation
 
 
 def _request() -> OrderDecisionInput:
@@ -66,13 +128,14 @@ def _request() -> OrderDecisionInput:
     )
 
 
-def _strategy() -> GridStrategy:
+def _strategy(*, canonical_configuration_id: str | None = None) -> GridStrategy:
     strategy = GridStrategy(
         range_policy=StaticRange(96.0, 104.0),
         spacing_policy=GeometricSpacing(),
         sizing_policy=FixedQuoteSizing(20.0),
         levels=5,
         direction="long",
+        canonical_configuration_id=canonical_configuration_id,
     )
     strategy.prepare_run(
         (),
@@ -137,7 +200,10 @@ def _decision(request: OrderDecisionInput, *, price: ExactDecimal | None = None)
 
 
 @pytest.mark.parametrize("buy_fee_asset", ["quote", "base"])
-def test_real_exact_provider_initial_orders_and_full_paired_cycle(buy_fee_asset: str):
+@pytest.mark.parametrize("canonical_adapter", [False, True])
+def test_real_exact_provider_initial_orders_and_full_paired_cycle(
+    buy_fee_asset: str, canonical_adapter: bool
+):
     configuration = replace(canonical_strategy(Spacing.ARITHMETIC), rung_count=3)
     result_epoch = derive_initial_epoch(
         configuration=configuration,
@@ -150,6 +216,8 @@ def test_real_exact_provider_initial_orders_and_full_paired_cycle(buy_fee_asset:
     )
     epoch = result_epoch.epoch
     assert epoch is not None
+    no_transition = _no_transition_evaluation(epoch) if canonical_adapter else None
+    safety_evaluation = transition_safety() if canonical_adapter else None
     activation = next(rung for rung in epoch.plan.rungs if rung.role == "INACTIVE")
     assert activation.sell_price == canonical_exact("101", "price")
     candles = [
@@ -186,12 +254,16 @@ def test_real_exact_provider_initial_orders_and_full_paired_cycle(buy_fee_asset:
     )
     strategy = GridStrategy(
         range_policy=StaticRange(
-            float(epoch.plan.lower.decimal), float(epoch.plan.upper.decimal)
+            1.0 if canonical_adapter else float(epoch.plan.lower.decimal),
+            2.0 if canonical_adapter else float(epoch.plan.upper.decimal),
         ),
         spacing_policy=ArithmeticSpacing(),
         sizing_policy=FixedQuoteSizing(20.0),
         levels=3,
         direction="long",
+        canonical_configuration_id=(
+            epoch.configuration.configuration_id if canonical_adapter else None
+        ),
     )
     emitted_fill_ids: set[str] = set()
     captured_requests: list[OrderDecisionInput] = []
@@ -210,7 +282,11 @@ def test_real_exact_provider_initial_orders_and_full_paired_cycle(buy_fee_asset:
             )
             requests = (
                 OrderDecisionInput(
-                    schema_version="order-decision-input/v1",
+                    schema_version=(
+                        "order-decision-input/v2"
+                        if canonical_adapter
+                        else "order-decision-input/v1"
+                    ),
                     run_id=boundary.run_id,
                     allocation_id=boundary.allocation_id,
                     epoch=epoch,
@@ -218,6 +294,7 @@ def test_real_exact_provider_initial_orders_and_full_paired_cycle(buy_fee_asset:
                     cause=cause,
                     fee_policy_id=boundary.fee_policy_id,
                     initial_roles=("BUY",),
+                    safety_evaluation=safety_evaluation,
                 ),
             )
             captured_requests.extend(requests)
@@ -252,7 +329,11 @@ def test_real_exact_provider_initial_orders_and_full_paired_cycle(buy_fee_asset:
             )
             requests.append(
                 OrderDecisionInput(
-                    schema_version="order-decision-input/v1",
+                    schema_version=(
+                        "order-decision-input/v2"
+                        if canonical_adapter
+                        else "order-decision-input/v1"
+                    ),
                     run_id=boundary.run_id,
                     allocation_id=boundary.allocation_id,
                     epoch=epoch,
@@ -260,6 +341,8 @@ def test_real_exact_provider_initial_orders_and_full_paired_cycle(buy_fee_asset:
                     cause=cause,
                     fee_policy_id=boundary.fee_policy_id,
                     initial_roles=("BUY",),
+                    transition_evaluation=no_transition,
+                    safety_evaluation=safety_evaluation,
                 )
             )
         captured_requests.extend(requests)
@@ -289,6 +372,7 @@ def test_real_exact_provider_initial_orders_and_full_paired_cycle(buy_fee_asset:
     assert paired_sell.role == "paired_sell"
     assert paired_sell.rung_id == f"rung:{activation.index}"
     assert paired_sell.price.decimal == activation.sell_price.decimal
+    assert strategy.exact_order_decision_trace[2].intents[0].role == "replacement_buy"
     direct_decisions = tuple(
         decide_initial_orders(request)
         if request.cause.kind is DecisionKind.INITIAL
@@ -296,6 +380,25 @@ def test_real_exact_provider_initial_orders_and_full_paired_cycle(buy_fee_asset:
         for request in captured_requests
     )
     assert tuple(strategy.exact_order_decision_trace) == direct_decisions
+    assert all(
+        decision.intents[0].schema_version == "exact-order-intent/v1"
+        for decision in strategy.exact_order_decision_trace
+    )
+    assert all(
+        request.schema_version == (
+            "order-decision-input/v2" if canonical_adapter else "order-decision-input/v1"
+        )
+        for request in captured_requests
+    )
+    if canonical_adapter:
+        assert all(request.safety_evaluation is not None for request in captured_requests)
+        assert all(
+            request.transition_evaluation is not None
+            and request.transition_evaluation.current_phase.value == "ACTIVE"
+            and request.transition_evaluation.proposed_epoch_id is None
+            for request in captured_requests
+            if request.cause.kind is DecisionKind.FILL
+        )
     assert any(phase == "bar" and fills == 0 and requests == 0
                for phase, fills, requests in provider_batches)
     assert paired_sell.fee_asset == ("BTC" if buy_fee_asset == "base" else "EUR")
@@ -349,6 +452,190 @@ def test_exact_mode_never_falls_back_to_legacy_float_policy():
 
     assert strategy.on_start(_context((_request(),))) == []
     assert strategy.exact_decision_refusals == ["historical_exact_adapter_policy_unsupported"]
+
+
+def test_canonical_opt_in_refuses_legacy_execution_without_exact_decision_provider():
+    request = _request()
+    strategy = _strategy(
+        canonical_configuration_id=request.epoch.configuration.configuration_id
+    )
+
+    assert strategy.on_start(_context(enabled=False)) == []
+    assert strategy.exact_decision_refusals == ["canonical_exact_decision_mode_required"]
+
+
+def test_canonical_adapter_consumes_real_active_epoch_transition_evidence():
+    fixture = transition_facts(
+        bootstrap_evidence=BootstrapEvidence(
+            schema_version="bootstrap-evidence/v1",
+            complete=True,
+            net_base_confirmed=canonical_exact("0.40040040", "base_quantity"),
+            evidence_id="sha256:" + "9" * 64,
+        ),
+        activation_committed=True,
+        restart_boundaries=(TransitionCrashBoundary.ACTIVATING, TransitionCrashBoundary.ACTIVE),
+    )
+    # The transition test helpers also cover legacy v1 epochs. Ticket 117's
+    # adapter is intentionally restricted to canonical v2, so bind the same
+    # real transition facts to an admitted v2 initial epoch and preserve every
+    # old-order/late-fill epoch identity in that fixture.
+    active_epoch = derive().epoch
+    assert active_epoch is not None
+    fixture = replace(
+        fixture,
+        active_epoch=active_epoch,
+        # Keep one real terminal old order in both the canonical transition
+        # evaluation and allocation snapshot. There are no effective old orders.
+        old_orders=(replace(fixture.old_orders[0], epoch_id=active_epoch.epoch_id),),
+        late_fill_postings=(),
+        admission_context=replace(
+            fixture.admission_context,
+            still_effective_quote_commitment=canonical_exact("0", "quote_quantity"),
+            still_effective_inventory_commitment=canonical_exact(
+                "0.00000000", "base_quantity"
+            ),
+            still_effective_order_count=0,
+        ),
+    )
+    evaluation = evaluate_epoch_transition(fixture)
+    assert evaluation.current_phase.value == "ACTIVE"
+    assert evaluation.replacement_activation is not None
+    assert evaluation.replacement_activation.ladder_placement_allowed
+    assert evaluation.proposed_epoch is not None
+
+    projection_accounting = GridProjectionAccounting(
+        GridProjectionAccountingContext(
+            run_id="run:ticket117:transition",
+            allocation_id="allocation:ticket117:transition",
+            base_asset="BTC",
+            quote_asset="EUR",
+            venue_quantity_step="0.00001",
+            venue_minimum_quantity="0.00010",
+            fee_policy_id="fee-policy:ticket117:transition",
+        )
+    )
+    projection_accounting.start(
+        initial_quote_allocation=1000,
+        event_time=DomainTime(BOUNDARY),
+    )
+    allocation = projection_accounting.projection
+    assert allocation is not None and not allocation.managed_orders
+    old_order = evaluation.old_orders[0]
+    allocation = replace(
+        allocation,
+        managed_orders=(
+            ManagedOrderRecord(
+                order_id=old_order.order_id,
+                grid_plan_epoch_id=active_epoch.epoch_id,
+                rung_id="rung:0",
+                side=old_order.side,
+                state=ManagedOrderState(old_order.state.value),
+                base_asset=active_epoch.configuration.base_asset,
+                quote_asset=active_epoch.configuration.quote_asset,
+                requested_base_quantity=Decimal("0.20000"),
+                fixed_quote_principal=Decimal("20.00"),
+                paired_rung_id="rung:1",
+                paired_price=Decimal("101.00"),
+                venue_quantity_step=Decimal("0.00001"),
+                venue_minimum_quantity=Decimal("0.00010"),
+                lot_id="lot:ticket117:terminal-old",
+                paired_obligation_id=None,
+                cumulative_base_quantity=Decimal("0"),
+                cumulative_net_base_quantity=Decimal("0"),
+            ),
+        ),
+    )
+
+    strategy = GridStrategy(
+        range_policy=StaticRange(1.0, 2.0),
+        spacing_policy=GeometricSpacing(),
+        sizing_policy=FixedQuoteSizing(20.0),
+        levels=active_epoch.configuration.rung_count,
+        direction="long",
+        canonical_configuration_id=active_epoch.configuration.configuration_id,
+    )
+    strategy.prepare_run(
+        (),
+        BacktestConfig(
+            symbol=active_epoch.configuration.symbol,
+            fees=FeeConfig(maker=0.001, taker=0.001),
+        ),
+    )
+    initial_request = OrderDecisionInput(
+        schema_version="order-decision-input/v2",
+        run_id=allocation.run_id,
+        allocation_id=allocation.allocation_id,
+        epoch=active_epoch,
+        allocation=allocation,
+        cause=DecisionCause(
+            schema_version="decision-cause/v1",
+            kind=DecisionKind.INITIAL,
+            event_id="event:ticket117:transition-initial",
+            source_system="canonical-transition-test",
+            source_stream="BTCEUR:epoch",
+            source_sequence=1,
+            generation_id="generation:ticket117:transition",
+        ),
+        fee_policy_id="fee-policy:ticket117:transition",
+        initial_roles=("BUY",),
+        safety_evaluation=transition_safety(),
+    )
+    initial_actions = strategy.on_start(_context((initial_request,)))
+    assert initial_actions, (
+        strategy.exact_decision_refusals,
+        strategy.exact_order_decision_trace,
+    )
+    assert strategy.exact_order_decision_trace[0].intents
+
+    next_request = OrderDecisionInput(
+        schema_version="order-decision-input/v2",
+        run_id=allocation.run_id,
+        allocation_id=allocation.allocation_id,
+        epoch=evaluation.proposed_epoch,
+        allocation=allocation,
+        cause=DecisionCause(
+            schema_version="decision-cause/v1",
+            kind=DecisionKind.INITIAL,
+            event_id="event:ticket117:transition-next",
+            source_system="canonical-transition-test",
+            source_stream="BTCEUR:epoch",
+            source_sequence=2,
+            generation_id="generation:ticket117:transition",
+        ),
+        fee_policy_id="fee-policy:ticket117:transition",
+        initial_roles=("BUY",),
+        transition_evaluation=evaluation,
+        safety_evaluation=transition_safety(),
+    )
+    missing_transition_strategy = _strategy(
+        canonical_configuration_id=active_epoch.configuration.configuration_id
+    )
+    missing_transition_strategy.on_start(_context((initial_request,)))
+    assert missing_transition_strategy.on_bar(
+        _context((replace(next_request, transition_evaluation=None),))
+    ) == []
+    assert (
+        missing_transition_strategy.exact_decision_refusals[-1]
+        == "canonical_epoch_transition_evidence_missing_or_invalid"
+    )
+
+    next_actions = strategy.on_bar(_context((next_request,)))
+
+    assert next_actions, (
+        strategy.exact_decision_refusals,
+        strategy.exact_order_decision_trace,
+    )
+    assert len(strategy.exact_order_decision_trace) == 2
+    first, second = strategy.exact_order_decision_trace
+    assert first.decision_id != second.decision_id
+    assert {intent.epoch_id for intent in first.intents} == {active_epoch.epoch_id}
+    assert {intent.epoch_id for intent in second.intents} == {evaluation.proposed_epoch.epoch_id}
+    assert {intent.strategy_intent_id for intent in first.intents}.isdisjoint(
+        intent.strategy_intent_id for intent in second.intents
+    )
+    assert len(allocation.managed_orders) == 1
+    assert allocation.managed_orders[0].state is ManagedOrderState.CANCELLED
+    assert strategy.exact_decision_refusals == []
 
 
 def test_exact_adapter_rejects_conflicting_and_reordered_causes(monkeypatch):

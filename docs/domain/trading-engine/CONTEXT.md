@@ -257,6 +257,14 @@ _Avoid_: Strategy configuration version, edited grid, runtime generation
 The canonical guarded process that requests a new grid plan epoch, removes permission for new old-epoch exposure, cancels and reconciles effective obligations, derives and validates the replacement plan, and activates it without ambiguous overlap.
 _Avoid_: Recenter, cancel-all-and-rebuild, strategy switch
 
+**Canonical order decision**:
+A versioned, deterministic strategy result that binds requested order intents to the run, grid allocation, active grid plan epoch, source-identified cause, and exact policy inputs. It records requested terms; venue acceptance, fills, accounting postings, and completed cycles are separate later facts.
+_Avoid_: Accepted order, fill, execution command
+
+**Strategy intent ID**:
+A content-derived identity for one requested order decision, stable across dispatch attempts and reconnect generations and changed when decision-critical inputs change.
+_Avoid_: Venue order ID, request-attempt ID
+
 **Downtrend recovery state**:
 The `TREND_DOWN` grid adaptation state in which exposure-increasing orders and downward bound shifts are prohibited while valid inventory-reducing recovery, cancellation, reconciliation, and evidence gathering remain permitted.
 _Avoid_: Downward recenter, buy-the-dip mode, stop-loss
@@ -316,8 +324,8 @@ An approved favorable threshold that permanently closes the entire grid run; it 
 _Avoid_: Paired rung sell
 
 **Strategy decision core**:
-The deterministic domain component that consumes canonical market and account inputs and emits canonical order intents.
-_Avoid_: Backtest engine
+The single deterministic domain policy component that consumes canonical market/fill causes, exact active epoch, immutable strategy configuration, and typed allocation state to emit exact requested order intents or an explicit refusal. Canonical adaptation and guarded epoch-transition policy remain authoritative for creating or activating epochs; one shared decision producer consumes those results for historical and online adapters. It does not accept orders, book fills, or mutate accounting.
+_Avoid_: Backtest engine, mode-specific strategy, accepted-order authority
 
 **Candle simulation**:
 A fast historical simulation using OHLCV bars and explicit conservative assumptions where intrabar event order is unknowable.
