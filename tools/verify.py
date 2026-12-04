@@ -139,7 +139,12 @@ def route_profile(changed_paths: Sequence[str]) -> ProfileSelection:
     if all(_is_documentation(path) for path in paths):
         candidates.append((Profile.DOCS, "documentation-only changes"))
     if all(_is_frontend(path) for path in paths):
-        candidates.append((Profile.FRONTEND, "Studio frontend changes (typed Studio or Research Studio V2)"))
+        candidates.append(
+            (
+                Profile.FRONTEND,
+                "Studio frontend changes (typed Studio or Research Studio V2)",
+            )
+        )
     if any(any(path.startswith(part) for part in _RESEARCH_PARTS) for path in paths):
         candidates.append(
             (Profile.RESEARCH_INTEGRITY, "research/data/evidence changes")
@@ -148,7 +153,12 @@ def route_profile(changed_paths: Sequence[str]) -> ProfileSelection:
         not _is_documentation(path) and not _is_frontend(path) for path in paths
     )
     if not has_product_change and any(_is_frontend(path) for path in paths):
-        candidates.append((Profile.FRONTEND, "Studio frontend changes (typed Studio or Research Studio V2)"))
+        candidates.append(
+            (
+                Profile.FRONTEND,
+                "Studio frontend changes (typed Studio or Research Studio V2)",
+            )
+        )
     if not candidates or has_product_change:
         candidates.append((Profile.FAST, "product or Python changes"))
 

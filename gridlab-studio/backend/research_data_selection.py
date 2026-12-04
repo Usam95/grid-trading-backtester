@@ -88,6 +88,8 @@ def build_data_selection(
         dataset_identity=resolved.dataset_identity,
         symbol=resolved.dataset.symbol,
         quote_asset=resolved.dataset.quote_asset,
+        # Carry only base-asset metadata admitted by the production archive;
+        # absent metadata remains absent rather than being inferred from the symbol.
         base_asset=resolved.dataset.base_asset,
         interval=entry.interval,
         role=role,

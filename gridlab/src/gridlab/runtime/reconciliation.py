@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Mapping
+from typing import Any, Mapping, cast
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.events import DomainTime
@@ -10,7 +10,10 @@ from gridlab.canonical.events import DomainTime
 
 def _fact_value(value: Any) -> Any:
     if isinstance(value, Mapping):
-        return tuple((str(key), _fact_value(item)) for key, item in sorted(value.items(), key=lambda item: str(item[0])))
+        return tuple(
+            (str(key), _fact_value(item))
+            for key, item in sorted(value.items(), key=lambda item: str(item[0]))
+        )
     if isinstance(value, (list, tuple)):
         return tuple(_fact_value(item) for item in value)
     if isinstance(value, Enum):
@@ -20,21 +23,41 @@ def _fact_value(value: Any) -> Any:
     return value
 
 
-def canonical_fact(value: Mapping[str, Any] | tuple[tuple[str, Any], ...]) -> tuple[tuple[str, Any], ...]:
-    if isinstance(value, tuple) and all(isinstance(item, tuple) and len(item) == 2 for item in value):
+def canonical_fact(
+    value: Mapping[str, Any] | tuple[tuple[str, Any], ...],
+) -> tuple[tuple[str, Any], ...]:
+    if isinstance(value, tuple) and all(
+        isinstance(item, tuple) and len(item) == 2 for item in value
+    ):
         return tuple((str(key), _fact_value(item)) for key, item in value)
     if isinstance(value, Mapping):
-        return tuple((str(key), _fact_value(item)) for key, item in sorted(value.items(), key=lambda item: str(item[0])))
+        return tuple(
+            (str(key), _fact_value(item))
+            for key, item in sorted(value.items(), key=lambda item: str(item[0]))
+        )
     raise TypeError("reconciliation facts must be mappings or canonical fact tuples")
 
 
 def payload_fact(value: tuple[tuple[str, Any], ...]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, item in value:
-        if isinstance(item, tuple) and item and all(isinstance(child, tuple) and len(child) == 2 for child in item):
+        if (
+            isinstance(item, tuple)
+            and item
+            and all(isinstance(child, tuple) and len(child) == 2 for child in item)
+        ):
             result[key] = payload_fact(item)
         elif isinstance(item, tuple):
-            result[key] = [payload_fact(child) if isinstance(child, tuple) and child and all(isinstance(grandchild, tuple) and len(grandchild) == 2 for grandchild in child) else child for child in item]
+            result[key] = [
+                payload_fact(child)
+                if isinstance(child, tuple)
+                and child
+                and all(
+                    isinstance(grandchild, tuple) and len(grandchild) == 2 for grandchild in child
+                )
+                else child
+                for child in item
+            ]
         else:
             result[key] = item
     return result
@@ -135,13 +158,15 @@ class ReconciliationItem:
         return {
             "schema_version": self.schema_version,
             "item_id": self.item_id,
-            "expected_fact": payload_fact(self.expected_fact),
-            "observed_fact": payload_fact(self.observed_fact),
+            "expected_fact": payload_fact(cast(tuple[tuple[str, Any], ...], self.expected_fact)),
+            "observed_fact": payload_fact(cast(tuple[tuple[str, Any], ...], self.observed_fact)),
             "source": self.source,
-            "event_time": self.event_time.identity_payload() if self.event_time is not None else None,
+            "event_time": self.event_time.identity_payload()
+            if self.event_time is not None
+            else None,
             "observed_at": self.observed_at.identity_payload(),
             "processing_boundary": self.processing_boundary,
-            "difference": payload_fact(self.difference),
+            "difference": payload_fact(cast(tuple[tuple[str, Any], ...], self.difference)),
             "state": self.state.value,
             "materiality": self.materiality.value,
             "deadline": self.deadline.identity_payload() if self.deadline is not None else None,
@@ -207,7 +232,11 @@ class ReconciliationCase:
             raise ValueError("reconciliation case requires a deterministic run identity")
         if not self.environment or not self.runtime_phase or not self.safety_posture:
             raise ValueError("reconciliation case requires runtime context")
-        if self.processing_sequence < 0 or self.unresolved_item_count < 0 or self.material_item_count < 0:
+        if (
+            self.processing_sequence < 0
+            or self.unresolved_item_count < 0
+            or self.material_item_count < 0
+        ):
             raise ValueError("reconciliation case counts must be non-negative")
         if set(section.kind for section in self.sections) != set(ReconciliationSectionKind):
             raise ValueError("reconciliation case must expose every reconciliation section")

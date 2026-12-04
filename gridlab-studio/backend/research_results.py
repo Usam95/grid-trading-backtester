@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal, cast
 
 from pydantic import TypeAdapter
 
@@ -60,12 +60,14 @@ from backend.schemas import (
     ResearchResultSectionResponse,
     ResearchGridTradeSectionResponse,
     ResearchResultSectionAnyResponse,
+    ResearchResultSectionKey,
+    ResearchGenericResultSectionKey,
+    ResearchResultJobType,
     GridTradeEvidenceSection,
     GridTradeSectionPayload,
 )
 from gridlab.data.derived_interval import classify_interval_evidence
 from backend.research_artifacts import (
-    ARTIFACT_SECTIONS,
     ResultArtifactIntegrityError,
     _compact_mapping,
     partition_payloads,
@@ -78,12 +80,20 @@ from backend.research_admissibility import (
 from backend.studio_runs import SqliteStudioRunStore
 
 
-RESULT_SECTIONS = list(ARTIFACT_SECTIONS)
+RESULT_SECTIONS: list[ResearchResultSectionKey] = [
+    "overview",
+    "grid_and_trades",
+    "performance",
+    "regimes_and_adaptation",
+    "robustness",
+    "evidence_and_audit",
+    "compare",
+]
 _GRID_TRADE_PAYLOAD_ADAPTER: TypeAdapter[GridTradeSectionPayload] = TypeAdapter(
     GridTradeSectionPayload
 )
 GRID_TRADE_EXACT_RANGE_RESPONSE_BYTE_BUDGET = 1024 * 1024
-SUPPORTED_JOB_FAMILIES = [
+SUPPORTED_JOB_FAMILIES: list[ResearchResultJobType] = [
     "selected_configuration_run",
     "parameter_search_family",
     "benchmark",
@@ -95,7 +105,7 @@ UNSUPPORTED_JOB_FAMILIES = [
     "panel_robustness_job",
     "candidate_selection_artifact",
 ]
-LIFECYCLE_VALUES = [
+LIFECYCLE_VALUES: list[ResearchResultLifecycle] = [
     "running",
     "completed",
     "failed",
@@ -174,18 +184,13 @@ def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _compact_mapping(value: Any, keys: tuple[str, ...]) -> dict[str, Any]:
-    source = _mapping(value)
-    return {key: source[key] for key in keys if key in source}
-
-
 def _list_of_strings(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str)]
 
 
-def _job_type(job: ResearchSearchJob) -> str:
+def _job_type(job: ResearchSearchJob) -> ResearchResultJobType:
     return (
         "selected_configuration_run"
         if job.request.execution_mode == "selected_configuration"
@@ -337,11 +342,9 @@ def _project_trial_eligibility(
     admissibility: SearchTrialAdmissibility,
     *,
     result_id: str | None,
-) -> tuple[str, str, bool]:
+) -> tuple[Literal["ELIGIBLE", "INELIGIBLE", "NOT_EVALUATED"], str, bool]:
     """Project one durable admissibility decision without strengthening it."""
-    ranking_eligible = bool(
-        trial.ranking_eligible and admissibility.ranking_admissible
-    )
+    ranking_eligible = bool(trial.ranking_eligible and admissibility.ranking_admissible)
     if trial.finalist and ranking_eligible and result_id is not None:
         return (
             "ELIGIBLE",
@@ -403,9 +406,7 @@ def _candidate_summary(
     else:
         lifecycle = "failed"
     eligibility_state, eligibility_reason, projected_ranking_eligible = (
-        _project_trial_eligibility(
-            trial, admissibility, result_id=result_id
-        )
+        _project_trial_eligibility(trial, admissibility, result_id=result_id)
     )
     return ResearchResultCandidateSummary(
         ordinal=trial.ordinal,
@@ -758,10 +759,7 @@ def _benchmark_comparison(
             return ResearchResultBenchmarkComparison(
                 compatible=False,
                 mismatches={"interval": [reason]},
-                reason=(
-                    "Benchmark comparison is unavailable because "
-                    f"{reason}"
-                ),
+                reason=(f"Benchmark comparison is unavailable because {reason}"),
             )
     selection_id = job.preview.benchmark_identity
     if not selection_id:
@@ -1147,9 +1145,7 @@ def build_search_trial_result(
         ),
     )
     eligibility_state, eligibility_reason, projected_ranking_eligible = (
-        _project_trial_eligibility(
-            trial, admissibility, result_id=result_id
-        )
+        _project_trial_eligibility(trial, admissibility, result_id=result_id)
     )
     if expected_result_id is not None:
         cached = _cached_selected_result(
@@ -1501,6 +1497,10 @@ def build_search_trial_bar_range(
         store,
         expected_result_id=expected_result_id,
     )
+    if not isinstance(section, ResearchGridTradeSectionResponse):
+        raise ResultArtifactIntegrityError(
+            "grid and trade section did not return its typed evidence contract"
+        )
     typed = section.payload
     base: dict[str, Any] = {
         "result_id": section.result_id,
@@ -1566,7 +1566,10 @@ def build_search_trial_bar_range(
         end_bar_index=end,
         bars=bars,
     )
-    if len(computed.model_dump_json().encode("utf-8")) > GRID_TRADE_EXACT_RANGE_RESPONSE_BYTE_BUDGET:
+    if (
+        len(computed.model_dump_json().encode("utf-8"))
+        > GRID_TRADE_EXACT_RANGE_RESPONSE_BYTE_BUDGET
+    ):
         return ResearchGridTradeBarsUnavailable(
             **base,
             reason_code="exact_source_storage_budget_exceeded",
@@ -1592,7 +1595,7 @@ def _grid_trade_state(summary: dict[str, Any]) -> tuple[str, str]:
 
 def _section_response(
     *,
-    section: str,
+    section: ResearchResultSectionKey,
     payload: dict[str, Any],
     project_id: str,
     job_id: str,
@@ -1614,7 +1617,10 @@ def _section_response(
         "artifact_byte_length": artifact_byte_length,
     }
     if section != "grid_and_trades":
-        return ResearchResultSectionResponse(section=section, payload=payload, **common)
+        generic_section: ResearchGenericResultSectionKey = section
+        return ResearchResultSectionResponse(
+            section=generic_section, payload=payload, **common
+        )
     typed = _GRID_TRADE_PAYLOAD_ADAPTER.validate_python(
         {key: value for key, value in payload.items() if key != "exact_bars"}
     )
@@ -1648,6 +1654,7 @@ def build_search_trial_section(
     """
     if section not in RESULT_SECTIONS:
         raise KeyError(f"unknown result section: {section}")
+    result_section = cast(ResearchResultSectionKey, section)
     project = _project_or_error(project_id, store)
     job = store.get_research_search_job_operator_status(job_id)
     if job is None or job.project_id != project.id:
@@ -1710,7 +1717,7 @@ def build_search_trial_section(
                 "immutable result artifact summary does not match its manifest"
             )
         return _section_response(
-            section=section,
+            section=result_section,
             payload=envelope["payload"],
             project_id=project.id,
             job_id=job.id,
@@ -1726,9 +1733,11 @@ def build_search_trial_section(
     if compatibility_detail is None:
         raise StaleResultError("the exact search trial evidence is unavailable")
     _detailed, detailed_trial = compatibility_detail
+    if not isinstance(detailed_trial.result, dict):
+        raise StaleResultError("the exact search trial evidence is unavailable")
     payload = partition_payloads(detailed_trial.result).get(section, {})
     return _section_response(
-        section=section,
+        section=result_section,
         payload=payload,
         project_id=project.id,
         job_id=job.id,
@@ -1783,7 +1792,11 @@ def _comparison_dimensions(
         reasons.append("dataset identity is missing")
     if not identities.range:
         reasons.append("range identity is missing")
-    if not identities.engine or not identities.build or not provenance.execution_identity:
+    if (
+        not identities.engine
+        or not identities.build
+        or not provenance.execution_identity
+    ):
         reasons.append("execution identity is incomplete")
     if (
         inventory.initial_quote_allocation is None
@@ -1811,15 +1824,11 @@ def _comparison_dimensions(
         reasons.append("evidence dependency-lock identity is missing")
 
     benchmark_artifacts = sorted(
-        {
-            item.benchmark_artifact_id
-            for item in result.benchmark_comparison.differences
-        }
+        {item.benchmark_artifact_id for item in result.benchmark_comparison.differences}
     )
     if identities.benchmark and not result.benchmark_comparison.compatible:
         reasons.append(
-            "benchmark evidence is incomplete: "
-            + result.benchmark_comparison.reason
+            "benchmark evidence is incomplete: " + result.benchmark_comparison.reason
         )
 
     execution_identity = None
@@ -1856,7 +1865,11 @@ def _comparison_dimensions(
         }
     )
     evidence_identity = None
-    if schema_identity and provenance.build_identity and provenance.source_tree_identity:
+    if (
+        schema_identity
+        and provenance.build_identity
+        and provenance.source_tree_identity
+    ):
         evidence_identity = _comparison_identity(
             {
                 "kind": provenance.source,
@@ -1958,11 +1971,16 @@ def compare_search_candidates(
             continue
         compatible.append((reference, result, dimensions))
 
-    cohorts: dict[str, list[tuple[
-        ResearchCandidateComparisonReference,
-        ResearchSelectedResult,
-        ResearchCandidateComparisonDimensions,
-    ]]] = {}
+    cohorts: dict[
+        str,
+        list[
+            tuple[
+                ResearchCandidateComparisonReference,
+                ResearchSelectedResult,
+                ResearchCandidateComparisonDimensions,
+            ]
+        ],
+    ] = {}
     for candidate in compatible:
         key = _comparison_identity(candidate[2].model_dump(mode="json"))
         cohorts.setdefault(key, []).append(candidate)

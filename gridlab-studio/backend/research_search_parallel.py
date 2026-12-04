@@ -15,12 +15,13 @@ import multiprocessing as mp
 import os
 import pickle
 import shutil
+import sys
 import tempfile
 import time
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from multiprocessing.connection import wait
+from multiprocessing.connection import Connection, PipeConnection, wait
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
@@ -51,6 +52,7 @@ from gridlab.data.binance_panel import read_synchronized_production_archive
 
 MAX_WORKERS = 8
 DEFAULT_WORKERS = 2
+_CANONICAL_CONTEXT: tuple[str, dict[str, Any], dict[str, Any]] | None = None
 
 
 def conservative_worker_count(
@@ -268,8 +270,12 @@ def _process_memory_bytes() -> int:
     try:
         import resource
 
-        value = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-        return value * (1024 if os.uname().sysname == "Linux" else 1)
+        getrusage = getattr(resource, "getrusage", None)
+        usage_kind = getattr(resource, "RUSAGE_SELF", None)
+        if getrusage is None or usage_kind is None:
+            return 0
+        value = int(getrusage(usage_kind).ru_maxrss)
+        return value * (1024 if sys.platform == "linux" else 1)
     except (ImportError, AttributeError, OSError):
         return 0
 
@@ -306,6 +312,23 @@ def _stage_worker_artifact(
     temporary = Path(tempfile.mkdtemp(prefix="partial-", dir=parent))
     try:
         sections = record["sections"]
+        exact_bar_chunks = record.get("exact_bar_chunks", [])
+        if not isinstance(exact_bar_chunks, list):
+            raise ValueError("exact-bar chunks must be a list before staging")
+        exact_bar_descriptors = []
+        for index, chunk in enumerate(exact_bar_chunks):
+            if not isinstance(chunk, dict):
+                raise ValueError("exact-bar chunk descriptor is invalid")
+            payload = chunk.get("payload_blob")
+            if not isinstance(payload, bytes):
+                raise ValueError("exact-bar chunk payload is missing before staging")
+            descriptor = {
+                key: value for key, value in chunk.items() if key != "payload_blob"
+            }
+            exact_bar_descriptors.append(descriptor)
+            exact_dir = temporary / "exact-bars"
+            exact_dir.mkdir(exist_ok=True)
+            (exact_dir / f"{index:08d}.bin").write_bytes(payload)
         manifest = {
             "schema": "research-search-staged-artifact/v1",
             "job_id": task.job_id,
@@ -340,6 +363,10 @@ def _stage_worker_artifact(
                 "manifest_identity_byte_length"
             ),
             "sections": sections,
+            "exact_bar_chunks": exact_bar_descriptors,
+            "exact_bar_chunk_byte_length": int(
+                record.get("exact_bar_chunk_byte_length", 0)
+            ),
             "summary": record["summary"],
         }
         for section, payload in record["section_bytes"].items():
@@ -362,7 +389,8 @@ def _stage_worker_artifact(
 
 
 def _canonical_context(repository_root: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    context = getattr(_canonical_context, "context", None)
+    global _CANONICAL_CONTEXT
+    context = _CANONICAL_CONTEXT
     if context is None or context[0] != repository_root:
         root = Path(repository_root)
         context = (
@@ -370,7 +398,7 @@ def _canonical_context(repository_root: str) -> tuple[dict[str, Any], dict[str, 
             DatasetAnalysisService(root).datasets(),
             read_synchronized_production_archive(root),
         )
-        _canonical_context.context = context
+        _CANONICAL_CONTEXT = context
     return context[1], context[2]
 
 
@@ -566,7 +594,12 @@ def _worker_loop(
                     }
                 )
                 _run_one_task(
-                    connection, worker_id, worker_fn, cancel_signal, task, allocation_tracing
+                    connection,
+                    worker_id,
+                    worker_fn,
+                    cancel_signal,
+                    task,
+                    allocation_tracing,
                 )
     except (EOFError, OSError):
         # The coordinator closed its end; there is no one left to report to.
@@ -661,7 +694,7 @@ def _run_one_task(
 class _WorkerSlot:
     index: int
     worker_id: str
-    connection: Any
+    connection: Connection | PipeConnection | None
     process: Any
     task: SearchWorkerTask | None = None
     attempt: int = 0
@@ -693,9 +726,7 @@ class BoundedProcessPool:
         self.max_retries = max_retries
         if diagnostic_mode is not None:
             if allocation_tracing and not diagnostic_mode:
-                raise ValueError(
-                    "diagnostic_mode conflicts with allocation_tracing"
-                )
+                raise ValueError("diagnostic_mode conflicts with allocation_tracing")
             allocation_tracing = diagnostic_mode
         self.allocation_tracing = bool(allocation_tracing)
         self._context = mp.get_context("spawn")
@@ -953,7 +984,9 @@ class BoundedProcessPool:
                         self._message_bytes += self._serialised_size(("task", task))
                         self._active_workers_high_water = max(
                             self._active_workers_high_water,
-                            sum(candidate.task is not None for candidate in self._slots),
+                            sum(
+                                candidate.task is not None for candidate in self._slots
+                            ),
                         )
                 item = self._next_message(pending)
                 if item is None:
@@ -973,7 +1006,7 @@ class BoundedProcessPool:
                     result = message["payload"]
                     if not isinstance(result, WorkerResult):
                         raise TypeError("research process returned an invalid outcome")
-                    slot = next(
+                    result_slot = next(
                         (
                             candidate
                             for candidate in self._slots
@@ -981,14 +1014,14 @@ class BoundedProcessPool:
                         ),
                         None,
                     )
-                    if slot is None or slot.task is None:
+                    if result_slot is None or result_slot.task is None:
                         raise WorkerCrashedError(
                             str(message.get("worker_id")),
                             result.ordinal,
                             None,
                             configuration_identity=result.engine_configuration_identity,
                         )
-                    slot.task = None
+                    result_slot.task = None
                     self._results.append(result)
                     self._completed += 1
                     self._task_wall_seconds += max(result.elapsed_seconds, 0.0)
@@ -1079,6 +1112,34 @@ def read_staged_artifact(
         ):
             raise ValueError(f"staged research artifact section is corrupt: {section}")
         section_bytes[section] = payload
+    exact_bar_descriptors = manifest.get("exact_bar_chunks", [])
+    if not isinstance(exact_bar_descriptors, list):
+        raise ValueError("staged exact-bar manifest is invalid")
+    exact_bar_chunks: list[dict[str, Any]] = []
+    exact_bar_chunk_byte_length = 0
+    exact_dir = manifest_path.parent / "exact-bars"
+    for index, descriptor in enumerate(exact_bar_descriptors):
+        if not isinstance(descriptor, dict):
+            raise ValueError("staged exact-bar descriptor is invalid")
+        payload = (exact_dir / f"{index:08d}.bin").read_bytes()
+        expected_length = descriptor.get("payload_byte_length")
+        expected_digest = descriptor.get("payload_digest")
+        if (
+            type(expected_length) is not int
+            or expected_length < 0
+            or len(payload) != expected_length
+            or not isinstance(expected_digest, str)
+            or hashlib.sha256(payload).hexdigest() != expected_digest
+        ):
+            raise ValueError(f"staged exact-bar chunk is corrupt: {index}")
+        exact_bar_chunk_byte_length += len(payload)
+        exact_bar_chunks.append({**descriptor, "payload_blob": payload})
+    declared_exact_bar_bytes = manifest.get("exact_bar_chunk_byte_length", 0)
+    if (
+        type(declared_exact_bar_bytes) is not int
+        or declared_exact_bar_bytes != exact_bar_chunk_byte_length
+    ):
+        raise ValueError("staged exact-bar byte length is inconsistent")
     manifest_bytes = canonical_json(sections)
     if (
         len(manifest_bytes) != int(manifest["manifest_byte_length"])
@@ -1090,6 +1151,7 @@ def read_staged_artifact(
         )
         != manifest["artifact_id"]
         or sum(len(payload) for payload in section_bytes.values())
+        + exact_bar_chunk_byte_length
         != int(manifest["artifact_byte_length"])
     ):
         raise ValueError("staged research artifact manifest is corrupt")
@@ -1111,6 +1173,8 @@ def read_staged_artifact(
         ),
         "sections": sections,
         "section_bytes": section_bytes,
+        "exact_bar_chunks": exact_bar_chunks,
+        "exact_bar_chunk_byte_length": exact_bar_chunk_byte_length,
         "summary": manifest["summary"],
         "project_id": manifest.get("project_id"),
         "source_job_id": manifest.get("job_id"),

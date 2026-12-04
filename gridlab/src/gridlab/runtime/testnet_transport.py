@@ -128,7 +128,9 @@ class RecordedTestnetTransport:
         if exchange.error is not None:
             raise exchange.error
         if exchange.response is None:
-            raise AssertionError(f"recorded exchange for {method} {path} has neither response nor error")
+            raise AssertionError(
+                f"recorded exchange for {method} {path} has neither response nor error"
+            )
         self.calls.append((method, path, query))
         return exchange.response
 
@@ -145,7 +147,9 @@ class UrllibTestnetRestTransport:
     def __init__(self, base_url: str = "https://testnet.binance.vision"):
         self.base_url = base_url
 
-    def _response_from_payload(self, status_code: int, headers: Mapping[str, Any] | None, payload: bytes) -> TestnetHttpResponse:
+    def _response_from_payload(
+        self, status_code: int, headers: Mapping[str, Any] | None, payload: bytes
+    ) -> TestnetHttpResponse:
         raw = payload.decode("utf-8", errors="replace")
         return TestnetHttpResponse(
             status_code=status_code,

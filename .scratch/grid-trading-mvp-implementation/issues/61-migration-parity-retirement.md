@@ -12,7 +12,7 @@ completed work in Results; 58 — Add the interactive grid and trade evidence
 explorer; 59 — Integrate comparison, robustness, and audit evidence; 60 — Record
 candidate decisions and prepare handoff.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Frontend target (Research Studio V2)
 
@@ -114,3 +114,91 @@ compatibility wrappers, warnings, unresolved risks, and whether the integration
 branch is ready for human review or broader merge/release verification. There is
 no automatic next implementation ticket; later Qualification work begins only
 under its own unblocked canonical ticket and authority.
+
+## Progress checkpoint (2026-12-04)
+
+**User direction update:** The user explicitly directs removal of the older
+GridLab interface and does not require V2 to align with Classic behavior or
+contracts. Classic-to-V2 parity is therefore no longer a cutover requirement.
+Validate V2 against its own accepted requirements, retain user data and the
+separate runtime work, and do not claim historical parity as the basis for
+retirement. This direction supersedes the parity requirements above.
+
+The Classic Research shell and its main components have been removed from the
+typed Studio; Research navigation opens V2 and Operations remains available.
+V2's unit suite passed 149 tests, the remaining typed Studio unit suite passed
+49 tests, and six isolated V2 browser checks passed with a synthetic backend.
+The complete baseline gate passed lock, version, and architecture checks but
+stopped at the static quality baseline, which reports formatting, lint, and
+typing findings across the integrated codebase. It did not reach later full
+test or browser stages. The ticket is not resolved or merged.
+
+Status remains **claimed and incomplete**. The first parity inventory is in
+`gridlab-studio/docs/research-v2-parity.md`; its unresolved rows do not authorize
+retirement or a main merge. A V2 read-only compatibility view now retrieves
+historical Experiments and Grid Lab jobs by exact family and ID without creating
+a project association. Classic links retain experiment job IDs, and Classic
+Grid Lab links to its V2 summary. Query-based read-only backend lookups preserve
+IDs containing `/`, and both generated API contracts include those routes.
+
+The V2 unit suite passed 148 tests. Five focused compatibility and analysis
+backend tests passed, including completed synthetic engine results and missing
+records. Six isolated browser tests passed against a real backend and temporary
+SQLite, covering synthetic historical records and cross-client project storage.
+V2 now exposes the existing candidate-scoped Ticket 16 job lifecycle, with
+identity checks and an exact-job cancellation route; five focused backend job
+tests passed, including a stale-ID HTTP rejection. These checks do not prove full
+Research workflow parity.
+The architecture checker and its full contract module pass after the shared
+panel constants and immutable Decimal scanner fixes. Classic Operations remains
+a deterministic, non-dispatching preview; it has not been migrated or qualified.
+
+The complete migration, all old/new behavioral comparisons, full browser
+workflow, repository-wide static/coverage gates, cleanup of independent nested
+legacy repositories, and main integration remain outstanding. Historical nested
+repositories contain uncommitted changes and data and must be preserved while
+their archival/removal is assessed. No ticket acceptance box is closed by this
+checkpoint, and no production holdout or runtime authority was granted.
+
+## Verification checkpoint (2026-12-04, capacity skipped)
+
+The user directed that no more 512-candidate workloads be run and that capacity
+qualification be skipped. The in-progress capacity benchmark was stopped; its
+partial work is not a qualification result. The existing capacity report is
+bound to earlier source and is stale after the replay-accounting fixes. The
+capacity guard therefore rejects fresh Search jobs, including small searches;
+the guard has not been bypassed. Full merge verification was not run because it
+can include workloads outside the user's requested limit.
+
+Two recorded BTCEUR candidates were replayed against the read-only June 2025
+development archive. Their stored economic results matched, and projection
+accounting was available. The static quality baseline passed, as did 23 focused
+venue-quantization and panel-identity tests. The isolated Ticket 60 synthetic
+browser checks passed two tests for decision persistence and immutable handoff;
+they do not prove a fresh production Search workflow. The ticket remains claimed
+and unmerged at this checkpoint pending a decision on the Search limitation.
+
+## Answer
+
+The user approved closing and merging with fresh Search blocked, directed that
+capacity qualification be skipped, and waived Classic-to-V2 parity. The
+superseded Classic Research interface was removed and Research navigation opens
+V2; Operations and the existing backend compatibility routes remain. The
+replay-accounting fix records a policy-suppressed replacement explicitly rather
+than treating it as an accepted order.
+
+The V2 unit and focused browser checks recorded above passed, as did the static
+quality baseline, focused accounting and persistence checks, two real
+development-only candidate replays, and two synthetic candidate-selection and
+handoff browser tests. The synthetic browser tests prove workflow persistence,
+not production research qualification. The complete merge gate and capacity
+qualification were not completed under the user's workload restriction.
+
+**Known operational limitation:** the capacity report predates the changed
+research engine, so the existing fail-closed guard blocks fresh Search planning
+and job creation. Do not treat the old 512-trial capacity envelope as qualified
+for this source. Restoring fresh Search requires a separately approved, truthful
+qualification approach; no safety guard or evidence requirement was bypassed.
+The retained backend compatibility routes can be removed only when their callers
+and historical records no longer require them. This closure does not qualify
+trading or grant runtime authority.

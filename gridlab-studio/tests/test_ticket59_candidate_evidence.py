@@ -52,6 +52,8 @@ from gridlab.research.panel_robustness import (
     REQUIRED_SECTIONS,
 )
 from gridlab.research.development_holdout import (
+    CONTRACT_SCHEMA,
+    DERIVATION_POLICY,
     HOLDOUT_MONTHS,
     ROLLING_FOLDS,
     TEST_MONTHS,
@@ -178,7 +180,8 @@ def _bind(
     trial_request = _trial_request(values)
     selection = selection or _selection()
     expected_engine = build_gridlab_run_job_identity(
-        trial_request, configuration, symbol=selection.symbol
+        trial_request, configuration, symbol=selection.symbol,
+        base_asset=selection.base_asset, quote_asset=selection.quote_asset,
     ).configuration
     search_job = search_job_override
     if search_job is None:
@@ -264,6 +267,15 @@ def test_fixed_mode_configuration_also_converts_with_engine_parity() -> None:
     effective["grid"]["adaptation_mode"] = "fixed"
     effective["grid"]["adaptive"] = False
     request = effective_spec_to_backtest_request(effective)
+    assert_engine_parity(effective, request)
+
+
+def test_asset_identity_fields_convert_with_engine_parity() -> None:
+    effective = _effective()
+    effective.update(symbol="BTCEUR", base_asset="BTC", quote_asset="EUR")
+    request = effective_spec_to_backtest_request(effective)
+    assert request.base_asset == "BTC"
+    assert request.quote_asset == "EUR"
     assert_engine_parity(effective, request)
 
 
@@ -774,6 +786,8 @@ def _synthetic_walk_forward_contract(symbol: str) -> dict[str, Any]:
     development_identity = f"{symbol}-development-data"
     range_identity = f"{symbol}-development-range"
     return {
+        "schema": CONTRACT_SCHEMA,
+        "policy": DERIVATION_POLICY,
         "source_origin_identity": f"synthetic-source-origin:{symbol}",
         "source_dataset_identity": development_identity,
         "source_range_identity": f"{symbol}-source-range",

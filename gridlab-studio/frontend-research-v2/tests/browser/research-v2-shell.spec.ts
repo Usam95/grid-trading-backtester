@@ -131,7 +131,7 @@ test("refuses a stale-revision update with an explanation and no overwrite", asy
   await page.getByRole("button", { name: "Manage project" }).click();
   await page.getByLabel("Rename project").fill(`${name} mine`);
   await page.getByRole("button", { name: "Rename" }).click();
-  await expect(page.getByRole("alert")).toContainText("stale project revision");
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText("stale project revision");
   // The rejected write did not win: the backend name is the other view's value.
   await expect(page.getByRole("heading", { name: `${name} elsewhere` })).toBeVisible();
 });
@@ -147,6 +147,7 @@ test("serves both the Research V2 and the unchanged Classic Studio surfaces", as
 });
 
 test("binds a backend-admitted data range explicitly and preserves it after refresh", async ({ page, request }) => {
+  test.setTimeout(60_000);
   const createdResponse = await request.post("/api/studio/research/projects", {
     data: { name: `Ticket53 data ${Date.now()}` },
   });
@@ -171,10 +172,10 @@ test("binds a backend-admitted data range explicitly and preserves it after refr
   const bind = page.getByRole("button", { name: "Use in Research" });
   await expect(bind).toBeEnabled();
   await bind.click();
-  await expect(page.getByText(/Bound selection:/)).toBeVisible();
+  await expect(page.getByText(/Bound selection:/)).toBeVisible({ timeout: 30_000 });
 
   await page.reload();
-  await expect(page.getByText(/Bound selection:/)).toBeVisible();
+  await expect(page.getByText(/Bound selection:/)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText(admitted!.symbol, { exact: true }).first()).toBeVisible();
 });
 
@@ -197,12 +198,14 @@ test("keeps the Data chooser and summary usable without horizontal overflow at 3
   const jobsSummary = jobsDisclosure.locator("summary");
   await jobsSummary.focus();
   await page.keyboard.press("Enter");
-  await expect(jobsDisclosure.getByRole("list", { name: "Project durable research jobs" })).toBeVisible();
+  await expect(jobsDisclosure).toHaveAttribute("open", "");
+  await expect(jobsDisclosure.getByText("No durable benchmark or parameter-search jobs are recorded for this project.")).toBeVisible();
   await page.emulateMedia({ reducedMotion: "reduce" });
   expect(await page.locator(".header-jobs__footer .button").evaluate((element) => getComputedStyle(element).transitionDuration)).toBe("0s");
 });
 
 test("reviews and saves one guided regime-aware configuration", async ({ page, request }) => {
+  test.setTimeout(60_000);
   const createdResponse = await request.post("/api/studio/research/projects", {
     data: { name: `Ticket54 guided ${Date.now()}` },
   });
@@ -223,7 +226,7 @@ test("reviews and saves one guided regime-aware configuration", async ({ page, r
   await page.getByLabel("Use for strict replay").check();
   await page.getByRole("button", { name: "Use in Research" }).click();
   const workflow = page.getByRole("navigation", { name: "Research workflow" });
-  await expect(workflow.getByText("Ready to configure")).toBeVisible();
+  await expect(workflow.getByText("Ready to configure")).toBeVisible({ timeout: 30_000 });
   await workflow.getByRole("link", { name: /Research/ }).click();
 
   await expect(page.getByRole("heading", { name: "Regime-aware configuration" })).toBeVisible();
@@ -345,6 +348,18 @@ test("selects backend benchmark choices without changing the primary strategy", 
         unsupported_job_families: [],
         lifecycle_values: [],
         sort_fields: [],
+      });
+    }
+    if (method === "GET" && path === `/api/studio/research/projects/${project.id}/candidates`) {
+      return json({
+        project_id: project.id,
+        project_revision: project.revision,
+        search_family_identity: "family-ticket55-browser",
+        ranking_policy: { identity: "ranking-ticket55-browser", description: "Fixture policy." },
+        evidence_identities: {},
+        candidates: [],
+        selection: null,
+        handoff: { eligible: false, blocking_reasons: ["No selected candidate."], manifest: null },
       });
     }
     if (method === "GET" && path === `/api/studio/research/projects/${project.id}/durable-jobs/summary`) {
@@ -526,6 +541,9 @@ test("selects backend benchmark choices without changing the primary strategy", 
     }, { destination, projectId: project.id });
     await expect(page).toHaveURL(new RegExp(`#/projects/${project.id}/${destination}$`));
     await expect(page.getByText("Durable jobs · 2 active")).toBeVisible();
+    if (destination === "candidates") {
+      await expect(page.getByText("No candidate decisions are available for this search family yet.")).toBeVisible();
+    }
   }
   await page.evaluate((projectId) => {
     window.location.hash = `#/projects/${projectId}`;

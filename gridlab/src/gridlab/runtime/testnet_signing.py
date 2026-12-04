@@ -19,7 +19,7 @@ class TestnetSigningError(ValueError):
     pass
 
 
-TestnetSigningError.__test__ = False
+setattr(TestnetSigningError, "__test__", False)
 
 
 _SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]+$")
@@ -111,6 +111,7 @@ def order_request_params(
         raise TestnetSigningError("order notional exceeds the venue maximum")
 
     is_aggressive = _is_aggressive_order(intent.order_style)
+    extra: tuple[tuple[str, str], ...]
     if is_aggressive:
         if not aggressive_allowed:
             raise TestnetSigningError("aggressive order styles are not permitted")
@@ -168,5 +169,7 @@ def _validate_symbol(symbol: str) -> None:
 
 
 def _validate_client_order_id(client_order_id: str) -> None:
-    if not 1 <= len(client_order_id) <= 36 or not _CLIENT_ORDER_ID_PATTERN.fullmatch(client_order_id):
+    if not 1 <= len(client_order_id) <= 36 or not _CLIENT_ORDER_ID_PATTERN.fullmatch(
+        client_order_id
+    ):
         raise TestnetSigningError("client order id must be 1..36 characters of [A-Za-z0-9_-]")

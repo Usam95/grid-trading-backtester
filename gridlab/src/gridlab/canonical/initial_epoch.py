@@ -606,8 +606,8 @@ def _evaluate_principal(
             * quantities_by_rung[left.index]
             * (Decimal("1") + configuration.maker_fee.decimal)
         )
-        sell_proceeds = right.sell_price.decimal * acquired * (
-            Decimal("1") - configuration.maker_fee.decimal
+        sell_proceeds = (
+            right.sell_price.decimal * acquired * (Decimal("1") - configuration.maker_fee.decimal)
         )
         net_margin = sell_proceeds - buy_cost - execution_allowance - safety_margin
         positive = net_margin > 0
@@ -857,9 +857,7 @@ def derive_initial_epoch(
             venue_rules.tick_size.decimal,
             side=Side.SELL,
         )
-        quantized_price = (
-            sell_price if provisional_role == "SELL" else buy_price
-        )
+        quantized_price = sell_price if provisional_role == "SELL" else buy_price
         role = (
             "INACTIVE"
             if quantized_price == activation_price.decimal

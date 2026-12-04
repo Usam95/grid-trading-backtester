@@ -76,6 +76,7 @@ def test_baseline_has_one_operator_entry_point_and_inspectable_contracts() -> No
     assert set(baseline["checks"]) == {
         "dependency_cycles",
         "forbidden_imports",
+        "forbidden_legacy_references",
         "process_global_mutable_trading_state",
     }
     quality = json.loads(quality_baseline.read_text(encoding="utf-8"))
@@ -130,3 +131,79 @@ def test_architecture_analysis_detects_critical_and_studio_mutable_state() -> No
         assert _mutable_state_assignments(tree, "backend.runtime") == [
             "backend.runtime: module-level mutable active_orders"
         ]
+
+
+def test_architecture_analysis_exempts_only_imported_decimal_literal_calls() -> None:
+    decimal_literal = ast.parse("from decimal import Decimal as D\nMINIMUM = D('0.01')")
+    assert _mutable_state_assignments(decimal_literal, "gridlab.execution.rules") == []
+
+    dynamic_decimal = ast.parse(
+        "from decimal import Decimal\nMINIMUM = Decimal(make_value())"
+    )
+    assert _mutable_state_assignments(dynamic_decimal, "gridlab.execution.rules") == [
+        "gridlab.execution.rules: module-level mutable MINIMUM"
+    ]
+
+    mutable_argument = ast.parse("from decimal import Decimal\nMINIMUM = Decimal([1])")
+    assert _mutable_state_assignments(mutable_argument, "gridlab.execution.rules") == [
+        "gridlab.execution.rules: module-level mutable MINIMUM"
+    ]
+
+    unimported_decimal = ast.parse("MINIMUM = Decimal('0.01')")
+    assert _mutable_state_assignments(
+        unimported_decimal, "gridlab.execution.rules"
+    ) == ["gridlab.execution.rules: module-level mutable MINIMUM"]
+
+    reassigned_decimal = ast.parse(
+        "from decimal import Decimal\nDecimal = lambda value: []\nORDERS = Decimal('1')"
+    )
+    assert _mutable_state_assignments(
+        reassigned_decimal, "gridlab.execution.rules"
+    ) == ["gridlab.execution.rules: module-level mutable ORDERS"]
+
+    reassigned_module = ast.parse(
+        "import decimal\ndecimal = object()\nORDERS = decimal.Decimal('1')"
+    )
+    assert _mutable_state_assignments(reassigned_module, "gridlab.execution.rules") == [
+        "gridlab.execution.rules: module-level mutable decimal",
+        "gridlab.execution.rules: module-level mutable ORDERS",
+    ]
+
+    control_flow_reassignment = ast.parse(
+        "from decimal import Decimal\n"
+        "if enabled:\n    Decimal = factory\n"
+        "ORDERS = Decimal('1')"
+    )
+    assert _mutable_state_assignments(
+        control_flow_reassignment, "gridlab.execution.rules"
+    ) == ["gridlab.execution.rules: module-level mutable ORDERS"]
+
+    competing_import = ast.parse(
+        "from decimal import Decimal\n"
+        "from unrelated import Decimal\n"
+        "ORDERS = Decimal('1')"
+    )
+    assert _mutable_state_assignments(competing_import, "gridlab.execution.rules") == [
+        "gridlab.execution.rules: module-level mutable ORDERS"
+    ]
+
+    wildcard_import = ast.parse(
+        "from decimal import Decimal\nfrom unrelated import *\nORDERS = Decimal('1')"
+    )
+    assert _mutable_state_assignments(wildcard_import, "gridlab.execution.rules") == [
+        "gridlab.execution.rules: module-level mutable ORDERS"
+    ]
+
+    module_alias = ast.parse("import decimal as dec\nORDERS = dec.Decimal('1')")
+    assert _mutable_state_assignments(module_alias, "gridlab.execution.rules") == [
+        "gridlab.execution.rules: module-level mutable ORDERS"
+    ]
+
+    module_attribute_reassignment = ast.parse(
+        "from decimal import Decimal\n"
+        "Decimal.from_float = factory\n"
+        "ORDERS = Decimal('1')"
+    )
+    assert _mutable_state_assignments(
+        module_attribute_reassignment, "gridlab.execution.rules"
+    ) == ["gridlab.execution.rules: module-level mutable ORDERS"]

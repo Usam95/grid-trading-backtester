@@ -22,6 +22,7 @@ from gridlab.research.development_holdout import (
 )
 from gridlab.research.execution_policy import require_conservative_fill_mode
 from gridlab.research.parameter_space import APPROVED_RESEARCH_PARAMETER_PATHS
+from gridlab.research.panel_constants import PANEL_SYMBOLS, REQUIRED_PANEL_SYMBOLS
 
 
 def _canonical(value: Any) -> str:
@@ -49,8 +50,7 @@ def development_search_binding_identity(search: Any) -> str | None:
     )
     if (
         search.get("classification") != "development_search"
-        or search.get("candidate_pool_source")
-        != "normalized_search_parameter_space/v1"
+        or search.get("candidate_pool_source") != "normalized_search_parameter_space/v1"
         or any(not isinstance(search.get(field), str) or not search[field] for field in fields)
     ):
         return None
@@ -63,8 +63,9 @@ def candidate_evaluation_key(evaluation: dict[str, Any]) -> tuple[int, float, st
     """Rank finite objective scores first, then use canonical parameters."""
     parameters = evaluation.get("parameters")
     parameters = parameters if isinstance(parameters, dict) else {}
+    raw_score = evaluation.get("score")
     try:
-        score = float(evaluation.get("score"))
+        score = float(raw_score) if raw_score is not None else float("nan")
     except (TypeError, ValueError):
         score = float("nan")
     if evaluation.get("status") == "INVALID_CONFIGURATION":
@@ -91,8 +92,11 @@ def fold_selection_decision_identity(
             "selection_policy_identity": selection_policy_identity,
             "candidate_evaluations": candidate_evaluations,
             "selected_params": selected_params,
-            **({"effective_configuration_identity": effective_configuration_identity}
-               if effective_configuration_identity is not None else {}),
+            **(
+                {"effective_configuration_identity": effective_configuration_identity}
+                if effective_configuration_identity is not None
+                else {}
+            ),
         },
     )
 
@@ -163,9 +167,7 @@ def _artifact_identity_valid(evidence: dict[str, Any]) -> tuple[bool, str]:
     return True, "artifact content identity matches"
 
 
-def _methodology_identity_valid(
-    methodology: dict[str, Any], *, identity_kind: str
-) -> bool:
+def _methodology_identity_valid(methodology: dict[str, Any], *, identity_kind: str) -> bool:
     identity = methodology.get("identity")
     if not isinstance(identity, str) or not identity:
         return False
@@ -257,9 +259,7 @@ def _valid_rolling_folds(
         contract.get("schema") != expected_window["schema"]
         or contract.get("policy") != DERIVATION_POLICY
         or development_end
-        != add_months(
-            development_start, expected_window["geometry"]["development_months"]
-        )
+        != add_months(development_start, expected_window["geometry"]["development_months"])
     ):
         return False, "walk-forward contract does not preserve the versioned development calendar"
     holdout_start = _time(locked_holdout.get("start"))
@@ -269,7 +269,10 @@ def _valid_rolling_folds(
         or holdout_end != add_months(development_end, HOLDOUT_MONTHS)
         or locked_holdout.get("required_months") != HOLDOUT_MONTHS
     ):
-        return False, "locked holdout must begin at the development boundary and preserve its versioned range"
+        return (
+            False,
+            "locked holdout must begin at the development boundary and preserve its versioned range",
+        )
     if (
         locked_holdout.get("values_read") is not False
         or locked_holdout.get("values_exposed") is not False
@@ -296,8 +299,7 @@ def _valid_rolling_folds(
         if (
             source.get("start") != development_start.isoformat()
             or source.get("end_exclusive") != holdout_end.isoformat()
-            or source.get("dataset_identity")
-            not in (None, development_dataset_identity)
+            or source.get("dataset_identity") not in (None, development_dataset_identity)
             or source_dataset_identity != development_dataset_identity
             or source.get("sequence_identity") not in (None, development_sequence_identity)
             or contract.get("source_sequence_identity") != development_sequence_identity
@@ -315,12 +317,14 @@ def _valid_rolling_folds(
                 for key in ("dataset_identity", "range_identity", "sequence_identity")
             )
         ):
-            return False, "development-only walk-forward identities or sealed holdout boundary are invalid"
+            return (
+                False,
+                "development-only walk-forward identities or sealed holdout boundary are invalid",
+            )
     elif isinstance(source_dataset_identity, str) and source_dataset_identity:
         interval = str(contract.get("interval") or "unknown")
         derivation_policy = str(
-            contract.get("derivation_policy")
-            or "calendar-slice-from-walk-forward-fold-geometry/v1"
+            contract.get("derivation_policy") or "calendar-slice-from-walk-forward-fold-geometry/v1"
         )
         expected_source_range = content_identity(
             "development-holdout-source-range/v1",
@@ -333,7 +337,10 @@ def _valid_rolling_folds(
             },
         )
         if source_range_identity != expected_source_range:
-            return False, "development/holdout source-range identity does not match its calendar boundary"
+            return (
+                False,
+                "development/holdout source-range identity does not match its calendar boundary",
+            )
         holdout_reference = {
             "source_dataset_identity": source_dataset_identity,
             "source_range_identity": expected_source_range,
@@ -371,7 +378,10 @@ def _valid_rolling_folds(
             or selection.get("candidate_pool_result_independent") is not True
             or selection.get("qualified_for_independent_oos") is not True
         ):
-            return False, f"fold {expected_fold} has selection exposure or is not qualified for independent evidence"
+            return (
+                False,
+                f"fold {expected_fold} has selection exposure or is not qualified for independent evidence",
+            )
         if (
             selection.get("candidate_count") != len(candidate_pool)
             or selection.get("parameter_space_identity") != candidate_space_identity
@@ -387,7 +397,10 @@ def _valid_rolling_folds(
         fold_configuration = selection.get("fold_configuration")
         evaluation_base = base_configuration
         if calibration != expected_calibration:
-            return False, f"fold {expected_fold} calibration policy does not match the sealed selection policy"
+            return (
+                False,
+                f"fold {expected_fold} calibration policy does not match the sealed selection policy",
+            )
         if calibration == "training_first_close_margin_10pct/v1":
             if not isinstance(fold_configuration, dict):
                 return False, f"fold {expected_fold} calibration configuration is missing"
@@ -407,7 +420,11 @@ def _valid_rolling_folds(
                 {key: value for key, value in fold_configuration.items() if key != "grid"}
                 != {key: value for key, value in base_configuration.items() if key != "grid"}
                 or {key: value for key, value in fold_grid.items() if key not in {"lower", "upper"}}
-                != {key: value for key, value in original_grid.items() if key not in {"lower", "upper"}}
+                != {
+                    key: value
+                    for key, value in original_grid.items()
+                    if key not in {"lower", "upper"}
+                }
                 or not isinstance(fold_grid.get("lower"), (int, float))
                 or not isinstance(fold_grid.get("upper"), (int, float))
                 or not math.isfinite(fold_grid["lower"])
@@ -417,7 +434,11 @@ def _valid_rolling_folds(
             ):
                 return False, f"fold {expected_fold} calibration changes undeclared assumptions"
             evaluation_base = fold_configuration
-        elif calibration is not None or fold_configuration is not None or selection.get("fold_calibration_anchor") is not None:
+        elif (
+            calibration is not None
+            or fold_configuration is not None
+            or selection.get("fold_calibration_anchor") is not None
+        ):
             return False, f"fold {expected_fold} calibration policy is invalid"
         if not isinstance(evaluations, list) or len(evaluations) != len(candidate_pool):
             return False, f"fold {expected_fold} is missing its declared candidate evaluations"
@@ -426,8 +447,14 @@ def _valid_rolling_folds(
             for item in evaluations
             if isinstance(item, dict) and isinstance(item.get("parameters"), dict)
         ]
-        if len(evaluation_parameters) != len(evaluations) or set(evaluation_parameters) != unique_pool:
-            return False, f"fold {expected_fold} evaluations do not match the declared candidate pool"
+        if (
+            len(evaluation_parameters) != len(evaluations)
+            or set(evaluation_parameters) != unique_pool
+        ):
+            return (
+                False,
+                f"fold {expected_fold} evaluations do not match the declared candidate pool",
+            )
         for evaluation in evaluations:
             if not isinstance(evaluation, dict) or not isinstance(
                 evaluation.get("parameters"), dict
@@ -444,16 +471,26 @@ def _valid_rolling_folds(
                     or evaluation.get("score") is not None
                     or failures != [expected_failure]
                 ):
-                    return False, f"fold {expected_fold} misclassifies an invalid candidate configuration"
+                    return (
+                        False,
+                        f"fold {expected_fold} misclassifies an invalid candidate configuration",
+                    )
             elif status != "COMPLETED" or failures not in (None, []):
-                return False, f"fold {expected_fold} candidate evaluation outcome is missing or invalid"
+                return (
+                    False,
+                    f"fold {expected_fold} candidate evaluation outcome is missing or invalid",
+                )
         finite_scores = 0
         for evaluation in evaluations:
             if not isinstance(evaluation, dict):
                 return False, f"fold {expected_fold} has a malformed candidate evaluation"
             score = evaluation.get("score")
             try:
-                finite = not isinstance(score, bool) and math.isfinite(float(score))
+                finite = (
+                    score is not None
+                    and not isinstance(score, bool)
+                    and math.isfinite(float(score))
+                )
             except (TypeError, ValueError):
                 finite = False
             finite_scores += int(finite)
@@ -492,22 +529,25 @@ def _valid_rolling_folds(
         assert training_end is not None
         assert test_start is not None
         assert test_end is not None
-        expected_train_start = add_months(
-            first_training_start, (expected_fold - 1) * TEST_MONTHS
-        )
+        expected_train_start = add_months(first_training_start, (expected_fold - 1) * TEST_MONTHS)
         if (
             training_start != expected_train_start
             or training_end != add_months(training_start, TRAIN_MONTHS)
             or test_start != training_end
             or test_end != add_months(test_start, TEST_MONTHS)
         ):
-            return False, f"fold {expected_fold} does not match the versioned training/test calendar geometry"
+            return (
+                False,
+                f"fold {expected_fold} does not match the versioned training/test calendar geometry",
+            )
         if training_end > test_start:
             return False, f"fold {expected_fold} training includes later test data"
         if training_start < development_start or test_end > development_end:
             return False, f"fold {expected_fold} falls outside its declared development range"
+        if not isinstance(training_id, dict) or not isinstance(test_id, dict):
+            return False, f"fold {expected_fold} is missing train/test data identities"
         for data_identity in (training_id, test_id):
-            if not isinstance(data_identity, dict) or not all(
+            if not all(
                 isinstance(data_identity.get(field), str) and data_identity[field]
                 for field in ("dataset_identity", "range_identity")
             ):
@@ -532,7 +572,10 @@ def _valid_rolling_folds(
             training_id.get("range_identity") != expected_training_range
             or test_id.get("range_identity") != expected_test_range
         ):
-            return False, f"fold {expected_fold} range identities do not match its development boundaries"
+            return (
+                False,
+                f"fold {expected_fold} range identities do not match its development boundaries",
+            )
         if (
             selection.get("training_data_identity") != training_id["dataset_identity"]
             or selection.get("test_data_identity") != test_id["dataset_identity"]
@@ -545,7 +588,8 @@ def _valid_rolling_folds(
             candidate_evaluations=evaluations,
             selected_params=selected_params,
             effective_configuration_identity=selection.get("selected_configuration_identity")
-            if calibration else None,
+            if calibration
+            else None,
         )
         if selection.get("decision_identity") != expected_decision_identity:
             return False, f"fold {expected_fold} selection decision identity is invalid"
@@ -565,9 +609,7 @@ def _ticket16_independent(
     ):
         return False, "Ticket 16 methodology identity is missing or invalid"
     window_contract = evidence.get("data_window_contract")
-    valid, reason = _valid_rolling_folds(
-        evidence.get("folds"), methodology, window_contract
-    )
+    valid, reason = _valid_rolling_folds(evidence.get("folds"), methodology, window_contract)
     if not valid:
         return False, reason
     window_contract = window_contract if isinstance(window_contract, dict) else {}
@@ -582,10 +624,12 @@ def _ticket16_independent(
         != identity.get("execution_configuration_identity")
         or bindings.get("development_dataset_identity")
         != identity.get("development_dataset_identity")
-        or bindings.get("development_dataset_identity")
-        != development.get("dataset_identity")
+        or bindings.get("development_dataset_identity") != development.get("dataset_identity")
     ):
-        return False, "Ticket 16 candidate and development identities are not bound to its methodology"
+        return (
+            False,
+            "Ticket 16 candidate and development identities are not bound to its methodology",
+        )
     independent = methodology.get("independent_oos_evidence")
     if not isinstance(independent, dict):
         return False, "independent out-of-sample classification is missing"
@@ -600,7 +644,9 @@ def _ticket16_independent(
         or independent.get("selection_policy_identity")
         != methodology["selection_policy"].get("identity")
     ):
-        return False, str(independent.get("reason") or "Ticket 16 evidence is not independently selected")
+        return False, str(
+            independent.get("reason") or "Ticket 16 evidence is not independently selected"
+        )
     return True, reason
 
 
@@ -632,8 +678,6 @@ def independent_fold_local_evidence(
     panel = evidence.get("panel")
     if not isinstance(panel, dict):
         return False, "Ticket 17 panel evidence is missing"
-    from gridlab.research.panel_robustness import PANEL_SYMBOLS, REQUIRED_PANEL_SYMBOLS
-
     canonical = panel.get("canonical_panel_symbols")
     proposed = panel.get("proposed_symbol")
     breadth = panel.get("breadth_rule")
@@ -645,7 +689,10 @@ def independent_fold_local_evidence(
         else []
     )
     if (
-        canonical != list(PANEL_SYMBOLS)
+        not isinstance(canonical, list)
+        or not isinstance(proposed, str)
+        or not proposed
+        or canonical != list(PANEL_SYMBOLS)
         or len(set(canonical)) != len(PANEL_SYMBOLS)
         or evaluation_symbols != expected_symbols
         or panel.get("symbols") != expected_symbols
@@ -657,9 +704,7 @@ def independent_fold_local_evidence(
     proposed_contract = panel_contracts.get(proposed)
     proposed_contract = proposed_contract if isinstance(proposed_contract, dict) else {}
     proposed_development = proposed_contract.get("development")
-    proposed_development = (
-        proposed_development if isinstance(proposed_development, dict) else {}
-    )
+    proposed_development = proposed_development if isinstance(proposed_development, dict) else {}
     if (
         not isinstance(binding.get("execution_configuration_identity"), str)
         or not binding.get("execution_configuration_identity")
@@ -672,7 +717,10 @@ def independent_fold_local_evidence(
         or binding.get("development_dataset_identity")
         != proposed_development.get("dataset_identity")
     ):
-        return False, "Ticket 17 candidate and development identities are not bound to its methodology"
+        return (
+            False,
+            "Ticket 17 candidate and development identities are not bound to its methodology",
+        )
 
     by_symbol: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -688,11 +736,10 @@ def independent_fold_local_evidence(
     methodology_rows = methodology.get("symbol_results")
     if not isinstance(methodology_rows, list) or len(methodology_rows) != len(expected_symbols):
         return False, "Ticket 17 methodology omits per-symbol evidence identities"
-    methodology_by_symbol = {
-        item.get("symbol"): item
-        for item in methodology_rows
-        if isinstance(item, dict) and isinstance(item.get("symbol"), str)
-    }
+    methodology_by_symbol: dict[str, dict[str, Any]] = {}
+    for item in methodology_rows:
+        if isinstance(item, dict) and isinstance(item.get("symbol"), str):
+            methodology_by_symbol[item["symbol"]] = item
     if list(methodology_by_symbol) != expected_symbols:
         return False, "Ticket 17 methodology symbol identities do not match the panel"
 
@@ -716,19 +763,15 @@ def independent_fold_local_evidence(
             not isinstance(nested_identity, dict)
             or not isinstance(nested_identity.get("artifact_id"), str)
             or nested_identity.get("artifact_id")
-            != methodology_by_symbol.get(symbol, {}).get("walk_forward_artifact_identity")
+            != methodology_by_symbol[symbol].get("walk_forward_artifact_identity")
         ):
             details[symbol] = "Ticket 17 walk-forward artifact identity is missing or mismatched"
             continue
         folds = (walk_forward.get("rolling_primary") or {}).get("folds")
         nested_contract = walk_forward.get("data_window_contract")
-        valid, reason = _valid_rolling_folds(
-            folds, nested_method, nested_contract
-        )
+        valid, reason = _valid_rolling_folds(folds, nested_method, nested_contract)
         nested_independent = nested_method.get("independent_oos_evidence")
-        nested_independent = (
-            nested_independent if isinstance(nested_independent, dict) else {}
-        )
+        nested_independent = nested_independent if isinstance(nested_independent, dict) else {}
         summary_row = methodology_by_symbol[symbol]
         expected_reason = (
             nested_independent.get("reason")
@@ -747,7 +790,10 @@ def independent_fold_local_evidence(
             or summary_row.get("selection_policy_identity")
             != nested_independent.get("selection_policy_identity")
         ):
-            return False, f"Ticket 17 methodology summary for {symbol} does not match its walk-forward evidence"
+            return (
+                False,
+                f"Ticket 17 methodology summary for {symbol} does not match its walk-forward evidence",
+            )
         if (
             valid
             and nested_independent.get("classification") == "independent_out_of_sample_evidence"
@@ -757,9 +803,13 @@ def independent_fold_local_evidence(
         ):
             eligible_symbols.append(symbol)
         else:
-            details[symbol] = reason if not valid else str(
-                (nested_independent or {}).get("reason")
-                or "nested independent methodology is ineligible"
+            details[symbol] = (
+                reason
+                if not valid
+                else str(
+                    (nested_independent or {}).get("reason")
+                    or "nested independent methodology is ineligible"
+                )
             )
 
     eligible_canonical = [symbol for symbol in PANEL_SYMBOLS if symbol in eligible_symbols]
@@ -776,11 +826,13 @@ def independent_fold_local_evidence(
     if (
         breadth.get("symbols_passing") != len(economic_canonical)
         or breadth.get("proposed_symbol_passing") is not economic_proposed
-        or breadth.get("passed") is not (
-            len(economic_canonical) >= REQUIRED_PANEL_SYMBOLS and economic_proposed
-        )
+        or breadth.get("passed")
+        is not (len(economic_canonical) >= REQUIRED_PANEL_SYMBOLS and economic_proposed)
     ):
-        return False, "Ticket 17 economic breadth summary does not match per-symbol economic results"
+        return (
+            False,
+            "Ticket 17 economic breadth summary does not match per-symbol economic results",
+        )
     independent = methodology.get("independent_oos_evidence")
     expected_classification = (
         "independent_out_of_sample_evidence"
@@ -800,8 +852,7 @@ def independent_fold_local_evidence(
     ):
         detail = "; ".join(f"{key}: {value}" for key, value in sorted(details.items()))
         return False, (
-            "Ticket 17 aggregate methodology does not match its symbol evidence. "
-            + detail
+            "Ticket 17 aggregate methodology does not match its symbol evidence. " + detail
         ).strip()
 
     joint_canonical = [
@@ -836,4 +887,7 @@ def independent_fold_local_evidence(
             "Ticket 17 independent rolling methodology passed; its separate "
             "joint methodology/economic candidate gate did not pass"
         )
-    return True, "Ticket 17 required panel symbols and proposed symbol have independent rolling folds"
+    return (
+        True,
+        "Ticket 17 required panel symbols and proposed symbol have independent rolling folds",
+    )

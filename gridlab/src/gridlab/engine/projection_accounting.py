@@ -14,14 +14,17 @@ from decimal import Decimal
 from gridlab.accounting import (
     AllocationProjection,
     ManagedOrderState,
+    ReplacementSuppressionEvidence,
     allocation_funding_batch,
     apply_posting_batch,
     bind_paired_order_batch,
     bind_replacement_order_batch,
+    suppress_replacement_order_batch,
     cumulative_grid_fill_batch,
     managed_order_state_batch,
     spot_fill_batch,
 )
+from gridlab.canonical._identity import content_identity
 from gridlab.canonical.events import DomainTime
 from gridlab.canonical.values import ExactDecimal
 from gridlab.core.actions import GridOrderIntent
@@ -75,6 +78,9 @@ class GridProjectionAccounting:
         self._fill_sequence = 0
         self._bootstrap_lot_id: str | None = None
         self._accepted_managed_order_ids: set[str] = set()
+        self._bar_fill_ids: dict[int, list[str]] = {}
+        self._action_batch_bar_index: int | None = None
+        self._action_batch_fill_ids: tuple[str, ...] = ()
 
     @property
     def decision_snapshot(self) -> AllocationProjection | None:
@@ -238,8 +244,6 @@ class GridProjectionAccounting:
                 fixed_quote_principal = float(replacement.fixed_quote_principal)
                 fixed_quote_principal_exact = replacement.fixed_quote_principal
             else:
-                if self._effective_unbound_orders():
-                    self._mark_unavailable("unbound_paired_order_obligation")
                 self._apply(
                     managed_order_state_batch(
                         run_id=self.context.run_id,
@@ -255,9 +259,7 @@ class GridProjectionAccounting:
                         base_asset=self.context.base_asset,
                         quote_asset=self.context.quote_asset,
                         requested_base_quantity=_exact_float(order.qty),
-                        fixed_quote_principal=_exact_decimal(
-                            fixed_quote_principal_exact
-                        ),
+                        fixed_quote_principal=_exact_decimal(fixed_quote_principal_exact),
                         paired_rung_id=intent.paired_rung_id,
                         paired_price=_exact_float(intent.paired_price),
                         venue_quantity_step=quantity_step,
@@ -311,6 +313,7 @@ class GridProjectionAccounting:
             return
 
         self._fill_sequence += 1
+        fill_id = f"fill:{fill.order_id}:{self._fill_sequence}"
         self._apply(
             cumulative_grid_fill_batch(
                 run_id=self.context.run_id,
@@ -327,13 +330,16 @@ class GridProjectionAccounting:
                 fee_asset=fill.fee_asset,
                 fee_quantity=_exact_float(fill.fee),
                 order_id=fill.order_id,
-                fill_id=f"fill:{fill.order_id}:{self._fill_sequence}",
+                fill_id=fill_id,
                 lot_id=provenance.lot_id,
                 origin_epoch_id=provenance.grid_plan_epoch_id,
                 order_state=ManagedOrderState.FILLED,
                 paired_obligation_id=provenance.paired_obligation_id,
+                source_bar_index=fill.bar_index,
             )
         )
+        if self.available:
+            self._bar_fill_ids.setdefault(fill.bar_index, []).append(fill_id)
 
     def bootstrap_fill(self, fill: Fill) -> None:
         if not self.available:
@@ -402,6 +408,75 @@ class GridProjectionAccounting:
         if replacement_is_expected:
             self._mark_unavailable("grid_order_rejected")
 
+    def begin_order_batch(self, bar_index: int) -> None:
+        self._action_batch_bar_index = bar_index
+        self._action_batch_fill_ids = tuple(self._bar_fill_ids.get(bar_index, ()))
+
+    def suppress_replacement(self, intent, *, event_time: DomainTime) -> None:
+        if not self.available:
+            return
+        if intent.bar_index != self._action_batch_bar_index or not self._action_batch_fill_ids:
+            self._mark_unavailable("replacement_suppression_outside_causal_action_batch")
+            return
+        fills = [
+            item
+            for item in self.projection.fills
+            if item.order_id == intent.causal_order_id
+            and item.fill_id in self._action_batch_fill_ids
+            and item.side == "SELL"
+            and item.paired_obligation_id is not None
+        ]
+        if len(fills) != 1:
+            self._mark_unavailable("replacement_suppression_causal_fill_missing_or_ambiguous")
+            return
+        fill = fills[0]
+        cycle = next(
+            (
+                item
+                for item in self.projection.completed_cycles
+                if item.pair_obligation_id == fill.paired_obligation_id
+            ),
+            None,
+        )
+        if cycle is None:
+            self._mark_unavailable("replacement_suppression_cycle_missing")
+            return
+        position = self._next_position
+        evidence = ReplacementSuppressionEvidence(
+            cycle_id=cycle.cycle_id,
+            replacement_order_id=cycle.replacement_order_id,
+            causal_fill_id=fill.fill_id,
+            causal_order_id=intent.causal_order_id,
+            grid_plan_epoch_id=intent.grid_plan_epoch_id,
+            policy_decision_id=intent.policy_decision_id,
+            policy_id=intent.policy_id,
+            reason=intent.reason,
+            observed_state=intent.observed_state,
+            classifier_version=intent.classifier_version,
+            policy_config_id=intent.policy_config_id,
+            snapshot_identity=intent.snapshot_identity,
+            bar_index=intent.bar_index,
+            action_batch_id=content_identity(
+                "strategy-action-batch/v1",
+                {
+                    "bar_index": intent.bar_index,
+                    "fill_ids": tuple(sorted(self._action_batch_fill_ids)),
+                },
+            ),
+            action_batch_fill_ids=self._action_batch_fill_ids,
+            processing_position=position,
+        )
+        self._apply(
+            suppress_replacement_order_batch(
+                run_id=self.context.run_id,
+                allocation_id=self.context.allocation_id,
+                source_event_id=f"engine:suppress:{cycle.cycle_id}:{fill.fill_id}",
+                event_time=event_time,
+                processing_position=position,
+                evidence=evidence,
+            )
+        )
+
     def unprovenanced_fill(self, fill: Fill) -> None:
         del fill
         self._mark_unavailable("unprovenanced_inventory_changing_fill")
@@ -409,9 +484,16 @@ class GridProjectionAccounting:
     def no_candles(self) -> None:
         self._mark_unavailable("no_candles_executed")
 
-    def finalize(self) -> None:
+    def end_order_batch(self) -> None:
+        """Validate pending order bindings after one strategy action batch."""
+
         if self.available and self._effective_unbound_orders():
             self._mark_unavailable("unbound_paired_order_obligation")
+        self._action_batch_bar_index = None
+        self._action_batch_fill_ids = ()
+
+    def finalize(self) -> None:
+        self.end_order_batch()
 
     def _effective_unbound_orders(self) -> tuple[str, ...]:
         effective_states = {

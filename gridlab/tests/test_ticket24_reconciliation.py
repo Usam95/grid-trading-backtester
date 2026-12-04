@@ -18,6 +18,8 @@ from gridlab.runtime import (
     ReconciliationStopState,
     SQLiteModeIsolatedRuntime,
     VenueOrderState,
+    OperatorCommandKind,
+    OperatorCommandRequest,
 )
 from gridlab.runtime.reconciliation import ReconciliationMateriality, ReconciliationResolution
 from gridlab.runtime.isolated import RuntimePhase
@@ -29,6 +31,39 @@ def make_runtime(tmp_path, *, seed=None, **policy_changes):
         seed=seed or f.runtime_seed(),
         ingress_policy=f.ingress_policy(**policy_changes),
     )
+
+
+def test_operator_command_reconciliation_retains_persisted_idempotency_facts(tmp_path):
+    isolated = make_runtime(tmp_path)
+    requested_at = DomainTime(f.BOUNDARY + timedelta(seconds=2))
+    request = OperatorCommandRequest(
+        schema_version="operator-command-request/v1",
+        kind=OperatorCommandKind.PAUSE,
+        operator_id="operator-reconcile",
+        environment="fake",
+        run_id=isolated.projection().run_id,
+        idempotency_key="reconcile-key-1",
+        nonce="reconcile-nonce-1",
+        requested_at=requested_at,
+        expires_at=DomainTime(requested_at.value + timedelta(minutes=1)),
+    )
+    receipt = isolated.admit_operator_command(request, admitted_at=requested_at)
+    assert receipt.admitted
+
+    record = isolated.operator_commands()[0]
+    assert record.idempotency_key == "reconcile-key-1"
+    assert record.nonce == "reconcile-nonce-1"
+
+    case = isolated.reconciliation_case(
+        evaluated_at=DomainTime(requested_at.value + timedelta(seconds=1))
+    )
+    commands = next(
+        section for section in case.sections
+        if section.kind is ReconciliationSectionKind.COMMANDS
+    )
+    facts = dict(commands.items[0].expected_fact)
+    assert facts["idempotency_key"] == "reconcile-key-1"
+    assert facts["nonce"] == "reconcile-nonce-1"
 
 
 def test_reconciliation_case_exposes_complete_sections_and_structured_item_fields(tmp_path):

@@ -115,18 +115,14 @@ def venue_rules_from_exchange_info(
     permissions = symbol_entry.get("permissions", [])
     if not isinstance(permissions, Sequence) or isinstance(permissions, (str, bytes)):
         raise TestnetDiscoveryError("permissions must be a sequence")
-    spot_trading_allowed = bool(
-        symbol_entry.get("isSpotTradingAllowed", "SPOT" in permissions)
-    )
+    spot_trading_allowed = bool(symbol_entry.get("isSpotTradingAllowed", "SPOT" in permissions))
     order_types = symbol_entry.get("orderTypes", [])
     if not isinstance(order_types, Sequence) or isinstance(order_types, (str, bytes)):
         raise TestnetDiscoveryError("orderTypes must be a sequence")
     limit_maker_supported = "LIMIT_MAKER" in order_types
 
     contradictory = (
-        symbol_status != "TRADING"
-        or not spot_trading_allowed
-        or not limit_maker_supported
+        symbol_status != "TRADING" or not spot_trading_allowed or not limit_maker_supported
     )
 
     try:

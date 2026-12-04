@@ -15,13 +15,15 @@ from datetime import datetime
 from backend.schemas import (
     ResearchProject,
     ResearchProjectCreateRequest,
+    ResearchProjectLifecycleState,
     ResearchProjectReferences,
+    ResearchProjectStep,
     ResearchProjectUpdateRequest,
 )
 
 
-INITIAL_LIFECYCLE_STATE = "draft"
-INITIAL_RESUME_STEP = "data"
+INITIAL_LIFECYCLE_STATE: ResearchProjectLifecycleState = "draft"
+INITIAL_RESUME_STEP: ResearchProjectStep = "data"
 
 # Forward progression with explicit, limited rework edges. Staying in the same
 # state is always allowed so a rename/reference/resume update never has to move
@@ -31,9 +33,7 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     "ready": frozenset({"ready", "draft", "running"}),
     "running": frozenset({"running", "ready", "completed"}),
     "completed": frozenset({"completed", "running", "candidate_selected"}),
-    "candidate_selected": frozenset(
-        {"candidate_selected", "completed", "handed_off"}
-    ),
+    "candidate_selected": frozenset({"candidate_selected", "completed", "handed_off"}),
     "handed_off": frozenset({"handed_off"}),
 }
 

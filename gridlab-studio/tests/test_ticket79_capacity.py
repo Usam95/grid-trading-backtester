@@ -15,6 +15,7 @@ from backend.research_capacity import (
     REPRESENTATIVE_BAR_COUNTS,
     REPRESENTATIVE_TRIAL_COUNTS,
     STAGED_TRIAL_COUNT,
+    capacity_implementation_identity,
     capacity_calibration_for_plan,
     capacity_report_identity,
     declared_capacity_workloads,
@@ -39,10 +40,12 @@ def _report(path: Path, *, workstation: str | None = None) -> None:
     payload["environment"].update(
         {
             "identity": payload["workstation_identity"],
+            "capacity_implementation_identity": capacity_implementation_identity(),
+            "capacity_scope_status": "measured-working-tree",
             "dependency_identity": dependency_identity(),
             "source_revision": source_revision,
-            "git_status": "clean",
-            "git_dirty_at_start": False,
+            "git_status": "dirty",
+            "git_dirty_at_start": True,
         }
     )
     for limit in payload["limits"]:
@@ -169,6 +172,13 @@ def test_foreign_capacity_report_revision_is_explicitly_unqualified(tmp_path: Pa
 
 
 def test_operation_count_guard_is_deterministic_and_linear() -> None:
+    import pytest
+
+    from gridlab.engine.compiled import NUMBA_AVAILABLE
+
+    if not NUMBA_AVAILABLE:
+        pytest.skip("Ticket 79 compiled operation count requires optional numba")
+
     from tools.benchmark_ticket79 import (
         _normalise_bars,
         _raw_bars,

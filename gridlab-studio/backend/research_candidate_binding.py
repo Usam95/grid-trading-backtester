@@ -33,6 +33,7 @@ from backend.schemas import (
     GridLabRunRequest,
     PanelRobustnessCandidateBinding,
     PanelRobustnessCalendarReadiness,
+    PanelRobustnessFoldSelectionContract,
     PanelRobustnessJobIdentity,
     PanelRobustnessJobRequest,
     ResearchDataSelection,
@@ -189,8 +190,13 @@ def _fold_selection_contract(
         domain.path: copy.deepcopy(domain.values)
         for domain in preview.normalized_domains
     }
-    if any(not isinstance(values, list) or not values for values in parameter_space.values()):
-        raise CandidateBindingError("Search plan contains an empty normalized parameter domain")
+    if any(
+        not isinstance(values, list) or not values
+        for values in parameter_space.values()
+    ):
+        raise CandidateBindingError(
+            "Search plan contains an empty normalized parameter domain"
+        )
     fixed_assumption_paths = sorted(
         set(parameter_space) - set(APPROVED_RESEARCH_PARAMETER_PATHS)
     )
@@ -200,7 +206,8 @@ def _fold_selection_contract(
             + ", ".join(fixed_assumption_paths)
         )
     selected_trial = selected_trial or next(
-        (trial for trial in search_job.trials if trial.ordinal == candidate_ordinal), None
+        (trial for trial in search_job.trials if trial.ordinal == candidate_ordinal),
+        None,
     )
     if (
         selected_trial is None
@@ -210,11 +217,16 @@ def _fold_selection_contract(
             "selected candidate does not match the backend Search trial ledger"
         )
     selected_parameters = getattr(selected_trial, "parameters", {})
-    if not isinstance(selected_parameters, dict) or set(selected_parameters) != set(parameter_space):
+    if not isinstance(selected_parameters, dict) or set(selected_parameters) != set(
+        parameter_space
+    ):
         raise CandidateBindingError(
             "selected candidate parameters do not match the normalized Search plan"
         )
-    if any(value not in parameter_space[path] for path, value in selected_parameters.items()):
+    if any(
+        value not in parameter_space[path]
+        for path, value in selected_parameters.items()
+    ):
         raise CandidateBindingError(
             "selected candidate parameters fall outside the normalized Search plan"
         )
@@ -338,7 +350,11 @@ def bind_candidate_panel_job(
             "the trial is not bound to the project's current data selection"
         )
     preview = build_gridlab_run_configuration_preview(
-        trial_request, configuration_defaults, symbol=selection.symbol
+        trial_request,
+        configuration_defaults,
+        symbol=selection.symbol,
+        base_asset=selection.base_asset,
+        quote_asset=selection.quote_asset,
     )
     if preview.effective_identity != trial_engine_configuration_identity:
         raise EngineIdentityMismatchError(
@@ -404,7 +420,9 @@ def bind_candidate_panel_job(
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
         producer_identity=PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
-        fold_selection=fold_selection,
+        fold_selection=PanelRobustnessFoldSelectionContract.model_validate(
+            fold_selection
+        ),
     )
     request = window_request.model_copy(update={"candidate_binding": binding})
     return CandidatePanelBinding(

@@ -27,6 +27,7 @@ from gridlab.accounting.allocation import (
     PostingCause,
     ResidualInventory,
     ReplacementOrderBindingEvidence,
+    ReplacementSuppressionEvidence,
     ReservationRecord,
     ReservationState,
     apply_posting_batch,
@@ -153,6 +154,15 @@ def _encode_batch(batch: PostingBatch) -> dict[str, Any]:
             if batch.replacement_order_binding_evidence is not None
             else None
         ),
+        "replacement_suppression_evidence": (
+            {
+                field.name: getattr(batch.replacement_suppression_evidence, field.name)
+                for field in fields(batch.replacement_suppression_evidence)
+            }
+            if batch.replacement_suppression_evidence is not None
+            else None
+        ),
+        "source_bar_index": batch.source_bar_index,
     }
 
 
@@ -167,6 +177,7 @@ def _decode_batch(payload: Mapping[str, Any]) -> PostingBatch:
     fill_payload = payload.get("fill_evidence")
     binding_payload = payload.get("paired_order_binding_evidence")
     replacement_binding_payload = payload.get("replacement_order_binding_evidence")
+    suppression_payload = payload.get("replacement_suppression_evidence")
     return PostingBatch(
         schema_version=str(payload["schema_version"]),
         run_id=str(payload["run_id"]),
@@ -268,6 +279,35 @@ def _decode_batch(payload: Mapping[str, Any]) -> PostingBatch:
             if replacement_binding_payload is not None
             else None
         ),
+        replacement_suppression_evidence=(
+            ReplacementSuppressionEvidence(
+                cycle_id=str(suppression_payload["cycle_id"]),
+                replacement_order_id=str(suppression_payload["replacement_order_id"]),
+                causal_fill_id=str(suppression_payload["causal_fill_id"]),
+                causal_order_id=str(suppression_payload["causal_order_id"]),
+                grid_plan_epoch_id=str(suppression_payload["grid_plan_epoch_id"]),
+                policy_decision_id=str(suppression_payload["policy_decision_id"]),
+                policy_id=str(suppression_payload["policy_id"]),
+                reason=str(suppression_payload["reason"]),
+                observed_state=str(suppression_payload["observed_state"]),
+                classifier_version=str(suppression_payload["classifier_version"]),
+                policy_config_id=str(suppression_payload["policy_config_id"]),
+                snapshot_identity=str(suppression_payload["snapshot_identity"]),
+                bar_index=int(suppression_payload["bar_index"]),
+                action_batch_id=str(suppression_payload["action_batch_id"]),
+                action_batch_fill_ids=tuple(
+                    str(value) for value in suppression_payload["action_batch_fill_ids"]
+                ),
+                processing_position=int(suppression_payload["processing_position"]),
+            )
+            if suppression_payload is not None
+            else None
+        ),
+        source_bar_index=(
+            int(payload["source_bar_index"])
+            if payload.get("source_bar_index") is not None
+            else None
+        ),
     )
 
 
@@ -353,6 +393,19 @@ def _encode_projection(projection: AllocationProjection) -> dict[str, Any]:
                 for field in fields(item)
             }
             for item in projection.residuals
+        ],
+        "replacement_suppressions": [
+            {field.name: getattr(item, field.name) for field in fields(item)}
+            for item in projection.replacement_suppressions
+        ],
+        "fill_event_contexts": [
+            {
+                "fill_id": item[0],
+                "processing_position": item[1],
+                "bar_index": item[2],
+                "event_time": item[3].identity_payload(),
+            }
+            for item in projection.fill_event_contexts
         ],
         "replay_fingerprint": projection.replay_fingerprint,
         "last_batch": (
@@ -507,6 +560,36 @@ def _decode_projection(payload: Mapping[str, Any]) -> AllocationProjection:
                 classification=str(item["classification"]),
             )
             for item in payload.get("residuals", ())
+        ),
+        replacement_suppressions=tuple(
+            ReplacementSuppressionEvidence(
+                cycle_id=str(item["cycle_id"]),
+                replacement_order_id=str(item["replacement_order_id"]),
+                causal_fill_id=str(item["causal_fill_id"]),
+                causal_order_id=str(item["causal_order_id"]),
+                grid_plan_epoch_id=str(item["grid_plan_epoch_id"]),
+                policy_decision_id=str(item["policy_decision_id"]),
+                policy_id=str(item["policy_id"]),
+                reason=str(item["reason"]),
+                observed_state=str(item["observed_state"]),
+                classifier_version=str(item["classifier_version"]),
+                policy_config_id=str(item["policy_config_id"]),
+                snapshot_identity=str(item["snapshot_identity"]),
+                bar_index=int(item["bar_index"]),
+                action_batch_id=str(item["action_batch_id"]),
+                action_batch_fill_ids=tuple(str(value) for value in item["action_batch_fill_ids"]),
+                processing_position=int(item["processing_position"]),
+            )
+            for item in payload.get("replacement_suppressions", ())
+        ),
+        fill_event_contexts=tuple(
+            (
+                str(item["fill_id"]),
+                int(item["processing_position"]),
+                int(item["bar_index"]),
+                _decode_time(str(item["event_time"])),
+            )
+            for item in payload.get("fill_event_contexts", ())
         ),
     )
 

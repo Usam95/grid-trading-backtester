@@ -31,7 +31,7 @@ from gridlab.canonical.order_decisions import (
 from gridlab.canonical.configuration import Spacing
 from gridlab.config.models import GridConfig
 from gridlab.config.config import BacktestConfig
-from gridlab.core.actions import EngineAction, GridOrderIntent
+from gridlab.core.actions import EngineAction, GridOrderIntent, ReplacementSuppressionIntent
 from gridlab.core.enums import Side
 from gridlab.core.models import Fill
 from gridlab.execution.exchange_rules import ExchangeQuantizer
@@ -68,6 +68,12 @@ class _CompositeFilterPolicy:
 
     def allow(self, side: Side, ctx: StrategyContext) -> bool:
         return self.first.allow(side, ctx) and self.second.allow(side, ctx)
+
+    def replacement_buy_denial(self, ctx: StrategyContext):
+        if not self.first.allow(Side.BUY, ctx):
+            return None
+        decision = getattr(self.second, "replacement_buy_denial", None)
+        return decision(ctx) if decision is not None else None
 
 
 class GridStrategy(Strategy):
@@ -1460,9 +1466,8 @@ class GridStrategy(Strategy):
                 # Sold at rung i -> place a re-buy BUY one rung down.
                 j = i - 1
                 if j >= 0 and f"grid:{j}" not in active_tags:
-                    allow_buy = self.direction != "short" and self.filter_policy.allow(
-                        Side.BUY, ctx
-                    )
+                    policy_allows_buy = self.filter_policy.allow(Side.BUY, ctx)
+                    allow_buy = self.direction != "short" and policy_allows_buy
                     if allow_buy:
                         price = plan.buy_prices[j] if plan.buy_prices else self._level_price(j)
                         qty = self.sizing_policy.size(price, abs(j - len(plan.levels) // 2), ctx)
@@ -1489,6 +1494,27 @@ class GridStrategy(Strategy):
                             )
                         )
                         active_tags.add(f"grid:{j}")
+                    elif self.direction != "short" and not policy_allows_buy:
+                        decision_method = getattr(self.filter_policy, "replacement_buy_denial", None)
+                        decision = decision_method(ctx) if decision_method is not None else None
+                        provenance = fill.grid_provenance
+                        if decision is not None and provenance is not None and provenance.paired_obligation_id:
+                            actions.append(
+                                EngineAction.suppress_replacement(
+                                    ReplacementSuppressionIntent(
+                                        causal_order_id=fill.order_id,
+                                        grid_plan_epoch_id=provenance.grid_plan_epoch_id,
+                                        policy_decision_id=str(decision["policy_decision_id"]),
+                                        policy_id=str(decision["policy_id"]),
+                                        reason=str(decision["reason"]),
+                                        observed_state=str(decision["observed_state"]),
+                                        classifier_version=str(decision["classifier_version"]),
+                                        policy_config_id=str(decision["policy_config_id"]),
+                                        snapshot_identity=str(decision["snapshot_identity"]),
+                                        bar_index=int(decision["bar_index"]),
+                                    )
+                                )
+                            )
         return actions
 
     def _manage_exits(self, ctx: StrategyContext) -> list[EngineAction]:

@@ -128,3 +128,54 @@ def test_running_ticket16_cancellation_cannot_be_overwritten_by_stale_worker(tmp
         stale_completion, lease_token="worker-a"
     )
     assert store.get_ticket16_candidate_evidence_job(queued.id).status == "RUNNING"
+
+
+def test_ticket16_cancel_rejects_a_changed_job_before_mutation(monkeypatch, tmp_path):
+    import pytest
+    from fastapi import HTTPException
+
+    import backend.app as studio_app
+
+    store = SqliteStudioRunStore(tmp_path / "studio.sqlite")
+    current = _job(datetime(2026, 12, 3, tzinfo=timezone.utc))
+    assert store.save_ticket16_candidate_evidence_job(current)
+    monkeypatch.setattr(
+        studio_app, "get_ticket16_candidate_evidence_job", lambda *args: current
+    )
+
+    with pytest.raises(HTTPException) as error:
+        studio_app.cancel_ticket16_candidate_evidence_job(
+            "project-1", "search-1", 3, store, expected_job_id="older-job"
+        )
+    assert error.value.status_code == 409
+    assert not store.get_ticket16_candidate_evidence_job(current.id).cancellation_requested
+
+    with pytest.raises(HTTPException) as exact_error:
+        studio_app.cancel_exact_ticket16_candidate_evidence_job(
+            "project-1", "search-1", 3, "older-job", store
+        )
+    assert exact_error.value.status_code == 409
+    assert not store.get_ticket16_candidate_evidence_job(current.id).cancellation_requested
+
+
+def test_exact_ticket16_cancel_route_rejects_a_stale_id(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    import backend.app as studio_app
+
+    store = SqliteStudioRunStore(tmp_path / "studio.sqlite")
+    current = _job(datetime(2026, 12, 3, tzinfo=timezone.utc))
+    assert store.save_ticket16_candidate_evidence_job(current)
+    monkeypatch.setattr(
+        studio_app, "get_ticket16_candidate_evidence_job", lambda *args: current
+    )
+    studio_app.app.dependency_overrides[studio_app.studio_run_store] = lambda: store
+    try:
+        response = TestClient(studio_app.app).post(
+            "/api/studio/research/projects/project-1/search/jobs/search-1/"
+            "trials/3/ticket16-job/older-job/cancel"
+        )
+        assert response.status_code == 409
+        assert not store.get_ticket16_candidate_evidence_job(current.id).cancellation_requested
+    finally:
+        studio_app.app.dependency_overrides.pop(studio_app.studio_run_store, None)

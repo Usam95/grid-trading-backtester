@@ -398,6 +398,7 @@ def test_long_regime_aware_replay_matches_reference_economics() -> None:
     )
     assert incremental_strategy._regime_policy is not None
     reference_strategy._regime_policy = _ReferenceRegimeAwarePolicy(grid_config.regime)
+    reference_strategy.filter_policy = reference_strategy._regime_policy
 
     incremental_result = BacktestEngine(config).run(
         InMemoryDataSource(

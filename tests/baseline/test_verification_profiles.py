@@ -72,9 +72,7 @@ def test_auto_routes_research_studio_v2_frontend_to_frontend_profile() -> None:
         is Profile.FRONTEND
     )
     assert (
-        route_profile(
-            ["gridlab-studio/frontend-research-v2-dist/index.html"]
-        ).profile
+        route_profile(["gridlab-studio/frontend-research-v2-dist/index.html"]).profile
         is Profile.FRONTEND
     )
     selection = route_profile(

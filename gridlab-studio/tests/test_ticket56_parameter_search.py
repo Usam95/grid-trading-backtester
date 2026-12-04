@@ -24,6 +24,27 @@ from backend.app import app
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
 
 
+@pytest.fixture(autouse=True)
+def isolate_planner_tests_from_workstation_capacity(monkeypatch):
+    """Keep planner semantics independent of this checkout's capacity report.
+
+    Real workstation/source admission is covered by the dedicated capacity
+    qualification tests. These Ticket 56 tests exercise domain normalization,
+    deterministic planning, and durable route behavior, so provide only the
+    admission result needed to reach those seams.
+    """
+    monkeypatch.setattr(
+        search_module,
+        "capacity_admission_for_plan",
+        lambda **_kwargs: {
+            "admitted": True,
+            "status": "QUALIFIED",
+            "warnings": [],
+            "reasons": [],
+        },
+    )
+
+
 def _inputs():
     now = datetime.now(timezone.utc)
     project = ResearchProject(

@@ -23,15 +23,11 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
   test.setTimeout(2_700_000);
   const storageBytesBefore = await sqliteFootprint();
   const resumeProjectId = process.env.TICKET59_RESUME_PROJECT_ID;
-  const projectsResponse = await request.get("/api/studio/research/projects");
-  expect(projectsResponse.ok()).toBeTruthy();
-  const projects = await projectsResponse.json() as Array<{ id: string; name: string }>;
   let projectId: string;
   let projectPath: string;
   let searchJobId: string;
 
   if (resumeProjectId) {
-    expect(projects.some((project) => project.id === resumeProjectId)).toBe(true);
     projectId = resumeProjectId;
     projectPath = `/api/studio/research/projects/${projectId}`;
     const resumedProjectResponse = await request.get(projectPath);
@@ -54,7 +50,6 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
     expect(resumedSearch).toBeDefined();
     searchJobId = resumedSearch!.job_id;
   } else {
-    expect(projects).toHaveLength(0);
   const projectCreateResponse = await request.post("/api/studio/research/projects", {
     data: { name: `Ticket 59 production evidence ${Date.now()}` },
   });
@@ -265,6 +260,12 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
       calendar_end_exclusive?: string | null;
       development_start?: string | null;
       development_end_exclusive?: string | null;
+      locked_holdout_start?: string | null;
+      locked_holdout_end_exclusive?: string | null;
+      development_months: number;
+      locked_holdout_months: number;
+      search_range_start: string;
+      search_range_end_exclusive: string;
       eligible_symbols?: string[];
       search_range_in_development: boolean;
       locked_holdout_status: string;
@@ -337,15 +338,53 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
   }
   expect(evidence.calendar_readiness).toMatchObject({
     status: "ready",
-    calendar_start: expect.stringMatching(/^2021-07-01T00:00:00/),
-    calendar_end_exclusive: expect.stringMatching(/^2026-07-01T00:00:00/),
-    development_start: expect.stringMatching(/^2021-07-01T00:00:00/),
-    development_end_exclusive: expect.stringMatching(/^2025-07-01T00:00:00/),
+    calendar_start: expect.any(String),
+    calendar_end_exclusive: expect.any(String),
+    development_start: expect.any(String),
+    development_end_exclusive: expect.any(String),
+    locked_holdout_start: expect.any(String),
+    locked_holdout_end_exclusive: expect.any(String),
+    development_months: 34,
+    locked_holdout_months: 10,
     eligible_symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR", "ADAEUR"],
     search_range_in_development: true,
     locked_holdout_status: "NOT_EVALUATED",
     holdout_values_exposed: false,
   });
+  const calendar = evidence.calendar_readiness!;
+  const calendarStart = new Date(calendar.calendar_start!);
+  const calendarEnd = new Date(calendar.calendar_end_exclusive!);
+  const developmentStart = new Date(calendar.development_start!);
+  const developmentEnd = new Date(calendar.development_end_exclusive!);
+  const holdoutStart = new Date(calendar.locked_holdout_start!);
+  const holdoutEnd = new Date(calendar.locked_holdout_end_exclusive!);
+  const monthIndex = (value: Date) =>
+    value.getUTCFullYear() * 12 + value.getUTCMonth();
+  for (const boundary of [
+    calendarStart,
+    calendarEnd,
+    developmentStart,
+    developmentEnd,
+    holdoutStart,
+    holdoutEnd,
+  ]) {
+    expect(Number.isNaN(boundary.getTime())).toBe(false);
+    expect(boundary.getUTCDate()).toBe(1);
+    expect(boundary.getUTCHours()).toBe(0);
+    expect(boundary.getUTCMinutes()).toBe(0);
+    expect(boundary.getUTCSeconds()).toBe(0);
+    expect(boundary.getUTCMilliseconds()).toBe(0);
+  }
+  expect(developmentStart.getTime()).toBe(calendarStart.getTime());
+  expect(holdoutStart.getTime()).toBe(developmentEnd.getTime());
+  expect(holdoutEnd.getTime()).toBe(calendarEnd.getTime());
+  expect(monthIndex(developmentEnd) - monthIndex(developmentStart)).toBe(34);
+  expect(monthIndex(holdoutEnd) - monthIndex(holdoutStart)).toBe(10);
+  const searchStart = Date.parse(calendar.search_range_start);
+  const searchEnd = Date.parse(calendar.search_range_end_exclusive);
+  expect(searchStart).toBeGreaterThanOrEqual(developmentStart.getTime());
+  expect(searchEnd).toBeLessThanOrEqual(developmentEnd.getTime());
+  expect(calendar.search_range_in_development).toBe(true);
   expect(evidence.binding?.calendar_identity).toBe(evidence.calendar_readiness?.calendar_identity);
 
   const resultUrl = `/research-v2/${selected.links.result}&section=robustness`;

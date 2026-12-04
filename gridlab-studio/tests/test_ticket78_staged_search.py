@@ -6,7 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
+import backend.research_search as search_module
 import backend.research_search_service as service_module
 from test_ticket64_research_job_lifecycle import _job
 from backend.studio_runs import SqliteStudioRunStore
@@ -28,6 +30,7 @@ from backend.research_search import (
 from backend.schemas import (
     ResearchBenchmarkSelection,
     ResearchConfigurationPreviewRequest,
+    ResearchCapacityCalibration,
     ResearchDataSelection,
     ResearchProject,
     ResearchSearchDomain,
@@ -35,6 +38,26 @@ from backend.schemas import (
     ResearchSearchRequest,
     ResearchSearchTrial,
 )
+
+
+@pytest.fixture(autouse=True)
+def _use_bounded_capacity_for_planner_tests(monkeypatch):
+    """Keep planner semantics independent of this workstation's report.
+
+    The real report and qualification path are covered by Ticket 79 capacity
+    tests. Keep ``capacity_admission_for_plan`` live here so the declared
+    workload boundary is still exercised for each generated plan.
+    """
+    monkeypatch.setattr(
+        search_module,
+        "capacity_calibration_for_plan",
+        lambda **_kwargs: ResearchCapacityCalibration(
+            workload_version="research-capacity-workloads/v1",
+            status="BOUNDED",
+            eta_confidence="low",
+            warnings=["test-local bounded capacity evidence"],
+        ),
+    )
 
 
 def _inputs():
@@ -303,17 +326,30 @@ def test_staged_job_appends_refinement_outcomes_without_opening_holdout(
     )
     monkeypatch.setattr(service_module, "read_synchronized_production_archive", lambda _root: {})
     monkeypatch.setattr(service_module, "_benchmark_admission_errors", lambda *_args: [])
-    expected = {int(trial.parameters["grid.levels"]): trial.planned_engine_configuration_identity for trial in trials}
+    expected = {
+        int(trial.parameters["grid.levels"]): trial for trial in trials
+    }
 
     def executor(request, _browser, _panel, _root, _defaults):
         levels = int(request.spec.grid.model_dump(exclude_none=True)["levels"])
+        planned = expected[levels]
         return SimpleNamespace(
-            submitted_configuration=SimpleNamespace(effective_identity=expected[levels]),
-            model_dump=lambda **_kwargs: {
+            submitted_configuration=SimpleNamespace(
+                effective_identity=planned.planned_engine_configuration_identity
+            ),
+            model_dump=lambda planned=planned, levels=levels, **_kwargs: {
                 "schema_version": "gridlab-run-evidence/v3",
-                "provenance": {"computed": True},
+                "provenance": {
+                    "computed": True,
+                    "unverified_sections": [],
+                    "build_identity": planned.planned_build_identity,
+                    "execution_identity": planned.planned_execution_identity,
+                    "portable_reuse": True,
+                },
                 "hard_gates": {"all_passed": True},
-                "submitted_configuration": {"effective_identity": expected[levels]},
+                "submitted_configuration": {
+                    "effective_identity": planned.planned_engine_configuration_identity
+                },
                 "dataset": {},
                 "engine": {"metrics": {"total_return": str(levels / 1000), "max_drawdown": "-0.01"}},
             },
@@ -367,10 +403,7 @@ def test_staged_job_resumes_after_an_interrupted_durable_prefix(
     )
     monkeypatch.setattr(service_module, "read_synchronized_production_archive", lambda _root: {})
     monkeypatch.setattr(service_module, "_benchmark_admission_errors", lambda *_args: [])
-    expected = {
-        int(trial.parameters["grid.levels"]): trial.planned_engine_configuration_identity
-        for trial in trials
-    }
+    expected = {int(trial.parameters["grid.levels"]): trial for trial in trials}
     calls = 0
 
     class Interrupted(BaseException):
@@ -382,13 +415,24 @@ def test_staged_job_resumes_after_an_interrupted_durable_prefix(
         if calls == 2:
             raise Interrupted()
         level = int(request.spec.grid.model_dump(exclude_none=True)["levels"])
+        planned = expected[level]
         return SimpleNamespace(
-            submitted_configuration=SimpleNamespace(effective_identity=expected[level]),
-            model_dump=lambda **_kwargs: {
+            submitted_configuration=SimpleNamespace(
+                effective_identity=planned.planned_engine_configuration_identity
+            ),
+                model_dump=lambda planned=planned, levels=level, **_kwargs: {
                 "schema_version": "gridlab-run-evidence/v3",
-                "provenance": {"computed": True},
+                "provenance": {
+                    "computed": True,
+                    "unverified_sections": [],
+                    "build_identity": planned.planned_build_identity,
+                    "execution_identity": planned.planned_execution_identity,
+                    "portable_reuse": True,
+                },
                 "hard_gates": {"all_passed": True},
-                "submitted_configuration": {"effective_identity": expected[level]},
+                    "submitted_configuration": {
+                        "effective_identity": planned.planned_engine_configuration_identity
+                    },
                 "dataset": {},
                 "engine": {"metrics": {"total_return": "0.1", "max_drawdown": "-0.01"}},
             },
@@ -416,6 +460,73 @@ def test_staged_job_resumes_after_an_interrupted_durable_prefix(
     assert resumed is not None and resumed.status == "COMPLETED"
     assert resumed.identity.family == job.identity.family
     assert all(trial.compact_outcome for trial in resumed.trials)
+
+
+def test_dataset_selection_uses_admitted_base_metadata_or_preserves_absence(
+    tmp_path: Path,
+):
+    archive = tmp_path / "production-archive"
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    end = datetime(2024, 1, 2, tzinfo=timezone.utc)
+    _write_fixture_archive(archive, symbols=("SOLEUR",), start=start, end=end)
+    index_path = archive / "index.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    manifest_path = archive / "symbols" / "SOLEUR" / "full.manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["source_kind"] = "monthly_archive"
+    manifest["manifest_sha256"] = hashlib.sha256(
+        json.dumps(
+            {key: value for key, value in manifest.items() if key != "manifest_sha256"},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    for partition in index["datasets"][0]["partitions"]:
+        partition.update(manifest)
+        partition["interval"] = "1m"
+        partition["verification_status"] = "verified"
+        partition["quality"]["rows"] = partition["row_count"]
+        partition["source_kind"] = "monthly_archive"
+        partition["manifest_identity"] = manifest["manifest_sha256"]
+    index_path.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+    browser = DatasetAnalysisService(archive).datasets()
+    panel = read_synchronized_production_archive(archive)
+
+    resolved = resolve_gridlab_dataset_selection(browser, panel, "SOLEUR", start, end)
+    assert resolved.dataset is not None
+    assert resolved.dataset.base_asset == "SOL"
+    assert next(item for item in resolved.browser.datasets if item.symbol == "SOLEUR").base_asset == "SOL"
+
+    browser_without_base = {
+        **browser,
+        "datasets": [
+            {key: value for key, value in item.items() if key != "base_asset"}
+            for item in browser["datasets"]
+        ],
+    }
+    panel_without_base = {
+        **panel,
+        "datasets": [
+            {key: value for key, value in item.items() if key != "base_asset"}
+            for item in panel["datasets"]
+        ],
+    }
+    unresolved = resolve_gridlab_dataset_selection(
+        browser_without_base, panel_without_base, "SOLEUR", start, end
+    )
+    assert unresolved.dataset is not None
+    assert unresolved.dataset.base_asset is None
+
+    mismatched_panel = {
+        **panel,
+        "datasets": [
+            {**item, "base_asset": "WRONG"} if item["symbol"] == "SOLEUR" else item
+            for item in panel["datasets"]
+        ],
+    }
+    with pytest.raises(HTTPException, match="authoritative base-asset metadata disagrees"):
+        resolve_gridlab_dataset_selection(browser, mismatched_panel, "SOLEUR", start, end)
 
 
 def test_bounded_real_engine_staged_family_reports_evidence_and_reuse(
@@ -464,6 +575,12 @@ def test_bounded_real_engine_staged_family_reports_evidence_and_reuse(
         project_revision=project.revision,
         now=project.created_at,
     )
+    # The synchronized archive admits base metadata from the canonical symbol
+    # catalog. Selection carries that fact through without parsing SOLEUR.
+    assert selection.base_asset == "SOL"
+    assert selection.base_asset == next(
+        item for item in resolved.browser.datasets if item.symbol == "SOLEUR"
+    ).base_asset
     review = build_review(
         ResearchConfigurationPreviewRequest(values={}),
         project_id=project.id,

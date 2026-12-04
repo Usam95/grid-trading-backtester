@@ -29,6 +29,13 @@ START = datetime(2016, 1, 1, tzinfo=timezone.utc)
 STEP_DAYS = 7
 #: Two months of headroom beyond the fold requirement.
 DEFAULT_BARS = int((REQUIRED_MONTHS + 2) * 31 / STEP_DAYS)
+PANEL_BASE_ASSETS = {
+    "BTCEUR": "BTC",
+    "ETHEUR": "ETH",
+    "SOLEUR": "SOL",
+    "XRPEUR": "XRP",
+    "ADAEUR": "ADA",
+}
 
 
 def candles(
@@ -90,6 +97,7 @@ def panel_base(symbol: str = "BTCEUR", **spec: object) -> dict[str, object]:
     }
     base: dict[str, object] = {
         "symbol": symbol,
+        "base_asset": PANEL_BASE_ASSETS.get(symbol),
         "quote_asset": "EUR",
         "initial_cash": 250.0,
         "grid": {"levels": 10, "lower": 70.0, "upper": 150.0},
@@ -97,6 +105,16 @@ def panel_base(symbol: str = "BTCEUR", **spec: object) -> dict[str, object]:
         "fees": {"maker": 0.0002, "taker": 0.0005},
         "data": panel_data[symbol],
         "panel_data": panel_data,
+        "panel_contract": {
+            "asset_metadata": {
+                name: {
+                    "base_asset": PANEL_BASE_ASSETS[name],
+                    "quote_asset": "EUR",
+                }
+                for name in symbols
+                if name in PANEL_BASE_ASSETS
+            }
+        },
         # One point: the panel measures breadth across symbols, not a parameter
         # sweep, and every extra point multiplies eight folds by two paths.
         "panel_space": {"grid.levels": [10]},

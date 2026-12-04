@@ -50,6 +50,7 @@ class ManagedOrderState(str, Enum):
     FILLED = "FILLED"
     CANCELLED = "CANCELLED"
     RECONCILED_TERMINAL = "RECONCILED_TERMINAL"
+    SUPPRESSED = "SUPPRESSED"
 
 
 _EFFECTIVE_ORDER_STATES = (
@@ -62,6 +63,7 @@ _TERMINAL_ORDER_STATES = (
     ManagedOrderState.FILLED,
     ManagedOrderState.CANCELLED,
     ManagedOrderState.RECONCILED_TERMINAL,
+    ManagedOrderState.SUPPRESSED,
 )
 
 
@@ -321,6 +323,81 @@ class ReplacementOrderBindingEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class ReplacementSuppressionEvidence:
+    """Explicit policy denial for a completed cycle's virtual replacement."""
+
+    cycle_id: str
+    replacement_order_id: str
+    causal_fill_id: str
+    causal_order_id: str
+    grid_plan_epoch_id: str
+    policy_decision_id: str
+    policy_id: str
+    reason: str
+    observed_state: str
+    classifier_version: str
+    policy_config_id: str
+    snapshot_identity: str
+    bar_index: int
+    action_batch_id: str
+    action_batch_fill_ids: tuple[str, ...]
+    processing_position: int
+
+    def __post_init__(self) -> None:
+        if not all(
+            (
+                self.cycle_id,
+                self.replacement_order_id,
+                self.causal_fill_id,
+                self.causal_order_id,
+                self.grid_plan_epoch_id,
+                self.policy_decision_id,
+                self.policy_id,
+                self.reason,
+                self.observed_state,
+                self.classifier_version,
+                self.policy_config_id,
+                self.snapshot_identity,
+            )
+        ):
+            raise ValueError("replacement suppression requires complete causal decision evidence")
+        if self.processing_position <= 0 or self.bar_index < 0:
+            raise ValueError("replacement suppression position must be positive")
+        object.__setattr__(
+            self, "action_batch_fill_ids", tuple(sorted(set(self.action_batch_fill_ids)))
+        )
+        if self.causal_fill_id not in self.action_batch_fill_ids:
+            raise ValueError("replacement suppression causal fill is outside its action batch")
+        expected_batch_id = content_identity(
+            "strategy-action-batch/v1",
+            {"bar_index": self.bar_index, "fill_ids": self.action_batch_fill_ids},
+        )
+        if self.action_batch_id != expected_batch_id:
+            raise ValueError("replacement suppression action batch identity is invalid")
+        if (
+            self.policy_id != "regime-aware-filter/v1"
+            or self.reason != "adaptation_policy_blocks_exposure_increasing_buy"
+            or self.observed_state not in {"UNCERTAIN", "TREND_DOWN"}
+        ):
+            raise ValueError("replacement suppression must record a canonical regime BUY refusal")
+        expected_decision_id = content_identity(
+            "regime-filter-decision/v1",
+            {
+                "policy_id": self.policy_id,
+                "reason": self.reason,
+                "observed_state": self.observed_state,
+                "bar_index": self.bar_index,
+                "classifier_version": self.classifier_version,
+                "policy_config_id": self.policy_config_id,
+                "snapshot_identity": self.snapshot_identity,
+                "side": "BUY",
+            },
+        )
+        if self.policy_decision_id != expected_decision_id:
+            raise ValueError("replacement suppression policy decision identity is invalid")
+
+
+@dataclass(frozen=True, slots=True)
 class PostingBatch:
     schema_version: str
     run_id: str
@@ -333,6 +410,8 @@ class PostingBatch:
     fill_evidence: FillEvidence | None = None
     paired_order_binding_evidence: PairedOrderBindingEvidence | None = None
     replacement_order_binding_evidence: ReplacementOrderBindingEvidence | None = None
+    replacement_suppression_evidence: ReplacementSuppressionEvidence | None = None
+    source_bar_index: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "postings", tuple(self.postings))
@@ -344,8 +423,11 @@ class PostingBatch:
             not self.postings
             and self.paired_order_binding_evidence is None
             and self.replacement_order_binding_evidence is None
+            and self.replacement_suppression_evidence is None
         ):
             raise ValueError("posting batch position and postings are required")
+        if self.source_bar_index is not None and self.source_bar_index < 0:
+            raise ValueError("source bar index must be non-negative")
         if any(
             (
                 item.run_id != self.run_id
@@ -364,6 +446,25 @@ class PostingBatch:
                 self.replacement_order_binding_evidence,
             )
         )
+        if self.replacement_suppression_evidence is not None and (
+            self.managed_order_evidence is not None
+            or self.fill_evidence is not None
+            or self.paired_order_binding_evidence is not None
+            or self.replacement_order_binding_evidence is not None
+            or self.postings
+        ):
+            raise ValueError("replacement suppression requires its own atomic batch")
+        if (
+            self.replacement_suppression_evidence is not None
+            and self.replacement_suppression_evidence.processing_position
+            != self.processing_position
+        ):
+            raise ValueError("replacement suppression event position conflicts with its batch")
+        if (
+            self.replacement_suppression_evidence is not None
+            and self.source_bar_index != self.replacement_suppression_evidence.bar_index
+        ):
+            raise ValueError("replacement suppression event bar conflicts with its batch")
         if binding_count and (
             self.managed_order_evidence is not None
             or self.fill_evidence is not None
@@ -390,9 +491,13 @@ class PostingBatch:
             and self.fill_evidence is None
             and self.paired_order_binding_evidence is None
             and self.replacement_order_binding_evidence is None
+            and self.replacement_suppression_evidence is None
         ):
             return content_identity("posting-batch/v1", self.legacy_identity_payload())
-        return content_identity("posting-batch/v2", self.identity_payload())
+        version = (
+            "posting-batch/v3" if self.replacement_suppression_evidence else "posting-batch/v2"
+        )
+        return content_identity(version, self.identity_payload())
 
     def legacy_identity_payload(self) -> dict[str, object]:
         return {
@@ -422,6 +527,8 @@ class PostingBatch:
             payload["paired_order_binding_evidence"] = self.paired_order_binding_evidence
         if self.replacement_order_binding_evidence is not None:
             payload["replacement_order_binding_evidence"] = self.replacement_order_binding_evidence
+        if self.replacement_suppression_evidence is not None:
+            payload["replacement_suppression_evidence"] = self.replacement_suppression_evidence
         normalized = identity_payload(payload)
         if not isinstance(normalized, dict):
             raise TypeError("posting batch identity payload must be a mapping")
@@ -570,6 +677,8 @@ class AllocationProjection:
     pair_obligations: tuple[PairObligation, ...] = ()
     completed_cycles: tuple[CompletedCycle, ...] = ()
     residuals: tuple[ResidualInventory, ...] = ()
+    replacement_suppressions: tuple[ReplacementSuppressionEvidence, ...] = ()
+    fill_event_contexts: tuple[tuple[str, int, int, DomainTime], ...] = ()
 
     def __post_init__(self) -> None:
         if self.schema_version != "allocation-projection/v1":
@@ -583,6 +692,8 @@ class AllocationProjection:
             "pair_obligations",
             "completed_cycles",
             "residuals",
+            "replacement_suppressions",
+            "fill_event_contexts",
         ):
             object.__setattr__(self, field_name, tuple(getattr(self, field_name)))
         if not self.replay_fingerprint:
@@ -626,6 +737,7 @@ class AllocationProjection:
                 self.pair_obligations,
                 self.completed_cycles,
                 self.residuals,
+                self.replacement_suppressions,
             )
         ):
             return content_identity(
@@ -647,27 +759,33 @@ class AllocationProjection:
                     "last_invariants": self.last_invariants,
                 },
             )
+        payload: dict[str, object] = {
+            "schema_version": self.schema_version,
+            "run_id": self.run_id,
+            "allocation_id": self.allocation_id,
+            "processing_position": self.processing_position,
+            "balances": self.balances,
+            "reservations": self.reservations,
+            "lots": self.lots,
+            "replay_fingerprint": self.replay_fingerprint,
+            "last_batch": (
+                self.last_batch.identity_payload() if self.last_batch is not None else None
+            ),
+            "last_invariants": self.last_invariants,
+            "managed_orders": self.managed_orders,
+            "fills": self.fills,
+            "pair_obligations": self.pair_obligations,
+            "completed_cycles": self.completed_cycles,
+            "residuals": self.residuals,
+        }
+        if self.replacement_suppressions:
+            payload["replacement_suppressions"] = self.replacement_suppressions
+            payload["fill_event_contexts"] = self.fill_event_contexts
         return content_identity(
-            "allocation-projection/v2",
-            {
-                "schema_version": self.schema_version,
-                "run_id": self.run_id,
-                "allocation_id": self.allocation_id,
-                "processing_position": self.processing_position,
-                "balances": self.balances,
-                "reservations": self.reservations,
-                "lots": self.lots,
-                "replay_fingerprint": self.replay_fingerprint,
-                "last_batch": (
-                    self.last_batch.identity_payload() if self.last_batch is not None else None
-                ),
-                "last_invariants": self.last_invariants,
-                "managed_orders": self.managed_orders,
-                "fills": self.fills,
-                "pair_obligations": self.pair_obligations,
-                "completed_cycles": self.completed_cycles,
-                "residuals": self.residuals,
-            },
+            "allocation-projection/v3"
+            if self.replacement_suppressions
+            else "allocation-projection/v2",
+            payload,
         )
 
     def balance(self, native_asset: str, account: Account | None = None) -> Decimal:
@@ -861,8 +979,9 @@ def _order_transition_allowed(previous: ManagedOrderState, current: ManagedOrder
         ManagedOrderState.FILLED: set(),
         ManagedOrderState.CANCELLED: set(),
         ManagedOrderState.RECONCILED_TERMINAL: set(),
+        ManagedOrderState.SUPPRESSED: set(),
     }
-    return current in allowed[previous]
+    return current in allowed.get(previous, set())
 
 
 def _record_from_evidence(evidence: ManagedOrderEvidence) -> ManagedOrderRecord:
@@ -1052,6 +1171,78 @@ def _replacement_binding_is_idempotent(
         cycle is not None
         and cycle.replacement_order_id == evidence.accepted_order_id
         and any(item.order_id == evidence.accepted_order_id for item in projection.managed_orders)
+    )
+
+
+def _apply_replacement_suppression(
+    projection: AllocationProjection,
+    evidence: ReplacementSuppressionEvidence | None,
+    orders: dict[str, ManagedOrderRecord],
+    event_time: DomainTime,
+) -> tuple[ReplacementSuppressionEvidence, ...]:
+    existing = projection.replacement_suppressions
+    if evidence is None:
+        return existing
+    if evidence in existing:
+        return existing
+    if any(item.cycle_id == evidence.cycle_id for item in existing):
+        raise ValueError("completed cycle already has a suppression decision")
+    cycle = next(
+        (item for item in projection.completed_cycles if item.cycle_id == evidence.cycle_id), None
+    )
+    if cycle is None or cycle.replacement_order_id != evidence.replacement_order_id:
+        raise ValueError("replacement suppression references an unknown or rebound cycle")
+    expected_virtual_id = content_identity(
+        "fixed-principal-replacement/v1", cycle.pair_obligation_id
+    )
+    if (
+        cycle.replacement_order_id != expected_virtual_id
+        or evidence.replacement_order_id != expected_virtual_id
+    ):
+        raise ValueError("replacement suppression cannot terminalize a bound accepted order")
+    if cycle.origin_epoch_id != evidence.grid_plan_epoch_id:
+        raise ValueError("replacement suppression conflicts with its origin epoch")
+    if not evidence.action_batch_fill_ids:
+        raise ValueError("replacement suppression action batch has no causal fills")
+    contexts = {item[0]: item[1:] for item in projection.fill_event_contexts}
+    if any(
+        fill_id not in contexts
+        or contexts[fill_id][0] >= evidence.processing_position
+        or contexts[fill_id][1] != evidence.bar_index
+        or contexts[fill_id][2] != event_time
+        for fill_id in evidence.action_batch_fill_ids
+    ):
+        raise ValueError("replacement suppression includes fills outside its canonical bar/time")
+    obligation = next(
+        (
+            item
+            for item in projection.pair_obligations
+            if item.obligation_id == cycle.pair_obligation_id
+        ),
+        None,
+    )
+    if obligation is None or obligation.paired_order_id != evidence.causal_order_id:
+        raise ValueError(
+            "replacement suppression causal order does not match the paired obligation"
+        )
+    matching_fills = [
+        item
+        for item in projection.fills
+        if item.fill_id == evidence.causal_fill_id
+        and item.order_id == evidence.causal_order_id
+        and item.side == "SELL"
+        and item.paired_obligation_id == obligation.obligation_id
+    ]
+    if len(matching_fills) != 1:
+        raise ValueError("replacement suppression requires one exact paired sell fill")
+    replacement = orders.get(cycle.replacement_order_id)
+    if replacement is None or replacement.state is not ManagedOrderState.ACTIVE:
+        raise ValueError("replacement suppression requires an active virtual replacement order")
+    if replacement.grid_plan_epoch_id != cycle.origin_epoch_id or replacement.side != "BUY":
+        raise ValueError("replacement suppression virtual order contract conflicts with its cycle")
+    orders[replacement.order_id] = _replace_order(replacement, state=ManagedOrderState.SUPPRESSED)
+    return tuple(
+        sorted((*existing, evidence), key=lambda item: (item.processing_position, item.cycle_id))
     )
 
 
@@ -1717,6 +1908,11 @@ def apply_posting_batch(
         projection, batch.replacement_order_binding_evidence
     ):
         return projection
+    if (
+        batch.replacement_suppression_evidence is not None
+        and batch.replacement_suppression_evidence in projection.replacement_suppressions
+    ):
+        return projection
     if batch.fill_evidence is not None:
         duplicate = next(
             (item for item in projection.fills if item.fill_id == batch.fill_evidence.fill_id),
@@ -1782,6 +1978,9 @@ def apply_posting_batch(
         batch.replacement_order_binding_evidence,
         orders,
     )
+    suppressions = _apply_replacement_suppression(
+        projection, batch.replacement_suppression_evidence, orders, batch.event_time
+    )
     orders = _apply_managed_order_evidence(
         projection,
         batch.managed_order_evidence,
@@ -1796,6 +1995,22 @@ def apply_posting_batch(
         batch.fill_evidence,
         orders,
     )
+    fill_event_contexts = projection.fill_event_contexts
+    if batch.fill_evidence is not None and batch.source_bar_index is not None:
+        fill_event_contexts = tuple(
+            sorted(
+                (
+                    *fill_event_contexts,
+                    (
+                        batch.fill_evidence.fill_id,
+                        batch.processing_position,
+                        batch.source_bar_index,
+                        batch.event_time,
+                    ),
+                ),
+                key=lambda item: item[0],
+            )
+        )
     _complete_ready_cycles(orders, fills, obligations, cycles, residuals)
     _validate_cycle_projection(
         orders=orders,
@@ -1840,6 +2055,8 @@ def apply_posting_batch(
         pair_obligations=tuple(sorted(obligations.values(), key=lambda item: item.obligation_id)),
         completed_cycles=tuple(sorted(cycles.values(), key=lambda item: item.cycle_id)),
         residuals=tuple(sorted(residuals.values(), key=lambda item: item.residual_id)),
+        replacement_suppressions=suppressions,
+        fill_event_contexts=fill_event_contexts,
     )
 
 
@@ -2081,6 +2298,30 @@ def bind_replacement_order_batch(
     )
 
 
+def suppress_replacement_order_batch(
+    *,
+    run_id: str,
+    allocation_id: str,
+    source_event_id: str,
+    event_time: DomainTime,
+    processing_position: int,
+    evidence: ReplacementSuppressionEvidence,
+) -> PostingBatch:
+    if evidence.processing_position != processing_position:
+        raise ValueError("replacement suppression evidence position conflicts with its batch")
+    return PostingBatch(
+        schema_version="posting-batch/v1",
+        run_id=run_id,
+        allocation_id=allocation_id,
+        source_event_id=source_event_id,
+        event_time=event_time,
+        processing_position=processing_position,
+        postings=(),
+        replacement_suppression_evidence=evidence,
+        source_bar_index=evidence.bar_index,
+    )
+
+
 def spot_fill_batch(
     *,
     run_id: str,
@@ -2250,6 +2491,7 @@ def cumulative_grid_fill_batch(
     origin_epoch_id: str,
     order_state: ManagedOrderState,
     paired_obligation_id: str | None = None,
+    source_bar_index: int | None = None,
 ) -> PostingBatch:
     cycle_id = (
         content_identity("completed-grid-cycle/v1", paired_obligation_id)
@@ -2301,6 +2543,7 @@ def cumulative_grid_fill_batch(
             order_state=order_state,
             paired_obligation_id=paired_obligation_id,
         ),
+        source_bar_index=source_bar_index,
     )
 
 

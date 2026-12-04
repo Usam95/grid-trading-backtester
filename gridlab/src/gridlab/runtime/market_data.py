@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 from gridlab.canonical._identity import content_identity, identity_payload
 from gridlab.canonical.events import CanonicalEvent, DomainTime, EventSource
@@ -41,7 +41,11 @@ class MarketTrade:
     side: str
 
     def __post_init__(self) -> None:
-        if self.schema_version != "market-trade/v1" or not self.symbol or self.side not in {"BUY", "SELL"}:
+        if (
+            self.schema_version != "market-trade/v1"
+            or not self.symbol
+            or self.side not in {"BUY", "SELL"}
+        ):
             raise ValueError("invalid market trade")
 
     @property
@@ -108,7 +112,12 @@ class MarketDataGeneration:
     def __post_init__(self) -> None:
         if self.schema_version != "market-data-generation/v1":
             raise ValueError("invalid generation schema")
-        if not self.source_name or not self.endpoint or not self.subscriptions or not self.source_identity:
+        if (
+            not self.source_name
+            or not self.endpoint
+            or not self.subscriptions
+            or not self.source_identity
+        ):
             raise ValueError("generation metadata incomplete")
 
 
@@ -215,7 +224,9 @@ class MarketDataCaptureEngine:
         bridge_status = DepthDecision.DOWNGRADE
         for raw in source.stream():
             observed += 1
-            event = normalize_market_event(raw, EventSource(system=source_name, stream=str(raw["kind"])))
+            event = normalize_market_event(
+                raw, EventSource(system=source_name, stream=str(raw["kind"]))
+            )
             events.append(event)
             if event.source_sequence <= last_sequence:
                 anomalies += 1
@@ -237,31 +248,39 @@ class MarketDataCaptureEngine:
                 )
                 trades.append(trade)
             elif kind is MarketEventKind.BBO:
-                bbo.append(BestBidOffer(
-                    schema_version="market-bbo/v1",
-                    source_event_key=event.source_event_key,
-                    source_sequence=event.source_sequence,
-                    symbol=str(raw["symbol"]),
-                    event_time=event.event_time,
-                    received_time=event.received_time,
-                    bid_price=str(raw["payload"]["bid_price"]),
-                    bid_quantity=str(raw["payload"]["bid_quantity"]),
-                    ask_price=str(raw["payload"]["ask_price"]),
-                    ask_quantity=str(raw["payload"]["ask_quantity"]),
-                ))
+                bbo.append(
+                    BestBidOffer(
+                        schema_version="market-bbo/v1",
+                        source_event_key=event.source_event_key,
+                        source_sequence=event.source_sequence,
+                        symbol=str(raw["symbol"]),
+                        event_time=event.event_time,
+                        received_time=event.received_time,
+                        bid_price=str(raw["payload"]["bid_price"]),
+                        bid_quantity=str(raw["payload"]["bid_quantity"]),
+                        ask_price=str(raw["payload"]["ask_price"]),
+                        ask_quantity=str(raw["payload"]["ask_quantity"]),
+                    )
+                )
             else:
                 update_id = int(raw["payload"]["update_id"])
                 first_update_id = int(raw["payload"].get("first_update_id", update_id))
                 if update_id <= last_update_id:
                     anomalies += 1
-                    incidents.append(MarketIncident("CONTRADICTORY_DEPTH", event.event_id, event.event_id))
+                    incidents.append(
+                        MarketIncident("CONTRADICTORY_DEPTH", event.event_id, event.event_id)
+                    )
                     continue
                 if self._active_snapshot_update_id is None:
-                    self._active_snapshot_update_id = int(raw["payload"].get("snapshot_update_id", first_update_id - 1))
+                    self._active_snapshot_update_id = int(
+                        raw["payload"].get("snapshot_update_id", first_update_id - 1)
+                    )
                 bridged = first_update_id <= self._active_snapshot_update_id + 1 <= update_id
                 if not bridged:
                     anomalies += 1
-                    incidents.append(MarketIncident("MISSING_DEPTH_BRIDGE", event.event_id, event.event_id))
+                    incidents.append(
+                        MarketIncident("MISSING_DEPTH_BRIDGE", event.event_id, event.event_id)
+                    )
                     if self.policy.depth_required:
                         bridge_status = DepthDecision.FAIL
                         continue
@@ -283,7 +302,11 @@ class MarketDataCaptureEngine:
                 depth.append(diff)
                 self._depth_ring.append(diff)
                 last_update_id = update_id
-        if self._active_generation and predecessor_identity and not self._proves_continuity(self._active_generation, generation, events):
+        if (
+            self._active_generation
+            and predecessor_identity
+            and not self._proves_continuity(self._active_generation, generation, tuple(events))
+        ):
             anomalies += 1
             incidents.append(MarketIncident("ROTATION_GAP", source_identity, source_identity))
             generation = MarketDataGeneration(
@@ -307,11 +330,16 @@ class MarketDataCaptureEngine:
             disk_growth_bytes=len(events) * 128,
             fidelity_score=max(0, 100 - anomalies * 10),
         )
-        if len(self._incident_ring) >= self._incident_ring.maxlen:
+        if len(self._incident_ring) >= cast(int, self._incident_ring.maxlen):
             self._incident_ring.popleft()
         self._incident_ring.extend(incidents)
         self._active_generation = generation
-        snapshot = MarketDataSnapshot(schema_version="market-data-snapshot/v1", trades=tuple(trades), bbo=tuple(bbo), depth=tuple(depth))
+        snapshot = MarketDataSnapshot(
+            schema_version="market-data-snapshot/v1",
+            trades=tuple(trades),
+            bbo=tuple(bbo),
+            depth=tuple(depth),
+        )
         return MarketCaptureResult(
             schema_version="market-capture-result/v1",
             generation=generation,
@@ -368,7 +396,9 @@ class MarketDataCaptureEngine:
             predecessor_identity=predecessor.source_identity,
             started_at=started_at,
         )
-        if predecessor.ended_at is None and self._proves_continuity(predecessor, result.generation, result.events):
+        if predecessor.ended_at is None and self._proves_continuity(
+            predecessor, result.generation, result.events
+        ):
             predecessor = MarketDataGeneration(
                 schema_version=predecessor.schema_version,
                 source_name=predecessor.source_name,
@@ -393,7 +423,9 @@ class MarketDataCaptureEngine:
                 quality=result.quality,
             )
         else:
-            self._record_incident(MarketIncident("ROTATION_CONTINUITY_FAILED", source_identity, source_identity))
+            self._record_incident(
+                MarketIncident("ROTATION_CONTINUITY_FAILED", source_identity, source_identity)
+            )
         return result
 
     def _proves_continuity(
@@ -410,7 +442,7 @@ class MarketDataCaptureEngine:
         return min(sequences) <= max(sequences)
 
     def _record_incident(self, incident: MarketIncident) -> None:
-        if len(self._incident_ring) >= self._incident_ring.maxlen:
+        if len(self._incident_ring) >= cast(int, self._incident_ring.maxlen):
             self._incident_ring.popleft()
         self._incident_ring.append(incident)
 

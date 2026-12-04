@@ -4,27 +4,30 @@ The canonical typed Operator Studio for the **[gridlab](../gridlab)** research
 and grid-trading engine. FastAPI owns calculations, datasets, durable jobs, and
 evidence; the React/TypeScript frontend renders those backend-owned results.
 
-The default browser surface is `http://127.0.0.1:8000/studio/`. The retired
-vanilla-JavaScript Strategy Lab is sealed and returns HTTP 404 at `/legacy/`
-unless the operator deliberately enables it for a local session.
+The default browser surface is `http://127.0.0.1:8000/studio/`. Research is now
+served by Research Studio V2; the superseded Classic Research shell and routes
+have been removed. The existing Operations workspace remains a separate surface
+in the typed Studio. The retired vanilla-JavaScript Strategy Lab is sealed and
+returns HTTP 404 at `/legacy/` unless the operator deliberately enables it for a
+local session.
 
-### Frontend generations
+### Frontend surfaces
 
-Two React/TypeScript frontends share this one authoritative backend during the
-Research migration:
+The Research and Operations frontends share one authoritative backend:
 
-- **Classic Studio** (`frontend-typed/`, served at `/studio/`) — the dark/gold
-  shell with the left sidebar, established Research destinations, and the
-  Operations workspace. It remains the default surface.
+- **Operations Studio** (`frontend-typed/`, served at `/studio/`) — the
+  existing typed Operations workspace. Operations remains separate from the
+  V2 Research workflow.
 - **Research Studio V2** (`frontend-research-v2/`, served at `/research-v2/`) —
-  the independently built, light, horizontally structured Research frontend
-  organized around Data → Research → Results → Candidates. See
+  the light, horizontally structured Research frontend organized around Data
+  → Research → Results → Candidates. It is the current Research surface. See
   [`frontend-research-v2/README.md`](frontend-research-v2/README.md) for its
   local URLs, build/test commands, and backend-sharing boundary.
 
 Both are static builds mounted by `backend/app.py`. The **Shared Studio backend**
-stays authoritative for both. Research frontend **cutover has not occurred**:
-`/studio/` is unchanged and existing links are not redirected.
+stays authoritative for both. Ticket 61 is claimed and remains incomplete while
+its required full checks and completion evidence are outstanding; do not treat
+the Research cutover as a completed Ticket 61 acceptance.
 
 ---
 
@@ -50,8 +53,15 @@ From this directory (inside the dev environment / a venv with Python 3.12):
 
 ```bash
 pip install -e .          # installs gridlab-studio + gridlab (editable, from ../gridlab)
+pnpm --dir frontend-research-v2 install
+pnpm --dir frontend-research-v2 run build  # required: creates ignored V2 dist served at /research-v2/
 python run.py             # opens the typed Studio at http://127.0.0.1:8000/studio/
 ```
+
+Build the V2 frontend before starting the backend whenever its generated
+`frontend-research-v2-dist/` output is absent or stale. That output is ignored
+by Git, so a fresh checkout does not contain the V2 files for the backend to
+serve.
 
 Useful flags:
 
@@ -115,6 +125,8 @@ restart without it to seal the legacy surface again.
   powers the Learn tab. This is the "informative" backbone.
 - **`frontend-typed/`** — the canonical React/TypeScript/Vite source.
 - **`frontend-typed-dist/`** — the built typed Studio served under `/studio/`.
+- **`frontend-research-v2/`** — the current Research Studio source; build it
+  before serving so the ignored `frontend-research-v2-dist/` mount exists.
 - **`frontend/`** — the sealed vanilla-JavaScript characterization reference,
   available under `/legacy/` only with explicit local opt-in.
 

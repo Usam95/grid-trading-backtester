@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import numpy as np
 
 from gridlab.config.regime import RegimeActionPolicyConfig, RegimeGateConfig
 from gridlab.indicators.regime import (
@@ -11,6 +12,7 @@ from gridlab.indicators.regime import (
     RegimeIndicatorSnapshot,
 )
 from gridlab.strategy.regime_transition import (
+    GateEvidence,
     RegimeAction,
     RegimeDecisionOutcome,
     decide_regime_transition,
@@ -18,6 +20,29 @@ from gridlab.strategy.regime_transition import (
 
 
 BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def test_gate_evidence_normalizes_numpy_boolean_to_json_native_bool() -> None:
+    evidence = GateEvidence(
+        name="numeric_comparison",
+        passed=np.bool_(True),
+        observed=1.0,
+        threshold=0.0,
+        reason="passed",
+    )
+
+    assert evidence.passed is True
+
+
+def test_gate_evidence_rejects_non_boolean_passed_values() -> None:
+    with pytest.raises(TypeError, match="passed must be a boolean"):
+        GateEvidence(
+            name="malformed",
+            passed="false",  # type: ignore[arg-type]
+            observed=1.0,
+            threshold=0.0,
+            reason="invalid",
+        )
 
 
 def _snapshot(state: str, bar_index: int, *, atr: float = 10.0) -> RegimeIndicatorSnapshot:

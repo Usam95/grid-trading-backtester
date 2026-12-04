@@ -216,8 +216,7 @@ def _ticket79_provenance_note(payload: dict[str, Any]) -> str:
         and calibration["workstation_identity"] == workstation
         and qualification["capacity_implementation_identity"]
         == environment["capacity_implementation_identity"]
-        and qualification["dependency_identity"]
-        == environment["dependency_identity"]
+        and qualification["dependency_identity"] == environment["dependency_identity"]
         and qualification["predecessor_source_revision"]
         == environment["source_revision"]
     )

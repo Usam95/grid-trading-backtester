@@ -15,10 +15,7 @@ def require_conservative_fill_mode(mode: object | None = None) -> str:
     if value is None:
         return CONSERVATIVE_FILL_MODE
     if value != CONSERVATIVE_FILL_MODE:
-        raise ValueError(
-            "research evidence requires conservative fill mode; "
-            f"received {value!r}"
-        )
+        raise ValueError(f"research evidence requires conservative fill mode; received {value!r}")
     return CONSERVATIVE_FILL_MODE
 
 

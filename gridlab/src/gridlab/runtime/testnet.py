@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, cast
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -127,7 +128,9 @@ class BinanceTestnetCredential:
         if any(marker in lowered for marker in _PRODUCTION_HOST_MARKERS):
             raise TestnetLiveCredentialDenied("production endpoint denied on the testnet adapter")
         if not any(host in lowered for host in _TESTNET_HOSTS):
-            raise TestnetLiveCredentialDenied("testnet credential requires a recognised testnet endpoint")
+            raise TestnetLiveCredentialDenied(
+                "testnet credential requires a recognised testnet endpoint"
+            )
 
     @property
     def credential_fingerprint(self) -> str:
@@ -223,7 +226,11 @@ class TestnetGeneration:
 
 
 def _generation_identity(
-    *, credential_fingerprint: str, key_vault_version: str, origin_marker_id: str, predecessor: str | None
+    *,
+    credential_fingerprint: str,
+    key_vault_version: str,
+    origin_marker_id: str,
+    predecessor: str | None,
 ) -> str:
     return content_identity(
         "testnet-credential-generation/v1",
@@ -550,10 +557,12 @@ def parse_execution_report(message: Mapping[str, object]) -> TestnetExecutionRep
         execution_type=str(message["x"]),
         order_status=str(message["X"]),
         last_filled_quantity=ExactDecimal.parse(str(message.get("l", "0")), kind="base_quantity"),
-        cumulative_filled_quantity=ExactDecimal.parse(str(message.get("z", "0")), kind="base_quantity"),
+        cumulative_filled_quantity=ExactDecimal.parse(
+            str(message.get("z", "0")), kind="base_quantity"
+        ),
         commission=commission,
         commission_asset=str(commission_asset),
-        event_time=DomainTime(_utc_from_ms(int(message["E"]))),
+        event_time=DomainTime(_utc_from_ms(int(cast(Any, message["E"])))),
     )
 
 
@@ -677,39 +686,65 @@ _AMBIGUOUS_CODES = {
 }
 
 
-def _classify_order_response(response: TestnetHttpResponse, *, client_order_id: str) -> _Classification:
+def _classify_order_response(
+    response: TestnetHttpResponse, *, client_order_id: str
+) -> _Classification:
     body = response.json_body if isinstance(response.json_body, Mapping) else None
     if response.status_code == 200 and body is not None and "status" in body:
         status = str(body.get("status"))
         venue_order_id = str(body.get("clientOrderId") or body.get("orderId") or client_order_id)
         if status in _FILLED_ORDER_STATUSES:
-            return _Classification(_Outcome.ACCEPTED, VenueOrderState.FILLED, venue_order_id, "venue_filled")
+            return _Classification(
+                _Outcome.ACCEPTED, VenueOrderState.FILLED, venue_order_id, "venue_filled"
+            )
         if status in _ACCEPTED_ORDER_STATUSES:
-            return _Classification(_Outcome.ACCEPTED, VenueOrderState.OPEN, venue_order_id, "venue_accepted")
+            return _Classification(
+                _Outcome.ACCEPTED, VenueOrderState.OPEN, venue_order_id, "venue_accepted"
+            )
         if status in _CANCELLED_ORDER_STATUSES:
-            return _Classification(_Outcome.ACCEPTED, VenueOrderState.CANCELLED, venue_order_id, "venue_cancelled")
+            return _Classification(
+                _Outcome.ACCEPTED, VenueOrderState.CANCELLED, venue_order_id, "venue_cancelled"
+            )
         if status in _REJECTED_ORDER_STATUSES:
-            return _Classification(_Outcome.REJECTED, VenueOrderState.REJECTED, None, "venue_rejected")
-        return _Classification(_Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, f"unmapped_status:{status}")
+            return _Classification(
+                _Outcome.REJECTED, VenueOrderState.REJECTED, None, "venue_rejected"
+            )
+        return _Classification(
+            _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, f"unmapped_status:{status}"
+        )
     if response.status_code == 200:
-        return _Classification(_Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "malformed_response")
+        return _Classification(
+            _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "malformed_response"
+        )
     return _classify_error(response)
 
 
-def _classify_cancel_response(response: TestnetHttpResponse, *, client_order_id: str) -> _Classification:
+def _classify_cancel_response(
+    response: TestnetHttpResponse, *, client_order_id: str
+) -> _Classification:
     body = response.json_body if isinstance(response.json_body, Mapping) else None
     if response.status_code == 200 and body is not None and "status" in body:
         status = str(body.get("status"))
-        venue_order_id = str(body.get("clientOrderId") or body.get("origClientOrderId") or client_order_id)
+        venue_order_id = str(
+            body.get("clientOrderId") or body.get("origClientOrderId") or client_order_id
+        )
         if status in _CANCELLED_ORDER_STATUSES:
-            return _Classification(_Outcome.ACCEPTED, VenueOrderState.CANCELLED, venue_order_id, "venue_cancelled")
-        return _Classification(_Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, f"unmapped_cancel_status:{status}")
+            return _Classification(
+                _Outcome.ACCEPTED, VenueOrderState.CANCELLED, venue_order_id, "venue_cancelled"
+            )
+        return _Classification(
+            _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, f"unmapped_cancel_status:{status}"
+        )
     if response.status_code == 200:
-        return _Classification(_Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "malformed_response")
+        return _Classification(
+            _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "malformed_response"
+        )
     if body is not None and body.get("code") == -2011:
         # Unknown order on cancel: the local view and venue disagree; hand it to
         # reconciliation rather than assert a definitive outcome.
-        return _Classification(_Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "cancel_unknown_order")
+        return _Classification(
+            _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "cancel_unknown_order"
+        )
     return _classify_error(response)
 
 
@@ -720,15 +755,25 @@ def _classify_error(response: TestnetHttpResponse) -> _Classification:
     if response.status_code == 429:
         return _Classification(_Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "rate_limited")
     if response.status_code >= 500:
-        return _Classification(_Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "venue_server_error")
+        return _Classification(
+            _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, "venue_server_error"
+        )
     code = body.get("code") if body is not None else None
     if isinstance(code, int):
         if code in _DEFINITIVE_REJECT_CODES:
-            return _Classification(_Outcome.REJECTED, VenueOrderState.REJECTED, None, _DEFINITIVE_REJECT_CODES[code])
+            return _Classification(
+                _Outcome.REJECTED, VenueOrderState.REJECTED, None, _DEFINITIVE_REJECT_CODES[code]
+            )
         if code in _AMBIGUOUS_CODES:
-            return _Classification(_Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, _AMBIGUOUS_CODES[code])
-        return _Classification(_Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, f"unmapped_error:{code}")
-    return _Classification(_Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, f"unmapped_http:{response.status_code}")
+            return _Classification(
+                _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, _AMBIGUOUS_CODES[code]
+            )
+        return _Classification(
+            _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, f"unmapped_error:{code}"
+        )
+    return _Classification(
+        _Outcome.AMBIGUOUS, VenueOrderState.UNKNOWN, None, f"unmapped_http:{response.status_code}"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -776,21 +821,29 @@ class BinanceTestnetAdapter:
         client_order_id = managed_client_order_id(command)
         try:
             if command.command_kind is CommandIntentKind.CANCEL_MANAGED_ORDER:
-                query = self._signed(cancel_request_params(
-                    command, symbol=self._symbol, client_order_id=client_order_id
-                ), dispatched_at)
+                query = self._signed(
+                    cancel_request_params(
+                        command, symbol=self._symbol, client_order_id=client_order_id
+                    ),
+                    dispatched_at,
+                )
                 response = self._transport.request(
                     "DELETE", "/api/v3/order", query=query, api_key=self._credential.api_key
                 )
-                classification = _classify_cancel_response(response, client_order_id=client_order_id)
+                classification = _classify_cancel_response(
+                    response, client_order_id=client_order_id
+                )
             else:
-                query = self._signed(order_request_params(
-                    command,
-                    rules=self._rules,
-                    symbol=self._symbol,
-                    client_order_id=client_order_id,
-                    aggressive_allowed=self._aggressive_allowed,
-                ), dispatched_at)
+                query = self._signed(
+                    order_request_params(
+                        command,
+                        rules=self._rules,
+                        symbol=self._symbol,
+                        client_order_id=client_order_id,
+                        aggressive_allowed=self._aggressive_allowed,
+                    ),
+                    dispatched_at,
+                )
                 response = self._transport.request(
                     "POST", "/api/v3/order", query=query, api_key=self._credential.api_key
                 )
@@ -804,13 +857,19 @@ class BinanceTestnetAdapter:
         self.dispatch_count += 1
         if classification.outcome is _Outcome.AMBIGUOUS:
             return self._ambiguous(command, classification.reason)
-        return self._definitive(command, classification, attempt_number=attempt_number, dispatched_at=dispatched_at)
+        return self._definitive(
+            command, classification, attempt_number=attempt_number, dispatched_at=dispatched_at
+        )
 
     # -- guards & helpers ---------------------------------------------------- #
     def _guard_local(self, command: ManagedCommandIntent, dispatched_at: DomainTime) -> None:
         if command.environment != "testnet":
             raise TestnetAdmissionError("testnet adapter only dispatches testnet commands")
-        if self._rules.contradictory or self._rules.symbol_status != "TRADING" or not self._rules.spot_trading_allowed:
+        if (
+            self._rules.contradictory
+            or self._rules.symbol_status != "TRADING"
+            or not self._rules.spot_trading_allowed
+        ):
             raise TestnetAdmissionError("symbol is not admissible for testnet trading")
         if not self._authorization.covers(
             epoch_id=command.active_epoch_id,

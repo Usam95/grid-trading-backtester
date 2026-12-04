@@ -24,7 +24,7 @@ import tracemalloc
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -152,7 +152,9 @@ class ReplayMeasurement:
     phases: dict[str, float]
 
 
-def _raw_bars(bars: int, seed: int = 79) -> list[tuple[datetime, float, float, float, float, float]]:
+def _raw_bars(
+    bars: int, seed: int = 79
+) -> list[tuple[datetime, float, float, float, float, float]]:
     start = datetime(2024, 1, 1, tzinfo=timezone.utc)
     drift = (seed % 11) * 0.00001
     return [
@@ -168,7 +170,9 @@ def _raw_bars(bars: int, seed: int = 79) -> list[tuple[datetime, float, float, f
     ]
 
 
-def _normalise_bars(raw: list[tuple[datetime, float, float, float, float, float]]) -> InMemoryDataSource:
+def _normalise_bars(
+    raw: list[tuple[datetime, float, float, float, float, float]],
+) -> InMemoryDataSource:
     return InMemoryDataSource(
         symbol="BTCUSDT",
         _candles=[
@@ -181,7 +185,9 @@ def _normalise_bars(raw: list[tuple[datetime, float, float, float, float, float]
                 volume=volume,
                 index=index,
             )
-            for index, (timestamp, open_price, high, low, close, volume) in enumerate(raw)
+            for index, (timestamp, open_price, high, low, close, volume) in enumerate(
+                raw
+            )
         ],
     )
 
@@ -349,12 +355,22 @@ def _replay_payload(measurements: list[ReplayMeasurement]) -> dict[str, Any]:
         "bars": first.bars,
         "cold_seconds": _summary([item.cold_seconds for item in measurements]),
         "warm_seconds": _summary([item.warm_seconds for item in measurements]),
-        "cold_compile_seconds": _summary([item.cold_compile_seconds for item in measurements]),
-        "warm_replay_seconds": _summary([item.warm_replay_seconds for item in measurements]),
-        "peak_python_bytes": _summary([float(item.peak_python_bytes) for item in measurements]),
-        "peak_rss_bytes": _summary([float(item.peak_rss_bytes) for item in measurements]),
+        "cold_compile_seconds": _summary(
+            [item.cold_compile_seconds for item in measurements]
+        ),
+        "warm_replay_seconds": _summary(
+            [item.warm_replay_seconds for item in measurements]
+        ),
+        "peak_python_bytes": _summary(
+            [float(item.peak_python_bytes) for item in measurements]
+        ),
+        "peak_rss_bytes": _summary(
+            [float(item.peak_rss_bytes) for item in measurements]
+        ),
         "phases": {
-            name: _summary([item.phases[name] for item in measurements if name in item.phases])
+            name: _summary(
+                [item.phases[name] for item in measurements if name in item.phases]
+            )
             for name in phase_names
         },
         "fingerprints": [item.fingerprint for item in measurements],
@@ -366,7 +382,8 @@ def _replay_payload(measurements: list[ReplayMeasurement]) -> dict[str, Any]:
             item.fingerprint_matches_reference for item in measurements
         ),
         "fingerprint_stable": len({item.fingerprint for item in measurements}) == 1,
-        "operation_count_stable": len({item.operation_count for item in measurements}) == 1,
+        "operation_count_stable": len({item.operation_count for item in measurements})
+        == 1,
     }
 
 
@@ -451,7 +468,15 @@ def _capacity_job(
     family_identity: str,
     trials: list[ResearchSearchTrial],
     *,
-    status: str = "COMPLETED",
+    status: Literal[
+        "QUEUED",
+        "RUNNING",
+        "RESUMABLE",
+        "CANCELLING",
+        "COMPLETED",
+        "CANCELLED",
+        "FAILED",
+    ] = "COMPLETED",
     worker_id: str | None = None,
 ) -> ResearchSearchJob:
     """Build a real durable-search model for store-backed qualification probes."""
@@ -479,8 +504,14 @@ def _capacity_job(
         generated_trial_count=trial_count,
         deterministic_policy="deterministic_staged_search/v1",
         holdout_exposed=False,
-        stage_policy={"stage_order": ["STATIC_ADMISSION", "BROAD_EXPLORATION", "FINALIST_REPLAY"]},
-        stage_budgets={"static_admission": 9_488, "broad_exploration": 512, "finalist_replay": 8},
+        stage_policy={
+            "stage_order": ["STATIC_ADMISSION", "BROAD_EXPLORATION", "FINALIST_REPLAY"]
+        },
+        stage_budgets={
+            "static_admission": 9_488,
+            "broad_exploration": 512,
+            "finalist_replay": 8,
+        },
         estimated_work="large",
     )
     identity = ResearchSearchIdentity(
@@ -492,8 +523,12 @@ def _capacity_job(
         dataset=preview.dataset_identity,
         range=preview.range_identity,
         family=family_identity,
-        request=content_identity("ticket-79-capacity-request/v1", request.model_dump(mode="json")),
-        cache_key=content_identity("ticket-79-capacity-cache/v1", {"family": family_identity}),
+        request=content_identity(
+            "ticket-79-capacity-request/v1", request.model_dump(mode="json")
+        ),
+        cache_key=content_identity(
+            "ticket-79-capacity-cache/v1", {"family": family_identity}
+        ),
     )
     return ResearchSearchJob(
         id=job_id,
@@ -525,7 +560,9 @@ def _capacity_job(
         consumed_budget=trial_count,
         remaining_budget=0 if status == "COMPLETED" else trial_count,
         finalist_ordinals=[trial.ordinal for trial in trials if trial.finalist],
-        finalist_identities=[trial.configuration_identity for trial in trials if trial.finalist],
+        finalist_identities=[
+            trial.configuration_identity for trial in trials if trial.finalist
+        ],
         holdout_exposed=False,
         worker_id=worker_id,
         claimed_at=now if worker_id else None,
@@ -561,12 +598,17 @@ def _run_trial_family(
     samples: list[dict[str, Any]] = []
     fingerprint_vectors: list[list[str]] = []
     for repeat in range(repeats):
-        tasks = [_capacity_task(tmp, f"ticket79-family-{trials}-{repeat}", ordinal, bars) for ordinal in range(trials)]
+        tasks = [
+            _capacity_task(tmp, f"ticket79-family-{trials}-{repeat}", ordinal, bars)
+            for ordinal in range(trials)
+        ]
         started = time.perf_counter()
         report = BoundedProcessPool(workers, worker_fn=capacity_trial_worker).run(tasks)
         elapsed = time.perf_counter() - started
         results = list(report.results)
-        if len(results) != trials or any(item.status != "COMPLETED" for item in results):
+        if len(results) != trials or any(
+            item.status != "COMPLETED" for item in results
+        ):
             raise RuntimeError(f"capacity family {trials} did not complete all trials")
         ordered_results = sorted(results, key=lambda item: item.ordinal)
         repeat_fingerprints = [
@@ -584,21 +626,41 @@ def _run_trial_family(
                 "memory_high_water_bytes": report.snapshot.memory_high_water_bytes,
                 "process_message_bytes": report.snapshot.process_message_bytes,
                 "completed_trials": len(results),
-                "fingerprints": [item.result_summary for item in results if item.result_summary],
+                "fingerprints": [
+                    item.result_summary for item in results if item.result_summary
+                ],
             }
         )
     return {
         "trials": trials,
         "bars": bars,
-        "range": "90_day_one_minute_development_range" if bars == QUALIFICATION_BARS else "bounded_smoke_range",
+        "range": "90_day_one_minute_development_range"
+        if bars == QUALIFICATION_BARS
+        else "bounded_smoke_range",
         "workers": workers,
         "samples": samples,
-        "elapsed_seconds": _summary([float(item["elapsed_seconds"]) for item in samples]),
-        "throughput_per_second": _summary([float(item["throughput_per_second"]) for item in samples]),
-        "parallel_efficiency": _summary([float(item["parallel_efficiency"]) for item in samples if item["parallel_efficiency"] is not None]),
-        "cpu_utilization_percent": _summary([float(item["cpu_utilization_percent"]) for item in samples]),
-        "memory_high_water_bytes": max(int(item["memory_high_water_bytes"]) for item in samples),
-        "process_message_bytes": max(int(item["process_message_bytes"]) for item in samples),
+        "elapsed_seconds": _summary(
+            [float(item["elapsed_seconds"]) for item in samples]
+        ),
+        "throughput_per_second": _summary(
+            [float(item["throughput_per_second"]) for item in samples]
+        ),
+        "parallel_efficiency": _summary(
+            [
+                float(item["parallel_efficiency"])
+                for item in samples
+                if item["parallel_efficiency"] is not None
+            ]
+        ),
+        "cpu_utilization_percent": _summary(
+            [float(item["cpu_utilization_percent"]) for item in samples]
+        ),
+        "memory_high_water_bytes": max(
+            int(item["memory_high_water_bytes"]) for item in samples
+        ),
+        "process_message_bytes": max(
+            int(item["process_message_bytes"]) for item in samples
+        ),
         "completed_trials": [int(item["completed_trials"]) for item in samples],
         "fingerprint_vectors": fingerprint_vectors,
         "fingerprint_stable_across_repeats": len(
@@ -609,7 +671,9 @@ def _run_trial_family(
     }
 
 
-def _probe_worker(task: SearchWorkerTask, cancel_event: Any, progress: Any) -> WorkerResult:
+def _probe_worker(
+    task: SearchWorkerTask, cancel_event: Any, progress: Any
+) -> WorkerResult:
     del progress
     for _ in range(500):
         if cancel_event.is_set():
@@ -624,7 +688,9 @@ def _probe_worker(task: SearchWorkerTask, cancel_event: Any, progress: Any) -> W
     )
 
 
-def _retry_worker(task: SearchWorkerTask, cancel_event: Any, progress: Any) -> WorkerResult:
+def _retry_worker(
+    task: SearchWorkerTask, cancel_event: Any, progress: Any
+) -> WorkerResult:
     del cancel_event, progress
     marker = Path(task.staging_root) / "retry-marker"
     marker.parent.mkdir(parents=True, exist_ok=True)
@@ -810,7 +876,9 @@ def _probe_controls(tmp: Path, workers: int) -> dict[str, Any]:
     )
     cancellation_latency = max(time.perf_counter() - cancel_after, 0.0) * 1000
 
-    retry_report = BoundedProcessPool(1, worker_fn=_retry_worker, max_retries=1).run([task])
+    retry_report = BoundedProcessPool(1, worker_fn=_retry_worker, max_retries=1).run(
+        [task]
+    )
     durable = _durable_lifecycle_probe(tmp)
     return {
         "cancellation": {
@@ -857,7 +925,9 @@ def _production_staged_capacity_probe(tmp: Path) -> dict[str, Any]:
             stage="FINALIST_REPLAY" if ordinal == 0 else "BROAD_EXPLORATION",
             evidence_level="finalist" if ordinal == 0 else "discovery",
             finalist=ordinal == 0,
-            finalist_rationale=("bounded production-path finalist" if ordinal == 0 else None),
+            finalist_rationale=(
+                "bounded production-path finalist" if ordinal == 0 else None
+            ),
             evidence_stage_identity=(
                 content_identity(
                     "ticket-81-finalist-stage/v1",
@@ -900,7 +970,9 @@ def _production_staged_capacity_probe(tmp: Path) -> dict[str, Any]:
     fake_configuration = SimpleNamespace()
 
     def fake_trial_request(_project, _selection, _configuration, trial):
-        return SimpleNamespace(expected_engine_identity=trial.planned_engine_configuration_identity)
+        return SimpleNamespace(
+            expected_engine_identity=trial.planned_engine_configuration_identity
+        )
 
     def fake_executor(request, _browser, _panel, _root, _defaults):
         return SimpleNamespace(
@@ -921,26 +993,37 @@ def _production_staged_capacity_probe(tmp: Path) -> dict[str, Any]:
             },
         )
 
-    with patch.object(
-        research_search_service_module,
-        "_dependencies",
-        return_value=(fake_project, fake_selection, fake_configuration, None),
-    ), patch.object(
-        research_search_service_module, "_benchmark_admission_errors", return_value=[]
-    ), patch.object(
-        research_search_service_module,
-        "build_search_plan",
-        return_value=(base.preview, trials),
-    ), patch.object(
-        research_search_service_module, "_trial_request", side_effect=fake_trial_request
-    ), patch.object(
-        research_search_service_module,
-        "DatasetAnalysisService",
-        return_value=SimpleNamespace(datasets=lambda: {}),
-    ), patch.object(
-        research_search_service_module,
-        "read_synchronized_production_archive",
-        return_value={},
+    with (
+        patch.object(
+            research_search_service_module,
+            "_dependencies",
+            return_value=(fake_project, fake_selection, fake_configuration, None),
+        ),
+        patch.object(
+            research_search_service_module,
+            "_benchmark_admission_errors",
+            return_value=[],
+        ),
+        patch.object(
+            research_search_service_module,
+            "build_search_plan",
+            return_value=(base.preview, trials),
+        ),
+        patch.object(
+            research_search_service_module,
+            "_trial_request",
+            side_effect=fake_trial_request,
+        ),
+        patch.object(
+            research_search_service_module,
+            "DatasetAnalysisService",
+            return_value=SimpleNamespace(datasets=lambda: {}),
+        ),
+        patch.object(
+            research_search_service_module,
+            "read_synchronized_production_archive",
+            return_value={},
+        ),
     ):
         started = time.perf_counter()
         research_search_service_module.execute_research_search_job(
@@ -950,7 +1033,9 @@ def _production_staged_capacity_probe(tmp: Path) -> dict[str, Any]:
         with SqliteStudioRunStore(database) as store:
             first = store.get_research_search_job_status(base.id)
             first_operator = store.get_research_search_job_operator_status(base.id)
-            artifact_ordinals = store.get_research_search_trial_artifact_reachability(base.id)
+            artifact_ordinals = store.get_research_search_trial_artifact_reachability(
+                base.id
+            )
 
         RESEARCH_CACHE.clear()
         second = base.model_copy(update={"id": "ticket-81-production-staged-second"})
@@ -1009,13 +1094,18 @@ def _staged_family(tmp: Path) -> dict[str, Any]:
                 "stage": "BROAD_EXPLORATION" if ordinal < 512 else "STATIC_ADMISSION",
                 "status": "COMPACT_OUTCOME_RETAINED",
                 "evidence_level": "discovery" if ordinal < 512 else "admission",
-                "reason": "declared broad budget" if ordinal < 512 else "outside declared broad budget",
+                "reason": "declared broad budget"
+                if ordinal < 512
+                else "outside declared broad budget",
             }
         )
     generation_seconds = time.perf_counter() - started
 
     finalist_ordinals = [
-        int.from_bytes(hashlib.sha256(f"{family_identity}:{i}".encode()).digest()[:4], "big") % 512
+        int.from_bytes(
+            hashlib.sha256(f"{family_identity}:{i}".encode()).digest()[:4], "big"
+        )
+        % 512
         for i in range(FINALIST_COUNT)
     ]
     finalist_ordinals = list(dict.fromkeys(finalist_ordinals))
@@ -1040,7 +1130,9 @@ def _staged_family(tmp: Path) -> dict[str, Any]:
                     result.close, result.config.initial_cash, result.config.fees.taker
                 ),
                 "dca": dca_benchmark(
-                    result.close, result.config.initial_cash, fee=result.config.fees.taker
+                    result.close,
+                    result.config.initial_cash,
+                    fee=result.config.fees.taker,
                 ),
             },
         )
@@ -1069,7 +1161,9 @@ def _staged_family(tmp: Path) -> dict[str, Any]:
                 ordinal=ordinal,
                 parameters={"ordinal": ordinal},
                 configuration_identity=item["configuration_identity"],
-                planned_engine_configuration_identity=finalist_engine_identities.get(ordinal),
+                planned_engine_configuration_identity=finalist_engine_identities.get(
+                    ordinal
+                ),
                 engine_configuration_identity=finalist_engine_identities.get(ordinal),
                 status="COMPLETED" if finalist else "REJECTED",
                 stage="FINALIST_REPLAY" if finalist else item["stage"],
@@ -1078,9 +1172,13 @@ def _staged_family(tmp: Path) -> dict[str, Any]:
                 hard_gate_state="PASSED" if finalist else "NOT_EVALUATED",
                 ranking_eligible=finalist,
                 finalist=finalist,
-                finalist_rationale="complete canonical finalist evidence" if finalist else None,
+                finalist_rationale="complete canonical finalist evidence"
+                if finalist
+                else None,
                 execution_state="executed" if finalist else "rejected",
-                rejection_reasons=[] if finalist else ["compact staged qualification outcome"],
+                rejection_reasons=[]
+                if finalist
+                else ["compact staged qualification outcome"],
                 result=finalist_payloads.get(ordinal),
             )
         )
@@ -1113,7 +1211,9 @@ def _staged_family(tmp: Path) -> dict[str, Any]:
         if restarted is None:
             raise RuntimeError("store-backed staged checkpoint could not be reopened")
         checkpoint_count = len(restarted.trials)
-        finalist_count = sum(trial.artifact_id is not None for trial in restarted.trials)
+        finalist_count = sum(
+            trial.artifact_id is not None for trial in restarted.trials
+        )
         sections_verified = True
         for artifact in finalist_artifacts:
             for section in artifact["sections"]:
@@ -1134,8 +1234,12 @@ def _staged_family(tmp: Path) -> dict[str, Any]:
         "elapsed_seconds": time.perf_counter() - started,
         "budget_seconds": STAGED_FAMILY_BUDGET_SECONDS,
         "compact_outcomes_retained": len(outcomes),
-        "discovery_outcomes": sum(item["evidence_level"] == "discovery" for item in outcomes),
-        "admission_outcomes": sum(item["evidence_level"] == "admission" for item in outcomes),
+        "discovery_outcomes": sum(
+            item["evidence_level"] == "discovery" for item in outcomes
+        ),
+        "admission_outcomes": sum(
+            item["evidence_level"] == "admission" for item in outcomes
+        ),
         "finalist_ordinals": finalist_ordinals,
         "finalist_evidence": finalist_artifacts,
         "finalist_evidence_count": len(finalist_artifacts),
@@ -1183,7 +1287,11 @@ def _metadata_measurement(staged: dict[str, Any]) -> dict[str, Any]:
 
 
 def _navigation_probe(tmp: Path) -> dict[str, Any]:
-    payload = {"schema_version": "ticket-79-navigation/v1", "rows": list(range(500)), "detail": "section"}
+    payload = {
+        "schema_version": "ticket-79-navigation/v1",
+        "rows": list(range(500)),
+        "detail": "section",
+    }
     section = compressed_json(payload)
     section_path = tmp / "performance.bin"
     section_path.write_bytes(section)
@@ -1196,7 +1304,17 @@ def _navigation_probe(tmp: Path) -> dict[str, Any]:
     }
 
 
-def _limit(workload_id: str, status: str, observed: float | None, budget: float | None, unit: str, samples: int, median: float | None, spread: float | None, evidence_ref: str) -> dict[str, Any]:
+def _limit(
+    workload_id: str,
+    status: str,
+    observed: float | None,
+    budget: float | None,
+    unit: str,
+    samples: int,
+    median: float | None,
+    spread: float | None,
+    evidence_ref: str,
+) -> dict[str, Any]:
     return {
         "workload_id": workload_id,
         "status": status,
@@ -1222,7 +1340,9 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
     capacity_scope_identity = capacity_implementation_identity(REPOSITORY_ROOT)
     if not capacity_scope_identity:
         raise RuntimeError("capacity implementation identity could not be computed")
-    capacity_scope_status = "measured-working-tree" if _capacity_scope_dirty() else "clean"
+    capacity_scope_status = (
+        "measured-working-tree" if _capacity_scope_dirty() else "clean"
+    )
     tmp = _work_directory("ticket79-capacity-pool")
     replay: dict[str, Any] = {}
     all_measurements: dict[int, list[ReplayMeasurement]] = {}
@@ -1269,19 +1389,158 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
         float(heartbeat["scaling_ratio"]), HEARTBEAT_SCALING_MAX_RATIO
     )
     limits = [
-        _limit("linear-bar-scaling", linear_status, linear_ratio, 4.8, "operation_ratio", 1, linear_ratio, 0.0, "scaling_guard"),
-        _limit("replay-93000-bars", _status(float(warm_93000["median"]), 10.0), float(warm_93000["median"]), 10.0, "seconds", int(warm_93000["samples"]), float(warm_93000["median"]), float(warm_93000["spread"]), "replay.93000.warm_seconds"),
-        _limit("replay-525600-bars", _status(float(warm_525600["median"]), 30.0), float(warm_525600["median"]), 30.0, "seconds", int(warm_525600["samples"]), float(warm_525600["median"]), float(warm_525600["spread"]), "replay.525600.warm_seconds"),
-        _limit("trial-1-family", "PROVEN", float(families["1"]["elapsed_seconds"]["median"]), None, "seconds", args.trial_repeats, float(families["1"]["elapsed_seconds"]["median"]), float(families["1"]["elapsed_seconds"]["spread"]), "trial_families.1"),
-        _limit("trial-32-family", "PROVEN", float(families["32"]["elapsed_seconds"]["median"]), None, "seconds", args.trial_repeats, float(families["32"]["elapsed_seconds"]["median"]), float(families["32"]["elapsed_seconds"]["spread"]), "trial_families.32"),
-        _limit("trial-512-90-day", _status(float(trial_512["median"]), 900.0), float(trial_512["median"]), 900.0, "seconds", int(trial_512["samples"]), float(trial_512["median"]), float(trial_512["spread"]), "trial_families.512"),
-        _limit("staged-10000-family", _status(staged_elapsed, STAGED_FAMILY_BUDGET_SECONDS), staged_elapsed, STAGED_FAMILY_BUDGET_SECONDS, "seconds", 1, staged_elapsed, 0.0, "staged_family"),
-        _limit("staged-production-bounded-family", _status(float(staged["production_path"]["first_elapsed_seconds"]), STAGED_FAMILY_BUDGET_SECONDS), float(staged["production_path"]["first_elapsed_seconds"]), STAGED_FAMILY_BUDGET_SECONDS, "seconds", 1, float(staged["production_path"]["first_elapsed_seconds"]), 0.0, "staged_family.production_path"),
-        _limit("staged-10000-full-canonical-replay", "UNQUALIFIED", None, None, "not_measured", 0, None, None, "staged_family.full_canonical_replay"),
-        _limit("heartbeat-latency", _status(float(heartbeat["max_milliseconds"]), HEARTBEAT_BUDGET_MILLISECONDS), float(heartbeat["max_milliseconds"]), HEARTBEAT_BUDGET_MILLISECONDS, "milliseconds", int(heartbeat["sample_count"]) * 2, float(heartbeat["max_milliseconds"]), float(heartbeat["large_completed_trials"]["spread"]), "controls.heartbeat"),
-        _limit("heartbeat-scaling", heartbeat_scaling_status, float(heartbeat["scaling_ratio"]), HEARTBEAT_SCALING_MAX_RATIO, "ratio", int(heartbeat["sample_count"]), float(heartbeat["scaling_ratio"]), 0.0, "controls.heartbeat.scaling_ratio"),
-        _limit("job-metadata", "PROVEN" if metadata["under_budget"] else "MISSED", float(metadata["bytes"]), float(metadata["budget_bytes"]), "bytes", 1, float(metadata["bytes"]), 0.0, "metadata"),
-        _limit("result-section-navigation", "PROVEN" if navigation["section_read_succeeded"] and not navigation["complete_result_reloaded"] and not navigation["navigation_rerun"] else "MISSED", float(navigation["section_bytes_loaded"]), None, "bytes_loaded", 1, float(navigation["section_bytes_loaded"]), 0.0, "navigation"),
+        _limit(
+            "linear-bar-scaling",
+            linear_status,
+            linear_ratio,
+            4.8,
+            "operation_ratio",
+            1,
+            linear_ratio,
+            0.0,
+            "scaling_guard",
+        ),
+        _limit(
+            "replay-93000-bars",
+            _status(float(warm_93000["median"]), 10.0),
+            float(warm_93000["median"]),
+            10.0,
+            "seconds",
+            int(warm_93000["samples"]),
+            float(warm_93000["median"]),
+            float(warm_93000["spread"]),
+            "replay.93000.warm_seconds",
+        ),
+        _limit(
+            "replay-525600-bars",
+            _status(float(warm_525600["median"]), 30.0),
+            float(warm_525600["median"]),
+            30.0,
+            "seconds",
+            int(warm_525600["samples"]),
+            float(warm_525600["median"]),
+            float(warm_525600["spread"]),
+            "replay.525600.warm_seconds",
+        ),
+        _limit(
+            "trial-1-family",
+            "PROVEN",
+            float(families["1"]["elapsed_seconds"]["median"]),
+            None,
+            "seconds",
+            args.trial_repeats,
+            float(families["1"]["elapsed_seconds"]["median"]),
+            float(families["1"]["elapsed_seconds"]["spread"]),
+            "trial_families.1",
+        ),
+        _limit(
+            "trial-32-family",
+            "PROVEN",
+            float(families["32"]["elapsed_seconds"]["median"]),
+            None,
+            "seconds",
+            args.trial_repeats,
+            float(families["32"]["elapsed_seconds"]["median"]),
+            float(families["32"]["elapsed_seconds"]["spread"]),
+            "trial_families.32",
+        ),
+        _limit(
+            "trial-512-90-day",
+            _status(float(trial_512["median"]), 900.0),
+            float(trial_512["median"]),
+            900.0,
+            "seconds",
+            int(trial_512["samples"]),
+            float(trial_512["median"]),
+            float(trial_512["spread"]),
+            "trial_families.512",
+        ),
+        _limit(
+            "staged-10000-family",
+            _status(staged_elapsed, STAGED_FAMILY_BUDGET_SECONDS),
+            staged_elapsed,
+            STAGED_FAMILY_BUDGET_SECONDS,
+            "seconds",
+            1,
+            staged_elapsed,
+            0.0,
+            "staged_family",
+        ),
+        _limit(
+            "staged-production-bounded-family",
+            _status(
+                float(staged["production_path"]["first_elapsed_seconds"]),
+                STAGED_FAMILY_BUDGET_SECONDS,
+            ),
+            float(staged["production_path"]["first_elapsed_seconds"]),
+            STAGED_FAMILY_BUDGET_SECONDS,
+            "seconds",
+            1,
+            float(staged["production_path"]["first_elapsed_seconds"]),
+            0.0,
+            "staged_family.production_path",
+        ),
+        _limit(
+            "staged-10000-full-canonical-replay",
+            "UNQUALIFIED",
+            None,
+            None,
+            "not_measured",
+            0,
+            None,
+            None,
+            "staged_family.full_canonical_replay",
+        ),
+        _limit(
+            "heartbeat-latency",
+            _status(
+                float(heartbeat["max_milliseconds"]), HEARTBEAT_BUDGET_MILLISECONDS
+            ),
+            float(heartbeat["max_milliseconds"]),
+            HEARTBEAT_BUDGET_MILLISECONDS,
+            "milliseconds",
+            int(heartbeat["sample_count"]) * 2,
+            float(heartbeat["max_milliseconds"]),
+            float(heartbeat["large_completed_trials"]["spread"]),
+            "controls.heartbeat",
+        ),
+        _limit(
+            "heartbeat-scaling",
+            heartbeat_scaling_status,
+            float(heartbeat["scaling_ratio"]),
+            HEARTBEAT_SCALING_MAX_RATIO,
+            "ratio",
+            int(heartbeat["sample_count"]),
+            float(heartbeat["scaling_ratio"]),
+            0.0,
+            "controls.heartbeat.scaling_ratio",
+        ),
+        _limit(
+            "job-metadata",
+            "PROVEN" if metadata["under_budget"] else "MISSED",
+            float(metadata["bytes"]),
+            float(metadata["budget_bytes"]),
+            "bytes",
+            1,
+            float(metadata["bytes"]),
+            0.0,
+            "metadata",
+        ),
+        _limit(
+            "result-section-navigation",
+            "PROVEN"
+            if navigation["section_read_succeeded"]
+            and not navigation["complete_result_reloaded"]
+            and not navigation["navigation_rerun"]
+            else "MISSED",
+            float(navigation["section_bytes_loaded"]),
+            None,
+            "bytes_loaded",
+            1,
+            float(navigation["section_bytes_loaded"]),
+            0.0,
+            "navigation",
+        ),
     ]
     warnings = [
         "The declared archive input is a deterministic synthetic qualification fixture, not a Binance production archive.",
@@ -1293,12 +1552,18 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
     if not controls["cancellation"]["cancelled"]:
         warnings.append("Cancellation probe did not observe a cancelled worker family.")
     if not controls["restart"]["cancellation_persisted"]:
-        warnings.append("Store-backed cancellation probe did not persist its terminal state.")
+        warnings.append(
+            "Store-backed cancellation probe did not persist its terminal state."
+        )
     if not controls["restart"]["restart_checkpoint_recovered"]:
-        warnings.append("Store-backed restart probe did not recover a durable checkpoint.")
+        warnings.append(
+            "Store-backed restart probe did not recover a durable checkpoint."
+        )
     for family in families.values():
         if not family["reference_probe"]["matches"]:
-            warnings.append("A representative trial family fingerprint disagreed with the reference executor.")
+            warnings.append(
+                "A representative trial family fingerprint disagreed with the reference executor."
+            )
         if not family["fingerprint_stable_across_repeats"]:
             warnings.append(
                 "A trial family changed its ordered per-ordinal fingerprints across repeats."
@@ -1309,9 +1574,13 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
     for bars in REPRESENTATIVE_BAR_COUNTS:
         replay_result = replay[str(bars)]
         if not replay_result["fingerprint_stable"]:
-            warnings.append(f"Replay fingerprint changed across repeated {bars}-bar measurements.")
+            warnings.append(
+                f"Replay fingerprint changed across repeated {bars}-bar measurements."
+            )
         if not replay_result["operation_count_stable"]:
-            warnings.append(f"Canonical operation count changed across repeated {bars}-bar measurements.")
+            warnings.append(
+                f"Canonical operation count changed across repeated {bars}-bar measurements."
+            )
     for limit in limits:
         if limit["status"] == "MISSED":
             warnings.append(
@@ -1354,9 +1623,13 @@ def _qualification(args: argparse.Namespace) -> dict[str, Any]:
         "workload_version": CAPACITY_WORKLOAD_VERSION,
         "report_identity": report_identity,
         "workstation_identity": workstation_identity(),
-        "status": "QUALIFIED" if all(item["status"] == "PROVEN" for item in limits) else "PARTIALLY_QUALIFIED",
+        "status": "QUALIFIED"
+        if all(item["status"] == "PROVEN" for item in limits)
+        else "PARTIALLY_QUALIFIED",
         "source_revision": source_revision,
-        "estimated_runtime_seconds": int(max(eta_per_bar * QUALIFICATION_BARS / args.workers, 1.0) + 0.999999),
+        "estimated_runtime_seconds": int(
+            max(eta_per_bar * QUALIFICATION_BARS / args.workers, 1.0) + 0.999999
+        ),
         "eta_confidence": "high" if args.trial_repeats >= 3 else "medium",
         "eta_model": {
             "warm_replay_seconds_per_bar": eta_per_bar,
@@ -1404,9 +1677,11 @@ def _git_dirty() -> bool:
     try:
         import subprocess
 
-        return bool(subprocess.check_output(
-            ["git", "status", "--short"], cwd=REPOSITORY_ROOT, text=True
-        ).strip())
+        return bool(
+            subprocess.check_output(
+                ["git", "status", "--short"], cwd=REPOSITORY_ROOT, text=True
+            ).strip()
+        )
     except (OSError, subprocess.CalledProcessError):
         return True
 
@@ -1417,12 +1692,14 @@ def _capacity_scope_dirty() -> bool:
         *(path.as_posix() for path in _CAPACITY_DEPENDENCY_LOCKFILES),
     ]
     try:
-        return bool(subprocess.check_output(
-            ["git", "status", "--short", "--", *paths],
-            cwd=REPOSITORY_ROOT,
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip())
+        return bool(
+            subprocess.check_output(
+                ["git", "status", "--short", "--", *paths],
+                cwd=REPOSITORY_ROOT,
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+        )
     except (OSError, subprocess.CalledProcessError):
         return True
 
@@ -1513,9 +1790,22 @@ def main() -> None:
     payload = _qualification(args)
     args.json_output.parent.mkdir(parents=True, exist_ok=True)
     args.markdown_output.parent.mkdir(parents=True, exist_ok=True)
-    args.json_output.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    args.json_output.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     args.markdown_output.write_text(_render_report(payload), encoding="utf-8")
-    print(json.dumps({"json": str(args.json_output), "markdown": str(args.markdown_output), "status": payload["calibration"]["status"], "limits": payload["limits"]}, indent=2, sort_keys=True))
+    print(
+        json.dumps(
+            {
+                "json": str(args.json_output),
+                "markdown": str(args.markdown_output),
+                "status": payload["calibration"]["status"],
+                "limits": payload["limits"],
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
 
 
 if __name__ == "__main__":

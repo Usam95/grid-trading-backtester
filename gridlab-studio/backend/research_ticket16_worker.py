@@ -122,6 +122,8 @@ def _resolve_inputs(
         trial_request,
         build_gridlab_studio_configuration(),
         symbol=selection.symbol,
+        base_asset=getattr(selection, "base_asset", None),
+        quote_asset=selection.quote_asset,
     )
     if preview.effective_identity != request.engine_configuration_identity:
         raise Ticket16CandidateWorkerError(

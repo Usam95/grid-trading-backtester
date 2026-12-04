@@ -57,9 +57,7 @@ def evidence() -> dict:
 @pytest.fixture(scope="module")
 def tight_evidence() -> dict:
     """A band tight enough that every adverse assumption has something to bite."""
-    return panel_regime_adverse_evidence(
-        _base(grid={"levels": 12, "lower": 80.0, "upper": 130.0})
-    )
+    return panel_regime_adverse_evidence(_base(grid={"levels": 12, "lower": 80.0, "upper": 130.0}))
 
 
 def _strip_identities(artifact: dict) -> dict:
@@ -76,7 +74,11 @@ def _strip_identities(artifact: dict) -> dict:
     stripped["provenance"].pop("dataset_identities", None)
     stripped["provenance"].pop("execution_budget", None)
     for item in stripped["panel"]["symbol_results"]:
-        for key in ("dataset_identity", "configuration_identity", "execution_configuration_identity"):
+        for key in (
+            "dataset_identity",
+            "configuration_identity",
+            "execution_configuration_identity",
+        ):
             item.pop(key, None)
     for item in stripped["stress"]["settings"]:
         item.pop("execution_configuration_identity", None)
@@ -165,12 +167,18 @@ def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selectio
     walk_forward = result["walk_forward"]
     assert walk_forward["methodology"]["schema"] == "walk-forward-methodology/v2"
     assert walk_forward["summary"]["gates"]["rolling_primary"]["positive_quarters"]["required"] == 3
-    assert walk_forward["summary"]["gates"]["expanding_sensitivity"]["positive_quarters"]["required"] == 3
-    assert walk_forward["methodology"]["independent_oos_evidence"]["eligible"] is True
-    assert walk_forward["methodology"]["selection_policy"]["candidate_source"] == (
-        base["panel_fold_selection_contract"]["candidate_pool_source"]
+    assert (
+        walk_forward["summary"]["gates"]["expanding_sensitivity"]["positive_quarters"]["required"]
+        == 3
     )
-    assert walk_forward["methodology"]["development_search"]["family_identity"] == "search-family-59"
+    assert walk_forward["methodology"]["independent_oos_evidence"]["eligible"] is True
+    assert (
+        walk_forward["methodology"]["selection_policy"]["candidate_source"]
+        == (base["panel_fold_selection_contract"]["candidate_pool_source"])
+    )
+    assert (
+        walk_forward["methodology"]["development_search"]["family_identity"] == "search-family-59"
+    )
     assert all(
         fold["selected_params"] == {"grid.levels": 12}
         for fold in walk_forward["rolling_primary"]["folds"]
@@ -181,8 +189,16 @@ def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selectio
         and fold["selection"]["candidate_evaluations"][0]["parameters"] == {"grid.levels": 12}
         for fold in walk_forward["rolling_primary"]["folds"]
     )
-    assert walk_forward["methodology"]["frozen_candidate_exposure"]["direct_interval_overlap_count"] == 1
-    assert walk_forward["methodology"]["frozen_candidate_exposure"]["retrospective_selection_exposure_count"] == 4
+    assert (
+        walk_forward["methodology"]["frozen_candidate_exposure"]["direct_interval_overlap_count"]
+        == 1
+    )
+    assert (
+        walk_forward["methodology"]["frozen_candidate_exposure"][
+            "retrospective_selection_exposure_count"
+        ]
+        == 4
+    )
 
     # A non-proposed panel symbol must calibrate each rolling grid from that
     # fold's training records, not from discarded early development history.
@@ -197,18 +213,25 @@ def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selectio
     after = panel_robustness_module._panel_symbol_result(base, panel_symbol, changed, space)
     assert before["status"] == after["status"] == "VERIFIED"
     from gridlab.research.methodology import _valid_rolling_folds
-    assert _valid_rolling_folds(
-        before["walk_forward"]["rolling_primary"]["folds"],
-        before["walk_forward"]["methodology"],
-        before["walk_forward"]["data_window_contract"],
-    )[0] is True
+
+    assert (
+        _valid_rolling_folds(
+            before["walk_forward"]["rolling_primary"]["folds"],
+            before["walk_forward"]["methodology"],
+            before["walk_forward"]["data_window_contract"],
+        )[0]
+        is True
+    )
     forged = copy.deepcopy(before["walk_forward"]["rolling_primary"]["folds"])
     forged[0]["selection"]["fold_configuration"]["grid"]["lower"] *= 0.5
-    assert "calibration changes undeclared assumptions" in _valid_rolling_folds(
-        forged,
-        before["walk_forward"]["methodology"],
-        before["walk_forward"]["data_window_contract"],
-    )[1]
+    assert (
+        "calibration changes undeclared assumptions"
+        in _valid_rolling_folds(
+            forged,
+            before["walk_forward"]["methodology"],
+            before["walk_forward"]["data_window_contract"],
+        )[1]
+    )
     default_grid = copy.deepcopy(base)
     default_grid.pop("grid", None)
     default_result = panel_robustness_module._panel_symbol_result(
@@ -224,7 +247,10 @@ def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selectio
         after["walk_forward"]["rolling_primary"]["folds"][1:],
     ):
         assert left["selection"]["fold_configuration"] == right["selection"]["fold_configuration"]
-        assert left["selection"]["selected_configuration_identity"] == right["selection"]["selected_configuration_identity"]
+        assert (
+            left["selection"]["selected_configuration_identity"]
+            == right["selection"]["selected_configuration_identity"]
+        )
         assert left == right
 
 
@@ -285,9 +311,7 @@ def test_ticket17_every_gate_can_fail() -> None:
     A band that never contains the market cannot trade, so every economic gate
     must report failure rather than fall through to a default pass.
     """
-    starved = panel_regime_adverse_evidence(
-        _base(grid={"levels": 4, "lower": 1.0, "upper": 2.0})
-    )
+    starved = panel_regime_adverse_evidence(_base(grid={"levels": 4, "lower": 1.0, "upper": 2.0}))
     gates = starved["gates"]
     assert gates["positive_regime_cells"]["passed"] is False
     assert gates["sideways_aggregate"]["passed"] is False
@@ -349,7 +373,9 @@ def test_ticket17_unobserved_regime_cells_are_reported_not_filled(evidence: dict
     )
 
 
-def test_ticket17_resampled_calendar_gaps_fail_regime_coverage_without_downgrading_provenance() -> None:
+def test_ticket17_resampled_calendar_gaps_fail_regime_coverage_without_downgrading_provenance() -> (
+    None
+):
     base = panel_base()
     proposed = str(base["symbol"])
     calendar = {
@@ -376,7 +402,9 @@ def test_ticket17_missing_proposed_symbol_data_raises() -> None:
         panel_regime_adverse_evidence(base)
 
 
-def test_ticket17_missing_production_window_for_proposed_symbol_returns_incomplete_artifact() -> None:
+def test_ticket17_missing_production_window_for_proposed_symbol_returns_incomplete_artifact() -> (
+    None
+):
     base = panel_base()
     proposed = str(base["symbol"])
     missing = {
@@ -416,6 +444,23 @@ def test_ticket17_missing_production_window_for_proposed_symbol_returns_incomple
         "verified local production coverage does not contain"
     )
     assert artifact["stress"]["combined"]["positive"] is False
+
+
+def test_ticket17_equal_base_and_quote_assets_fail_closed() -> None:
+    base = panel_base()
+    base["panel_contract"]["asset_metadata"]["BTCEUR"] = {
+        "base_asset": "BTC",
+        "quote_asset": "BTC",
+    }
+
+    artifact = panel_regime_adverse_evidence(base)
+
+    assert artifact["provenance"]["computed"] is False
+    assert "panel.symbol_results" in artifact["provenance"]["unverified_sections"]
+    proposed = next(
+        item for item in artifact["panel"]["symbol_results"] if item["symbol"] == "BTCEUR"
+    )
+    assert proposed["status"] == "UNVERIFIED_ASSET_IDENTITY"
 
 
 # --- No lookahead --------------------------------------------------------
@@ -495,7 +540,9 @@ def test_ticket17_stress_results_are_not_derived_from_the_baseline(tight_evidenc
 
 
 def test_ticket17_stress_runs_report_their_own_ledgers(tight_evidence: dict) -> None:
-    counts = {item["name"]: item["completed_cycles"] for item in tight_evidence["stress"]["settings"]}
+    counts = {
+        item["name"]: item["completed_cycles"] for item in tight_evidence["stress"]["settings"]
+    }
     assert len(set(counts.values())) > 1, "no setting changed which cycles completed"
 
 
@@ -516,19 +563,26 @@ def test_ticket17_stress_assumptions_are_declared(evidence: dict) -> None:
 def test_latency_stress_cannot_gap_fill_from_an_open_outside_its_transformed_range(
     name: str, side: Side, open_price: float
 ) -> None:
-    source = [{
-        "timestamp": "2025-01-01T00:00:00+00:00",
-        "open": open_price,
-        "high": 120.0,
-        "low": 80.0,
-        "close": 100.0,
-        "volume": 10.0,
-    }]
+    source = [
+        {
+            "timestamp": "2025-01-01T00:00:00+00:00",
+            "open": open_price,
+            "high": 120.0,
+            "low": 80.0,
+            "close": 100.0,
+            "volume": 10.0,
+        }
+    ]
     _, transformed = adverse_execution.TRANSFORMS[name]({}, source)
     row = transformed[0]
     candle = Candle(
         datetime(2025, 1, 1, tzinfo=timezone.utc),
-        row["open"], row["high"], row["low"], row["close"], row["volume"], index=0,
+        row["open"],
+        row["high"],
+        row["low"],
+        row["close"],
+        row["volume"],
+        index=0,
     )
     order = Order("T", side, OrderType.LIMIT, 1.0, price=100.0)
     fill_config = FillConfig()
@@ -537,8 +591,12 @@ def test_latency_stress_cannot_gap_fill_from_an_open_outside_its_transformed_ran
     original = source[0]
     baseline = Candle(
         candle.timestamp,
-        original["open"], original["high"], original["low"], original["close"],
-        original["volume"], index=0,
+        original["open"],
+        original["high"],
+        original["low"],
+        original["close"],
+        original["volume"],
+        index=0,
     )
     baseline_fill = resolve_fill(order, baseline, fill_config, slippage, market_ref_price=100.0)
 
@@ -566,13 +624,15 @@ def test_adverse_range_transforms_are_deterministic_and_preserve_valid_ohlc() ->
         close = random.uniform(1.0, 10_000.0)
         low = random.uniform(0.01, close)
         high = random.uniform(close, close * 2.0)
-        rows.append({
-            "open": random.uniform(low, high),
-            "high": high,
-            "low": low,
-            "close": close,
-            "volume": random.uniform(0.0, 100.0),
-        })
+        rows.append(
+            {
+                "open": random.uniform(low, high),
+                "high": high,
+                "low": low,
+                "close": close,
+                "volume": random.uniform(0.0, 100.0),
+            }
+        )
 
     first = adverse_execution._compressed_range_records(rows)
     second = adverse_execution._compressed_range_records(rows)
@@ -587,9 +647,7 @@ def test_adverse_transform_identity_binds_parameters_and_transformed_records() -
 
     first = adverse_execution.assumption_of("latency", {}, records)
     repeated = adverse_execution.assumption_of("latency", {}, records)
-    changed = adverse_execution.assumption_of(
-        "latency", {}, [{**records[0], "close": 101.0}]
-    )
+    changed = adverse_execution.assumption_of("latency", {}, [{**records[0], "close": 101.0}])
 
     assert first["transform_identity"].startswith("sha256:")
     assert first["transform_identity"] == repeated["transform_identity"]
@@ -662,10 +720,7 @@ def test_ticket17_preserves_rolling_and_expanding_fold_evidence(evidence: dict) 
 
     assert walk_forward["selection"]["primary_path"] == "rolling_primary"
     assert walk_forward["selection"]["expanding_influences_primary"] is False
-    assert (
-        walk_forward["development"]["dataset_identity"]
-        == symbol["dataset_identity"]
-    )
+    assert walk_forward["development"]["dataset_identity"] == symbol["dataset_identity"]
     assert walk_forward["development"]["start"]
     assert walk_forward["development"]["end_exclusive"]
 
@@ -703,7 +758,9 @@ def test_ticket17_panel_aggregation_does_not_compound_reset_fold_returns(
 ) -> None:
     base = panel_base()
 
-    monkeypatch.setattr(walk_forward_module, "grid_search", lambda *args, **kwargs: [{"params": {}}])
+    monkeypatch.setattr(
+        walk_forward_module, "grid_search", lambda *args, **kwargs: [{"params": {}}]
+    )
     monkeypatch.setattr(
         walk_forward_module,
         "run_backtest",
@@ -750,7 +807,9 @@ def test_ticket17_panel_aggregation_does_not_compound_reset_fold_returns(
 
     artifact = panel_regime_adverse_evidence(base)
 
-    verified = [item for item in artifact["panel"]["symbol_results"] if item["status"] == "VERIFIED"]
+    verified = [
+        item for item in artifact["panel"]["symbol_results"] if item["status"] == "VERIFIED"
+    ]
     assert len(verified) == len(PANEL_SYMBOLS)
     assert all(item["flow_adjusted_return"] == pytest.approx(8.0) for item in verified)
     assert all(item["expanding_return"] == pytest.approx(8.0) for item in verified)
@@ -859,9 +918,7 @@ def test_ticket17_realized_economics_are_attributed_to_real_months(evidence: dic
     # month lands in exactly one cell. Warm-up months that could not be
     # classified must be reported separately rather than disappearing.
     assert attributed == pytest.approx(breakdown["attributed_to_cells"], rel=1e-9, abs=1e-9)
-    assert attributed + breakdown["unattributed_warmup"] == pytest.approx(
-        total, rel=1e-9, abs=1e-9
-    )
+    assert attributed + breakdown["unattributed_warmup"] == pytest.approx(total, rel=1e-9, abs=1e-9)
     assert breakdown["unclassified_months"] >= 0
 
 
@@ -928,9 +985,7 @@ def test_ticket102_ticket16_ticket17_and_ticket18_share_execution_identity(
 ) -> None:
     """Synthetic monthly fixture; this asserts identity plumbing, not economics."""
     base = _base()
-    ticket16 = walk_forward_module.walk_forward_evidence(
-        base, {"grid.levels": [10]}
-    )
+    ticket16 = walk_forward_module.walk_forward_evidence(base, {"grid.levels": [10]})
     proposed = str(base["symbol"])
     selection = select_candidates(
         base,
@@ -939,9 +994,7 @@ def test_ticket102_ticket16_ticket17_and_ticket18_share_execution_identity(
         trial_budget=1,
         ticket16=ticket16,
         ticket17=evidence,
-        dataset_identities=[
-            evidence["provenance"]["dataset_identities"][proposed]
-        ],
+        dataset_identities=[evidence["provenance"]["dataset_identities"][proposed]],
         fixed_assumptions={},
         evaluator=lambda _spec, _count: {},
     )

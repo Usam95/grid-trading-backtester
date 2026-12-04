@@ -325,6 +325,19 @@ def resolve_gridlab_dataset_selection(
             )
         return response
 
+    browser_base_asset = dataset.get("base_asset")
+    panel_base_asset = panel_dataset.get("base_asset") if panel_dataset else None
+    if (
+        browser_base_asset is not None
+        and panel_base_asset is not None
+        and browser_base_asset != panel_base_asset
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=f"authoritative base-asset metadata disagrees for {symbol}",
+        )
+    admitted_base_asset = browser_base_asset or panel_base_asset
+
     requested_range = {"start": start, "end": end}
     requested_range_identity = _range_identity(dataset["dataset_id"], start, end)
     verified_range = _verified_range_within(requested_range, dataset["verified_ranges"])
@@ -420,6 +433,7 @@ def resolve_gridlab_dataset_selection(
                     "symbol": dataset["symbol"],
                     "dataset_id": dataset["dataset_id"],
                     "quote_asset": dataset["quote_asset"],
+                    "base_asset": admitted_base_asset,
                     "display_order": panel_dataset["display_order"]
                     if panel_dataset
                     else 1,
@@ -599,11 +613,13 @@ def _effective_grid_config(
     submitted_spec = request.spec.model_dump(exclude_none=True)
     for key, value in submitted_spec.items():
         if key != "grid":
-            effective[key] = (
-                _deep_merge(effective.get(key), value)
-                if isinstance(value, dict)
-                else value
-            )
+            if isinstance(value, dict):
+                existing = effective.get(key)
+                effective[key] = _deep_merge(
+                    existing if isinstance(existing, dict) else {}, value
+                )
+            else:
+                effective[key] = value
     effective["grid"] = effective_grid
     effective.pop("data", None)
     return effective
@@ -727,6 +743,9 @@ def build_gridlab_run_configuration_preview(
     request: GridLabRunRequest,
     configuration: StudioConfiguration,
     symbol: str | None = None,
+    *,
+    base_asset: str | None = None,
+    quote_asset: str | None = None,
 ) -> GridLabRunConfigurationEvidence:
     """Backend-owned effective-configuration preview.
 
@@ -734,15 +753,23 @@ def build_gridlab_run_configuration_preview(
     helpers used by job identity resolution and execution
     (``build_gridlab_run_job_identity`` / ``_run_engine``), so the preview the
     browser reviews before submission cannot diverge from what actually runs.
-    When ``symbol`` is known (the submission identity matched a verified
-    dataset range), it is folded into the effective configuration exactly as
-    execution does, so the preview's ``effective_identity`` matches the
-    identity bound to the submitted job and its result.
+    When the dataset is known, its symbol and base/quote asset identities are
+    folded into the effective configuration exactly as execution does, so the
+    preview's ``effective_identity`` matches the identity bound to the
+    submitted job and its result. An unavailable base asset is represented by
+    an explicit ``None`` value, matching the execution configuration.
     """
     submitted = request.model_dump(exclude_none=True)
     effective = _effective_grid_config(request, configuration)
     if symbol is not None:
-        effective = {**effective, "symbol": symbol}
+        if quote_asset is None:
+            raise ValueError("a resolved dataset preview requires its quote asset")
+        effective = {
+            **effective,
+            "symbol": symbol,
+            "base_asset": base_asset,
+            "quote_asset": quote_asset,
+        }
     active_fields, ignored_fields = _regime_field_activity(effective.get("grid", {}))
     summary = build_gridlab_run_configuration_summary(request, effective)
     return GridLabRunConfigurationEvidence(
@@ -1157,7 +1184,9 @@ def _run_engine(
             "buy_and_hold": buy_and_hold(
                 result.close, config.initial_cash, config.fees.taker
             ),
-            "dca": dca_benchmark(result.close, config.initial_cash, fee=config.fees.taker),
+            "dca": dca_benchmark(
+                result.close, config.initial_cash, fee=config.fees.taker
+            ),
         }
         result_dict = facade_result_to_dict(result, metrics, benchmarks)
     raw_snapshots = tuple(
@@ -1191,9 +1220,7 @@ def _run_engine(
             if result_dict.get("start")
             else None,
             end=(
-                _coerce_datetime(result_dict["end"])
-                if result_dict.get("end")
-                else None
+                _coerce_datetime(result_dict["end"]) if result_dict.get("end") else None
             ),
             initial_cash=result.initial_cash,
             final_equity=result.final_equity,
@@ -1245,7 +1272,7 @@ def _run_engine(
     regime_present = bool(raw_snapshots)
     grid_trade_evidence = _grid_trade_evidence_for_run(
         result=result,
-        candles=data.as_list(),
+        candles=list(data.as_list()),
         dataset=dataset,
         snapshot=snapshot,
         dataset_identity=selection.dataset_identity,
@@ -1331,7 +1358,9 @@ def _run_engine(
                 submitted=submitted,
                 effective=effective,
                 submitted_identity=submitted_identity,
-                effective_identity=_canonical_identity("gridlab-effective/v1", effective),
+                effective_identity=_canonical_identity(
+                    "gridlab-effective/v1", effective
+                ),
                 active_fields=_regime_field_activity(effective.get("grid", {}))[0],
                 ignored_fields=_regime_field_activity(effective.get("grid", {}))[1],
                 summary=build_gridlab_run_configuration_summary(request, effective),
@@ -1476,11 +1505,21 @@ def build_gridlab_run_job_identity(
     request: GridLabRunRequest,
     configuration: StudioConfiguration,
     symbol: str | None = None,
+    *,
+    base_asset: str | None = None,
+    quote_asset: str | None = None,
 ) -> GridLabRunJobIdentity:
     submitted = request.model_dump(exclude_none=True)
     effective = _effective_grid_config(request, configuration)
     if symbol is not None:
-        effective = {**effective, "symbol": symbol}
+        if quote_asset is None:
+            raise ValueError("a resolved dataset identity requires its quote asset")
+        effective = {
+            **effective,
+            "symbol": symbol,
+            "base_asset": base_asset,
+            "quote_asset": quote_asset,
+        }
     return GridLabRunJobIdentity(
         code="gridlab-run/v1",
         configuration=_canonical_identity("gridlab-effective/v1", effective),

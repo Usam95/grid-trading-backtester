@@ -16,7 +16,7 @@ import re
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any
+from typing import Any, cast
 
 from pydantic import ValidationError
 
@@ -24,11 +24,13 @@ from backend.schemas import (
     BacktestRequest,
     ResearchConfigurationCatalogue,
     ResearchConfigurationExclusion,
+    ResearchConfigurationError,
     ResearchConfigurationField,
     ResearchConfigurationGroup,
     ResearchConfigurationPreviewRequest,
     ResearchConfigurationRecord,
     ResearchConfigurationReview,
+    ResearchConfigurationGroupName,
     ResearchProject,
 )
 from gridlab.config import RegimeAdaptationConfig
@@ -95,11 +97,11 @@ def _field(
         else:
             value_type = "number"
     if supported_scales is None:
-        supported_scales = [
-            "linear"
-        ] if value_type in {"boolean", "enum", "action_set", "integer"} else [
-            "linear", "log"
-        ]
+        supported_scales = (
+            ["linear"]
+            if value_type in {"boolean", "enum", "action_set", "integer"}
+            else ["linear", "log"]
+        )
     if supported_resolutions is None:
         supported_resolutions = (
             ["values"]
@@ -108,9 +110,7 @@ def _field(
         )
     if supported_mappings is None:
         supported_mappings = (
-            ["canonical_actions"]
-            if value_type == "action_set"
-            else ["identity"]
+            ["canonical_actions"] if value_type == "action_set" else ["identity"]
         )
     if supported_units is None:
         supported_units = [unit]
@@ -258,9 +258,7 @@ _DEFINITIONS: tuple[dict[str, Any], ...] = (
         source="RegimeAdaptationConfig",
         version="regime-adaptation-config/v2",
         interactions=["grid.spacing"],
-        active_when=[
-            {"path": "grid.spacing", "operator": "equals", "values": ["atr"]}
-        ],
+        active_when=[{"path": "grid.spacing", "operator": "equals", "values": ["atr"]}],
         inactive_reason="Only used when Grid spacing is ATR.",
         increase="Widens ATR-based rung spacing.",
         decrease="Tightens ATR-based rung spacing and may increase thin-margin warnings.",
@@ -825,6 +823,11 @@ _DEFINITIONS += (
 
 _EXCLUSIONS = (
     ("symbol", "Bound to the selected project data symbol."),
+    ("base_asset", "Bound from admitted dataset metadata, not strategy configuration."),
+    (
+        "quote_asset",
+        "Bound from admitted dataset metadata, not strategy configuration.",
+    ),
     ("market_type", "Ticket 54 is Spot-only."),
     ("quote_currency", "Derived from the selected symbol."),
     ("venue", "Derived from the bound venue dataset."),
@@ -1089,7 +1092,8 @@ def build_catalogue(selection: Any = None) -> ResearchConfigurationCatalogue:
     fields = _catalogue_fields(selection)
     groups = [
         ResearchConfigurationGroup(
-            name=name, fields=[field for field in fields if field.group == name]
+            name=cast(ResearchConfigurationGroupName, name),
+            fields=[field for field in fields if field.group == name],
         )
         for name in _GROUPS
     ]
@@ -1403,7 +1407,7 @@ def build_review(
         estimated_eligible_replay_start=eligible,
         active_fields=active,
         ignored_fields=ignored,
-        errors=errors,
+        errors=[ResearchConfigurationError.model_validate(error) for error in errors],
         configuration_identity=identity,
     )
 

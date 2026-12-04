@@ -495,7 +495,8 @@ def walk_forward_evidence(
                 "independent fold-local selection requires at least two unique candidates"
             )
     raw_spec = _spec_dict(base_spec)
-    raw_data_input = raw_spec.get("data") if isinstance(raw_spec.get("data"), dict) else {}
+    raw_data_value = raw_spec.get("data")
+    raw_data_input: dict[str, Any] = raw_data_value if isinstance(raw_data_value, dict) else {}
     raw_records = raw_data_input.get("records")
     declared_source_end = raw_data_input.get("end_exclusive")
     normalization_input = dict(raw_spec)
@@ -511,7 +512,8 @@ def walk_forward_evidence(
             f"walk_forward_evidence requires initial_cash to equal {COMMON_ALLOCATION_USDT} "
             f"USDT; received {float(initial_cash)}"
         )
-    raw_data = base.get("data") if isinstance(base.get("data"), dict) else {}
+    raw_data_value = base.get("data")
+    raw_data: dict[str, Any] = raw_data_value if isinstance(raw_data_value, dict) else {}
     if not isinstance(raw_records, list) or not raw_records:
         raise ValueError(
             "walk-forward evidence requires backend-owned development candle records"
@@ -574,7 +576,7 @@ def walk_forward_evidence(
         holdout_start
         <= _utc_datetime(value)
         < holdout_end
-        for value in missing_bucket_starts
+        for value in (missing_bucket_starts if isinstance(missing_bucket_starts, list) else [])
     )
     raw_holdout_calendar_complete = bool(
         not missing_holdout_months
@@ -1266,8 +1268,10 @@ def _candidate_evaluation_evidence(
     finite_count = 0
     for row in ranked:
         params = copy.deepcopy(row.get("params") or {})
+        raw_score = row.get("score")
+        score: float | None
         try:
-            score = float(row.get("score"))
+            score = float(raw_score) if raw_score is not None else float("nan")
         except (TypeError, ValueError):
             score = float("nan")
         if not math.isfinite(score):

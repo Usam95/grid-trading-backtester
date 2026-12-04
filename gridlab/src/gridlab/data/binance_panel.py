@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import heapq
 import io
 import json
 import shutil
@@ -349,9 +350,7 @@ def _archive_staging_directory(staging_root: Path, prefix: str) -> Iterator[Path
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def _write_json_atomic(
-    path: Path, payload: Mapping[str, object], *, staging_root: Path
-) -> None:
+def _write_json_atomic(path: Path, payload: Mapping[str, object], *, staging_root: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with _archive_staging_directory(staging_root, "gridlab-archive-") as tmp:
         temp_path = tmp / path.name
@@ -1028,9 +1027,7 @@ def preview_synchronized_production_archive(
                         "month": item.month,
                         "source_kind": item.source_kind,
                         "reason": (
-                            item.reason
-                            if item.source_plans
-                            else "pending_official_source_metadata"
+                            item.reason if item.source_plans else "pending_official_source_metadata"
                         ),
                         "coverage_start": item.coverage_start.isoformat(),
                         "coverage_end": item.coverage_end.isoformat(),
@@ -1201,19 +1198,76 @@ def _read_source_records(
     return records, unit, len(rows), invalid, invalid_open_times
 
 
-def _sequence_identity(records: list[dict[str, Any]]) -> str:
-    identity = [
-        [
-            record["open_time"].isoformat(),
-            _canonical_decimal(record["open"]),
-            _canonical_decimal(record["high"]),
-            _canonical_decimal(record["low"]),
-            _canonical_decimal(record["close"]),
-            _canonical_decimal(record["volume"]),
-        ]
-        for record in records
-    ]
-    return _sha256(_canonical_json(identity))
+def _update_sequence_identity(hasher: Any, record: Mapping[str, Any], *, first: bool) -> None:
+    if not first:
+        hasher.update(b",")
+    hasher.update(
+        _canonical_json(
+            [
+                record["open_time"].isoformat(),
+                _canonical_decimal(record["open"]),
+                _canonical_decimal(record["high"]),
+                _canonical_decimal(record["low"]),
+                _canonical_decimal(record["close"]),
+                _canonical_decimal(record["volume"]),
+            ]
+        )
+    )
+
+
+def _sequence_identity(records: Iterable[dict[str, Any]]) -> str:
+    hasher = hashlib.sha256()
+    hasher.update(b"[")
+    first = True
+    for record in records:
+        _update_sequence_identity(hasher, record, first=first)
+        first = False
+    hasher.update(b"]")
+    return hasher.hexdigest()
+
+
+def _iter_analysis_snapshot_rows(
+    root: Path,
+    partitions: Sequence[Mapping[str, object]],
+    *,
+    start: datetime,
+    end: datetime,
+) -> Iterator[dict[str, Any]]:
+    """Merge bounded per-partition scans in canonical snapshot order."""
+
+    def partition_rows(partition: Mapping[str, object]) -> Iterator[dict[str, Any]]:
+        previous_key: tuple[datetime, str, int] | None = None
+        parquet_path = root / cast(str, partition["path"])
+        parquet = pq.ParquetFile(parquet_path)
+        for batch in parquet.iter_batches(
+            columns=[
+                "open_time",
+                "open",
+                "high",
+                "low",
+                "close",
+                "volume",
+                "source_sha256",
+                "source_row",
+            ],
+            batch_size=512,
+        ):
+            for row in batch.to_pylist():
+                if not start <= row["open_time"] < end:
+                    continue
+                key = (row["open_time"], row["source_sha256"], row["source_row"])
+                if previous_key is not None and key < previous_key:
+                    raise ProductionArchiveError(
+                        "analysis snapshot partition rows are not in canonical order"
+                    )
+                previous_key = key
+                yield row
+
+    streams = [partition_rows(partition) for partition in partitions]
+    yield from heapq.merge(
+        *streams,
+        key=lambda row: (row["open_time"], row["source_sha256"], row["source_row"]),
+    )
 
 
 def _partition_records_from_existing(
@@ -1419,9 +1473,7 @@ def _acquire_partition(
     )
     coverage_start = _resolved_coverage_start(records, plan)
     sequence_sha256 = _sequence_identity(records)
-    with _archive_staging_directory(
-        _archive_staging_root(root), "gridlab-partition-hash-"
-    ) as tmp:
+    with _archive_staging_directory(_archive_staging_root(root), "gridlab-partition-hash-") as tmp:
         temp_parquet = tmp / "data.parquet"
         pq.write_table(
             pa.Table.from_pylist(records, schema=_PARTITION_SCHEMA),
@@ -1916,9 +1968,7 @@ def load_production_activation_observation(
             and datetime.fromisoformat(cast(str, partition["coverage_end"])) > start
             and datetime.fromisoformat(cast(str, partition["coverage_start"])) < end
         ],
-        key=lambda partition: datetime.fromisoformat(
-            cast(str, partition["coverage_start"])
-        ),
+        key=lambda partition: datetime.fromisoformat(cast(str, partition["coverage_start"])),
     )
     if not partitions:
         raise ProductionArchiveError("activation observation has no verified partition")
@@ -2015,17 +2065,21 @@ def create_production_analysis_snapshot_manifest(
         )
         for item in partitions
     ]
-    partition_paths = [str(root / cast(str, item["path"])) for item in verified_partitions]
-    table = ds.dataset(partition_paths, format="parquet").to_table(
-        filter=(ds.field("open_time") >= pa.scalar(start, type=pa.timestamp("us", tz="UTC")))
-        & (ds.field("open_time") < pa.scalar(end, type=pa.timestamp("us", tz="UTC")))
-    )
-    records = table.to_pylist()
-    records.sort(key=lambda row: (row["open_time"], row["source_sha256"], row["source_row"]))
-    if not records:
+    hasher = hashlib.sha256()
+    hasher.update(b"[")
+    first_record: dict[str, Any] | None = None
+    last_record: dict[str, Any] | None = None
+    admitted_count = 0
+    for row in _iter_analysis_snapshot_rows(root, verified_partitions, start=start, end=end):
+        _update_sequence_identity(hasher, row, first=admitted_count == 0)
+        first_record = row if first_record is None else first_record
+        last_record = row
+        admitted_count += 1
+    hasher.update(b"]")
+    if admitted_count == 0 or first_record is None or last_record is None:
         raise ProductionArchiveError("requested range has no admitted official candles locally")
     expected_minutes = int((end - start).total_seconds() // 60)
-    candle_sequence_sha256 = _sequence_identity(records)
+    candle_sequence_sha256 = hasher.hexdigest()
     normalized_sha256 = _sha256(
         {
             "schema_version": _ANALYSIS_SNAPSHOT_NORMALIZATION_SCHEMA,
@@ -2054,14 +2108,14 @@ def create_production_analysis_snapshot_manifest(
             "end_exclusive": end.isoformat(),
         },
         "coverage": {
-            "first_official_open_time": records[0]["open_time"].isoformat(),
-            "last_official_open_time": records[-1]["open_time"].isoformat(),
+            "first_official_open_time": first_record["open_time"].isoformat(),
+            "last_official_open_time": last_record["open_time"].isoformat(),
             "expected_minute_count": expected_minutes,
-            "admitted_minute_count": len(records),
-            "missing_minute_count": expected_minutes - len(records),
+            "admitted_minute_count": admitted_count,
+            "missing_minute_count": expected_minutes - admitted_count,
         },
         "retrieved_at": retrieved_at.isoformat(),
-        "candle_count": len(records),
+        "candle_count": admitted_count,
         "normalized_sha256": normalized_sha256,
         "candle_sequence_sha256": candle_sequence_sha256,
         "partition_identities": [item["partition_id"] for item in verified_partitions],
@@ -2092,7 +2146,9 @@ def create_production_analysis_snapshot_manifest(
     return snapshot
 
 
-def load_production_analysis_snapshot_candles(manifest_path: Path) -> list[Candle]:
+def iter_production_analysis_snapshot_candles(
+    manifest_path: Path,
+) -> Iterator[Candle]:
     """Load candles from a Ticket 49 analysis snapshot without minute-completeness.
 
     Mirrors :func:`load_production_snapshot_candles` — verifying the manifest checksum,
@@ -2128,28 +2184,16 @@ def load_production_analysis_snapshot_candles(manifest_path: Path) -> list[Candl
         )
         for partition in cast(list[dict[str, object]], manifest["partitions"])
     ]
-    partition_paths = [
-        str(root / cast(str, partition["path"])) for partition in verified_partitions
-    ]
-    table = ds.dataset(partition_paths, format="parquet").to_table(
-        columns=[
-            "open_time",
-            "open",
-            "high",
-            "low",
-            "close",
-            "volume",
-            "source_sha256",
-            "source_row",
-        ],
-        filter=(ds.field("open_time") >= pa.scalar(start, type=pa.timestamp("us", tz="UTC")))
-        & (ds.field("open_time") < pa.scalar(end, type=pa.timestamp("us", tz="UTC"))),
-    )
-    rows = table.to_pylist()
-    rows.sort(key=lambda row: (row["open_time"], row["source_sha256"], row["source_row"]))
-    if len(rows) != int(cast(int | str, manifest["candle_count"])):
+    hasher = hashlib.sha256()
+    hasher.update(b"[")
+    count = 0
+    for row in _iter_analysis_snapshot_rows(root, verified_partitions, start=start, end=end):
+        _update_sequence_identity(hasher, row, first=count == 0)
+        count += 1
+    hasher.update(b"]")
+    if count != int(cast(int | str, manifest["candle_count"])):
         raise ProductionArchiveError("snapshot candle count drifted from the manifest")
-    candle_sequence_sha256 = _sequence_identity(rows)
+    candle_sequence_sha256 = hasher.hexdigest()
     if candle_sequence_sha256 != manifest.get("candle_sequence_sha256"):
         raise ProductionArchiveError("snapshot candle sequence checksum mismatch")
     normalized_sha256 = _sha256(
@@ -2165,8 +2209,12 @@ def load_production_analysis_snapshot_candles(manifest_path: Path) -> list[Candl
     )
     if normalized_sha256 != manifest.get("normalized_sha256"):
         raise ProductionArchiveError("snapshot normalization checksum mismatch")
-    return [
-        Candle(
+    # Verify the full sequence before exposing any candle to a consumer. The second
+    # pass remains bounded to Arrow batches and lets panel resampling stream directly.
+    for index, row in enumerate(
+        _iter_analysis_snapshot_rows(root, verified_partitions, start=start, end=end)
+    ):
+        yield Candle(
             timestamp=row["open_time"],
             open=float(row["open"]),
             high=float(row["high"]),
@@ -2175,5 +2223,8 @@ def load_production_analysis_snapshot_candles(manifest_path: Path) -> list[Candl
             volume=float(row["volume"]),
             index=index,
         )
-        for index, row in enumerate(rows)
-    ]
+
+
+def load_production_analysis_snapshot_candles(manifest_path: Path) -> list[Candle]:
+    """Materialize the verified analysis snapshot for compatibility callers."""
+    return list(iter_production_analysis_snapshot_candles(manifest_path))

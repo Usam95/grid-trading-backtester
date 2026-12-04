@@ -211,9 +211,7 @@ def select_execution(config: BacktestConfig, requested_path: str) -> ExecutionSe
             kernel_version=KERNEL_VERSION,
             feature_matrix=supported_feature_identity(),
             execution_scope=EXECUTION_SCOPE,
-            matcher_strategy=(
-                "reference-small-order-else-numba-reusable-resting-order-workspace"
-            ),
+            matcher_strategy=("reference-small-order-else-numba-reusable-resting-order-workspace"),
         ),
         matcher=CompiledMatcher(config.fill, SlippageModel(config.slippage)),
     )
@@ -424,9 +422,7 @@ class CompiledMatcher:
                 price=float(self._matched_prices[index]),
                 qty=float(self._matched_qtys[index]),
                 liquidity=(
-                    Liquidity.MAKER
-                    if int(self._liquidities[index]) == 0
-                    else Liquidity.TAKER
+                    Liquidity.MAKER if int(self._liquidities[index]) == 0 else Liquidity.TAKER
                 ),
                 reason=(
                     "limit"

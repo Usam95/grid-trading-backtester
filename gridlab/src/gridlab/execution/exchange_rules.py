@@ -20,15 +20,12 @@ from gridlab.config.models import ExchangeRulesConfig
 from gridlab.core.enums import Side
 
 
-_INCREMENT_EPSILON = Decimal("1e-9")
-
-
 def _floor_to_increment(value: float, increment: float) -> float:
     """Floor ``value`` to the nearest lower multiple of ``increment``."""
     if increment <= 0:
         return value
     decimal_increment = Decimal(str(increment))
-    units = Decimal(str(value)) / decimal_increment + _INCREMENT_EPSILON
+    units = Decimal(str(value)) / decimal_increment
     return float(units.to_integral_value(rounding=ROUND_FLOOR) * decimal_increment)
 
 
@@ -42,11 +39,11 @@ def _round_to_increment(value: float, increment: float) -> float:
 
 
 def _ceil_to_increment(value: float, increment: float) -> float:
-    """Ceil ``value`` to a venue tick, tolerating binary-float edge noise."""
+    """Ceil ``value`` to a venue tick without crossing below its price."""
     if increment <= 0:
         return value
     decimal_increment = Decimal(str(increment))
-    units = Decimal(str(value)) / decimal_increment - _INCREMENT_EPSILON
+    units = Decimal(str(value)) / decimal_increment
     return float(units.to_integral_value(rounding=ROUND_CEILING) * decimal_increment)
 
 
@@ -93,11 +90,7 @@ class ExchangeQuantizer:
         if price <= 0:
             return price
         rounding = (
-            ROUND_FLOOR
-            if side is Side.BUY
-            else ROUND_CEILING
-            if side is Side.SELL
-            else ROUND_FLOOR
+            ROUND_FLOOR if side is Side.BUY else ROUND_CEILING if side is Side.SELL else ROUND_FLOOR
         )
         units = price / tick_size
         if side is None:

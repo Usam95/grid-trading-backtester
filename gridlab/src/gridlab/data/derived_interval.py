@@ -177,15 +177,11 @@ def classify_interval_evidence(
     dataset_identity = metadata.get("dataset_identity")
     range_identity = metadata.get("range_identity")
     reuses_source_identity = (
-        isinstance(source_dataset_identity, str)
-        and dataset_identity == source_dataset_identity
-    ) or (
-        isinstance(source_range_identity, str)
-        and range_identity == source_range_identity
+        isinstance(source_dataset_identity, str) and dataset_identity == source_dataset_identity
+    ) or (isinstance(source_range_identity, str) and range_identity == source_range_identity)
+    legacy_without_source_fields = not isinstance(source_dataset_identity, str) or not isinstance(
+        source_range_identity, str
     )
-    legacy_without_source_fields = not isinstance(
-        source_dataset_identity, str
-    ) or not isinstance(source_range_identity, str)
 
     if source_interval != replay_interval:
         reason = (
@@ -263,9 +259,7 @@ def resample_ohlcv_candles(
             continue
         offset = int(stamp.timestamp()) - epoch_seconds
         bucket_offset = offset // target_seconds * target_seconds
-        bucket_start = datetime.fromtimestamp(
-            epoch_seconds + bucket_offset, tz=timezone.utc
-        )
+        bucket_start = datetime.fromtimestamp(epoch_seconds + bucket_offset, tz=timezone.utc)
         bucket = by_bucket.setdefault(bucket_start, {})
         if stamp in bucket:
             raise ValueError(f"duplicate source observation at {stamp.isoformat()}")
@@ -273,9 +267,7 @@ def resample_ohlcv_candles(
 
     # Only full UTC-aligned target buckets inside the requested range qualify.
     start_epoch = int(start.timestamp()) - epoch_seconds
-    first_bucket_offset = (
-        (start_epoch + target_seconds - 1) // target_seconds
-    ) * target_seconds
+    first_bucket_offset = ((start_epoch + target_seconds - 1) // target_seconds) * target_seconds
     expected_starts: list[datetime] = []
     cursor = datetime.fromtimestamp(epoch_seconds + first_bucket_offset, tz=timezone.utc)
     while cursor + target_delta <= end:
@@ -292,9 +284,7 @@ def resample_ohlcv_candles(
         if len(bucket) != expected_count or any(
             stamp not in bucket for stamp in expected_timestamps
         ):
-            raise ValueError(
-                f"incomplete source bucket at {bucket_start.isoformat()}"
-            )
+            raise ValueError(f"incomplete source bucket at {bucket_start.isoformat()}")
         ordered = [bucket[stamp] for stamp in expected_timestamps]
         result.append(
             Candle(

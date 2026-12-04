@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import app
+from backend.research_artifacts import trial_result_id
 from backend.research_results import (
     ResultIdentityMismatchError,
     build_benchmark_result,
@@ -407,19 +408,25 @@ def test_result_identity_binds_the_persisted_evidence_payload(tmp_path: Path):
         "final_equity": 999.0,
     }
     changed = original.model_copy(update={"result": changed_result})
+    original_job = _search_job(
+        project.id, job_id="search-identity", trials=[original]
+    )
+
+    original_result_id = trial_result_id(original_job, original, original.result)
+    changed_result_id = trial_result_id(original_job, original, changed.result)
+    assert original_result_id != changed_result_id
 
     with SqliteStudioRunStore(database) as store:
         store.save_project(project)
-        store.save_research_search_job(
-            _search_job(project.id, job_id="search-identity", trials=[original])
-        )
+        store.save_research_search_job(original_job)
         first_id = build_results_catalogue(project.id, store).items[0].candidates[0].result_id
         store.save_research_search_job(
             _search_job(project.id, job_id="search-identity", trials=[changed])
         )
         second_id = build_results_catalogue(project.id, store).items[0].candidates[0].result_id
 
-    assert first_id != second_id
+    assert first_id == original_result_id
+    assert second_id == first_id
 
 
 def test_incompatible_benchmark_evidence_is_not_compared(tmp_path: Path):

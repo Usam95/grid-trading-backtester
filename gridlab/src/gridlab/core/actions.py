@@ -48,11 +48,34 @@ class GridOrderIntent:
                 raise ValueError("exact grid intent requires strategy intent identity")
 
 
+@dataclass(frozen=True, slots=True)
+class ReplacementSuppressionIntent:
+    """Strategy's explicit, causal refusal to issue a cycle replacement BUY."""
+
+    causal_order_id: str
+    grid_plan_epoch_id: str
+    policy_decision_id: str
+    policy_id: str
+    reason: str
+    observed_state: str
+    classifier_version: str
+    policy_config_id: str
+    snapshot_identity: str
+    bar_index: int
+
+    def __post_init__(self) -> None:
+        if not all((self.causal_order_id, self.grid_plan_epoch_id, self.policy_decision_id, self.policy_id, self.reason, self.observed_state, self.classifier_version, self.policy_config_id, self.snapshot_identity)):
+            raise ValueError("replacement suppression intent requires complete policy and fill identity")
+        if self.bar_index < 0:
+            raise ValueError("replacement suppression bar index must be non-negative")
+
+
 class ActionType(str, Enum):
     PLACE_ORDER = "PLACE_ORDER"
     CANCEL_ORDER = "CANCEL_ORDER"
     CANCEL_ALL = "CANCEL_ALL"
     FLATTEN = "FLATTEN"          # market-close the whole position
+    SUPPRESS_REPLACEMENT = "SUPPRESS_REPLACEMENT"
 
 
 @dataclass(slots=True)
@@ -74,6 +97,7 @@ class EngineAction:
     reduce_only: bool = False
     client_tag: Optional[str] = None
     grid_intent: GridOrderIntent | None = None
+    replacement_suppression: ReplacementSuppressionIntent | None = None
 
     # CANCEL_ORDER field
     order_id: Optional[str] = None
@@ -91,6 +115,9 @@ class EngineAction:
         elif self.type is ActionType.CANCEL_ORDER:
             if self.order_id is None:
                 raise ValueError("CANCEL_ORDER requires an order_id")
+        elif self.type is ActionType.SUPPRESS_REPLACEMENT:
+            if self.replacement_suppression is None:
+                raise ValueError("SUPPRESS_REPLACEMENT requires explicit policy evidence")
 
     # ---- ergonomic constructors -------------------------------------------
 
@@ -128,3 +155,7 @@ class EngineAction:
     @classmethod
     def flatten(cls, client_tag: str | None = None) -> "EngineAction":
         return cls(ActionType.FLATTEN, client_tag=client_tag)
+
+    @classmethod
+    def suppress_replacement(cls, intent: ReplacementSuppressionIntent) -> "EngineAction":
+        return cls(ActionType.SUPPRESS_REPLACEMENT, replacement_suppression=intent)

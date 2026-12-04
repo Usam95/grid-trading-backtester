@@ -139,7 +139,9 @@ def main(profile: str = "full") -> int:
     scripts = select_verification_scripts(profile)
     for frontend in FRONTENDS:
         print(f"== verifying frontend: {frontend.name} ==", flush=True)
-        app_package = json.loads((frontend / "package.json").read_text(encoding="utf-8"))
+        app_package = json.loads(
+            (frontend / "package.json").read_text(encoding="utf-8")
+        )
         app_engines = app_package.get("engines", {})
         if (app_engines.get("node"), app_engines.get("pnpm")) != (
             expected_node,

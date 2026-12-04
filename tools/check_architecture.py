@@ -116,7 +116,11 @@ def _text_sources(root: Path) -> Iterable[Path]:
         for path in source_root.rglob("*"):
             if not path.is_file() or path.suffix.lower() not in SOURCE_TEXT_SUFFIXES:
                 continue
-            if "tests" in path.parts or "__pycache__" in path.parts or "node_modules" in path.parts:
+            if (
+                "tests" in path.parts
+                or "__pycache__" in path.parts
+                or "node_modules" in path.parts
+            ):
                 continue
             yield path
 
@@ -190,14 +194,101 @@ def _assigned_names(node: ast.Assign | ast.AnnAssign) -> list[str]:
     return [target.id for target in targets if isinstance(target, ast.Name)]
 
 
-def _is_mutable(value: ast.expr | None) -> bool:
+def _decimal_imports(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """Return directly imported Decimal names that cannot be rebound in this AST."""
+    decimal_names: set[str] = set()
+    decimal_import_nodes: set[int] = set()
+    for node in tree.body:
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.level == 0
+            and node.module == "decimal"
+        ):
+            aliases = [alias for alias in node.names if alias.name == "Decimal"]
+            if aliases:
+                decimal_import_nodes.add(id(node))
+                decimal_names.update(alias.asname or alias.name for alias in aliases)
+
+    shadowed: set[str] = set()
+    for ast_node in ast.walk(tree):
+        if isinstance(ast_node, ast.Name) and isinstance(
+            ast_node.ctx, (ast.Store, ast.Del)
+        ):
+            if ast_node.id in decimal_names:
+                shadowed.add(ast_node.id)
+        elif isinstance(ast_node, ast.arg) and ast_node.arg in decimal_names:
+            shadowed.add(ast_node.arg)
+        elif isinstance(
+            ast_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
+            if ast_node.name in decimal_names:
+                shadowed.add(ast_node.name)
+        elif isinstance(ast_node, ast.Import):
+            for alias in ast_node.names:
+                bound = alias.asname or alias.name.split(".", 1)[0]
+                if bound in decimal_names:
+                    shadowed.add(bound)
+        elif (
+            isinstance(ast_node, ast.ImportFrom)
+            and id(ast_node) not in decimal_import_nodes
+        ):
+            if any(alias.name == "*" for alias in ast_node.names):
+                shadowed.update(decimal_names)
+            for alias in ast_node.names:
+                bound = alias.asname or alias.name
+                if bound in decimal_names:
+                    shadowed.add(bound)
+        elif isinstance(ast_node, ast.Attribute) and isinstance(
+            ast_node.ctx, (ast.Store, ast.Del)
+        ):
+            root = ast_node.value
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if isinstance(root, ast.Name) and root.id in decimal_names:
+                shadowed.add(root.id)
+    return decimal_names - shadowed, set()
+
+
+def _is_decimal_literal_call(
+    value: ast.Call, decimal_names: set[str], decimal_modules: set[str]
+) -> bool:
+    constructor = value.func
+    imported_constructor = (
+        isinstance(constructor, ast.Name) and constructor.id in decimal_names
+    )
+    argument = value.args[0] if len(value.args) == 1 else None
+    return (
+        imported_constructor
+        and argument is not None
+        and not value.keywords
+        and isinstance(argument, ast.Constant)
+        and isinstance(argument.value, (str, int))
+        and not isinstance(argument.value, bool)
+    )
+
+
+def _is_mutable(
+    value: ast.expr | None,
+    decimal_names: set[str] | None = None,
+    decimal_modules: set[str] | None = None,
+) -> bool:
+    decimal_names = decimal_names if decimal_names is not None else set()
+    decimal_modules = decimal_modules if decimal_modules is not None else set()
     if isinstance(value, ast.Tuple):
-        return any(_is_mutable(element) for element in value.elts)
+        return any(
+            _is_mutable(element, decimal_names, decimal_modules)
+            for element in value.elts
+        )
+    if isinstance(value, ast.Call) and _is_decimal_literal_call(
+        value, decimal_names, decimal_modules
+    ):
+        return False
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
         if value.func.id in {"frozenset", "tuple"}:
-            return any(_is_mutable(argument) for argument in value.args) or bool(
-                value.keywords
-            )
+            return any(
+                _is_mutable(argument, decimal_names, decimal_modules)
+                for argument in value.args
+            ) or bool(value.keywords)
     return isinstance(
         value,
         (
@@ -218,9 +309,10 @@ def _mutable_state_assignments(tree: ast.Module, module: str) -> list[str]:
     studio = module.startswith(STUDIO_PREFIXES)
     if not critical_domain and not studio:
         return findings
+    decimal_names, decimal_modules = _decimal_imports(tree)
     for node in tree.body:
         if not isinstance(node, (ast.Assign, ast.AnnAssign)) or not _is_mutable(
-            node.value
+            node.value, decimal_names, decimal_modules
         ):
             continue
         for name in _assigned_names(node):

@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from decimal import Decimal
 from importlib.util import find_spec
+from math import inf, nextafter
 
 import pytest
 
@@ -279,6 +280,30 @@ def test_side_specific_quantization_is_owned_by_exchange_quantizer() -> None:
     assert high_price_quantizer.quantize_price(aligned_price, side=Side.BUY) == aligned_price
     assert high_price_quantizer.quantize_price(aligned_price, side=Side.SELL) == aligned_price
     assert high_price_quantizer.quantize_price(aligned_price) == aligned_price
+
+
+def test_float_price_quantization_never_crosses_candidate_direction_at_tick_boundary() -> None:
+    quantizer = ExchangeQuantizer(
+        ExchangeRulesConfig(enabled=True, tick_size=0.01, step_size=0.0001)
+    )
+    just_below_tick = nextafter(100.0, -inf)
+    just_above_tick = nextafter(100.0, inf)
+
+    buy_price = quantizer.quantize_price(just_below_tick, side=Side.BUY)
+    sell_price = quantizer.quantize_price(just_above_tick, side=Side.SELL)
+
+    assert buy_price == 99.99
+    assert sell_price == 100.01
+
+
+def test_quantity_floor_does_not_round_nextafter_above_available_quantity() -> None:
+    quantizer = ExchangeQuantizer(
+        ExchangeRulesConfig(enabled=True, tick_size=0.01, step_size=0.1)
+    )
+    just_below_lot = nextafter(0.3, -inf)
+
+    assert quantizer.quantize_qty(just_below_lot) == 0.2
+    assert quantizer.quantize_qty(0.3) == 0.3
 
 
 def test_legacy_grid_plan_constructor_remains_v1_compatible() -> None:

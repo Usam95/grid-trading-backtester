@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import shutil
 import sqlite3
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import AdaptationObservation
@@ -243,7 +243,9 @@ class CommandDispatchObservation:
     def __post_init__(self) -> None:
         if self.schema_version != "runtime-command-dispatch-observation/v1":
             raise ValueError("unsupported dispatch observation schema")
-        if not self.command_id.startswith("sha256:") or not self.managed_order_id.startswith("sha256:"):
+        if not self.command_id.startswith("sha256:") or not self.managed_order_id.startswith(
+            "sha256:"
+        ):
             raise ValueError("dispatch observations require deterministic command identities")
         if not self.reason:
             raise ValueError("dispatch observations require a reason")
@@ -251,7 +253,10 @@ class CommandDispatchObservation:
             raise ValueError("dispatch observation attempt number must be positive")
         if self.acknowledgement is CommandAcknowledgement.ACCEPTED and not self.venue_order_id:
             raise ValueError("accepted dispatch observations require a venue order identity")
-        if self.acknowledgement is CommandAcknowledgement.REJECTED and self.venue_order_state is not VenueOrderState.REJECTED:
+        if (
+            self.acknowledgement is CommandAcknowledgement.REJECTED
+            and self.venue_order_state is not VenueOrderState.REJECTED
+        ):
             raise ValueError("rejected dispatch observations must report REJECTED venue state")
 
     @property
@@ -272,11 +277,15 @@ class RuntimeIngressItem:
             raise ValueError("unsupported runtime ingress item schema")
         if self.kind is IngressItemKind.ADAPTATION_OBSERVATION:
             if self.adaptation_observation is None or self.command_observation is not None:
-                raise ValueError("adaptation ingress items must carry exactly one adaptation observation")
+                raise ValueError(
+                    "adaptation ingress items must carry exactly one adaptation observation"
+                )
             if self.event.schema != self.adaptation_observation.schema_version:
                 raise ValueError("adaptation ingress event schema conflicts with observation")
         elif self.command_observation is None or self.adaptation_observation is not None:
-            raise ValueError("command acknowledgement items must carry exactly one dispatch observation")
+            raise ValueError(
+                "command acknowledgement items must carry exactly one dispatch observation"
+            )
 
     @property
     def item_id(self) -> str:
@@ -305,7 +314,12 @@ class ManagedCommandIntent:
     def __post_init__(self) -> None:
         if self.schema_version != "runtime-command-intent/v1":
             raise ValueError("unsupported runtime command intent schema")
-        identities = (self.causation_id, self.correlation_id, self.active_epoch_id, self.managed_order_id)
+        identities = (
+            self.causation_id,
+            self.correlation_id,
+            self.active_epoch_id,
+            self.managed_order_id,
+        )
         if any(not value for value in identities):
             raise ValueError("runtime command intent identities are required")
         if not self.managed_order_id.startswith("sha256:"):
@@ -339,12 +353,19 @@ class ManagedCommandState:
             raise ValueError("dispatch attempts must be non-negative")
         if not self.last_reason:
             raise ValueError("managed command state requires an explanatory reason")
-        if self.lifecycle in {
-            CommandLifecycle.CONFIRMED_ACCEPTED,
-            CommandLifecycle.RESOLVED_ACCEPTED,
-        } and not self.venue_order_id:
+        if (
+            self.lifecycle
+            in {
+                CommandLifecycle.CONFIRMED_ACCEPTED,
+                CommandLifecycle.RESOLVED_ACCEPTED,
+            }
+            and not self.venue_order_id
+        ):
             raise ValueError("accepted command states require a venue order identity")
-        if self.lifecycle is CommandLifecycle.CONFIRMED_REJECTED and self.venue_order_state is not VenueOrderState.REJECTED:
+        if (
+            self.lifecycle is CommandLifecycle.CONFIRMED_REJECTED
+            and self.venue_order_state is not VenueOrderState.REJECTED
+        ):
             raise ValueError("rejected command states must retain the rejected venue order state")
         if self.lifecycle is CommandLifecycle.DISPATCHING and self.dispatch_attempts <= 0:
             raise ValueError("dispatching command states require at least one attempt")
@@ -582,7 +603,9 @@ class AdapterDispatchResult:
         if not self.reason:
             raise ValueError("adapter dispatch result requires a reason")
         if not self.transmitted and self.ingress_item is not None:
-            raise ValueError("non-transmitted dispatch results cannot contain a transport acknowledgement")
+            raise ValueError(
+                "non-transmitted dispatch results cannot contain a transport acknowledgement"
+            )
 
 
 class ModeAdapter(Protocol):
@@ -607,7 +630,10 @@ class FakeVenuePlan:
     def __post_init__(self) -> None:
         if not self.reason:
             raise ValueError("fake venue plan requires a reason")
-        if self.acknowledgement is CommandAcknowledgement.REJECTED and self.venue_order_state is not VenueOrderState.REJECTED:
+        if (
+            self.acknowledgement is CommandAcknowledgement.REJECTED
+            and self.venue_order_state is not VenueOrderState.REJECTED
+        ):
             raise ValueError("rejected fake venue plans must use the rejected venue order state")
 
 
@@ -655,7 +681,9 @@ class DeterministicFakeVenueAdapter:
             command_id=command.command_id,
             managed_order_id=command.managed_order_id,
             acknowledgement=plan.acknowledgement,
-            venue_order_id=venue_order_id if plan.acknowledgement is CommandAcknowledgement.ACCEPTED else None,
+            venue_order_id=venue_order_id
+            if plan.acknowledgement is CommandAcknowledgement.ACCEPTED
+            else None,
             venue_order_state=plan.venue_order_state,
             observed_at=dispatched_at,
             reason=plan.reason,
@@ -737,11 +765,15 @@ class OperatorCommandRequest:
         if self.schema_version != "operator-command-request/v1":
             raise ValueError("unsupported operator command request schema")
         if not self.operator_id or not self.environment or not self.run_id:
-            raise ValueError("operator command request requires operator, environment, and run identity")
+            raise ValueError(
+                "operator command request requires operator, environment, and run identity"
+            )
         if not self.idempotency_key or not self.nonce:
             raise ValueError("operator command request requires an idempotency key and a nonce")
         if self.expires_at.value <= self.requested_at.value:
-            raise ValueError("operator command request expiry must be strictly after its request time")
+            raise ValueError(
+                "operator command request expiry must be strictly after its request time"
+            )
         if self.kind is OperatorCommandKind.OPERATOR_STOP and self.disposition is None:
             raise ValueError(
                 "operator stop requests require an explicit retained-holding or disposal "
@@ -779,7 +811,9 @@ class OperatorCommandAdmissionReceipt:
         if self.schema_version != "operator-command-admission-receipt/v1":
             raise ValueError("unsupported operator command admission receipt schema")
         if not self.command_id.startswith("sha256:"):
-            raise ValueError("operator command admission receipt requires a deterministic command identity")
+            raise ValueError(
+                "operator command admission receipt requires a deterministic command identity"
+            )
         if not self.admitted and self.refusal_reason is None:
             raise ValueError("refused operator command receipts require a refusal reason")
 
@@ -795,6 +829,8 @@ class OperatorCommandRecord:
     operator_id: str
     environment: str
     run_id: str
+    idempotency_key: str
+    nonce: str
     requested_at: DomainTime
     expires_at: DomainTime
     disposition: StopDisposition | None
@@ -844,7 +880,9 @@ def _encode_operator_preview(value: OperatorCommandPreview) -> dict[str, Any]:
         "gates": [_encode_preview_gate(gate) for gate in value.gates],
         "reason_codes": list(value.reason_codes),
         "available_dispositions": [item.value for item in value.available_dispositions],
-        "selected_disposition": value.selected_disposition.value if value.selected_disposition is not None else None,
+        "selected_disposition": value.selected_disposition.value
+        if value.selected_disposition is not None
+        else None,
     }
 
 
@@ -868,7 +906,9 @@ def _decode_operator_preview(payload: dict[str, Any]) -> OperatorCommandPreview:
         late_fill_ids=tuple(payload["late_fill_ids"]),
         gates=tuple(_decode_preview_gate(item) for item in payload["gates"]),
         reason_codes=tuple(payload["reason_codes"]),
-        available_dispositions=tuple(StopDisposition(item) for item in payload["available_dispositions"]),
+        available_dispositions=tuple(
+            StopDisposition(item) for item in payload["available_dispositions"]
+        ),
         selected_disposition=(
             StopDisposition(str(payload["selected_disposition"]))
             if payload["selected_disposition"] is not None
@@ -889,6 +929,8 @@ def _decode_operator_command_record(row: tuple[Any, ...]) -> OperatorCommandReco
         operator_id,
         environment,
         run_id,
+        idempotency_key,
+        nonce,
         requested_at,
         expires_at,
         disposition,
@@ -908,13 +950,19 @@ def _decode_operator_command_record(row: tuple[Any, ...]) -> OperatorCommandReco
         operator_id=str(operator_id),
         environment=str(environment),
         run_id=str(run_id),
+        idempotency_key=str(idempotency_key),
+        nonce=str(nonce),
         requested_at=_parse_domain_time(str(requested_at)),
         expires_at=_parse_domain_time(str(expires_at)),
         disposition=StopDisposition(str(disposition)) if disposition is not None else None,
         lifecycle=OperatorCommandLifecycle(str(lifecycle)),
         refusal_reason=refusal_reason,
-        preview=_decode_operator_preview(json.loads(preview_json)) if preview_json is not None else None,
-        preview_expires_at=_parse_domain_time(str(preview_expires_at)) if preview_expires_at is not None else None,
+        preview=_decode_operator_preview(json.loads(preview_json))
+        if preview_json is not None
+        else None,
+        preview_expires_at=_parse_domain_time(str(preview_expires_at))
+        if preview_expires_at is not None
+        else None,
         confirmed_at=_parse_domain_time(str(confirmed_at)) if confirmed_at is not None else None,
         applied_at=_parse_domain_time(str(applied_at)) if applied_at is not None else None,
         outcome_reason=str(outcome_reason),
@@ -983,7 +1031,9 @@ def _decode_dispatch_observation(payload: dict[str, Any]) -> CommandDispatchObse
         acknowledgement=CommandAcknowledgement(str(payload["acknowledgement"])),
         venue_order_id=payload["venue_order_id"],
         venue_order_state=VenueOrderState(str(payload["venue_order_state"])),
-        observed_at=DomainTime(datetime.fromisoformat(str(payload["observed_at"]).replace("Z", "+00:00"))),
+        observed_at=DomainTime(
+            datetime.fromisoformat(str(payload["observed_at"]).replace("Z", "+00:00"))
+        ),
         reason=str(payload["reason"]),
         attempt_number=int(payload["attempt_number"]),
     )
@@ -1067,7 +1117,9 @@ def _encode_command_state(value: ManagedCommandState) -> dict[str, Any]:
         "intent": _encode_intent(value.intent),
         "lifecycle": value.lifecycle.value,
         "venue_order_id": value.venue_order_id,
-        "venue_order_state": value.venue_order_state.value if value.venue_order_state is not None else None,
+        "venue_order_state": value.venue_order_state.value
+        if value.venue_order_state is not None
+        else None,
         "dispatch_attempts": value.dispatch_attempts,
         "last_reason": value.last_reason,
         "last_event_id": value.last_event_id,
@@ -1150,7 +1202,8 @@ def _readiness_for(
     if dispatch_interlock_active or posture is SafetyPosture.FROZEN:
         return DecisionReadiness.DISPATCH_INTERLOCK
     if any(
-        command.lifecycle in {
+        command.lifecycle
+        in {
             CommandLifecycle.OUTCOME_UNKNOWN,
             CommandLifecycle.RECONCILING,
             CommandLifecycle.UNRESOLVED,
@@ -1159,7 +1212,8 @@ def _readiness_for(
     ):
         return DecisionReadiness.OUTCOME_UNKNOWN
     if any(
-        command.lifecycle in {
+        command.lifecycle
+        in {
             CommandLifecycle.COMMITTED,
             CommandLifecycle.DEFERRED,
             CommandLifecycle.DISPATCH_READY,
@@ -1279,7 +1333,9 @@ def apply_ingress_item(
             None,
         )
         if current is None:
-            raise RuntimeError(f"runtime command acknowledgement references unknown command {observation.command_id}")
+            raise RuntimeError(
+                f"runtime command acknowledgement references unknown command {observation.command_id}"
+            )
         lifecycle = (
             CommandLifecycle.CONFIRMED_ACCEPTED
             if observation.acknowledgement is CommandAcknowledgement.ACCEPTED
@@ -1315,7 +1371,8 @@ def apply_ingress_item(
         active_epoch_id=seed.active_epoch.epoch_id,
         proposed_epoch_id=proposed_epoch_id,
         last_input_id=item.item_id,
-        last_transition_fingerprint=transition_fingerprint or prior_projection.last_transition_fingerprint,
+        last_transition_fingerprint=transition_fingerprint
+        or prior_projection.last_transition_fingerprint,
         command_states=command_states,
         operator_paused=prior_projection.operator_paused,
         operator_emergency_latched=prior_projection.operator_emergency_latched,
@@ -1476,6 +1533,7 @@ class SQLiteModeIsolatedRuntime:
                 """,
                 (_json(_encode_projection(initial)), initial.fingerprint),
             )
+
     def projection(self) -> RuntimeProjection:
         with self._connect() as connection:
             return self._projection(connection)
@@ -1550,7 +1608,9 @@ class SQLiteModeIsolatedRuntime:
             environment=self._seed.environment,
             active_epoch_id=projection.active_epoch_id,
             proposed_epoch_id=projection.proposed_epoch_id,
-            transition_state="TRANSITIONING" if projection.proposed_epoch_id is not None else "IDLE",
+            transition_state="TRANSITIONING"
+            if projection.proposed_epoch_id is not None
+            else "IDLE",
             activation_pending=projection.proposed_epoch_id is not None,
             paused=projection.operator_paused,
             safety=self._seed.safety,
@@ -1570,21 +1630,27 @@ class SQLiteModeIsolatedRuntime:
             resume_plan_valid=True,
             resume_authority_ok=True,
             operator_stop_disposition=operator_stop_disposition,
-            late_fill_ids=tuple(sorted(posting.fill_id for posting in self._seed.late_fill_postings)),
+            late_fill_ids=tuple(
+                sorted(posting.fill_id for posting in self._seed.late_fill_postings)
+            ),
             emergency_stop_requested=emergency_stop_requested,
             prior_operator_emergency_latched=projection.operator_emergency_latched,
             disposal_waves=(),
             golden_replay_cases=_OPERATOR_CONTROL_GOLDEN_REPLAY_ATTESTATION,
         )
 
-    def _start_preview(self, projection: RuntimeProjection, *, at: DomainTime) -> OperatorCommandPreview:
+    def _start_preview(
+        self, projection: RuntimeProjection, *, at: DomainTime
+    ) -> OperatorCommandPreview:
         available = (
             projection.runtime_phase is RuntimePhase.FROZEN_READY
             and not projection.operator_emergency_latched
         )
         return OperatorCommandPreview(
             action="START",
-            availability=PreviewAvailability.PREVIEW_REQUIRED if available else PreviewAvailability.BLOCKED,
+            availability=PreviewAvailability.PREVIEW_REQUIRED
+            if available
+            else PreviewAvailability.BLOCKED,
             confirmation_required=True,
             environment_bound=True,
             idempotent=True,
@@ -1593,7 +1659,9 @@ class SQLiteModeIsolatedRuntime:
             admission_order_preserved=True,
             active_epoch_id=projection.active_epoch_id,
             proposed_epoch_id=projection.proposed_epoch_id,
-            transition_state="TRANSITIONING" if projection.proposed_epoch_id is not None else "IDLE",
+            transition_state="TRANSITIONING"
+            if projection.proposed_epoch_id is not None
+            else "IDLE",
             posture=projection.safety_posture.value,
             inventory_basis_id=self._seed.inventory_basis.basis_id,
             cancel_obligation_ids=(),
@@ -1609,11 +1677,15 @@ class SQLiteModeIsolatedRuntime:
                 ),
                 PreviewGate(
                     "no_operator_emergency_latched",
-                    GateOutcome.FAILED if projection.operator_emergency_latched else GateOutcome.PASSED,
+                    GateOutcome.FAILED
+                    if projection.operator_emergency_latched
+                    else GateOutcome.PASSED,
                     "start is refused while an operator emergency stop remains latched",
                 ),
             ),
-            reason_codes=() if available else ("start_requires_frozen_ready_and_no_emergency_latch",),
+            reason_codes=()
+            if available
+            else ("start_requires_frozen_ready_and_no_emergency_latch",),
             available_dispositions=(),
             selected_disposition=None,
         )
@@ -1811,9 +1883,13 @@ class SQLiteModeIsolatedRuntime:
                 (request.nonce,),
             ).fetchone()
             if nonce_row is not None:
-                return self._refuse_operator_command(connection, request, admitted_at, "nonce_replayed")
+                return self._refuse_operator_command(
+                    connection, request, admitted_at, "nonce_replayed"
+                )
             if request.environment != self._seed.environment or request.run_id != self._seed.run_id:
-                return self._refuse_operator_command(connection, request, admitted_at, "wrong_environment")
+                return self._refuse_operator_command(
+                    connection, request, admitted_at, "wrong_environment"
+                )
             if admitted_at.value >= request.expires_at.value:
                 return self._refuse_operator_command(connection, request, admitted_at, "expired")
             existing = connection.execute(
@@ -1834,7 +1910,9 @@ class SQLiteModeIsolatedRuntime:
                     command_id=request.command_id,
                     lifecycle=OperatorCommandLifecycle(str(existing[0])),
                     refusal_reason=None,
-                    preview=_decode_operator_preview(json.loads(existing[1])) if existing[1] is not None else None,
+                    preview=_decode_operator_preview(json.loads(existing[1]))
+                    if existing[1] is not None
+                    else None,
                     admitted_at=admitted_at,
                 )
             if request.kind in CONFIRMATION_REQUIRED_OPERATOR_COMMAND_KINDS:
@@ -1854,10 +1932,14 @@ class SQLiteModeIsolatedRuntime:
                     ),
                 ).fetchone()
                 if in_flight is not None:
-                    return self._refuse_operator_command(connection, request, admitted_at, "concurrent_conflict")
+                    return self._refuse_operator_command(
+                        connection, request, admitted_at, "concurrent_conflict"
+                    )
 
             projection = self._projection(connection)
-            preview = self._preview_for(request.kind, projection, at=admitted_at, disposition=request.disposition)
+            preview = self._preview_for(
+                request.kind, projection, at=admitted_at, disposition=request.disposition
+            )
             if preview.availability is PreviewAvailability.BLOCKED:
                 reason = "blocked:" + (",".join(preview.reason_codes) or "no_reason_reported")
                 return self._refuse_operator_command(connection, request, admitted_at, reason)
@@ -2008,10 +2090,14 @@ class SQLiteModeIsolatedRuntime:
                     admitted_at=confirmed_at,
                 )
             projection = self._projection(connection)
-            fresh_preview = self._preview_for(kind, projection, at=confirmed_at, disposition=disposition)
+            fresh_preview = self._preview_for(
+                kind, projection, at=confirmed_at, disposition=disposition
+            )
             if fresh_preview.availability is PreviewAvailability.BLOCKED:
                 connection.commit()
-                reason = "blocked_at_confirmation:" + (",".join(fresh_preview.reason_codes) or "no_reason_reported")
+                reason = "blocked_at_confirmation:" + (
+                    ",".join(fresh_preview.reason_codes) or "no_reason_reported"
+                )
                 return OperatorCommandAdmissionReceipt(
                     schema_version="operator-command-admission-receipt/v1",
                     admitted=False,
@@ -2066,6 +2152,7 @@ class SQLiteModeIsolatedRuntime:
             rows = connection.execute(
                 """
                 SELECT sequence, command_id, kind, operator_id, environment, run_id,
+                       idempotency_key, nonce,
                        requested_at, expires_at, disposition, lifecycle, refusal_reason,
                        preview_json, preview_expires_at, confirmed_at, applied_at, outcome_reason
                 FROM runtime_operator_commands
@@ -2110,7 +2197,10 @@ class SQLiteModeIsolatedRuntime:
             consequence = BackpressureConsequence.FREEZE_RUNTIME
         elif freshness > self._ingress_policy.max_freshness:
             consequence = BackpressureConsequence.FREEZE_RUNTIME
-        elif pending_items > self._ingress_policy.max_items or pending_bytes > self._ingress_policy.max_bytes:
+        elif (
+            pending_items > self._ingress_policy.max_items
+            or pending_bytes > self._ingress_policy.max_bytes
+        ):
             consequence = BackpressureConsequence.DECLARE_GAP
         elif soft_items or soft_bytes:
             consequence = BackpressureConsequence.THROTTLE_NON_CRITICAL
@@ -2200,7 +2290,7 @@ class SQLiteModeIsolatedRuntime:
                 schema_version="runtime-ingress-admission-receipt/v1",
                 admitted=True,
                 duplicate=False,
-                ingress_sequence=int(cursor.lastrowid),
+                ingress_sequence=int(cast(int, cursor.lastrowid)),
                 item_id=item.item_id,
                 committed_at=committed_at,
                 backpressure=snapshot,
@@ -2267,7 +2357,9 @@ class SQLiteModeIsolatedRuntime:
                         _json(_encode_intent(command.intent)),
                         command.lifecycle.value,
                         command.venue_order_id,
-                        command.venue_order_state.value if command.venue_order_state is not None else None,
+                        command.venue_order_state.value
+                        if command.venue_order_state is not None
+                        else None,
                         command.dispatch_attempts,
                         command.last_reason,
                         command.last_event_id,
@@ -2287,9 +2379,13 @@ class SQLiteModeIsolatedRuntime:
                     entry.processing_sequence,
                     entry.ingress_sequence,
                     _json(_encode_ingress_item(entry.item)),
-                    _json(entry.transition_payload) if entry.transition_payload is not None else None,
+                    _json(entry.transition_payload)
+                    if entry.transition_payload is not None
+                    else None,
                     entry.transition_fingerprint,
-                    _json({"command_ids": [command.command_id for command in entry.changed_commands]}),
+                    _json(
+                        {"command_ids": [command.command_id for command in entry.changed_commands]}
+                    ),
                     projection_json,
                     entry.projection.fingerprint,
                     committed_at.identity_payload(),
@@ -2426,7 +2522,9 @@ class SQLiteModeIsolatedRuntime:
             connection.close()
         if crash_after is RuntimeCrashBoundary.DISPATCH_ATTEMPTED:
             raise RuntimeError(f"injected crash after {crash_after.value}")
-        result = adapter.dispatch(intent, attempt_number=attempt_number, dispatched_at=dispatched_at)
+        result = adapter.dispatch(
+            intent, attempt_number=attempt_number, dispatched_at=dispatched_at
+        )
         if result.ingress_item is None:
             with self._connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -2473,7 +2571,9 @@ class SQLiteModeIsolatedRuntime:
                         proposed_epoch_id=projection.proposed_epoch_id,
                         last_input_id=projection.last_input_id,
                         last_transition_fingerprint=projection.last_transition_fingerprint,
-                        command_states=_replace_command(projection.command_states, command_id, unknown),
+                        command_states=_replace_command(
+                            projection.command_states, command_id, unknown
+                        ),
                         operator_paused=projection.operator_paused,
                         operator_emergency_latched=projection.operator_emergency_latched,
                         operator_stop_disposition=projection.operator_stop_disposition,
@@ -2628,7 +2728,8 @@ class SQLiteModeIsolatedRuntime:
             projection = self._projection(connection)
             operator_rows = connection.execute(
                 """
-                SELECT sequence, kind, operator_id, environment, run_id, idempotency_key, nonce,
+                SELECT sequence, command_id, kind, operator_id, environment, run_id,
+                       idempotency_key, nonce,
                        requested_at, expires_at, disposition, lifecycle, refusal_reason,
                        preview_json, preview_expires_at, confirmed_at, applied_at, outcome_reason
                 FROM runtime_operator_commands
@@ -2644,7 +2745,9 @@ class SQLiteModeIsolatedRuntime:
             ).fetchall()
 
         operator_commands = tuple(_decode_operator_command_record(row) for row in operator_rows)
-        effective_runtime_phase = projection.runtime_phase if runtime_phase is None else runtime_phase
+        effective_runtime_phase = (
+            projection.runtime_phase if runtime_phase is None else runtime_phase
+        )
         effective_operator_emergency_latched = (
             projection.operator_emergency_latched
             if operator_emergency_latched is None
@@ -2657,8 +2760,8 @@ class SQLiteModeIsolatedRuntime:
         )
         journal_timings: dict[str, tuple[int, DomainTime, DomainTime | None]] = {}
         for sequence, item_json, committed_at, changed_command_ids_json in journal_rows:
-            item = _decode_ingress_item(json.loads(item_json))
-            event_time = item.event.event_time if item.event is not None else None
+            ingress_item = _decode_ingress_item(json.loads(item_json))
+            event_time = ingress_item.event.event_time if ingress_item.event is not None else None
             command_ids = json.loads(changed_command_ids_json).get("command_ids", [])
             for command_id in command_ids:
                 journal_timings[str(command_id)] = (
@@ -2670,7 +2773,7 @@ class SQLiteModeIsolatedRuntime:
         def fact(mapping: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
             return tuple((key, mapping[key]) for key in sorted(mapping))
 
-        def item(
+        def make_reconciliation_item(
             *,
             expected: dict[str, Any],
             observed: dict[str, Any],
@@ -2732,7 +2835,7 @@ class SQLiteModeIsolatedRuntime:
                 schema_version="runtime-reconciliation-section/v1",
                 kind=section,
                 items=(
-                    item(
+                    make_reconciliation_item(
                         expected=expected,
                         observed=observed,
                         source=source,
@@ -2758,7 +2861,12 @@ class SQLiteModeIsolatedRuntime:
         if operator_commands:
             command_items = []
             for record in operator_commands:
-                observed_at = record.confirmed_at or record.applied_at or record.preview_expires_at or evaluated_at
+                observed_at = (
+                    record.confirmed_at
+                    or record.applied_at
+                    or record.preview_expires_at
+                    or evaluated_at
+                )
                 if record.lifecycle is OperatorCommandLifecycle.PREVIEW_ISSUED:
                     state = ReconciliationState.PENDING_EVIDENCE
                     resolution = ReconciliationResolution.RESOLVE_BY_ORIGINAL_MANAGED_IDENTITY
@@ -2780,7 +2888,7 @@ class SQLiteModeIsolatedRuntime:
                     materiality = ReconciliationMateriality.IMMATERIAL
                     operator_approval_required = False
                 command_items.append(
-                    item(
+                    make_reconciliation_item(
                         expected={
                             "command_id": record.command_id,
                             "kind": record.kind.value,
@@ -2791,7 +2899,9 @@ class SQLiteModeIsolatedRuntime:
                             "nonce": record.nonce,
                             "requested_at": record.requested_at.identity_payload(),
                             "expires_at": record.expires_at.identity_payload(),
-                            "disposition": record.disposition.value if record.disposition is not None else None,
+                            "disposition": record.disposition.value
+                            if record.disposition is not None
+                            else None,
                         },
                         observed={
                             "lifecycle": record.lifecycle.value,
@@ -2867,21 +2977,25 @@ class SQLiteModeIsolatedRuntime:
                 materiality = ReconciliationMateriality.DECISION_MATERIAL
                 operator_approval_required = True
             order_items.append(
-                item(
+                make_reconciliation_item(
                     expected={
                         "command_id": command.command_id,
                         "managed_order_id": command.managed_order_id,
                         "command_kind": command.intent.command_kind.value,
                         "side": command.intent.side,
                         "quantity": command.intent.quantity.to_payload(),
-                        "price": command.intent.price.to_payload() if command.intent.price is not None else None,
+                        "price": command.intent.price.to_payload()
+                        if command.intent.price is not None
+                        else None,
                         "order_style": command.intent.order_style,
                     },
                     observed={
                         "lifecycle": command.lifecycle.value,
                         "venue_order_id": command.venue_order_id,
                         "venue_order_state": (
-                            command.venue_order_state.value if command.venue_order_state is not None else None
+                            command.venue_order_state.value
+                            if command.venue_order_state is not None
+                            else None
                         ),
                         "dispatch_attempts": command.dispatch_attempts,
                         "last_reason": command.last_reason,
@@ -2897,7 +3011,9 @@ class SQLiteModeIsolatedRuntime:
                     difference={
                         "lifecycle": command.lifecycle.value,
                         "venue_order_state": (
-                            command.venue_order_state.value if command.venue_order_state is not None else None
+                            command.venue_order_state.value
+                            if command.venue_order_state is not None
+                            else None
                         ),
                     },
                     state=state,
@@ -2914,7 +3030,7 @@ class SQLiteModeIsolatedRuntime:
                 items=tuple(order_items)
                 if order_items
                 else (
-                    item(
+                    make_reconciliation_item(
                         expected={"effective_command_count": 0},
                         observed={"effective_command_count": 0},
                         source="runtime_outbox/runtime_journal",
@@ -2929,7 +3045,7 @@ class SQLiteModeIsolatedRuntime:
         late_fill_items = []
         for posting in self._seed.late_fill_postings:
             late_fill_items.append(
-                item(
+                make_reconciliation_item(
                     expected={
                         "fill_id": posting.fill_id,
                         "order_id": posting.order_id,
@@ -2960,7 +3076,7 @@ class SQLiteModeIsolatedRuntime:
                 items=tuple(late_fill_items)
                 if late_fill_items
                 else (
-                    item(
+                    make_reconciliation_item(
                         expected={"late_fill_postings": 0},
                         observed={"late_fill_postings": 0},
                         source="seed.late_fill_postings",
@@ -3035,7 +3151,9 @@ class SQLiteModeIsolatedRuntime:
             summary(
                 section=ReconciliationSectionKind.PERMISSIONS,
                 expected={
-                    "allowed_command_classes": [item.value for item in self._seed.safety.allowed_command_classes],
+                    "allowed_command_classes": [
+                        item.value for item in self._seed.safety.allowed_command_classes
+                    ],
                     "placement_allowed": self._seed.safety.placement_allowed,
                     "replacement_allowed": self._seed.safety.replacement_allowed,
                 },
@@ -3071,7 +3189,8 @@ class SQLiteModeIsolatedRuntime:
             if limits_difference["foreign_open_orders"] == 0
             and (
                 self._seed.venue_rules.max_open_orders is None
-                or limits_difference["effective_managed_orders"] <= self._seed.venue_rules.max_open_orders
+                or limits_difference["effective_managed_orders"]
+                <= self._seed.venue_rules.max_open_orders
             )
             else ReconciliationState.UNEXPLAINED_DIFFERENCE
         )
@@ -3080,14 +3199,16 @@ class SQLiteModeIsolatedRuntime:
                 schema_version="runtime-reconciliation-section/v1",
                 kind=ReconciliationSectionKind.LIMITS,
                 items=(
-                    item(
+                    make_reconciliation_item(
                         expected={
                             "authenticated_order_limit": self._seed.venue_rules.max_open_orders,
                             "venue_max_open_orders": self._seed.venue_rules.max_open_orders,
                             "foreign_open_orders": self._seed.venue_rules.foreign_open_orders,
                         },
                         observed={
-                            "effective_managed_orders": limits_difference["effective_managed_orders"],
+                            "effective_managed_orders": limits_difference[
+                                "effective_managed_orders"
+                            ],
                             "dispatch_interlock_active": effective_dispatch_interlock_active,
                             "runtime_phase": effective_runtime_phase.value,
                         },
@@ -3107,7 +3228,8 @@ class SQLiteModeIsolatedRuntime:
                             if limits_state is ReconciliationState.RECONCILED
                             else ReconciliationResolution.OPERATOR_APPROVAL_REQUIRED
                         ),
-                        operator_approval_required=limits_state is not ReconciliationState.RECONCILED,
+                        operator_approval_required=limits_state
+                        is not ReconciliationState.RECONCILED,
                     ),
                 ),
             )
@@ -3119,7 +3241,7 @@ class SQLiteModeIsolatedRuntime:
                 schema_version="runtime-reconciliation-section/v1",
                 kind=ReconciliationSectionKind.FOREIGN_ACTIVITY,
                 items=(
-                    item(
+                    make_reconciliation_item(
                         expected={"foreign_open_orders": 0},
                         observed={"foreign_open_orders": foreign_open_orders},
                         source="seed.venue_rules",
@@ -3155,13 +3277,15 @@ class SQLiteModeIsolatedRuntime:
                 schema_version="runtime-reconciliation-section/v1",
                 kind=ReconciliationSectionKind.RECENT_HISTORY,
                 items=(
-                    item(
+                    make_reconciliation_item(
                         expected={
                             "journal_processing_sequence": projection.processing_sequence,
                             "journal_entries": len(journal_rows),
                         },
                         observed={
-                            "journal_processing_sequence": journal_sequences[-1] if journal_sequences else 0,
+                            "journal_processing_sequence": journal_sequences[-1]
+                            if journal_sequences
+                            else 0,
                             "journal_entries": len(journal_rows),
                             "last_input_id": projection.last_input_id,
                         },
@@ -3220,7 +3344,7 @@ class SQLiteModeIsolatedRuntime:
                 schema_version="runtime-reconciliation-section/v1",
                 kind=ReconciliationSectionKind.TERMINAL_HISTORY,
                 items=(
-                    item(
+                    make_reconciliation_item(
                         expected={
                             "terminal_command_ids": terminal_command_ids,
                             "unresolved_command_ids": unresolved_command_ids,
@@ -3274,7 +3398,7 @@ class SQLiteModeIsolatedRuntime:
                 schema_version="runtime-reconciliation-section/v1",
                 kind=ReconciliationSectionKind.SHUTDOWN,
                 items=(
-                    item(
+                    make_reconciliation_item(
                         expected={
                             "runtime_phase": effective_runtime_phase.value,
                             "dispatch_interlock_active": effective_dispatch_interlock_active,
@@ -3307,14 +3431,18 @@ class SQLiteModeIsolatedRuntime:
                             if stop_state is ReconciliationStopState.NOT_APPLICABLE
                             else ReconciliationResolution.OPERATOR_APPROVAL_REQUIRED
                         ),
-                        operator_approval_required=stop_state is not ReconciliationStopState.NOT_APPLICABLE,
+                        operator_approval_required=stop_state
+                        is not ReconciliationStopState.NOT_APPLICABLE,
                     ),
                 ),
             )
         )
 
         unresolved_item_count = sum(
-            1 for section in sections for record in section.items if record.state is not ReconciliationState.RECONCILED
+            1
+            for section in sections
+            for record in section.items
+            if record.state is not ReconciliationState.RECONCILED
         )
         material_item_count = sum(
             1
@@ -3323,9 +3451,7 @@ class SQLiteModeIsolatedRuntime:
             if record.materiality is ReconciliationMateriality.DECISION_MATERIAL
         )
         requires_operator_choice = any(
-            record.operator_approval_required
-            for section in sections
-            for record in section.items
+            record.operator_approval_required for section in sections for record in section.items
         )
         if stop_state is ReconciliationStopState.INCOMPLETE:
             requires_operator_choice = True
@@ -3435,6 +3561,10 @@ class SQLiteModeIsolatedRuntime:
             raise RuntimeError("runtime projection command identities diverged from the outbox")
         if current.command_states != outbox_states:
             raise RuntimeError("runtime projection command states diverged from the outbox")
-        if rows and _decode_projection(json.loads(rows[-1][1])).processing_sequence != current.processing_sequence:
+        if (
+            rows
+            and _decode_projection(json.loads(rows[-1][1])).processing_sequence
+            != current.processing_sequence
+        ):
             raise RuntimeError("runtime projection processing sequence diverged from the journal")
         return current
