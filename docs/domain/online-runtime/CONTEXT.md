@@ -17,7 +17,7 @@ _Avoid_: Multi-mode runtime, shared trading process
 
 ## Mode adapter
 
-The environment boundary that maps canonical runtime facts and command intents to paper, Testnet, or live authority without changing domain policy.
+The environment boundary that consumes canonical strategy decisions and maps their requested intents to Paper, Testnet, or live command and acceptance semantics without choosing sizing, filtering, pairing, regime, or epoch-transition policy. A requested intent is not accepted-order evidence; the adapter records exact accepted terms and venue identity separately. Paper mode simulates consequences and does not grant trading authority.
 _Avoid_: Mode-specific strategy, separate trading engine
 
 ## Paper trading

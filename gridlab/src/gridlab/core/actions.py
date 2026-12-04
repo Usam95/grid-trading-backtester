@@ -8,6 +8,7 @@ and keeps strategies pure and testable.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import Enum
 from typing import Optional
 
@@ -24,6 +25,8 @@ class GridOrderIntent:
     paired_price: float
     role: str
     origin_order_id: str | None = None
+    fixed_quote_principal: Decimal | None = None
+    strategy_intent_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.grid_plan_epoch_id or not self.rung_id or not self.paired_rung_id:
@@ -34,6 +37,15 @@ class GridOrderIntent:
             raise ValueError("unsupported grid order intent role")
         if self.role == "paired_sell" and not self.origin_order_id:
             raise ValueError("paired sell intent requires its origin order identity")
+        if (self.fixed_quote_principal is None) != (self.strategy_intent_id is None):
+            raise ValueError("exact grid intent requires both principal and strategy intent identity")
+        if self.fixed_quote_principal is not None:
+            if not isinstance(self.fixed_quote_principal, Decimal):
+                raise TypeError("exact fixed quote principal must be Decimal")
+            if not self.fixed_quote_principal.is_finite() or self.fixed_quote_principal <= 0:
+                raise ValueError("exact fixed quote principal must be positive and finite")
+            if not self.strategy_intent_id:
+                raise ValueError("exact grid intent requires strategy intent identity")
 
 
 class ActionType(str, Enum):

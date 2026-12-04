@@ -21,6 +21,14 @@ from math import isfinite
 from typing import Optional, Sequence
 
 from gridlab.canonical._identity import content_identity
+from gridlab.canonical.order_decisions import (
+    DecisionKind,
+    OrderDecision,
+    OrderDecisionInput,
+    decide_fill_reaction,
+    decide_initial_orders,
+)
+from gridlab.canonical.configuration import Spacing
 from gridlab.config.models import GridConfig
 from gridlab.config.config import BacktestConfig
 from gridlab.core.actions import EngineAction, GridOrderIntent
@@ -42,6 +50,7 @@ from gridlab.strategy.policies.regime_aware import RegimeAwareTransitionPolicy
 from gridlab.strategy.policies.range import StaticRange, ATRRange, RollingRange
 from gridlab.strategy.policies.recenter import DriftRecenter, NoRecenter
 from gridlab.strategy.policies.sltp import NoExit, StopTakeExit
+from gridlab.strategy.policies.sizing import FixedQuoteSizing
 from gridlab.strategy.policies.spacing import (
     ArithmeticSpacing,
     ATRSpacing,
@@ -75,6 +84,7 @@ class GridStrategy(Strategy):
         recenter_policy: Optional[RecenterPolicy] = None,
         regime_policy: Optional[RegimeAwareTransitionPolicy] = None,
         grid_config: Optional[GridConfig] = None,
+        canonical_configuration_id: str | None = None,
     ) -> None:
         self.range_policy = range_policy
         self.spacing_policy = spacing_policy
@@ -88,6 +98,12 @@ class GridStrategy(Strategy):
         self._regime_mode = regime_policy is not None
         self._backtest_config: BacktestConfig | None = None
         self._grid_config = grid_config
+        if canonical_configuration_id is not None and not canonical_configuration_id:
+            raise ValueError("canonical configuration identity cannot be empty")
+        # Exact historical execution may opt into a canonical configuration
+        # identity. In that mode the canonical producer owns adaptation and
+        # range changes; legacy policies remain untouched for ordinary runs.
+        self._canonical_configuration_id = canonical_configuration_id
 
         self.plan: Optional[GridPlan] = None
         self._seeded = False
@@ -112,6 +128,14 @@ class GridStrategy(Strategy):
         # directly off the strategy instance after a run — it is never
         # inferred or reconstructed after the fact.
         self.epochs: list[dict] = []
+        # Exact decisions remain the authoritative request evidence. EngineAction
+        # values below are only the historical float execution projection.
+        self.exact_order_decision_trace: list[OrderDecision] = []
+        self.exact_decision_refusals: list[str] = []
+        self._exact_decision_fingerprints_seen: set[str] = set()
+        self._exact_cause_fingerprints: dict[tuple[str, str, str, str], str] = {}
+        self._exact_last_source_sequence: dict[tuple[str, str, str], int] = {}
+        self._exact_active_epoch_id: str | None = None
 
     # ---------------------------------------------------------------- factory
 
@@ -230,6 +254,7 @@ class GridStrategy(Strategy):
         past-only snapshot series here so the per-bar loop can remain
         deterministic and causal.
         """
+        self._reset_exact_decision_state()
         if config is not None:
             self._backtest_config = config
         if not self._regime_mode or self._regime_policy is None:
@@ -243,6 +268,7 @@ class GridStrategy(Strategy):
         prepared_data: object,
     ) -> None:
         """Bind one fresh strategy to immutable, precomputed market traces."""
+        self._reset_exact_decision_state()
         if config is not None:
             self._backtest_config = config
         if not self._regime_mode or self._regime_policy is None:
@@ -254,12 +280,31 @@ class GridStrategy(Strategy):
             precomputed_snapshots=snapshots,
         )
 
+    def _reset_exact_decision_state(self) -> None:
+        """Start a clean exact-decision trace and deduplication scope per run."""
+        self.exact_order_decision_trace = []
+        self.exact_decision_refusals = []
+        self._exact_decision_fingerprints_seen = set()
+        self._exact_cause_fingerprints = {}
+        self._exact_last_source_sequence = {}
+        self._exact_active_epoch_id = None
+
     def on_start(self, ctx: StrategyContext) -> list[EngineAction]:
+        if ctx.exact_decision_mode:
+            return self._consume_exact_decisions(ctx, initial_boundary=True)
+        if self._canonical_configuration_id is not None:
+            self.exact_decision_refusals.append("canonical_exact_decision_mode_required")
+            return []
         if self._regime_mode:
             return self._regime_on_start(ctx)
         return self._maybe_build_and_seed(ctx)
 
     def on_bar(self, ctx: StrategyContext) -> list[EngineAction]:
+        if ctx.exact_decision_mode:
+            return self._consume_exact_decisions(ctx, initial_boundary=False)
+        if self._canonical_configuration_id is not None:
+            self.exact_decision_refusals.append("canonical_exact_decision_mode_required")
+            return []
         if self._regime_mode:
             return self._regime_on_bar(ctx)
         actions: list[EngineAction] = []
@@ -287,9 +332,303 @@ class GridStrategy(Strategy):
         return actions
 
     def on_finish(self, ctx: StrategyContext) -> list[EngineAction]:
+        if self._canonical_configuration_id is not None and not ctx.exact_decision_mode:
+            self.exact_decision_refusals.append("canonical_exact_decision_mode_required")
+            return []
         # Leave positions open by default; the engine/report mark-to-market the
         # final bar. Callers that want realized-only results can flatten here.
         return []
+
+    def _exact_mode_is_supported(self, request: OrderDecisionInput) -> bool:
+        """Keep the opt-in adapter within the legacy policy it can prove equivalent."""
+        if self._canonical_configuration_id is not None:
+            return self._canonical_exact_mode_is_supported(request)
+        if (
+            self._backtest_config is None
+            or self._backtest_config.symbol != request.epoch.configuration.symbol
+            or self._regime_mode
+            or self.direction != "long"
+            or type(self.range_policy) is not StaticRange
+            or type(self.spacing_policy)
+            not in {ArithmeticSpacing, GeometricSpacing}
+            or type(self.filter_policy) is not NoFilter
+            or type(self.exit_policy) is not NoExit
+            or type(self.recenter_policy) is not NoRecenter
+            or type(self.sizing_policy) is not FixedQuoteSizing
+            or request.initial_roles != ("BUY",)
+        ):
+            return False
+        try:
+            legacy_principal = Decimal(str(self.sizing_policy.quote))
+            legacy_lower = Decimal(str(self.range_policy.lower))
+            legacy_upper = Decimal(str(self.range_policy.upper))
+        except Exception:
+            return False
+        expected_spacing = (
+            ArithmeticSpacing
+            if request.epoch.configuration.spacing is Spacing.ARITHMETIC
+            else GeometricSpacing
+        )
+        return (
+            legacy_principal == request.epoch.plan.fixed_quote_principal.decimal
+            and self.levels == request.epoch.configuration.rung_count
+            and type(self.spacing_policy) is expected_spacing
+            and legacy_lower == request.epoch.plan.lower.decimal
+            and legacy_upper == request.epoch.plan.upper.decimal
+            and Decimal(str(self._backtest_config.fees.maker))
+            == request.epoch.configuration.maker_fee.decimal
+            and Decimal(str(self._backtest_config.fees.taker))
+            == request.epoch.configuration.taker_fee.decimal
+        )
+
+    def _canonical_exact_mode_is_supported(self, request: OrderDecisionInput) -> bool:
+        """Validate the declared canonical strategy envelope without recomputing it.
+
+        A canonical epoch may legitimately change its derived bounds after a
+        regime transition. The stable configuration identity binds immutable
+        strategy choices while the supplied epoch and transition evaluation
+        bind those derived values.
+        """
+        if (
+            self._backtest_config is None
+            or self._regime_mode
+            or self._backtest_config.symbol != request.epoch.configuration.symbol
+            or request.epoch.configuration.configuration_id != self._canonical_configuration_id
+            or self.direction != "long"
+            or type(self.filter_policy) is not NoFilter
+            or type(self.exit_policy) is not NoExit
+            or type(self.recenter_policy) is not NoRecenter
+            or type(self.sizing_policy) is not FixedQuoteSizing
+            or request.initial_roles != ("BUY",)
+        ):
+            return False
+        try:
+            principal = Decimal(str(self.sizing_policy.quote))
+            expected_spacing = (
+                ArithmeticSpacing
+                if request.epoch.configuration.spacing is Spacing.ARITHMETIC
+                else GeometricSpacing
+            )
+            return (
+                principal == request.epoch.plan.fixed_quote_principal.decimal
+                and self.levels == request.epoch.configuration.rung_count
+                and type(self.spacing_policy) is expected_spacing
+                and Decimal(str(self._backtest_config.fees.maker))
+                == request.epoch.configuration.maker_fee.decimal
+                and Decimal(str(self._backtest_config.fees.taker))
+                == request.epoch.configuration.taker_fee.decimal
+            )
+        except (AttributeError, TypeError, ValueError):
+            return False
+
+    def _canonical_epoch_is_authorized(self, request: OrderDecisionInput) -> bool:
+        """Require canonical transition evidence before changing active epochs."""
+        active_epoch_id = self._exact_active_epoch_id
+        if active_epoch_id is None:
+            return request.transition_evaluation is None
+        if request.epoch.epoch_id == active_epoch_id:
+            evaluation = request.transition_evaluation
+            if evaluation is None:
+                return True
+            if (
+                evaluation.schema_version != "epoch-transition-evaluation/v1"
+                or evaluation.active_epoch_id != active_epoch_id
+            ):
+                return False
+            # Existing fills may need an inventory-reducing paired SELL while
+            # a proposed epoch is held. The producer owns side-specific
+            # permissions. A repeated initial placement must wait until the
+            # existing epoch is again the active placement authority.
+            return (
+                request.cause.kind is DecisionKind.FILL
+                or (
+                    evaluation.current_phase.value == "ACTIVE"
+                    and evaluation.refusal_reason is None
+                )
+            )
+        evaluation = request.transition_evaluation
+        return bool(
+            request.cause.kind is DecisionKind.INITIAL
+            and evaluation is not None
+            and evaluation.schema_version == "epoch-transition-evaluation/v1"
+            and evaluation.active_epoch_id == active_epoch_id
+            and evaluation.proposed_epoch_id == request.epoch.epoch_id
+            and evaluation.proposed_epoch == request.epoch
+            and evaluation.refusal_reason is None
+            and evaluation.current_phase.value == "ACTIVE"
+            and evaluation.replacement_activation is not None
+            and evaluation.replacement_activation.ladder_placement_allowed
+        )
+
+    @staticmethod
+    def _float_projection(value: object) -> float:
+        exact = getattr(value, "decimal", None)
+        if not isinstance(exact, Decimal) or not exact.is_finite() or exact <= 0:
+            raise ValueError("exact order term is invalid")
+        projected = float(exact)
+        if not isfinite(projected) or Decimal(str(projected)) != exact:
+            raise ValueError("exact order term cannot round-trip through historical float")
+        return projected
+
+    def _consume_exact_decisions(
+        self,
+        ctx: StrategyContext,
+        *,
+        initial_boundary: bool,
+    ) -> list[EngineAction]:
+        """Consume only caller-supplied canonical inputs; never rebuild policy here."""
+        if not ctx.exact_order_decision_inputs:
+            if initial_boundary:
+                self.exact_decision_refusals.append("exact_initial_decision_input_missing")
+            return []
+
+        actions: list[EngineAction] = []
+        seen_causes: set[tuple[str, str, str, str]] = set()
+        for request in ctx.exact_order_decision_inputs:
+            if not isinstance(request, OrderDecisionInput):
+                self.exact_decision_refusals.append("exact_decision_input_has_unsupported_type")
+                continue
+            cause = request.cause
+            source_key = (cause.source_system, cause.source_stream, cause.generation_id)
+            cause_key = (*source_key, cause.event_id)
+            previous_fingerprint = self._exact_cause_fingerprints.get(cause_key)
+            if previous_fingerprint is not None:
+                reason = (
+                    "duplicate_exact_decision_cause"
+                    if previous_fingerprint == request.fingerprint
+                    else "conflicting_exact_decision_cause"
+                )
+                self.exact_decision_refusals.append(reason)
+                continue
+            if cause_key in seen_causes:
+                self.exact_decision_refusals.append("duplicate_exact_decision_cause")
+                continue
+            last_sequence = self._exact_last_source_sequence.get(source_key)
+            if last_sequence is not None and cause.source_sequence <= last_sequence:
+                self.exact_decision_refusals.append("reordered_or_stale_exact_decision_cause")
+                continue
+            seen_causes.add(cause_key)
+            self._exact_cause_fingerprints[cause_key] = request.fingerprint
+            self._exact_last_source_sequence[source_key] = cause.source_sequence
+            if not self._exact_mode_is_supported(request):
+                self.exact_decision_refusals.append("historical_exact_adapter_policy_unsupported")
+                continue
+            if (
+                self._canonical_configuration_id is not None
+                and not self._canonical_epoch_is_authorized(request)
+            ):
+                self.exact_decision_refusals.append(
+                    "canonical_epoch_transition_evidence_missing_or_invalid"
+                )
+                continue
+            if request.fingerprint in self._exact_decision_fingerprints_seen:
+                self.exact_decision_refusals.append("duplicate_exact_decision_input")
+                continue
+            self._exact_decision_fingerprints_seen.add(request.fingerprint)
+            if request.cause.kind is DecisionKind.INITIAL:
+                decision = decide_initial_orders(request)
+            elif request.cause.kind is DecisionKind.FILL:
+                decision = decide_fill_reaction(request)
+            else:
+                self.exact_decision_refusals.append("unsupported_exact_decision_cause")
+                continue
+            self.exact_order_decision_trace.append(decision)
+            if decision.refusal_reason:
+                self.exact_decision_refusals.append(decision.refusal_reason)
+                continue
+            if decision.input_fingerprint != request.fingerprint:
+                self.exact_decision_refusals.append("exact_decision_input_fingerprint_mismatch")
+                continue
+            if decision.schema_version != "order-decision/v1" or not decision.decision_id:
+                self.exact_decision_refusals.append("exact_decision_identity_invalid")
+                continue
+            candidate_actions: list[EngineAction] = []
+            intent_ids: set[str] = set()
+            batch_invalid = False
+            for intent in decision.intents:
+                if (
+                    intent.run_id != request.run_id
+                    or intent.allocation_id != request.allocation_id
+                    or intent.epoch_id != request.epoch.epoch_id
+                    or intent.cause_id != request.cause.event_id
+                    or intent.venue_rules_id != request.epoch.venue_rules.evidence_id
+                    or intent.fee_policy_id != request.fee_policy_id
+                ):
+                    self.exact_decision_refusals.append("exact_order_intent_identity_mismatch")
+                    batch_invalid = True
+                    break
+                if not intent.strategy_intent_id or intent.strategy_intent_id in intent_ids:
+                    self.exact_decision_refusals.append("duplicate_exact_strategy_intent_id")
+                    batch_invalid = True
+                    break
+                intent_ids.add(intent.strategy_intent_id)
+                if request.cause.kind is DecisionKind.INITIAL and intent.side not in request.initial_roles:
+                    self.exact_decision_refusals.append("exact_initial_role_not_selected_by_input")
+                    batch_invalid = True
+                    break
+                try:
+                    price = self._float_projection(intent.price)
+                    qty = self._float_projection(intent.base_quantity)
+                    paired_price = self._float_projection(intent.paired_price)
+                except ValueError:
+                    self.exact_decision_refusals.append("exact_order_term_float_projection_loss")
+                    batch_invalid = True
+                    break
+                side = Side.BUY if intent.side == "BUY" else Side.SELL
+                if self._backtest_config is None:
+                    self.exact_decision_refusals.append("historical_execution_config_missing")
+                    batch_invalid = True
+                    break
+                quantized = ExchangeQuantizer(self._backtest_config.exchange_rules).apply(
+                    price, qty, side=side
+                )
+                if (
+                    not quantized.ok
+                    or Decimal(str(quantized.price)) != intent.price.decimal
+                    or Decimal(str(quantized.qty)) != intent.base_quantity.decimal
+                ):
+                    self.exact_decision_refusals.append("venue_quantizer_would_change_exact_terms")
+                    batch_invalid = True
+                    break
+                role = {
+                    "initial_buy": "origin_buy",
+                    "initial_sell": "seeded_sell",
+                    "paired_sell": "paired_sell",
+                    "replacement_buy": "origin_buy",
+                }.get(intent.role)
+                if role is None:
+                    self.exact_decision_refusals.append("unsupported_exact_order_intent_role")
+                    batch_invalid = True
+                    break
+                try:
+                    grid_intent = GridOrderIntent(
+                        grid_plan_epoch_id=intent.epoch_id,
+                        rung_id=intent.rung_id,
+                        paired_rung_id=intent.paired_rung_id,
+                        paired_price=paired_price,
+                        role=role,
+                        origin_order_id=intent.origin_order_id,
+                        fixed_quote_principal=intent.fixed_quote_principal.decimal,
+                        strategy_intent_id=intent.strategy_intent_id,
+                    )
+                except (TypeError, ValueError):
+                    self.exact_decision_refusals.append("exact_order_intent_legacy_binding_invalid")
+                    batch_invalid = True
+                    break
+                candidate_actions.append(
+                    EngineAction.place_limit(
+                        side,
+                        price,
+                        qty,
+                        client_tag=f"grid:exact:{intent.strategy_intent_id}",
+                        grid_intent=grid_intent,
+                    )
+                )
+            if not batch_invalid:
+                actions.extend(candidate_actions)
+                if self._canonical_configuration_id is not None:
+                    self._exact_active_epoch_id = request.epoch.epoch_id
+        return actions
 
     # -------------------------------------------------------------- internals
 

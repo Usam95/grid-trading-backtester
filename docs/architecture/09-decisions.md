@@ -11,6 +11,7 @@
 | Exact accounting and evidence-preserving reconciliation | `analysis/accounting-and-reconciliation-spec.md` |
 | Historical validation and promotion gates | `analysis/validation-and-promotion-spec.md` |
 | Online runtime, recovery, and mode isolation | `analysis/online-runtime-and-recovery-spec.md` |
+| Additive canonical exact order decisions | [`docs/adr/001-additive-canonical-order-decisions.md`](../adr/001-additive-canonical-order-decisions.md) |
 | Trust-separated Operator Studio | `analysis/operator-workflows-and-ui-spec.md` |
 | Minimal single-node Azure topology | `analysis/azure-minimal-deployment-spec.md` |
 | Security and secret management | `analysis/security-and-secret-management-spec.md` |
