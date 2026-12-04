@@ -332,10 +332,12 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
   }
   expect(evidence.calendar_readiness).toMatchObject({
     status: "ready",
-    calendar_start: expect.stringMatching(/^2021-07-01T00:00:00/),
+    calendar_start: expect.stringMatching(/^2022-11-01T00:00:00/),
     calendar_end_exclusive: expect.stringMatching(/^2026-07-01T00:00:00/),
-    development_start: expect.stringMatching(/^2021-07-01T00:00:00/),
-    development_end_exclusive: expect.stringMatching(/^2025-07-01T00:00:00/),
+    development_start: expect.stringMatching(/^2022-11-01T00:00:00/),
+    development_end_exclusive: expect.stringMatching(/^2025-09-01T00:00:00/),
+    development_months: 34,
+    locked_holdout_months: 10,
     eligible_symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR", "ADAEUR"],
     search_range_in_development: true,
     locked_holdout_status: "NOT_EVALUATED",

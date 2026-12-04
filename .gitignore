@@ -20,6 +20,7 @@
 htmlcov/
 /site/
 gridlab-studio/.studio/
+/gridlab-studio/frontend-research-v2-dist/
 **/node_modules/
 *.tsbuildinfo
 **/test-results/

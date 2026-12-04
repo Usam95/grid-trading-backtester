@@ -1,29 +1,34 @@
 # GridLab Research Studio V2 (frontend)
 
 GridLab Research Studio V2 is the independently built, sketch-aligned
-**Research-only** frontend. It is a sibling to the Classic
-`frontend-typed/` Operator Studio, not a view inside it. Both frontends share
-the authoritative **Shared Studio backend** (`../backend`, FastAPI + the
+**current Research** frontend. The superseded Classic Research shell and routes
+have been removed. The existing Operations workspace remains a separate surface
+in the typed `frontend-typed/` Studio. Both frontends share the authoritative
+**Shared Studio backend** (`../backend`, FastAPI + the
 `gridlab` engine + durable stores + evidence). V2 owns presentation, routing,
 and typed API orchestration only; it holds no financial, dataset, job, evidence,
 or runtime authority.
 
-Research frontend **cutover has not occurred**. Classic `/studio/` remains the
-default surface and is unchanged. The current readiness snapshot and matrix
-are maintained in the [Research Studio V2 UI contract](../../.scratch/grid-trading-mvp-implementation/research-studio-v2-ui-contract.md).
+Research now runs at `/research-v2/`; Operations remains available separately
+at `/studio/`. Ticket 61 is **claimed and incomplete** pending its required full
+checks and completion evidence. This cutover does not assert Classic parity as
+the basis for retirement. The current readiness snapshot and matrix are
+maintained in the [Research Studio V2 UI contract](../../.scratch/grid-trading-mvp-implementation/research-studio-v2-ui-contract.md).
 
-## Two frontend generations
+## Frontend surfaces
 
 | Generation | Source | Served at | Composition |
 | --- | --- | --- | --- |
-| Classic Studio | `../frontend-typed/` | `/studio/` | Dark/gold shell, left sidebar, Research + Operations |
-| Research Studio V2 | `frontend-research-v2/` (this app) | `/research-v2/` | Light workspace, horizontal Data → Research → Results → Candidates |
+| Operations Studio | `../frontend-typed/` | `/studio/` | Existing typed Operations workspace |
+| Research Studio V2 | `frontend-research-v2/` (this app) | `/research-v2/` | Current Research workspace: Data → Research → Results → Candidates |
 
 Both are static builds mounted by `../backend/app.py`
 (`frontend-typed-dist/` → `/studio`, `frontend-research-v2-dist/` →
-`/research-v2`). V2 uses hash routing, so a copied deep link or a refresh sends
-only `/research-v2/` to the server and still restores the exact project and
-destination.
+`/research-v2`). The V2 dist is generated and ignored by Git. Build it before
+starting the backend, and rebuild after V2 source changes; otherwise the backend
+has no current V2 files to serve. V2 uses hash routing, so a copied deep link or
+a refresh sends only `/research-v2/` to the server and still restores the exact
+project and destination.
 
 ## Current implemented workflow
 
@@ -31,8 +36,7 @@ V2 currently supports a real project-scoped workflow through Data, Research,
 and Results. These are backend-owned capabilities, not generic placeholders:
 
 - **Project shell:** create/reopen projects, optimistic revision handling,
-  hash deep links, refresh/reopen context, lifecycle state, and a separate
-  Classic Operations route.
+  hash deep links, refresh/reopen context, and lifecycle state.
 - **Data:** backend-listed symbols and archive readiness; explicit analysis
   versus strict-replay range choice; project-bound data selection; acquisition,
   cancellation, reconnect, provenance, and exact blocking reasons. The browser
@@ -63,12 +67,12 @@ disposal when describing evidence.
 ## Remaining V2 product frontier
 
 Tickets 58 and 59 are integrated. Ticket 60 supplies the Candidates workflow;
-Ticket 61 owns the remaining parity and retirement decision:
+Ticket 61 owns the cutover follow-through and retirement completion checks:
 
 - [Ticket 58 — interactive grid and trade evidence explorer](../../.scratch/grid-trading-mvp-implementation/issues/58-grid-trade-evidence-explorer.md): integrated; immutable selected-result evidence, exact drill-down, bounded market-series loading and explicit unavailable-cycle states.
 - [Ticket 59 — comparison, robustness, and audit evidence](../../.scratch/grid-trading-mvp-implementation/issues/59-comparison-robustness-evidence.md): integrated; exact candidate-bound evidence, backend gates and audit navigation. Failed economic gates remain visible.
 - [Ticket 60 — candidate decision and handoff](../../.scratch/grid-trading-mvp-implementation/issues/60-candidate-decision-handoff.md): backend-ranked Candidates review, immutable rationale and alternatives, and preparation-only handoff. Missing or stale evidence, incomplete inspection coverage and exposed or consumed holdouts block eligibility.
-- [Ticket 61 — migration parity and retirement](../../.scratch/grid-trading-mvp-implementation/issues/61-migration-parity-retirement.md): not started. Classic remains available until parity, deep-link/error/accessibility/responsive coverage, compatibility, and retirement evidence are proven.
+- [Ticket 61 — migration parity and retirement](../../.scratch/grid-trading-mvp-implementation/issues/61-migration-parity-retirement.md): claimed and incomplete. The user-directed Research cutover is in place and Operations remains separate; full required checks and completion evidence are still outstanding. Do not claim Ticket 61 complete yet.
 
 The complete evidence-product claim is therefore **not ready**. Candidate
 decision and promotion readiness are also **not ready**: an attractive result,
@@ -126,8 +130,8 @@ contract, a backtest, a benchmark, a search result, or a candidate screen grants
 Paper, Testnet, live-trading, operating-system, package-admission, or automatic
 promotion authority. Qualification and any later operational authority require
 separate backend/runtime/infrastructure evidence and explicitly authorized
-workflows. Existing Classic Operations navigation remains outside the V2
-Research authority boundary.
+workflows. The separate Operations surface remains outside the V2 Research
+authority boundary.
 
 ## Backend sharing boundary
 
@@ -151,12 +155,13 @@ store.
 ```powershell
 # One-time (uses the repo-pinned toolchain)
 pnpm install
+pnpm run build       # required before backend serving; writes ignored ../frontend-research-v2-dist
 
 # Dev server (proxies /api to the backend on 127.0.0.1:8000)
 pnpm run dev          # http://127.0.0.1:5174/research-v2/
 
 # Run the Shared Studio backend separately, e.g.:
-#   python ../run.py            # serves /studio/ and, once built, /research-v2/
+#   python ../run.py            # serves Operations at /studio/ and Research V2 at /research-v2/
 ```
 
 ## Commands (independently runnable)
