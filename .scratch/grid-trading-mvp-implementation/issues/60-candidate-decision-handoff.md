@@ -1,5 +1,14 @@
 # 60 — Record candidate decisions and prepare handoff
 
+## Ticket 118 calendar supersession
+
+New candidate handoffs must bind to Ticket 118's versioned 44-month source
+calendar (34 development months plus a 10-month reserved interval) and its
+22-month initial training/four 3-month fold geometry. The research panel remains
+five symbols with four qualifiers; the nine-symbol eligible source set does not
+expand that panel. Historical handoffs remain unchanged and do not satisfy the
+new identity contract.
+
 **What to build:** Let the operator review the backend-ranked eligible survivors,
 record why one exact symbol-specific candidate is selected, and prepare an
 immutable qualification handoff while preserving all rejected alternatives,

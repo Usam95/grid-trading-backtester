@@ -10,7 +10,16 @@ from datetime import datetime, timezone
 from typing import Any
 
 from gridlab.api.facade import BacktestSpec, _build_config, _build_strategy
-from gridlab.research.development_holdout import add_months, content_identity
+from gridlab.research.development_holdout import (
+    DERIVATION_POLICY,
+    HOLDOUT_MONTHS,
+    ROLLING_FOLDS,
+    TEST_MONTHS,
+    TRAIN_MONTHS,
+    add_months,
+    content_identity,
+    derive_window_contract,
+)
 from gridlab.research.execution_policy import require_conservative_fill_mode
 from gridlab.research.parameter_space import APPROVED_RESEARCH_PARAMETER_PATHS
 
@@ -169,7 +178,7 @@ def _valid_rolling_folds(
     methodology: dict[str, Any],
     window_contract: Any,
     *,
-    required_count: int = 8,
+    required_count: int = ROLLING_FOLDS,
 ) -> tuple[bool, str]:
     if not isinstance(folds, list) or len(folds) != required_count:
         return False, f"rolling evidence must contain exactly {required_count} folds"
@@ -237,16 +246,30 @@ def _valid_rolling_folds(
         or not source_origin_identity
     ):
         return False, "walk-forward development data identity or boundaries are missing"
-    if development_end != add_months(development_start, 48):
-        return False, "walk-forward contract does not preserve the 48-month development and sealed holdout boundary"
+    expected_window = derive_window_contract(
+        development_start,
+        training_months=TRAIN_MONTHS,
+        rolling_folds=ROLLING_FOLDS,
+        test_months=TEST_MONTHS,
+        holdout_months=HOLDOUT_MONTHS,
+    )
+    if (
+        contract.get("schema") != expected_window["schema"]
+        or contract.get("policy") != DERIVATION_POLICY
+        or development_end
+        != add_months(
+            development_start, expected_window["geometry"]["development_months"]
+        )
+    ):
+        return False, "walk-forward contract does not preserve the versioned development calendar"
     holdout_start = _time(locked_holdout.get("start"))
     holdout_end = _time(locked_holdout.get("end_exclusive"))
     if (
         holdout_start != development_end
-        or holdout_end != add_months(development_end, 12)
-        or locked_holdout.get("required_months") != 12
+        or holdout_end != add_months(development_end, HOLDOUT_MONTHS)
+        or locked_holdout.get("required_months") != HOLDOUT_MONTHS
     ):
-        return False, "locked holdout must begin at the development boundary and preserve its 12-month range"
+        return False, "locked holdout must begin at the development boundary and preserve its versioned range"
     if (
         locked_holdout.get("values_read") is not False
         or locked_holdout.get("values_exposed") is not False
@@ -469,14 +492,16 @@ def _valid_rolling_folds(
         assert training_end is not None
         assert test_start is not None
         assert test_end is not None
-        expected_train_start = add_months(first_training_start, (expected_fold - 1) * 3)
+        expected_train_start = add_months(
+            first_training_start, (expected_fold - 1) * TEST_MONTHS
+        )
         if (
             training_start != expected_train_start
-            or training_end != add_months(training_start, 24)
+            or training_end != add_months(training_start, TRAIN_MONTHS)
             or test_start != training_end
-            or test_end != add_months(test_start, 3)
+            or test_end != add_months(test_start, TEST_MONTHS)
         ):
-            return False, f"fold {expected_fold} does not match the fixed 24-month/3-month calendar geometry"
+            return False, f"fold {expected_fold} does not match the versioned training/test calendar geometry"
         if training_end > test_start:
             return False, f"fold {expected_fold} training includes later test data"
         if training_start < development_start or test_end > development_end:
@@ -536,7 +561,7 @@ def _ticket16_independent(
         return False, identity_reason
     methodology = evidence.get("methodology")
     if not isinstance(methodology, dict) or not _methodology_identity_valid(
-        methodology, identity_kind="walk-forward-methodology/v1"
+        methodology, identity_kind="walk-forward-methodology/v2"
     ):
         return False, "Ticket 16 methodology identity is missing or invalid"
     window_contract = evidence.get("data_window_contract")
@@ -569,7 +594,7 @@ def _ticket16_independent(
         or independent.get("eligible") is not True
         or independent.get("evidence_path") != "rolling_primary"
         or independent.get("selection_exposed") is not False
-        or independent.get("fold_count") != 8
+        or independent.get("fold_count") != ROLLING_FOLDS
         or independent.get("candidate_space_identity")
         != methodology["parameter_space"].get("identity")
         or independent.get("selection_policy_identity")
@@ -595,7 +620,7 @@ def independent_fold_local_evidence(
         return False, identity_reason
     methodology = evidence.get("methodology")
     if not isinstance(methodology, dict) or not _methodology_identity_valid(
-        methodology, identity_kind="ticket113-panel-methodology/v1"
+        methodology, identity_kind="ticket118-panel-methodology/v2"
     ):
         return False, "Ticket 17 methodology identity is missing or invalid"
     identity = evidence.get("identity")
@@ -681,7 +706,7 @@ def independent_fold_local_evidence(
             not isinstance(walk_forward, dict)
             or not isinstance(nested_method, dict)
             or not _methodology_identity_valid(
-                nested_method, identity_kind="walk-forward-methodology/v1"
+                nested_method, identity_kind="walk-forward-methodology/v2"
             )
         ):
             details[symbol] = "Ticket 17 walk-forward methodology identity is missing or invalid"

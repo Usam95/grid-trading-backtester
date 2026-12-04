@@ -107,8 +107,8 @@ def test_ticket17_reports_its_measured_execution_budget(evidence: dict) -> None:
     )
     assert budget["mode"] == expected
     assert budget["walk_forward_runs"] >= 1
-    assert budget["fold_candidate_evaluation_runs"] == budget["walk_forward_runs"] * 8 * 2
-    assert budget["fold_test_evaluation_runs"] == budget["walk_forward_runs"] * 8 * 3
+    assert budget["fold_candidate_evaluation_runs"] == budget["walk_forward_runs"] * 4 * 2
+    assert budget["fold_test_evaluation_runs"] == budget["walk_forward_runs"] * 4 * 3
     assert budget["producer_evaluation_runs"] == 2 + len(adverse_execution.STRESS_NAMES)
     assert budget["engine_runs"] == (
         budget["fold_candidate_evaluation_runs"]
@@ -134,8 +134,8 @@ def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selectio
         "search_request_identity": "search-request-59",
         "search_dataset_identity": "search-dataset-59",
         "search_range_identity": "search-range-59",
-        "search_range_start": "2019-11-01T00:00:00+00:00",
-        "search_range_end_exclusive": "2020-01-01T00:00:00+00:00",
+        "search_range_start": "2018-09-01T00:00:00+00:00",
+        "search_range_end_exclusive": "2018-10-01T00:00:00+00:00",
         "parameter_space_identity": "search-space-59",
         "candidate_configurations_identity": "search-candidates-59",
         "candidate_pool_source": "normalized_search_parameter_space/v1",
@@ -163,6 +163,9 @@ def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selectio
 
     assert result["status"] == "VERIFIED"
     walk_forward = result["walk_forward"]
+    assert walk_forward["methodology"]["schema"] == "walk-forward-methodology/v2"
+    assert walk_forward["summary"]["gates"]["rolling_primary"]["positive_quarters"]["required"] == 3
+    assert walk_forward["summary"]["gates"]["expanding_sensitivity"]["positive_quarters"]["required"] == 3
     assert walk_forward["methodology"]["independent_oos_evidence"]["eligible"] is True
     assert walk_forward["methodology"]["selection_policy"]["candidate_source"] == (
         base["panel_fold_selection_contract"]["candidate_pool_source"]
@@ -179,7 +182,7 @@ def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selectio
         for fold in walk_forward["rolling_primary"]["folds"]
     )
     assert walk_forward["methodology"]["frozen_candidate_exposure"]["direct_interval_overlap_count"] == 1
-    assert walk_forward["methodology"]["frozen_candidate_exposure"]["retrospective_selection_exposure_count"] == 8
+    assert walk_forward["methodology"]["frozen_candidate_exposure"]["retrospective_selection_exposure_count"] == 4
 
     # A non-proposed panel symbol must calibrate each rolling grid from that
     # fold's training records, not from discarded early development history.
@@ -749,9 +752,9 @@ def test_ticket17_panel_aggregation_does_not_compound_reset_fold_returns(
 
     verified = [item for item in artifact["panel"]["symbol_results"] if item["status"] == "VERIFIED"]
     assert len(verified) == len(PANEL_SYMBOLS)
-    assert all(item["flow_adjusted_return"] == pytest.approx(16.0) for item in verified)
-    assert all(item["expanding_return"] == pytest.approx(16.0) for item in verified)
-    assert artifact["economics"]["flow_adjusted_total_result"]["value"] == pytest.approx(80.0)
+    assert all(item["flow_adjusted_return"] == pytest.approx(8.0) for item in verified)
+    assert all(item["expanding_return"] == pytest.approx(8.0) for item in verified)
+    assert artifact["economics"]["flow_adjusted_total_result"]["value"] == pytest.approx(40.0)
     assert artifact["economics"]["flow_adjusted_total_result"]["value"] < 100.0
 
 

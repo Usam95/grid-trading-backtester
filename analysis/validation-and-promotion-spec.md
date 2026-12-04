@@ -3,6 +3,46 @@
 Status: accepted  
 Wayfinder ticket: [Specify validation and promotion gates](../.scratch/comprehensive-grid-trading-system/issues/07-specify-validation-and-promotion-gates.md)
 
+## Ticket 118 current research calendar
+
+For new evidence in the restarted campaign, Ticket 118 supersedes the older
+calendar values recorded throughout this historical specification. The active
+geometry is a 44-month source window with 34 development months (22 initial
+training months and four non-overlapping 3-month tests) followed by a
+10-month reserved interval. The five-symbol Ticket 17 research panel and its
+four-member qualification rule remain unchanged. The reserved interval has
+historical exposure and is not authorized as unseen holdout evidence; Ticket
+114's exposure gate continues to control admission. Legacy 48/12 evidence and
+the decisions documented below remain historical under their original
+identities.
+
+### Authoritative v2 override for new campaign evidence
+
+This section governs all new Ticket 16/17/18/20 evidence and candidate
+handoffs. The later five-year profile and examples document methodology v1;
+their calendar numbers are historical and must not be used to configure or
+admit new evidence.
+
+- Use one 44-month half-open UTC source interval: 34 development months
+  followed by a 10-month reserved interval. Development starts with 22 months
+  of training and four non-overlapping 3-month test folds. Rolling and
+  expanding sensitivity use those same four test boundaries.
+- Preserve the positive-test breadth requirement at 75%: at least 3 of 4
+  rolling tests and at least 3 of 4 expanding tests must be positive. Report
+  actual counts out of four; do not compare them to the historical six-of-eight
+  denominator.
+- Preserve economic return, cycle, fee, execution, drawdown, concentration,
+  and other non-calendar thresholds. Do not derive a new economic threshold
+  from the shorter calendar.
+- Do not read or evaluate the reserved interval during development, candidate
+  selection, or this calendar-resolution workflow. Since this historical
+  interval is exposed, it cannot support an unseen-holdout claim or qualification
+  decision; Ticket 114 remains controlling. No replacement interval or
+  qualification authority is selected here.
+- Existing 48/12 records, reports, and identities remain immutable historical
+  evidence. The v2 method and calendar identities prevent their admission as
+  current campaign evidence.
+
 ## Decision-record policy
 
 At the operator's request, every choice in this specification retains the complete recommendation, selected behavior, examples, consequences, assumptions, and declined alternatives. A selected option number alone is never the decision record.

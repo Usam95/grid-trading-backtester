@@ -479,17 +479,17 @@ describe("ResultsWorkspace", () => {
   it("presents archive-derived calendar coverage and keeps the locked holdout sealed", async () => {
     const readiness = {
       status: "ready",
-      calendar_identity: "ticket17-calendar:archive-window-2021-07-2026-07",
-      calendar_start: "2021-07-01T00:00:00Z",
-      calendar_end_exclusive: "2026-07-01T00:00:00Z",
-      development_start: "2021-07-01T00:00:00Z",
-      development_end_exclusive: "2025-07-01T00:00:00Z",
-      locked_holdout_start: "2025-07-01T00:00:00Z",
-      locked_holdout_end_exclusive: "2026-07-01T00:00:00Z",
-      development_months: 48,
-      locked_holdout_months: 12,
-      training_months: 24,
-      rolling_test_folds: 8,
+      calendar_identity: "ticket118-calendar:archive-window-2023-04-2026-12",
+      calendar_start: "2023-04-01T00:00:00Z",
+      calendar_end_exclusive: "2026-12-01T00:00:00Z",
+      development_start: "2023-04-01T00:00:00Z",
+      development_end_exclusive: "2026-02-01T00:00:00Z",
+      locked_holdout_start: "2026-02-01T00:00:00Z",
+      locked_holdout_end_exclusive: "2026-12-01T00:00:00Z",
+      development_months: 34,
+      locked_holdout_months: 10,
+      training_months: 22,
+      rolling_test_folds: 4,
       test_months: 3,
       required_panel_members: 4,
       canonical_panel_symbols: ["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR", "ADAEUR"],
@@ -502,7 +502,7 @@ describe("ResultsWorkspace", () => {
         symbol: "BTCEUR",
         dataset_id: "archive:BTCEUR",
         status: "covered",
-        analysis_ranges: [{ start: "2021-07-01T00:00:00Z", end: "2026-07-01T00:00:00Z" }],
+        analysis_ranges: [{ start: "2023-04-01T00:00:00Z", end: "2026-12-01T00:00:00Z" }],
         failure_reasons: [],
       }],
       locked_holdout_status: "NOT_EVALUATED",
@@ -523,9 +523,10 @@ describe("ResultsWorkspace", () => {
 
     expect(await screen.findByRole("heading", { name: "Ticket 17 calendar readiness" })).toBeTruthy();
     expect(screen.getByText(readiness.calendar_identity)).toBeTruthy();
-    expect(screen.getByText("2021-07-01T00:00:00Z – 2025-07-01T00:00:00Z")).toBeTruthy();
-    expect(screen.getByText(/48 months · 24-month training · 8 × 3-month rolling tests/)).toBeTruthy();
-    expect(screen.getByText("NOT_EVALUATED · 12 months · values exposed: No")).toBeTruthy();
+    expect(screen.getByText("2023-04-01T00:00:00Z – 2026-02-01T00:00:00Z")).toBeTruthy();
+    expect(screen.getByText(/34 months · 22-month training · 4 × 3-month rolling tests/)).toBeTruthy();
+    expect(screen.getByText("NOT_EVALUATED · 10 months · values exposed: No")).toBeTruthy();
+    expect(screen.getByText("The reserved interval has historical exposure and does not qualify as an unseen holdout. Its values remain unevaluated here.")).toBeTruthy();
     expect(screen.getByText(/BTCEUR, ETHEUR, SOLEUR, XRPEUR, ADAEUR/)).toBeTruthy();
   });
 

@@ -77,10 +77,12 @@ def _deterministic_candidate_backtest(spec: dict, *, include_trades: bool = True
 
 def test_ticket16_windows_are_fixed_calendar_boundaries() -> None:
     windows = _fold_windows(_monthly_candles())
-    assert len(windows) == 8
-    assert all((w["training_end_exclusive"] - w["training_start"]).days >= 720 for w in windows)
+    assert len(windows) == 4
+    assert all(w["training_months"] == 22 for w in windows)
     assert all(w["test_end_exclusive"] > w["test_start"] for w in windows)
-    assert windows[1]["test_start"] == windows[0]["test_start"].replace(month=4)
+    assert windows[1]["test_start"].year * 12 + windows[1]["test_start"].month == (
+        windows[0]["test_start"].year * 12 + windows[0]["test_start"].month + 3
+    )
 
 
 def test_ticket16_rejects_missing_calendar_months() -> None:
@@ -108,10 +110,13 @@ def test_ticket16_separates_primary_and_expanding_paths() -> None:
     assert evidence["execution_policy"]["fill_mode"] == "conservative"
     assert evidence["selection"]["expanding_influences_primary"] is False
     assert evidence["validation_policy"]["random_cross_validation"] == "DISALLOWED"
-    assert len(evidence["folds"]) == len(evidence["expanding_sensitivity"]) == 8
+    assert len(evidence["folds"]) == len(evidence["expanding_sensitivity"]) == 4
+    assert evidence["methodology"]["schema"] == "walk-forward-methodology/v2"
+    assert evidence["summary"]["gates"]["rolling_primary"]["positive_quarters"]["required"] == 3
+    assert evidence["summary"]["gates"]["expanding_sensitivity"]["positive_quarters"]["required"] == 3
     assert evidence["methodology"]["independent_oos_evidence"]["eligible"] is False
     assert evidence["methodology"]["frozen_candidate_exposure"]["direct_interval_overlap_count"] is None
-    assert evidence["methodology"]["frozen_candidate_exposure"]["unverified_fold_count"] == 8
+    assert evidence["methodology"]["frozen_candidate_exposure"]["unverified_fold_count"] == 4
     assert evidence["frozen_candidate_sensitivity"][0]["training"]["start"] is None
     assert evidence["frozen_candidate_sensitivity"][0]["data_identities"]["training"]["dataset_identity"] is None
     for fold in evidence["folds"]:
@@ -135,12 +140,12 @@ def test_ticket113_fold_local_selection_is_past_only_and_methodology_paths_are_b
         "candidate_configuration_identity": "candidate-config:fixed-8",
         "candidate_pool_result_independent": True,
         "development_search": {
-            "family_identity": "search-family:2025-06",
-            "request_identity": "search-request:2025-06",
-            "dataset_identity": "search-dataset:2025-06",
-            "range_identity": "search-range:2025-06",
-            "range_start": "2025-06-01T00:00:00Z",
-            "range_end_exclusive": "2025-07-01T00:00:00Z",
+            "family_identity": "search-family:2024-03",
+            "request_identity": "search-request:2024-03",
+            "dataset_identity": "search-dataset:2024-03",
+            "range_identity": "search-range:2024-03",
+            "range_start": "2024-03-01T00:00:00Z",
+            "range_end_exclusive": "2024-04-01T00:00:00Z",
         },
     }
     monkeypatch.setattr(walk_forward_module, "run_backtest", _deterministic_candidate_backtest)
@@ -156,7 +161,7 @@ def test_ticket113_fold_local_selection_is_past_only_and_methodology_paths_are_b
         candidate["grid.levels"]
         for candidate in evidence["methodology"]["parameter_space"]["candidate_configurations"]
     } == {8, 12}
-    assert evidence["methodology"]["development_search"]["dataset_identity"] == "search-dataset:2025-06"
+    assert evidence["methodology"]["development_search"]["dataset_identity"] == "search-dataset:2024-03"
     assert evidence["methodology"]["independent_oos_evidence"]["eligible"] is True
     assert evidence["folds"][0]["selected_params"] == {"grid.levels": 12}
     assert evidence["folds"][0]["selection"]["classification"] == "genuine_fold_local_parameter_selection"
@@ -169,20 +174,20 @@ def test_ticket113_fold_local_selection_is_past_only_and_methodology_paths_are_b
         != evidence["frozen_candidate_sensitivity"][0]["results"]["final_equity"]
     )
 
-    # Search is June 2025. It overlaps fold 8 directly and exposes all earlier
+    # Search is March 2024. It overlaps fold 4 directly and exposes all earlier
     # folds retrospectively even where their test intervals do not overlap.
-    fold7_exposure = evidence["frozen_candidate_sensitivity"][6]["selection"]["selection_exposure"]
-    fold8_exposure = evidence["frozen_candidate_sensitivity"][7]["selection"]["selection_exposure"]
-    assert fold7_exposure["direct_interval_overlap"] is False
-    assert fold7_exposure["retrospective_selection_exposure"] is True
-    assert fold8_exposure["direct_interval_overlap"] is True
-    assert fold8_exposure["retrospective_selection_exposure"] is True
-    fold8_frozen = evidence["frozen_candidate_sensitivity"][7]
-    assert fold8_frozen["training"]["start"] == "2025-06-01T00:00:00+00:00"
-    assert fold8_frozen["training"]["end_exclusive"] == "2025-07-01T00:00:00+00:00"
-    assert fold8_frozen["data_identities"]["training"]["dataset_identity"] is None
+    fold3_exposure = evidence["frozen_candidate_sensitivity"][2]["selection"]["selection_exposure"]
+    fold4_exposure = evidence["frozen_candidate_sensitivity"][3]["selection"]["selection_exposure"]
+    assert fold3_exposure["direct_interval_overlap"] is False
+    assert fold3_exposure["retrospective_selection_exposure"] is True
+    assert fold4_exposure["direct_interval_overlap"] is True
+    assert fold4_exposure["retrospective_selection_exposure"] is True
+    fold4_frozen = evidence["frozen_candidate_sensitivity"][3]
+    assert fold4_frozen["training"]["start"] == "2024-03-01T00:00:00+00:00"
+    assert fold4_frozen["training"]["end_exclusive"] == "2024-04-01T00:00:00+00:00"
+    assert fold4_frozen["data_identities"]["training"]["dataset_identity"] is None
     assert evidence["methodology"]["frozen_candidate_exposure"]["direct_interval_overlap_count"] == 1
-    assert evidence["methodology"]["frozen_candidate_exposure"]["retrospective_selection_exposure_count"] == 8
+    assert evidence["methodology"]["frozen_candidate_exposure"]["retrospective_selection_exposure_count"] == 4
 
     rolling_identity = evidence["methodology"]["path_identities"]["rolling_primary"]
     expanding_identity = evidence["methodology"]["path_identities"]["expanding_sensitivity"]
@@ -196,7 +201,7 @@ def test_ticket113_fold_local_selection_is_past_only_and_methodology_paths_are_b
         assert rolling_end <= test_start
         assert expanding_end <= test_start
         assert expanding["training"]["start"] == "2021-07-01T00:00:00+00:00"
-        assert expanding["training"]["months"] == 24 + index * 3
+        assert expanding["training"]["months"] == 22 + index * 3
         assert rolling["selection"]["training_data_identity"] == rolling["data_identities"]["training"]["dataset_identity"]
         assert expanding["selection"]["training_data_identity"] == expanding["data_identities"]["training"]["dataset_identity"]
         assert rolling["selection"]["test_data_identity"] == rolling["data_identities"]["test"]["dataset_identity"]
@@ -379,9 +384,9 @@ def test_ticket113_later_test_data_mutation_cannot_change_earlier_fold_selection
     candles = _monthly_candles(60, start=datetime(2021, 7, 1, tzinfo=timezone.utc))
     original_spec = _walk_forward_spec(candles)
     changed = list(candles)
-    changed[45:] = [
+    changed[31:] = [
         Candle(c.timestamp, 5_000.0, 5_001.0, 4_999.0, 5_000.0, 10.0, c.index)
-        for c in changed[45:]
+        for c in changed[31:]
     ]
     changed_spec = _walk_forward_spec(changed)
     monkeypatch.setattr(walk_forward_module, "run_backtest", _deterministic_candidate_backtest)
@@ -394,12 +399,12 @@ def test_ticket113_later_test_data_mutation_cannot_change_earlier_fold_selection
     mutated = walk_forward_evidence(changed_spec, {"grid.levels": [8, 12]}, **kwargs)
 
     for path in ("folds", "expanding_sensitivity"):
-        assert original[path][:7] == mutated[path][:7]
-        assert original[path][7]["data_identities"]["test"]["dataset_identity"] != (
-            mutated[path][7]["data_identities"]["test"]["dataset_identity"]
+        assert original[path][:3] == mutated[path][:3]
+        assert original[path][3]["data_identities"]["test"]["dataset_identity"] != (
+            mutated[path][3]["data_identities"]["test"]["dataset_identity"]
         )
-        assert original[path][7]["results"]["final_equity"] != (
-            mutated[path][7]["results"]["final_equity"]
+        assert original[path][3]["results"]["final_equity"] != (
+            mutated[path][3]["results"]["final_equity"]
         )
 
 
@@ -421,7 +426,7 @@ def test_ticket113_independent_gate_rejects_resealed_fold_boundary_claims(
         expected_reason = "range identities do not match"
     else:
         evidence["folds"][0]["training"]["start"] = "2021-10-01T00:00:00+00:00"
-        expected_reason = "fixed 24-month/3-month calendar geometry"
+        expected_reason = "versioned training/test calendar geometry"
     payload = {key: value for key, value in evidence.items() if key != "identity"}
     evidence["identity"]["artifact_id"] = stable_identity("sha256", payload)
     evidence["identity"]["report_id"] = stable_identity("sha256", {"report": payload})
@@ -444,7 +449,7 @@ def test_ticket113_independent_gate_rejects_a_resealed_nonadjacent_holdout(
         methodology_context={"candidate_pool_result_independent": True},
     )
     evidence["data_window_contract"]["locked_holdout"]["start"] = (
-        "2025-08-01T00:00:00+00:00"
+        "2024-06-01T00:00:00+00:00"
     )
     payload = {key: value for key, value in evidence.items() if key != "identity"}
     evidence["identity"]["artifact_id"] = stable_identity("sha256", payload)
@@ -487,7 +492,7 @@ def test_ticket113_raw_holdout_ohlc_is_not_read_for_fold_evidence(
     spec["data"]["dataset_identity"] = "backend-source-dataset:ticket113"
     actual_build_data = walk_forward_module._build_data
     build_lengths: list[int] = []
-    holdout_start = datetime(2025, 7, 1, tzinfo=timezone.utc)
+    holdout_start = datetime(2024, 5, 1, tzinfo=timezone.utc)
 
     class HoldoutRowMustNotBeCopied(dict):
         def __deepcopy__(self, _memo):
@@ -525,8 +530,8 @@ def test_ticket113_raw_holdout_ohlc_is_not_read_for_fold_evidence(
         methodology_context={"candidate_pool_result_independent": True},
     )
 
-    assert build_lengths == [48]
-    assert evidence["data_window_contract"]["locked_holdout"]["start"] == "2025-07-01T00:00:00+00:00"
+    assert build_lengths == [34]
+    assert evidence["data_window_contract"]["locked_holdout"]["start"] == "2024-05-01T00:00:00+00:00"
     assert evidence["methodology"]["locked_promotion_holdout"]["status"] == "NOT_EVALUATED"
     assert evidence["methodology"]["locked_promotion_holdout"]["values_read"] is False
     holdout = evidence["data_window_contract"]["locked_holdout"]
@@ -631,6 +636,6 @@ def test_ticket16_reset_folds_do_not_compound_returns(monkeypatch: pytest.Monkey
 
     evidence = walk_forward_evidence(spec, {"grid.levels": [8]})
 
-    assert evidence["summary"]["rolling_primary"]["linked_return"] == Decimal("16")
-    assert evidence["summary"]["expanding_sensitivity"]["linked_return"] == Decimal("16")
+    assert evidence["summary"]["rolling_primary"]["linked_return"] == Decimal("8")
+    assert evidence["summary"]["expanding_sensitivity"]["linked_return"] == Decimal("8")
     assert evidence["summary"]["rolling_primary"]["linked_annualized_return"] == Decimal("8")

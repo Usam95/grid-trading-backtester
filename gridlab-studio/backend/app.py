@@ -4200,7 +4200,7 @@ def research_walk_forward(body: WalkForwardBody) -> dict:
 
 @app.post("/api/research/walk-forward-evidence")
 def research_walk_forward_evidence(body: WalkForwardEvidenceBody) -> dict:
-    """Return strict eight-fold Ticket 16 return/activity evidence."""
+    """Return strict four-fold Ticket 16 return/activity evidence."""
     return _guard(
         service.run_walk_forward_evidence,
         body.base.to_spec(),

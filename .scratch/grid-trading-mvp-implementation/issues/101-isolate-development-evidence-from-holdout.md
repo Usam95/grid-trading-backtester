@@ -1,5 +1,14 @@
 # 101 — Isolate development evidence from the locked holdout
 
+## Ticket 118 calendar supersession
+
+For the restarted campaign, development/holdout isolation uses the 34/10
+calendar geometry declared by Ticket 118, with 22 initial training months and
+four 3-month test folds. The 10-month reserved interval remains unread by
+development consumers. Historical contracts and Answers are retained; the
+versioned method identity prevents old 48/12 artifacts from being admitted as
+new evidence.
+
 **Type:** correctness / research evidence / holdout integrity
 
 **System topic:** Calendar and dataset-identity boundaries separating Ticket 16/17

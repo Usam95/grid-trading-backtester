@@ -15,7 +15,11 @@ from gridlab.research.panel_robustness import (
     REQUIRED_SECTIONS,
     panel_regime_adverse_evidence,
 )
-from gridlab.research.development_holdout import split_records
+from gridlab.research.development_holdout import (
+    HOLDOUT_MONTHS,
+    add_months,
+    split_records,
+)
 from gridlab.research.walk_forward import (
     ROLLING_FOLDS,
     TEST_MONTHS,
@@ -27,8 +31,8 @@ from gridlab.research.walk_forward import (
 pytestmark = pytest.mark.research_integrity
 
 START = datetime(2021, 7, 1, tzinfo=timezone.utc)
-DEVELOPMENT_END = datetime(2025, 7, 1, tzinfo=timezone.utc)
-SOURCE_END = datetime(2026, 7, 1, tzinfo=timezone.utc)
+DEVELOPMENT_END = add_months(START, TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS)
+SOURCE_END = add_months(DEVELOPMENT_END, HOLDOUT_MONTHS)
 
 
 def _month_start(index: int) -> datetime:
@@ -155,7 +159,7 @@ def test_ticket101_holdout_only_mutation_preserves_ticket17_development_evidence
         shocked_contract["locked_holdout"]["dataset_identity"]
     )
     assert baseline_contract["locked_holdout"]["status"] == "READY"
-    assert baseline_contract["locked_holdout"]["observed_months"] == 12
+    assert baseline_contract["locked_holdout"]["observed_months"] == 10
     assert baseline_contract["locked_holdout"]["values_read"] is False
     assert baseline_contract["locked_holdout"]["identity_kind"] == "SOURCE_RANGE_REFERENCE"
     assert baseline_contract["source_range_identity"] == shocked_contract["source_range_identity"]
@@ -234,7 +238,7 @@ def test_ticket101_holdout_only_mutation_preserves_ticket18_evaluation() -> None
         shocked["data_window_contract"]["locked_holdout"]["dataset_identity"]
     )
     assert baseline["data_window_contract"]["locked_holdout"]["status"] == "READY"
-    assert baseline["data_window_contract"]["locked_holdout"]["observed_months"] == 12
+    assert baseline["data_window_contract"]["locked_holdout"]["observed_months"] == 10
     assert baseline["data_window_contract"]["locked_holdout"]["values_read"] is False
 
 
@@ -252,14 +256,24 @@ def test_ticket101_fold_geometry_derives_exact_half_open_boundary_and_distinct_i
     )
 
     contract = split.contract
+    assert contract["schema"] == "development-holdout-calendar/v2"
+    assert contract["policy"] == "calendar-slice-from-walk-forward-fold-geometry/v2"
+    assert contract["geometry"] == {
+        "training_months": 22,
+        "rolling_folds": 4,
+        "test_months": 3,
+        "development_months": 34,
+        "holdout_months": 10,
+        "source_months": 44,
+    }
     assert contract["source"]["start"] == "2021-07-01T00:00:00+00:00"
-    assert contract["source"]["end_exclusive"] == "2026-07-01T00:00:00+00:00"
+    assert contract["source"]["end_exclusive"] == SOURCE_END.isoformat()
     assert contract["development"]["end_exclusive"] == DEVELOPMENT_END.isoformat()
     assert contract["locked_holdout"]["start"] == DEVELOPMENT_END.isoformat()
     assert contract["locked_holdout"]["end_exclusive"] == SOURCE_END.isoformat()
     assert max(datetime.fromisoformat(str(row["timestamp"])) for row in split.development_records) < DEVELOPMENT_END
     assert split.holdout_records == []
-    assert contract["locked_holdout"]["observed_months"] == 12
+    assert contract["locked_holdout"]["observed_months"] == 10
     assert contract["locked_holdout"]["values_read"] is False
     identities = {
         contract["source_dataset_identity"],
@@ -356,7 +370,7 @@ def test_ticket101_missing_holdout_month_does_not_change_candidate_metrics() -> 
     missing_holdout["data"]["records"] = [
         record
         for index, record in enumerate(missing_holdout["data"]["records"])
-        if index != 54
+        if index != 40
     ]
     changed = _candidate_artifact(missing_holdout)
 
@@ -386,6 +400,8 @@ def test_ticket101_ticket16_engine_receives_development_records_only(monkeypatch
         {
             "symbol": "BTCEUR",
             "initial_cash": 250.0,
+            "grid": {"levels": 8, "lower": 80.0, "upper": 120.0},
+            "sizing": {"mode": "fixed_quote", "value": 20.0},
             "data": {"kind": "dataframe", "records": _records()},
         },
         {"grid.levels": [8]},
@@ -416,7 +432,9 @@ def test_ticket101_ticket16_reports_missing_holdout_without_blocking_development
         {
             "symbol": "BTCEUR",
             "initial_cash": 250.0,
-            "data": {"kind": "dataframe", "records": _records()[:48]},
+            "grid": {"levels": 8, "lower": 80.0, "upper": 120.0},
+            "sizing": {"mode": "fixed_quote", "value": 20.0},
+            "data": {"kind": "dataframe", "records": _records()[:43]},
         },
         {"grid.levels": [8]},
     )
