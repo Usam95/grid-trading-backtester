@@ -11,6 +11,11 @@ active branches, and worktrees before reserving a number.
 
 ## Decisions so far
 
+- [Ticket 61](issues/61-migration-parity-retirement.md) is resolved under the
+  user's explicit direction to retire Classic Research, skip capacity testing,
+  and merge with fresh Search blocked. The source-bound capacity report is stale;
+  no current 512-trial qualification or complete-gate pass is claimed.
+
 - Ticket 118 — resolved on `codex/ticket-118-research-calendar-v2`: version the
   research method for the verified 44-month nine-symbol source interval, with
   34 development months (22 training plus four 3-month folds) and a reserved
@@ -528,7 +533,7 @@ status snapshot above are authoritative for today’s frontier.
   for both unavailable paired-cycle evidence and dirty-source provenance. The
   full identities and reproduction are in the [follow-up report](../../analysis-reports/ticket-59-follow-up-paired-cycle-provenance.md);
   Ticket 59 itself remains resolved.
-- [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — ready-for-agent once Ticket 60's closing merge is present; prove migration parity before retiring routes or cutting over main.
+- [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — resolved with the user-approved Search limitation; Classic parity and capacity qualification were waived, and the capacity guard remains fail-closed.
 - [Ticket 112 — Align canonical paired-cycle obligations with venue-accepted rung prices](issues/112-align-canonical-paired-cycle-obligations-with-venue-accepted-rung-prices.md) — **resolved and integrated** at `095d9c8f7108b1c950557599f0376d97901f5e64`. The possible archive-wide holdout-summary exposure is transferred to Ticket 114 and is not a Ticket 112 blocker.
 - [Ticket 115 — Preserve side-specific activation-rung prices in canonical grid plans](issues/115-preserve-side-specific-activation-rung-prices.md) — resolved after local integration and operator closeout; follows Ticket 112 and supplies Ticket 108's accepted-order price contract. The exact plan retains directional prices and v1 replay remains frozen where needed. Ticket 108 still owns its online order producer and economic persistence.
   - [Ticket 117 — Emit exact canonical grid order decisions for historical and online execution](issues/117-emit-exact-canonical-grid-order-decisions.md) — resolved on the isolated feature branch at `ba392581ffcc36a54db79ca395686f3a961e6d64`, pending integration review. The additive exact producer and opt-in historical adapter cover initial and full-cycle decisions, canonical adaptation/transition safety, and direct producer parity. Ticket 108 still owns actual online-runtime consumption and parity before Paper effects, plus SQLite economic recovery.

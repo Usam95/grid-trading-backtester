@@ -12,7 +12,7 @@ completed work in Results; 58 — Add the interactive grid and trade evidence
 explorer; 59 — Integrate comparison, robustness, and audit evidence; 60 — Record
 candidate decisions and prepare handoff.
 
-**Status:** claimed
+**Status:** resolved
 
 ## Frontend target (Research Studio V2)
 
@@ -176,4 +176,29 @@ accounting was available. The static quality baseline passed, as did 23 focused
 venue-quantization and panel-identity tests. The isolated Ticket 60 synthetic
 browser checks passed two tests for decision persistence and immutable handoff;
 they do not prove a fresh production Search workflow. The ticket remains claimed
-and unmerged pending a decision on the Search limitation.
+and unmerged at this checkpoint pending a decision on the Search limitation.
+
+## Answer
+
+The user approved closing and merging with fresh Search blocked, directed that
+capacity qualification be skipped, and waived Classic-to-V2 parity. The
+superseded Classic Research interface was removed and Research navigation opens
+V2; Operations and the existing backend compatibility routes remain. The
+replay-accounting fix records a policy-suppressed replacement explicitly rather
+than treating it as an accepted order.
+
+The V2 unit and focused browser checks recorded above passed, as did the static
+quality baseline, focused accounting and persistence checks, two real
+development-only candidate replays, and two synthetic candidate-selection and
+handoff browser tests. The synthetic browser tests prove workflow persistence,
+not production research qualification. The complete merge gate and capacity
+qualification were not completed under the user's workload restriction.
+
+**Known operational limitation:** the capacity report predates the changed
+research engine, so the existing fail-closed guard blocks fresh Search planning
+and job creation. Do not treat the old 512-trial capacity envelope as qualified
+for this source. Restoring fresh Search requires a separately approved, truthful
+qualification approach; no safety guard or evidence requirement was bypassed.
+The retained backend compatibility routes can be removed only when their callers
+and historical records no longer require them. This closure does not qualify
+trading or grant runtime authority.
