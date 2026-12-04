@@ -24,11 +24,12 @@ from decimal import Decimal
 from datetime import datetime
 from numbers import Real
 from time import monotonic, perf_counter
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from gridlab.config.config import BacktestConfig
 from gridlab.canonical._identity import content_identity, identity_payload
 from gridlab.accounting.allocation import AllocationProjection
+from gridlab.canonical.order_decisions import OrderDecisionInput
 from gridlab.canonical.events import DomainTime
 from gridlab.core.actions import ActionType, EngineAction
 from gridlab.core.enums import (
@@ -75,6 +76,40 @@ class EngineTiming:
     compiled_small_order_reference_seconds: float = 0.0
     compiled_small_order_reference_calls: int = 0
     compiled_kernel_calls: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalCandleFacts:
+    timestamp: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+    index: int
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalDecisionBoundary:
+    """Immutable engine facts supplied to an exact-decision input provider.
+
+    The provider must attach real canonical epoch and cause identities. This
+    boundary deliberately contains no synthesized event or epoch identity.
+    """
+
+    phase: str
+    bar_index: int
+    candle: HistoricalCandleFacts
+    fills_this_bar: tuple[Fill, ...]
+    run_id: str
+    allocation_id: str
+    fee_policy_id: str
+    allocation: AllocationProjection
+
+    def __post_init__(self) -> None:
+        if self.phase not in {"initial", "bar", "finish"}:
+            raise ValueError("unsupported historical decision boundary phase")
+        object.__setattr__(self, "fills_this_bar", tuple(self.fills_this_bar))
 
 
 @dataclass(slots=True)
@@ -188,6 +223,9 @@ class BacktestEngine:
         strategy: Strategy,
         *,
         accounting: GridProjectionAccounting | None = None,
+        exact_order_decision_provider: Callable[
+            [HistoricalDecisionBoundary], Sequence[OrderDecisionInput]
+        ] | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
         execution: str = "auto",
     ) -> EngineResult:
@@ -196,6 +234,65 @@ class BacktestEngine:
         candles: list[Candle] = list(data.candles())
         input_materialization_seconds = perf_counter() - input_started
         n = len(candles)
+
+        if exact_order_decision_provider is not None and accounting is None:
+            raise ValueError("exact historical decisions require canonical allocation accounting")
+        if exact_order_decision_provider is not None and not candles:
+            raise ValueError("exact historical decisions require at least one source observation")
+        if (
+            exact_order_decision_provider is not None
+            and cfg.bootstrap.base_fraction > 0
+        ):
+            raise ValueError(
+                "bootstrap inventory lacks canonical rung provenance in exact decision mode"
+            )
+
+        def exact_decision_inputs(
+            *, phase: str, candle: Candle, bar_index: int, fills: Sequence[Fill]
+        ) -> tuple[OrderDecisionInput, ...]:
+            if exact_order_decision_provider is None:
+                return ()
+            assert accounting is not None
+            projection = accounting.decision_snapshot
+            if projection is None:
+                raise RuntimeError(
+                    "exact historical decisions require an available started allocation projection"
+                )
+            context = accounting.context
+            if not context.fee_policy_id:
+                raise RuntimeError("exact historical decisions require an explicit fee-policy identity")
+            boundary = HistoricalDecisionBoundary(
+                phase=phase,
+                bar_index=bar_index,
+                candle=HistoricalCandleFacts(
+                    timestamp=candle.timestamp,
+                    open=candle.open,
+                    high=candle.high,
+                    low=candle.low,
+                    close=candle.close,
+                    volume=candle.volume,
+                    index=candle.index,
+                ),
+                fills_this_bar=tuple(fills),
+                run_id=context.run_id,
+                allocation_id=context.allocation_id,
+                fee_policy_id=context.fee_policy_id,
+                allocation=projection,
+            )
+            requests = tuple(exact_order_decision_provider(boundary))
+            if any(not isinstance(item, OrderDecisionInput) for item in requests):
+                raise TypeError("exact decision provider must return OrderDecisionInput values")
+            if any(
+                item.run_id != context.run_id
+                or item.allocation_id != context.allocation_id
+                or item.fee_policy_id != context.fee_policy_id
+                or item.allocation is not projection
+                for item in requests
+            ):
+                raise ValueError(
+                    "exact decision inputs must bind this run, allocation, and current projection snapshot"
+                )
+            return requests
 
         progress_stride = max(1, n // 100) if n else 1
         last_progress_report = monotonic()
@@ -248,6 +345,7 @@ class BacktestEngine:
         closes: list[float] = []
         invested_curve: list[float] = []   # per-bar fraction of equity in the asset
         fills_log: list[Fill] = []
+        exact_fill_cursor = 0
         events: list[object] = []
         rejections: dict[str, int] = {}
         liquidated = False
@@ -715,13 +813,19 @@ class BacktestEngine:
         # -- on_start (seed orders) ----------------------------------------
 
         if n:
+            exact_inputs = exact_decision_inputs(
+                phase="initial", candle=candles[0], bar_index=0, fills=()
+            )
             ctx0 = StrategyContext(
-                candles[0], make_account(candles[0], 0), tuple(open_orders.values()), (), 0
+                candles[0], make_account(candles[0], 0), tuple(open_orders.values()), (), 0,
+                exact_inputs,
+                exact_order_decision_provider is not None,
             )
             # Seed orders are derived from the candle-zero snapshot, so their
             # first eligible OHLC observation is candle 1 in conservative mode.
             # Bootstrap inventory above remains a separate open-price fill.
             apply_actions(strategy.on_start(ctx0), candles[0], 0, created_bar=0)
+            exact_fill_cursor = len(fills_log)
 
         # -- main loop ------------------------------------------------------
 
@@ -732,19 +836,33 @@ class BacktestEngine:
                 match_resting(candle, idx)
                 check_liquidation(candle, idx)
                 fills_this_bar = tuple(fills_log[bar_fills_start:])
+                exact_fills = tuple(fills_log[exact_fill_cursor:])
+                exact_inputs = exact_decision_inputs(
+                    phase="bar", candle=candle, bar_index=idx, fills=exact_fills
+                )
                 ctx = StrategyContext(
                     candle,
                     make_account(candle, idx),
                     tuple(open_orders.values()),
                     fills_this_bar,
                     idx,
+                    exact_inputs,
+                    exact_order_decision_provider is not None,
                 )
                 apply_actions(strategy.on_bar(ctx), candle, idx, created_bar=idx)
+                exact_fill_cursor = len(fills_log)
             else:  # optimistic same-bar
+                exact_fills = tuple(fills_log[exact_fill_cursor:])
+                exact_inputs = exact_decision_inputs(
+                    phase="bar", candle=candle, bar_index=idx, fills=exact_fills
+                )
                 ctx = StrategyContext(
-                    candle, make_account(candle, idx), tuple(open_orders.values()), (), idx
+                    candle, make_account(candle, idx), tuple(open_orders.values()), (), idx,
+                    exact_inputs,
+                    exact_order_decision_provider is not None,
                 )
                 apply_actions(strategy.on_bar(ctx), candle, idx, created_bar=idx - 1)
+                exact_fill_cursor = len(fills_log)
                 match_resting(candle, idx)
                 check_liquidation(candle, idx)
 
@@ -757,8 +875,14 @@ class BacktestEngine:
 
         if n:
             last = candles[-1]
+            exact_fills = tuple(fills_log[exact_fill_cursor:])
+            exact_inputs = exact_decision_inputs(
+                phase="finish", candle=last, bar_index=n - 1, fills=exact_fills
+            )
             ctx_end = StrategyContext(
-                last, make_account(last, n - 1), tuple(open_orders.values()), (), n - 1
+                last, make_account(last, n - 1), tuple(open_orders.values()), (), n - 1,
+                exact_inputs,
+                exact_order_decision_provider is not None,
             )
             apply_actions(strategy.on_finish(ctx_end), last, n - 1, created_bar=n - 1)
             if equity_curve:

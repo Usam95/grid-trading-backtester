@@ -37,6 +37,7 @@ class GridProjectionAccountingContext:
     quote_asset: str
     venue_quantity_step: str | None
     venue_minimum_quantity: str | None
+    fee_policy_id: str | None = None
 
     def __post_init__(self) -> None:
         if not all(
@@ -75,6 +76,21 @@ class GridProjectionAccounting:
         self._bootstrap_lot_id: str | None = None
         self._accepted_managed_order_ids: set[str] = set()
 
+    @property
+    def decision_snapshot(self) -> AllocationProjection | None:
+        """Return the immutable accounting state only while it is trustworthy.
+
+        AllocationProjection is frozen and all collection members are tuples.
+        The accounting adapter advances by replacing ``self.projection``, so a
+        caller may safely retain this exact prior-state snapshot for one pure
+        strategy decision. Unstarted or unavailable accounting is never
+        presented as an empty allocation.
+        """
+
+        if not self._started or not self.available:
+            return None
+        return self.projection
+
     def start(self, *, initial_quote_allocation: float, event_time: DomainTime) -> None:
         if self._started:
             raise RuntimeError("grid projection accounting was already started")
@@ -100,7 +116,16 @@ class GridProjectionAccounting:
     ) -> GridOrderProvenance:
         lot_id = f"lot:{order.id}"
         obligation_id: str | None = None
-        fixed_quote_principal = order.qty * float(order.price or 0.0)
+        fixed_quote_principal = (
+            float(intent.fixed_quote_principal)
+            if intent.fixed_quote_principal is not None
+            else order.qty * float(order.price or 0.0)
+        )
+        fixed_quote_principal_exact = (
+            intent.fixed_quote_principal
+            if intent.fixed_quote_principal is not None
+            else _exact_float(fixed_quote_principal).decimal
+        )
         quantity_step, minimum_quantity, precision_provenance = self._quantity_contract(order.qty)
 
         if intent.role == "paired_sell":
@@ -141,6 +166,7 @@ class GridProjectionAccounting:
                 lot_id = obligation.lot_id
                 obligation_id = obligation.obligation_id
                 fixed_quote_principal = float(obligation.fixed_quote_principal)
+                fixed_quote_principal_exact = obligation.fixed_quote_principal
                 self._apply(
                     bind_paired_order_batch(
                         run_id=self.context.run_id,
@@ -181,13 +207,13 @@ class GridProjectionAccounting:
                 if (
                     intent.rung_id != replacement.rung_id
                     or _exact_float(order.qty).decimal != replacement.requested_base_quantity
-                    or _exact_float(fixed_quote_principal).decimal
-                    != replacement.fixed_quote_principal
+                    or fixed_quote_principal_exact != replacement.fixed_quote_principal
                 ):
                     self._mark_unavailable("accepted_replacement_order_contract_mismatch")
                 if not self.available:
                     lot_id = replacement.lot_id
                     fixed_quote_principal = float(replacement.fixed_quote_principal)
+                    fixed_quote_principal_exact = replacement.fixed_quote_principal
                 else:
                     self._apply(
                         bind_replacement_order_batch(
@@ -201,13 +227,16 @@ class GridProjectionAccounting:
                             accepted_order_id=order.id,
                             accepted_rung_id=intent.rung_id,
                             accepted_base_quantity=_exact_float(order.qty),
-                            accepted_fixed_quote_principal=_exact_float(fixed_quote_principal),
+                            accepted_fixed_quote_principal=_exact_decimal(
+                                fixed_quote_principal_exact
+                            ),
                         )
                     )
                     if self.available:
                         self._accepted_managed_order_ids.add(order.id)
                 lot_id = replacement.lot_id
                 fixed_quote_principal = float(replacement.fixed_quote_principal)
+                fixed_quote_principal_exact = replacement.fixed_quote_principal
             else:
                 if self._effective_unbound_orders():
                     self._mark_unavailable("unbound_paired_order_obligation")
@@ -226,7 +255,9 @@ class GridProjectionAccounting:
                         base_asset=self.context.base_asset,
                         quote_asset=self.context.quote_asset,
                         requested_base_quantity=_exact_float(order.qty),
-                        fixed_quote_principal=_exact_float(fixed_quote_principal),
+                        fixed_quote_principal=_exact_decimal(
+                            fixed_quote_principal_exact
+                        ),
                         paired_rung_id=intent.paired_rung_id,
                         paired_price=_exact_float(intent.paired_price),
                         venue_quantity_step=quantity_step,
