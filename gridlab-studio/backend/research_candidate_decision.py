@@ -13,7 +13,8 @@ from typing import Any
 from backend.research_candidate_evidence import evaluate_gate_matrix
 from backend.research_candidate_dsr import evaluate_search_family_dsr
 from backend.research_performance_exposure import PerformanceExposureLedger
-from backend.research_search import rank_search_trials
+from backend.research_candidate_ranking import missing_ranking_metrics, rank_candidate_survivors
+from backend.research_candidate_metrics import apply_ticket16_ranking_metrics
 from backend.schemas import ResearchSearchJob, ResearchSearchTrial
 from gridlab.research.candidate_selection import _fold_cycle_provenance_is_valid
 from gridlab.research.methodology import independent_fold_local_evidence
@@ -310,6 +311,10 @@ def decide_search_candidates(
             reasons.append(f"Search trial status is {trial.status}")
         if trial.hard_gate_state != "PASSED" or not trial.ranking_eligible:
             reasons.append("Search trial hard gates did not pass")
+        ranking_trial = apply_ticket16_ranking_metrics(trial, evidence.get("ticket16"))
+        missing_metrics = missing_ranking_metrics(ranking_trial)
+        if missing_metrics:
+            reasons.append("Candidate ranking evidence is unavailable: " + ", ".join(missing_metrics))
         if not development_identity.get("derived_dataset_identity"):
             reasons.append("derived development dataset identity is unavailable")
         if not development_identity.get("derived_range_identity"):
@@ -332,11 +337,11 @@ def decide_search_candidates(
             "trial": trial,
         })
         if not reasons:
-            rankable.append(trial.model_copy(update={
+            rankable.append(ranking_trial.model_copy(update={
                 "hard_gate_state": "PASSED", "ranking_eligible": True,
             }))
 
-    ranked = rank_search_trials(rankable)
+    ranked = rank_candidate_survivors(rankable)
     rank_by_ordinal = {trial.ordinal: rank for rank, trial in enumerate(ranked, start=1)}
     for item in evaluations:
         item["rank"] = rank_by_ordinal.get(item["ordinal"])

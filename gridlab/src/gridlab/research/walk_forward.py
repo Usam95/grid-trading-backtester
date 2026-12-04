@@ -405,6 +405,14 @@ def _fold_result(
             "flow_adjusted_return": flow_return,
             **({"daily_flow_adjusted_returns": daily_returns} if daily_returns is not None else {}),
             "drawdown": Decimal(str(metrics.get("max_drawdown", 0.0))),
+            **({
+                "max_concurrent_effective_orders": result["max_concurrent_effective_orders"],
+                "gross_quote_turnover": Decimal(str(result["executed_quote_notional"])),
+            } if (
+                type(result.get("max_concurrent_effective_orders")) is int
+                and result["max_concurrent_effective_orders"] >= 0
+                and result.get("executed_quote_notional") is not None
+            ) else {}),
             "completed_cycles": cycles["completed_cycle_count"],
             "final_equity": final_equity,
             "fees_paid": Decimal(str(result.get("fees_paid", metrics.get("fees_paid", 0.0)))),
@@ -963,6 +971,15 @@ def walk_forward_evidence(
         median = ((ordered[len(ordered) // 2 - 1] + ordered[len(ordered) // 2]) / 2
                   if len(ordered) % 2 == 0 and ordered else (ordered[len(ordered) // 2] if ordered else None))
         drawdowns = [f["results"]["drawdown"] for f in path_folds]
+        order_peaks = [f["results"].get("max_concurrent_effective_orders") for f in path_folds]
+        quote_turnovers = [f["results"].get("gross_quote_turnover") for f in path_folds]
+        order_metrics_complete = len(path_folds) == ROLLING_FOLDS and all(
+            type(value) is int and value >= 0 for value in order_peaks
+        )
+        turnover_metrics_complete = len(path_folds) == ROLLING_FOLDS and all(
+            value is not None and Decimal(str(value)).is_finite() and Decimal(str(value)) >= 0
+            for value in quote_turnovers
+        )
         worst_drawdown = min(drawdowns) if any(value < 0 for value in drawdowns) else max(drawdowns, default=0.0)
         return {
             "quarterly_positive": sum(r > 0 for r in path_returns),
@@ -970,6 +987,10 @@ def walk_forward_evidence(
             "linked_return": path_linked,
             "linked_annualized_return": annualized_return,
             "drawdown": worst_drawdown,
+            "max_concurrent_effective_orders": max(order_peaks) if order_metrics_complete else None,
+            "gross_quote_turnover": sum(
+                (Decimal(str(value)) for value in quote_turnovers), Decimal("0")
+            ) if turnover_metrics_complete else None,
             "completed_cycle_breadth": {
                 "total_finalized_cycles": sum(f["results"]["completed_cycles"] for f in path_folds),
                 "folds_with_finalized_cycles": sum(f["results"]["completed_cycles"] > 0 for f in path_folds),

@@ -648,7 +648,11 @@ def compact_result_summary(result: dict[str, Any]) -> dict[str, Any]:
         "schema_version": result.get("schema_version"),
         "engine": _compact_mapping(
             engine,
-            ("symbol", "bars", "initial_cash", "final_equity", "fees_paid"),
+            (
+                "symbol", "bars", "initial_cash", "final_equity", "fees_paid",
+                "executed_quote_notional", "turnover_ratio",
+                "max_concurrent_effective_orders",
+            ),
         )
         | {"metrics": _mapping(engine.get("metrics"))},
         "provenance": _compact_mapping(

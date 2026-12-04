@@ -280,6 +280,38 @@ def test_engine_result_reports_executed_quote_turnover_by_fill_role():
     assert result.turnover_ratio == pytest.approx(0.675)
 
 
+def test_effective_order_high_water_counts_only_accepted_open_orders():
+    candles = make_candles([100.0, 100.0])
+    cfg = _cfg(fill=FillConfig(mode=FillMode.CONSERVATIVE))
+    one = BacktestEngine(cfg).run(
+        ds(candles), SeedOnceStrategy([EngineAction.place_limit(Side.BUY, 90.0, 0.01)])
+    )
+    several = BacktestEngine(cfg).run(
+        ds(make_candles([100.0, 100.0])),
+        SeedOnceStrategy([
+            EngineAction.place_limit(Side.BUY, 90.0, 0.01),
+            EngineAction.place_limit(Side.BUY, 89.0, 0.01),
+            EngineAction.place_limit(Side.BUY, 88.0, 0.01),
+            EngineAction.place_limit(Side.BUY, 87.0, 1_000_000_000.0),
+        ]),
+    )
+    assert one.max_concurrent_effective_orders == 1
+    assert several.max_concurrent_effective_orders == 3
+
+
+def test_execution_metrics_are_preserved_by_public_facade():
+    from gridlab.api.facade import result_to_dict
+
+    result = BacktestEngine(_cfg()).run(
+        ds(make_candles([100.0, 100.0])),
+        SeedOnceStrategy([EngineAction.place_market(Side.BUY, 1.0)]),
+    )
+    payload = result_to_dict(result, {}, {})
+    assert payload["executed_quote_notional"] == pytest.approx(result.executed_quote_notional)
+    assert payload["turnover_ratio"] == pytest.approx(result.turnover_ratio)
+    assert payload["max_concurrent_effective_orders"] == result.max_concurrent_effective_orders
+
+
 def test_engine_turnover_changes_with_the_executed_fill_path():
     candles = make_candles([100.0, 125.0])
     cfg = _cfg(fill=FillConfig(mode=FillMode.CONSERVATIVE))

@@ -71,7 +71,11 @@ def _evidence(job: ResearchSearchJob, ordinal: int):
             "identity": {"development_dataset_identity": "derived-dataset-a",
                          "execution_configuration_identity": f"ticket16-execution-{ordinal}"},
             "summary": {"gates": {}},
-            "folds": [],
+            "folds": [{"path": "rolling_primary", "results": {
+                "flow_adjusted_return": str(0.1 - ordinal * 0.01),
+                "drawdown": "-0.1", "max_concurrent_effective_orders": 4,
+                "gross_quote_turnover": "1",
+            }} for _ in range(4)],
             "data_window_contract": {"development": {
                 "dataset_identity": "derived-dataset-a", "range_identity": "derived-range-a",
             }},

@@ -107,6 +107,7 @@ class EngineResult:
     # distinct from the canonical operator-run terminal-disposal evidence.
     flatten_or_margin_liquidation_executed_quote_notional: float = 0.0
     turnover_ratio: float | None = None
+    max_concurrent_effective_orders: int = 0
     final_base_holdings: Decimal = Decimal("0")
     # This is an observation of ledger state, not a claim that terminal
     # disposal was requested, authorized, or reconciled.
@@ -237,6 +238,7 @@ class BacktestEngine:
             quote_asset=cfg.quote_currency,
         )
         open_orders: dict[str, Order] = {}
+        max_concurrent_effective_orders = 0
         reserved_cash: dict[str, float] = {}   # order_id -> reserved quote
         reserved_base: dict[str, float] = {}   # order_id -> reserved base (spot sells)
         order_seq = 0
@@ -309,7 +311,7 @@ class BacktestEngine:
 
         def place_order(action: EngineAction, candle: Candle, idx: int,
                         created_bar: int) -> None:
-            nonlocal order_seq
+            nonlocal order_seq, max_concurrent_effective_orders
             price_ref = candle.close
             limit_price = action.price if action.price is not None else price_ref
 
@@ -415,6 +417,10 @@ class BacktestEngine:
             if not action.reduce_only:
                 reserve_for(order, price_ref)
             open_orders[oid] = order
+            max_concurrent_effective_orders = max(
+                max_concurrent_effective_orders,
+                sum(1 for active in open_orders.values() if active.is_active),
+            )
             events.append(
                 OrderPlacedEvent(
                     idx, candle.timestamp, oid, order.side, limit_price, order.qty, order.client_tag
@@ -854,6 +860,7 @@ class BacktestEngine:
             strategy_or_other_executed_quote_notional=grid_quote_notional,
             flatten_or_margin_liquidation_executed_quote_notional=end_of_run_quote_notional,
             turnover_ratio=turnover_ratio,
+            max_concurrent_effective_orders=max_concurrent_effective_orders,
             final_base_holdings=final_base_holdings,
             end_of_run_base_holdings_status=end_of_run_base_holdings_status,
             allocation_projection=(
