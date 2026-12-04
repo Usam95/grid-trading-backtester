@@ -1,5 +1,14 @@
 # 20 — Seal the holdout and adaptive paper-candidate package
 
+## Ticket 118 calendar supersession
+
+The legacy single 12-month holdout description below applies only to historical
+method identities. Under Ticket 118, new evidence uses a 10-month reserved
+interval after 34 development months in a 44-month source calendar. The
+reserved interval is exposed historically and is not authorized as unseen
+holdout evidence; Ticket 114's exposure gate remains controlling. Existing
+Answers, identities, and artifacts remain unchanged.
+
 **What to build:** Freeze one selected adaptive candidate and run the minute and event forms of the single 12-month holdout as one sealed evaluation, then create a human-reviewable, machine-verifiable paper-candidate package through the Prepare, Seal, Transfer, and Verify/Admit boundary.
 
 **Blocked by:** 18 — Select adaptive candidates with bounded search, plateaus and DSR; 19 — Replay `1s` and individual-trade evidence.

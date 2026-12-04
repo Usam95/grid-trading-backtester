@@ -7,6 +7,7 @@ and has no holdout loader or holdout-value access path.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from typing import Any
 
 from backend.research_candidate_evidence import evaluate_gate_matrix
@@ -21,6 +22,47 @@ from gridlab.research.walk_forward import (
     REQUIRED_SECTIONS as TICKET16_REQUIRED_SECTIONS,
     ROLLING_FOLDS,
 )
+
+
+TICKET118_SOURCE_START = datetime(2023, 4, 1, tzinfo=timezone.utc)
+TICKET118_DEVELOPMENT_END = datetime(2026, 2, 1, tzinfo=timezone.utc)
+TICKET118_SOURCE_END = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def _utc_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _ticket118_calendar_reasons(evidence: Mapping[str, Any]) -> list[str]:
+    contract = evidence.get("data_window_contract")
+    if not isinstance(contract, Mapping):
+        return ["Ticket 16 Ticket 118 campaign calendar is missing"]
+    source = contract.get("source")
+    development = contract.get("development")
+    if not isinstance(source, Mapping) or not isinstance(development, Mapping):
+        return ["Ticket 16 Ticket 118 campaign calendar boundaries are missing"]
+
+    expected = (
+        (source, "start", TICKET118_SOURCE_START, "source start"),
+        (source, "end_exclusive", TICKET118_SOURCE_END, "source end"),
+        (development, "start", TICKET118_SOURCE_START, "development start"),
+        (development, "end_exclusive", TICKET118_DEVELOPMENT_END, "development end"),
+    )
+    reasons = []
+    for section, key, expected_value, label in expected:
+        if _utc_datetime(section.get(key)) != expected_value:
+            reasons.append(
+                f"Ticket 16 {label} does not match the Ticket 118 campaign calendar"
+            )
+    return reasons
 
 
 def _at(value: Any, path: str) -> Any:
@@ -123,6 +165,7 @@ def _ticket16_reasons(
         if provenance.get("holdout_exposed") is not False:
             reasons.append("Ticket 16 holdout exposure is not explicitly false")
     data_window = evidence.get("data_window_contract")
+    reasons.extend(_ticket118_calendar_reasons(evidence))
     derived_window = data_window.get("development") if isinstance(data_window, Mapping) else None
     if not isinstance(derived_window, Mapping):
         reasons.append("Ticket 16 derived development data-window identity is missing")

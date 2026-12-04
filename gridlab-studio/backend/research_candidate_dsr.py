@@ -1,38 +1,68 @@
 """Fail-closed full-family DSR evidence for Ticket 60 candidate decisions.
 
-The Search ledger is the sole source of multiple-testing exposure.  The
-current Search/Ticket 16 artifacts do not contain the accepted DSR input path
-or a fully frozen calculation, so this module reports the exact blocker rather
-than treating a per-run engine metric as family-adjusted evidence.
+The Search ledger and known inspection metadata inform provisional exposure.
+This module accepts daily returns only from Ticket 118 v2 calendar evidence;
+historical 48/12 artifacts are rejected before their return paths enter DSR.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 import math
 from statistics import NormalDist
 from typing import Any
 
 from gridlab.research.candidate_selection import DSR_THRESHOLD
+from gridlab.research.development_holdout import (
+    CONTRACT_SCHEMA as DEVELOPMENT_CALENDAR_SCHEMA,
+    DERIVATION_POLICY as DEVELOPMENT_CALENDAR_POLICY,
+    HOLDOUT_MONTHS,
+    ROLLING_FOLDS,
+    TEST_MONTHS,
+    TRAIN_MONTHS,
+    window_month_counts,
+)
 from backend.research_performance_exposure import PerformanceExposureLedger
 
 
 _RESULT_STATUSES = frozenset({"COMPLETED"})
 _RESULT_STATES = frozenset({"executed", "reused"})
-DSR_METHOD = "ticket60-daily-newey-west-dsr/v1"
+DSR_METHOD = "ticket60-daily-newey-west-dsr/v2"
+DSR_CALENDAR_SCHEMA = DEVELOPMENT_CALENDAR_SCHEMA
+DSR_CALENDAR_POLICY = DEVELOPMENT_CALENDAR_POLICY
 DSR_ANNUALIZATION_DAYS = 365
 DSR_BENCHMARK_SHARPE = 0.0
 _NORMAL = NormalDist()
 
 
 def daily_dsr_inputs(ticket16_artifact: Mapping[str, Any]) -> list[float]:
-    """Validate the non-duplicated primary rolling daily OOS return path."""
+    """Validate Ticket 118 v2 geometry and its primary rolling daily OOS path."""
     evidence = ticket16_artifact.get("evidence")
+    window = evidence.get("data_window_contract") if isinstance(evidence, Mapping) else None
+    geometry = window.get("geometry") if isinstance(window, Mapping) else None
+    development_months, source_months = window_month_counts(
+        TRAIN_MONTHS, ROLLING_FOLDS, TEST_MONTHS, HOLDOUT_MONTHS
+    )
+    expected_geometry = {
+        "training_months": TRAIN_MONTHS,
+        "rolling_folds": ROLLING_FOLDS,
+        "test_months": TEST_MONTHS,
+        "development_months": development_months,
+        "holdout_months": HOLDOUT_MONTHS,
+        "source_months": source_months,
+    }
+    if (
+        not isinstance(window, Mapping)
+        or window.get("schema") != DSR_CALENDAR_SCHEMA
+        or window.get("policy") != DSR_CALENDAR_POLICY
+        or geometry != expected_geometry
+    ):
+        raise ValueError("Ticket 16 development calendar is stale or does not match v2 geometry")
     folds = evidence.get("folds") if isinstance(evidence, Mapping) else None
-    if not isinstance(folds, list) or len(folds) != 8:
-        raise ValueError("Ticket 16 primary rolling path must contain eight folds")
+    if not isinstance(folds, list) or len(folds) != ROLLING_FOLDS:
+        raise ValueError("Ticket 16 v2 primary rolling path must contain four folds")
     returns: list[float] = []
     previous_day: date | None = None
     for fold in folds:
@@ -47,6 +77,14 @@ def daily_dsr_inputs(ticket16_artifact: Mapping[str, Any]) -> list[float]:
             test_end = date.fromisoformat(str(test_window["end_exclusive"])[:10])
         except (KeyError, ValueError) as exc:
             raise ValueError("Ticket 16 primary fold test interval is malformed") from exc
+        month_span = (test_end.year - test_start.year) * 12 + test_end.month - test_start.month
+        if (
+            test_start.day != 1
+            or test_end.day != 1
+            or month_span != TEST_MONTHS
+            or (previous_day is not None and (test_start - previous_day).days != 1)
+        ):
+            raise ValueError("Ticket 16 v2 primary folds must be contiguous three-month tests")
         daily = result.get("daily_flow_adjusted_returns") if isinstance(result, Mapping) else None
         if not isinstance(daily, list) or not daily:
             raise ValueError("Ticket 16 primary rolling daily return evidence is absent")
@@ -68,6 +106,11 @@ def daily_dsr_inputs(ticket16_artifact: Mapping[str, Any]) -> list[float]:
             previous_day = day
             fold_total += value
             returns.append(float(value))
+        if (
+            date.fromisoformat(str(daily[0]["date"])) != test_start
+            or date.fromisoformat(str(daily[-1]["date"])) != test_end - timedelta(days=1)
+        ):
+            raise ValueError("Ticket 16 daily returns do not cover the full three-month test fold")
         quarterly = Decimal(str(result.get("flow_adjusted_return")))
         if abs(fold_total - quarterly) > Decimal("0.0000000001"):
             raise ValueError("Ticket 16 daily returns do not reconcile to the fold return")

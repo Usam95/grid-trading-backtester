@@ -25,6 +25,10 @@ from gridlab.research.holdout_package import (
 )
 from gridlab.research.development_holdout import (
     DERIVATION_POLICY,
+    HOLDOUT_MONTHS,
+    ROLLING_FOLDS,
+    TEST_MONTHS,
+    TRAIN_MONTHS,
     add_months,
     content_identity,
     derive_window_contract,
@@ -83,10 +87,10 @@ def _walk_forward_window_contract(
 ) -> dict:
     base = derive_window_contract(
         source_start,
-        training_months=24,
-        rolling_folds=8,
-        test_months=3,
-        holdout_months=12,
+        training_months=TRAIN_MONTHS,
+        rolling_folds=ROLLING_FOLDS,
+        test_months=TEST_MONTHS,
+        holdout_months=HOLDOUT_MONTHS,
     )
     origin_identity = f"synthetic-source-origin:{symbol}"
     source_dataset_identity = f"synthetic-source-dataset:{symbol}"
@@ -150,6 +154,20 @@ def _walk_forward_window_contract(
     }
 
 
+def test_ticket20_rejects_legacy_calendar_contract_version() -> None:
+    contract = _walk_forward_window_contract(
+        "BTCEUR",
+        datetime(2023, 4, 1, tzinfo=timezone.utc),
+        "development-dataset",
+        holdout_ready=True,
+    )
+    contract["schema"] = "development-holdout-calendar/v1"
+    contract["policy"] = "calendar-slice-from-walk-forward-fold-geometry/v1"
+
+    with pytest.raises(ValueError, match="calendar schema or derivation policy is stale"):
+        holdout_package_module._validate_handoff_window_contract(contract, "legacy Ticket 18")
+
+
 def _independent_ticket16_methodology(
     symbol: str = "BTCEUR",
     *,
@@ -184,10 +202,10 @@ def _independent_ticket16_methodology(
     }
     folds = []
     source_origin_identity = f"synthetic-source-origin:{symbol}"
-    for index in range(8):
-        train_start = add_months(source_start, index * 3)
-        train_end = add_months(train_start, 24)
-        test_end = add_months(train_end, 3)
+    for index in range(ROLLING_FOLDS):
+        train_start = add_months(source_start, index * TEST_MONTHS)
+        train_end = add_months(train_start, TRAIN_MONTHS)
+        test_end = add_months(train_end, TEST_MONTHS)
         train_id = f"{symbol}-development-train-{index + 1}"
         test_id = f"{symbol}-development-test-{index + 1}"
         train_range_id = stable_identity(
@@ -266,7 +284,7 @@ def _independent_ticket16_methodology(
             }
         )
     methodology = {
-        "schema": "walk-forward-methodology/v1",
+        "schema": "walk-forward-methodology/v2",
         "classifications": {
             "frozen_configuration_historical_evaluation": "COMPUTED",
             "genuine_fold_local_parameter_selection": "COMPUTED",
@@ -300,7 +318,7 @@ def _independent_ticket16_methodology(
             "evidence_path": "rolling_primary",
             "selection_exposed": False,
             "reason": "synthetic complete independent evidence",
-            "fold_count": 8,
+            "fold_count": ROLLING_FOLDS,
             "candidate_count": 2,
             "candidate_space_identity": parameter_space_identity,
             "selection_policy_identity": selection_policy_identity,
@@ -314,7 +332,7 @@ def _independent_ticket16_methodology(
         "frozen_candidate_exposure": {
             "direct_interval_overlap_count": None,
             "retrospective_selection_exposure_count": None,
-            "unverified_fold_count": 8,
+            "unverified_fold_count": ROLLING_FOLDS,
             "folds": [],
         },
         "path_identities": {
@@ -324,7 +342,7 @@ def _independent_ticket16_methodology(
         },
     }
     methodology["identity"] = _content_identity(
-        "walk-forward-methodology/v1", methodology
+        "walk-forward-methodology/v2", methodology
     )
     return folds, methodology
 
@@ -424,7 +442,7 @@ def _independent_ticket17_artifact(
         "reason": "synthetic Ticket 17 independent fold-local evidence",
     }
     methodology = {
-        "schema": "ticket113-panel-methodology/v1",
+        "schema": "ticket118-panel-methodology/v2",
         "classifications": {
             "frozen_configuration_historical_evaluation": "COMPUTED",
             "genuine_fold_local_parameter_selection": "COMPUTED",
@@ -459,7 +477,7 @@ def _independent_ticket17_artifact(
             "values_exposed": False,
         },
     }
-    methodology["identity"] = stable_identity("ticket113-panel-methodology/v1", methodology)
+    methodology["identity"] = stable_identity("ticket118-panel-methodology/v2", methodology)
     artifact = {
         "schema": "panel-regime-adverse-evidence/v1",
         "development_search": source_search,
@@ -501,13 +519,16 @@ def _independent_ticket17_artifact(
 def _candidate_handoff_artifacts(
     candidate: str = "candidate",
     family: str = "family",
-    holdout_end: str = "2026-01-01T00:00:00Z",
-    holdout_start: str = "2025-01-01T00:00:00Z",
+    holdout_end: str = "2026-12-01T00:00:00Z",
+    holdout_start: str = "2026-02-01T00:00:00Z",
     search_request_identity: str = "synthetic-ticket17-search-request",
 ) -> tuple[dict, dict, dict, dict[str, str]]:
     configuration_id = f"synthetic-execution-configuration:{candidate}"
     holdout_start_at = datetime.fromisoformat(holdout_start.replace("Z", "+00:00"))
-    development_start = add_months(holdout_start_at, -48)
+    development_start = add_months(
+        holdout_start_at,
+        -(TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS),
+    )
     data_window = _walk_forward_window_contract(
         "BTCEUR", development_start, "development-dataset", holdout_ready=True
     )
@@ -622,7 +643,7 @@ def _candidate_handoff_artifacts(
 def _reseal_ticket17(artifact: dict) -> None:
     methodology = artifact["methodology"]
     methodology["identity"] = stable_identity(
-        "ticket113-panel-methodology/v1",
+        "ticket118-panel-methodology/v2",
         {key: value for key, value in methodology.items() if key != "identity"},
     )
     payload = {key: value for key, value in artifact.items() if key != "identity"}
@@ -654,7 +675,7 @@ def freeze(
     ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts(
         candidate, family,
         holdout_start="2030-01-01T00:00:00Z",
-        holdout_end="2031-01-01T00:00:00Z",
+        holdout_end="2030-11-01T00:00:00Z",
         search_request_identity=search_request_identity,
     )
     return HoldoutFreeze.from_candidate_handoff(
@@ -900,7 +921,7 @@ def test_ticket20_rejects_a_misclassified_ticket17_artifact() -> None:
     nested["rolling_primary"]["folds"][0]["selection"]["selection_exposed"] = True
     nested_methodology = nested["methodology"]
     nested_methodology["identity"] = stable_identity(
-        "walk-forward-methodology/v1",
+        "walk-forward-methodology/v2",
         {key: value for key, value in nested_methodology.items() if key != "identity"},
     )
     nested_payload = {key: value for key, value in nested.items() if key != "identity"}
@@ -909,7 +930,7 @@ def test_ticket20_rejects_a_misclassified_ticket17_artifact() -> None:
     summary["walk_forward_artifact_identity"] = nested["identity"]["artifact_id"]
     panel_methodology = ticket17["methodology"]
     panel_methodology["identity"] = stable_identity(
-        "ticket113-panel-methodology/v1",
+        "ticket118-panel-methodology/v2",
         {key: value for key, value in panel_methodology.items() if key != "identity"},
     )
     payload = {key: value for key, value in ticket17.items() if key != "identity"}
@@ -1193,9 +1214,14 @@ def test_admission_rejects_incorrect_independently_observed_hashes(tmp_path: Pat
         )
 
 
-def test_freeze_requires_exactly_twelve_months_and_complete_identities() -> None:
+def test_freeze_requires_exactly_ten_months_and_complete_identities() -> None:
+    current_freeze = freeze()
+    assert current_freeze.methodology_verification_version == (
+        holdout_package_module.TICKET118_HANDOFF_VERIFICATION_VERSION
+    )
+
     ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts(
-        holdout_end="2025-12-01T00:00:00Z"
+        holdout_end="2026-01-01T00:00:00Z"
     )
     with pytest.raises(ValueError, match="locked holdout must begin at the development boundary"):
         HoldoutFreeze.from_candidate_handoff(

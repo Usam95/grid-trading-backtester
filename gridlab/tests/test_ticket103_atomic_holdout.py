@@ -5,6 +5,7 @@ import hashlib
 import json
 import sqlite3
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from threading import Event, Thread
 
@@ -24,6 +25,7 @@ from gridlab.research.holdout_package import (
     seal_package,
     transfer_package,
 )
+from gridlab.research.development_holdout import HOLDOUT_MONTHS, add_months
 
 
 @pytest.fixture(autouse=True)
@@ -55,11 +57,14 @@ def _domain_identity(schema: str, value: object) -> str:
 def _handoff(
     candidate: str = "candidate-a", family: str = "family-ticket103"
 ) -> tuple[dict, dict, dict, dict[str, str]]:
+    holdout_start = "2030-07-01T00:00:00Z"
+    holdout_start_at = datetime.fromisoformat(holdout_start.replace("Z", "+00:00"))
+    holdout_end = add_months(holdout_start_at, HOLDOUT_MONTHS).isoformat()
     return _candidate_handoff_artifacts(
         candidate,
         family,
-        holdout_end="2031-07-01T00:00:00Z",
-        holdout_start="2030-07-01T00:00:00Z",
+        holdout_end=holdout_end,
+        holdout_start=holdout_start,
     )
 
 
@@ -151,11 +156,12 @@ def test_ticket103_binds_freeze_to_recommended_candidate_and_exact_ticket16_hold
     assert frozen.identities["candidate_selection_artifact"] == selection["identity"]["artifact_id"]
     assert frozen.identities["locked_holdout_dataset"] == ticket16["data_window_contract"]["locked_holdout"]["dataset_identity"]
     assert frozen.holdout_start.isoformat() == "2030-07-01T00:00:00+00:00"
-    assert frozen.holdout_end_exclusive.isoformat() == "2031-07-01T00:00:00+00:00"
+    expected_holdout_end = add_months(frozen.holdout_start, HOLDOUT_MONTHS)
+    assert frozen.holdout_end_exclusive == expected_holdout_end
 
     mismatched = copy.deepcopy(selection)
     mismatched["data_window_contract"]["locked_holdout"]["end_exclusive"] = (
-        "2031-06-01T00:00:00+00:00"
+        add_months(expected_holdout_end, -1).isoformat()
     )
     mismatched["identity"]["artifact_id"] = _identity(
         {key: value for key, value in mismatched.items() if key != "identity"},

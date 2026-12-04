@@ -18,11 +18,21 @@ from gridlab.research.walk_forward import (
     TEST_MONTHS,
     TRAIN_MONTHS,
 )
+from gridlab.research.methodology import stable_identity
+from test_ticket20_holdout_package import (
+    _independent_ticket16_methodology,
+    _independent_ticket17_artifact,
+    _walk_forward_window_contract,
+)
+
+
+SOURCE_START = datetime(2021, 7, 1, tzinfo=timezone.utc)
+SYMBOL = PANEL_SYMBOLS[0]
 
 
 def _spec() -> dict:
     return {
-        "symbol": "TESTUSDT",
+        "symbol": SYMBOL,
         "initial_cash": 250.0,
         "grid": {"levels": 8, "lower": 80.0, "upper": 120.0},
         "sizing": {"mode": "fixed_quote", "value": 20.0},
@@ -156,13 +166,50 @@ def _contract_evidence(
                     }
                     for index in range(ROLLING_FOLDS)
                 ]
+        folds, methodology = _independent_ticket16_methodology(
+            SYMBOL,
+            source_start=SOURCE_START,
+            execution_configuration_identity=execution_identity,
+            development_dataset_identity=dataset_identity,
+        )
+        cycle_folds = artifact["folds"]
+        configuration = methodology["candidate_configuration"]["configuration"]
+        configuration["grid"]["levels"] = 8
+        for fold in folds:
+            fold["selection"]["selected_configuration_identity"] = stable_identity(
+                "fold-selected-configuration/v1",
+                {"base": configuration, "params": fold["selected_params"]},
+            )
+            fold["cycle_accounting"] = cycle_folds[fold["fold"] - 1][
+                "cycle_accounting"
+            ]
+        methodology["identity"] = stable_identity(
+            "walk-forward-methodology/v2",
+            {key: value for key, value in methodology.items() if key != "identity"},
+        )
+        contract = _walk_forward_window_contract(
+            SYMBOL, SOURCE_START, dataset_identity, holdout_ready=True
+        )
+        artifact.update(
+            schema="walk-forward-return-activity-evidence/v1",
+            data_window_contract=contract,
+            folds=folds,
+            methodology=methodology,
+        )
+        payload = {key: value for key, value in artifact.items() if key != "identity"}
+        artifact["identity"] = {
+            "artifact_id": stable_identity("sha256", payload),
+            "report_id": stable_identity("sha256", {"report": payload}),
+            "execution_configuration_identity": execution_identity,
+            "development_dataset_identity": dataset_identity,
+        }
         return artifact
 
-    panel_symbols = set(PANEL_SYMBOLS) | {"TESTUSDT"}
+    panel_symbols = set(PANEL_SYMBOLS)
     panel_dataset_identities = {
         symbol: (
             dataset_identity
-            if symbol == "TESTUSDT"
+            if symbol == SYMBOL
             else f"fixture-development:{symbol}"
         )
         for symbol in panel_symbols
@@ -246,6 +293,28 @@ def _contract_evidence(
                     },
                 },
             )
+    canonical = _independent_ticket17_artifact(
+        execution_configuration_identity=execution_identity,
+        development_dataset_identity=dataset_identity,
+        source_start=SOURCE_START,
+    )
+    artifact.update(
+        schema=canonical["schema"],
+        data_window_contracts=canonical["data_window_contracts"],
+        panel=canonical["panel"],
+        methodology=canonical["methodology"],
+    )
+    artifact["development_search"] = canonical["development_search"]
+    artifact["provenance"]["dataset_identities"] = {
+        symbol: dataset_identity for symbol in PANEL_SYMBOLS
+    }
+    payload = {key: value for key, value in artifact.items() if key != "identity"}
+    artifact["identity"] = {
+        "artifact_id": stable_identity("sha256:sha256", payload),
+        "report_id": stable_identity("sha256:sha256", payload),
+        "execution_configuration_identity": execution_identity,
+        "development_dataset_identity": dataset_identity,
+    }
     return artifact
 
 
@@ -297,7 +366,7 @@ def test_passed_upstream_gates_for_one_config_cannot_qualify_a_different_trial()
         training_months=TRAIN_MONTHS,
         rolling_folds=ROLLING_FOLDS,
         test_months=TEST_MONTHS,
-        symbol="TESTUSDT",
+        symbol=SYMBOL,
         interval="1mo",
     ).contract
     base = {
@@ -335,7 +404,10 @@ def test_passed_upstream_gates_for_one_config_cannot_qualify_a_different_trial()
     )
 
     outcomes = {trial["parameters"]["grid.levels"]: trial["outcome"] for trial in artifact["trials"]}
-    assert outcomes == {8: "ELIGIBLE", 24: "GATE_FAILED"}
+    assert outcomes == {8: "ELIGIBLE", 24: "GATE_FAILED"}, {
+        trial["parameters"]["grid.levels"]: trial["failure_reasons"]
+        for trial in artifact["trials"]
+    }
 
 
 def test_identity_keyed_evidence_can_qualify_only_its_exact_configurations() -> None:
@@ -346,7 +418,7 @@ def test_identity_keyed_evidence_can_qualify_only_its_exact_configurations() -> 
         training_months=TRAIN_MONTHS,
         rolling_folds=ROLLING_FOLDS,
         test_months=TEST_MONTHS,
-        symbol="TESTUSDT",
+        symbol=SYMBOL,
         interval="1mo",
     ).contract
     base = {
@@ -419,6 +491,18 @@ def _break_manifest_gate(artifact: dict, descriptor: dict) -> None:
         value[leaf]["value"] = -1.0
     elif mode == "computed_provenance":
         value[leaf]["computed"] = False
+    elif mode == "independent_fold_local":
+        value[leaf]["eligible"] = False
+        methodology = artifact["methodology"]
+        methodology["identity"] = stable_identity(
+            "ticket118-panel-methodology/v2",
+            {key: item for key, item in methodology.items() if key != "identity"},
+        )
+        payload = {key: item for key, item in artifact.items() if key != "identity"}
+        artifact["identity"]["artifact_id"] = stable_identity(
+            "sha256:sha256", payload
+        )
+        artifact["identity"]["report_id"] = artifact["identity"]["artifact_id"]
     else:
         raise AssertionError(f"unhandled test manifest mode {mode}")
 
@@ -438,7 +522,7 @@ def test_every_producer_declared_ticket17_hard_gate_blocks_when_it_fails(
         training_months=TRAIN_MONTHS,
         rolling_folds=ROLLING_FOLDS,
         test_months=TEST_MONTHS,
-        symbol="TESTUSDT",
+        symbol=SYMBOL,
         interval="1mo",
     ).contract
     dataset_identity = contract["development"]["dataset_identity"]
@@ -476,7 +560,7 @@ def _single_bound_artifacts() -> tuple[dict, str, str, dict, dict]:
         training_months=TRAIN_MONTHS,
         rolling_folds=ROLLING_FOLDS,
         test_months=TEST_MONTHS,
-        symbol="TESTUSDT",
+        symbol=SYMBOL,
         interval="1mo",
     ).contract
     dataset_identity = contract["development"]["dataset_identity"]

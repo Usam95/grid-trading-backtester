@@ -1,5 +1,15 @@
 # 17 — Prove symbol, regime and adverse-execution robustness
 
+## Ticket 118 calendar supersession
+
+For new production evidence, Ticket 118 replaces the historical 60-month
+calendar and old fold geometry with a 44-month source: 34 development months
+(22 initial training months plus four 3-month tests) and a 10-month reserved
+interval. The canonical Ticket 17 research panel remains the five symbols
+defined here, with four required qualifiers; the nine-symbol archive coverage
+set is only a source-eligibility set. Historical Answers and artifacts remain
+historical and are not rewritten.
+
 **What to build:** Apply the accepted cross-symbol, nine-regime, concentration, stress-event, and adverse-execution checks to the nonduplicated development evidence, presenting total and realized grid economics without allowing one favorable symbol or interval to compensate for a hard failure.
 
 **Blocked by:** 16 — Produce rolling, expanding, return and activity evidence.

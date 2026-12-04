@@ -176,6 +176,101 @@ def test_identity_mismatches_and_missing_evidence_are_preserved_per_trial():
     assert "sealed Ticket 17 evidence is unavailable" in result["rejected_candidates"][1]["reasons"]
 
 
+@pytest.mark.parametrize(
+    "calendar, expected_reason",
+    [
+        (
+            {
+                "source": {
+                    "start": "2023-05-01T00:00:00+00:00",
+                    "end_exclusive": "2027-01-01T00:00:00+00:00",
+                },
+                "development": {
+                    "start": "2023-05-01T00:00:00+00:00",
+                    "end_exclusive": "2026-03-01T00:00:00+00:00",
+                    "dataset_identity": "derived-dataset-a",
+                    "range_identity": "derived-range-a",
+                },
+                "locked_holdout": {
+                    "start": "2026-03-01T00:00:00+00:00",
+                    "end_exclusive": "2027-01-01T00:00:00+00:00",
+                },
+            },
+            "does not match the Ticket 118 campaign calendar",
+        ),
+        (
+            {
+                "development": {
+                    "dataset_identity": "derived-dataset-a",
+                    "range_identity": "derived-range-a",
+                },
+            },
+            "Ticket 16 Ticket 118 campaign calendar boundaries are missing",
+        ),
+    ],
+)
+def test_shifted_or_missing_ticket118_calendar_never_admits_candidate(
+    calendar, expected_reason, monkeypatch
+):
+    import backend.research_candidate_decision as decision
+
+    monkeypatch.setattr(decision, "_ticket16_gate_passes", lambda evidence, gate: (True, "passed"))
+    monkeypatch.setattr(decision, "_ticket17_reasons", lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        decision,
+        "evaluate_search_family_dsr",
+        lambda *args, **kwargs: {"blockers": [], "nonduplicated_trial_count": 2},
+    )
+    job = _job()
+    evidence = {trial.ordinal: _evidence(job, trial.ordinal) for trial in job.trials}
+    for candidate_evidence in evidence.values():
+        candidate_evidence["ticket16"]["evidence"]["data_window_contract"].update(
+            calendar
+        )
+
+    result = decide_search_candidates(job, evidence, _development())
+
+    assert result["eligible_candidates"] == []
+    assert all(
+        any(expected_reason in reason for reason in candidate["reasons"])
+        for candidate in result["rejected_candidates"]
+    )
+
+
+def test_ticket118_calendar_gate_allows_matching_calendar(monkeypatch):
+    import backend.research_candidate_decision as decision
+
+    monkeypatch.setattr(decision, "_ticket16_gate_passes", lambda evidence, gate: (True, "passed"))
+    monkeypatch.setattr(decision, "_ticket17_reasons", lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        decision,
+        "evaluate_search_family_dsr",
+        lambda *args, **kwargs: {"blockers": [], "nonduplicated_trial_count": 2},
+    )
+    job = _job()
+    evidence = {trial.ordinal: _evidence(job, trial.ordinal) for trial in job.trials}
+    matching = {
+        "source": {
+            "start": "2023-04-01T00:00:00Z",
+            "end_exclusive": "2026-12-01T00:00:00Z",
+        },
+        "development": {
+            "start": "2023-04-01T00:00:00+00:00",
+            "end_exclusive": "2026-02-01T00:00:00+00:00",
+            "dataset_identity": "derived-dataset-a",
+            "range_identity": "derived-range-a",
+        },
+    }
+    for candidate_evidence in evidence.values():
+        candidate_evidence["ticket16"]["evidence"]["data_window_contract"].update(
+            matching
+        )
+
+    result = decide_search_candidates(job, evidence, _development())
+
+    assert len(result["eligible_candidates"]) == 2
+
+
 def test_missing_derived_development_identity_returns_complete_rejected_ledger():
     selected_source_only = {
         "project_id": "project-a", "role": "strict_replay",

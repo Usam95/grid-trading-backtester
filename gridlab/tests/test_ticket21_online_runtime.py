@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import json
+import sqlite3
 
 import pytest
 
@@ -9,7 +11,11 @@ from gridlab.api.canonical_translation import characterize_legacy_backtest
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import AdaptationState, EvidenceQuality, PriorDecisionEvidence
 from gridlab.canonical.events import CanonicalEvent, DomainTime
-from gridlab.canonical.initial_epoch import BootstrapEvidence, PlanAdmissionContext
+from gridlab.canonical.initial_epoch import (
+    BootstrapEvidence,
+    PlanAdmissionContext,
+    derive_initial_epoch,
+)
 from gridlab.canonical.operator_controls import InventoryBasis
 from gridlab.canonical.safety import (
     CapitalCommitmentFacts,
@@ -37,6 +43,7 @@ from gridlab.runtime import (
     IngressCapacityPolicy,
     RuntimeCrashBoundary,
     RuntimePhase,
+    RuntimeProjection,
     RuntimeSeed,
     SQLiteModeIsolatedRuntime,
     VenueOrderState,
@@ -53,11 +60,22 @@ def exact(value: str, kind: str = "quote_quantity") -> ExactDecimal:
 
 
 def active_fixture():
-    return characterize_legacy_backtest(
+    legacy = characterize_legacy_backtest(
         symbol="BTCEUR",
         decision_time=DomainTime(datetime(2025, 1, 2, 0, 0, tzinfo=UTC)),
         quality=EvidenceQuality.ADMITTED,
     )
+    active = derive_initial_epoch(
+        configuration=legacy.configuration,
+        observation=legacy.observation,
+        decision_time=legacy.event.received_time,
+        activation_price=legacy.observation.reference_price,
+        derivation_causation_id=legacy.event.event_id,
+        venue_rules=legacy.epoch.venue_rules,
+        bootstrap_evidence=BootstrapEvidence.incomplete(),
+    )
+    assert active.epoch is not None
+    return replace(legacy, epoch=active.epoch)
 
 
 def safety() -> object:
@@ -256,6 +274,96 @@ def runtime(tmp_path, **policy_changes: object) -> SQLiteModeIsolatedRuntime:
         seed=runtime_seed(),
         ingress_policy=ingress_policy(**policy_changes),
     )
+
+
+def test_persisted_v1_active_epoch_reopens_frozen_pending_reconciliation(tmp_path) -> None:
+    legacy = characterize_legacy_backtest(
+        symbol="BTCEUR",
+        decision_time=DomainTime(datetime(2025, 1, 2, 0, 0, tzinfo=UTC)),
+        quality=EvidenceQuality.ADMITTED,
+    )
+    seed = replace(
+        runtime_seed(),
+        active_epoch=legacy.epoch,
+        venue_rules=replace(
+            legacy.epoch.venue_rules,
+            observed_at=DomainTime(BOUNDARY),
+            foreign_open_orders=0,
+        ),
+    )
+    path = tmp_path / "legacy-v1-runtime.db"
+    store = SQLiteModeIsolatedRuntime(
+        path,
+        seed=seed,
+        ingress_policy=ingress_policy(),
+    )
+
+    historical_initial = RuntimeProjection.initial(seed)
+    first = store.projection()
+    assert historical_initial.runtime_phase is RuntimePhase.OPERATING
+    assert historical_initial.dispatch_interlock_active is False
+    assert first.runtime_phase is RuntimePhase.FROZEN_READY
+    assert first.decision_readiness is DecisionReadiness.FROZEN_STARTUP
+    assert first.dispatch_interlock_active is True
+    original_seed_id = seed.seed_id
+
+    with sqlite3.connect(path) as connection:
+        row = connection.execute(
+            "SELECT projection_json FROM runtime_projection WHERE singleton = 1"
+        ).fetchone()
+        initial_payload = json.loads(row[0])
+        assert initial_payload["runtime_phase"] == RuntimePhase.OPERATING.value
+        assert initial_payload["replay_fingerprint"] == historical_initial.fingerprint
+        initial_snapshot_json = row[0]
+        old_seed_id = connection.execute(
+            "SELECT seed_id FROM runtime_metadata WHERE singleton = 1"
+        ).fetchone()[0]
+    assert old_seed_id == original_seed_id
+
+    admitted = store.admit_transport_observation(
+        adaptation_item(),
+        committed_at=DomainTime(BOUNDARY + timedelta(seconds=2)),
+    )
+    assert admitted.admitted is True
+    processed = store.process_next(
+        committed_at=DomainTime(BOUNDARY + timedelta(seconds=3)),
+    )
+    assert processed is not None
+    assert processed.projection.runtime_phase is RuntimePhase.FROZEN_READY
+    assert processed.projection.dispatch_interlock_active is True
+    assert store.projection().processing_sequence == 1
+    assert store.rebuild_projection() == store.projection()
+
+    reopened_store = SQLiteModeIsolatedRuntime(
+        path,
+        seed=seed,
+        ingress_policy=ingress_policy(),
+    )
+    reopened = reopened_store.projection()
+    assert reopened.runtime_phase is RuntimePhase.FROZEN_READY
+    assert reopened.decision_readiness is DecisionReadiness.FROZEN_STARTUP
+    assert reopened.dispatch_interlock_active is True
+    assert reopened_store.rebuild_projection() == reopened
+    adapter = DeterministicFakeVenueAdapter()
+    assert reopened_store.dispatch_next(
+        adapter,
+        dispatched_at=DomainTime(BOUNDARY + timedelta(seconds=4)),
+    ) is None
+    assert adapter.dispatch_count == 0
+    assert seed.seed_id == original_seed_id
+    with sqlite3.connect(path) as connection:
+        snapshot_after_reopen = connection.execute(
+            "SELECT projection_json FROM runtime_projection WHERE singleton = 1"
+        ).fetchone()[0]
+        seed_id_after_reopen = connection.execute(
+            "SELECT seed_id FROM runtime_metadata WHERE singleton = 1"
+        ).fetchone()[0]
+        journal_count = connection.execute(
+            "SELECT COUNT(*) FROM runtime_journal"
+        ).fetchone()[0]
+    assert snapshot_after_reopen != initial_snapshot_json
+    assert seed_id_after_reopen == old_seed_id
+    assert journal_count == 1
 
 
 def test_transport_callbacks_only_admit_inputs_and_do_not_mutate_authoritative_state_directly(

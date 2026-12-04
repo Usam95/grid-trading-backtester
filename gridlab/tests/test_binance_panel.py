@@ -17,6 +17,7 @@ from gridlab.data.binance_panel import (
     FROZEN_EUR_BASE_ASSETS,
     FROZEN_EUR_SYMBOLS,
     ProductionArchiveError,
+    _source_plans,
     create_production_analysis_snapshot_manifest,
     create_production_snapshot_manifest,
     load_production_activation_observation,
@@ -467,6 +468,116 @@ def test_sync_redownloads_a_tampered_partition_instead_of_reusing_it(tmp_path: P
         "/monthly/klines/ETHEUR/1m/ETHEUR-1m-2025-01.zip" in url
         for url in resumed_client.downloaded_urls
     )
+
+
+def test_missing_monthly_checksum_falls_back_to_daily_official_parts() -> None:
+    class MonthlyChecksumUnavailable:
+        def checksum(self, url: str) -> str:
+            if "/monthly/" in url:
+                raise ValueError(
+                    "missing official checksum evidence: monthly checksum not published"
+                )
+            return "a" * 64
+
+        def content_length(self, _url: str) -> int:
+            return 100
+
+        def download(self, _url: str) -> bytes:
+            raise AssertionError("source planning must not download archive objects")
+
+    plans = _source_plans(
+        "PEPEEUR",
+        "2026-11",
+        datetime(2026, 11, 1, tzinfo=timezone.utc),
+        datetime(2026, 12, 1, tzinfo=timezone.utc),
+        "monthly_archive",
+        MonthlyChecksumUnavailable(),
+        None,
+    )
+
+    assert len(plans) == 30
+    assert plans[0].label == "2026-11-01"
+    assert plans[-1].label == "2026-11-30"
+    assert all("/daily/klines/PEPEEUR/1m/" in plan.url for plan in plans)
+    assert all(plan.source_kind == "daily_archive_monthly_fallback" for plan in plans)
+
+
+def test_missing_monthly_and_daily_checksums_leave_partition_pending() -> None:
+    class ChecksumsUnavailable:
+        def checksum(self, _url: str) -> str:
+            raise ValueError("missing official checksum evidence: checksum not published")
+
+        def content_length(self, _url: str) -> int:
+            return 100
+
+        def download(self, _url: str) -> bytes:
+            raise AssertionError("source planning must not download archive objects")
+
+    plans = _source_plans(
+        "PEPEEUR",
+        "2026-11",
+        datetime(2026, 11, 1, tzinfo=timezone.utc),
+        datetime(2026, 12, 1, tzinfo=timezone.utc),
+        "monthly_archive",
+        ChecksumsUnavailable(),
+        None,
+    )
+
+    # The caller retains the partition as pending when there are no verified
+    # source plans; missing public metadata does not abort the archive preview.
+    assert plans == ()
+
+
+def test_sync_does_not_schedule_partition_with_no_verified_source_objects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gridlab.data.binance_panel as panel
+
+    dataset = {
+        "symbol": "PEPEEUR",
+        "base_asset": "PEPE",
+        "dataset_id": "dataset-pepe",
+        "coverage": {"first_date": "2026-11-01"},
+        "partitions": [],
+    }
+    raw_plan = {
+        "month": "2026-11",
+        "source_kind": "monthly_archive",
+        "reason": "pending_official_source_metadata",
+        "coverage_start": "2026-11-01T00:00:00+00:00",
+        "coverage_end": "2026-12-01T00:00:00+00:00",
+        "expected_rows": 43_200,
+        "missing_source_objects": 0,
+    }
+    status = {
+        "status": "pending",
+        "blocking_reasons": [],
+        "sources": [],
+        "datasets": [dataset],
+        "preview": {
+            "pending_partitions": 1,
+            "symbols": [{"symbol": "PEPEEUR", "plans": [raw_plan]}],
+        },
+    }
+    (tmp_path / "index.json").write_text(json.dumps({"datasets": [dataset]}), encoding="utf-8")
+    monkeypatch.setattr(panel, "preview_synchronized_production_archive", lambda *_args, **_kwargs: status)
+    monkeypatch.setattr(panel, "_write_index", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        panel,
+        "_acquire_partition",
+        lambda *_args, **_kwargs: pytest.fail("no-source partition must not be acquired"),
+    )
+
+    result = panel.synchronize_synchronized_production_archive(
+        FixtureCatalogClient(last_date=date(2026, 11, 30)),
+        FixtureArchiveClient(),
+        tmp_path,
+        retrieved_at=datetime(2026, 12, 3, tzinfo=timezone.utc),
+        symbols=["PEPEEUR"],
+    )
+
+    assert result["status"] == "pending"
+    assert result["preview"]["pending_partitions"] == 1
 
 
 def test_sync_accepts_a_partial_first_listing_day_in_the_initial_month(tmp_path: Path) -> None:

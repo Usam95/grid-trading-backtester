@@ -617,10 +617,26 @@ def _source_plans(
     plans: list[_SourcePlan] = []
     if source_kind == "monthly_archive":
         url, checksum_url = _monthly_archive_url(symbol, month)
-        checksum = _retry(
-            lambda: archive_client.checksum(checksum_url).strip().lower(),
-            f"official checksum {symbol} {month}",
-        )
+        try:
+            checksum = _retry(
+                lambda: archive_client.checksum(checksum_url).strip().lower(),
+                f"official checksum {symbol} {month}",
+            )
+        except ProductionArchiveError as exc:
+            if "missing official checksum evidence:" not in str(exc):
+                raise
+            # Binance publishes the completed monthly checksum on a later
+            # schedule than daily objects. Until it appears, use the same
+            # official daily objects with their own checksums. If those are
+            # not all available yet, leave this partition pending instead of
+            # aborting previews or synchronization for other symbols.
+            return _daily_source_plans(
+                symbol,
+                coverage_start,
+                coverage_end,
+                archive_client,
+                source_kind="daily_archive_monthly_fallback",
+            )
         size = _retry(lambda: archive_client.content_length(url), f"official size {symbol} {month}")
         plans.append(
             _SourcePlan(
@@ -636,6 +652,27 @@ def _source_plans(
         )
         return tuple(plans)
 
+    return _daily_source_plans(
+        symbol,
+        coverage_start,
+        coverage_end,
+        archive_client,
+        source_kind=source_kind,
+        existing_partition=existing_partition,
+    )
+
+
+def _daily_source_plans(
+    symbol: str,
+    coverage_start: datetime,
+    coverage_end: datetime,
+    archive_client: ProductionArchiveClient,
+    *,
+    source_kind: str,
+    existing_partition: Mapping[str, object] | None = None,
+) -> tuple[_SourcePlan, ...]:
+    plans: list[_SourcePlan] = []
+
     download_start = coverage_start.date()
     if existing_partition is not None and existing_partition.get("source_kind") == source_kind:
         existing_end = datetime.fromisoformat(cast(str, existing_partition["coverage_end"]))
@@ -645,14 +682,25 @@ def _source_plans(
     final_day = (coverage_end - timedelta(days=1)).date()
     while day <= final_day:
         url, checksum_url = _daily_archive_url(symbol, day)
-        checksum = _retry(
-            lambda: archive_client.checksum(checksum_url).strip().lower(),
-            f"official checksum {symbol} {day.isoformat()}",
-        )
-        size = _retry(
-            lambda: archive_client.content_length(url),
-            f"official size {symbol} {day.isoformat()}",
-        )
+        try:
+            checksum = _retry(
+                lambda: archive_client.checksum(checksum_url).strip().lower(),
+                f"official checksum {symbol} {day.isoformat()}",
+            )
+            size = _retry(
+                lambda: archive_client.content_length(url),
+                f"official size {symbol} {day.isoformat()}",
+            )
+        except ProductionArchiveError as exc:
+            if any(
+                marker in str(exc)
+                for marker in (
+                    "missing official checksum evidence:",
+                    "missing official archive metadata:",
+                )
+            ):
+                return ()
+            raise
         plans.append(
             _SourcePlan(
                 source_kind=source_kind,
@@ -979,7 +1027,11 @@ def preview_synchronized_production_archive(
                     {
                         "month": item.month,
                         "source_kind": item.source_kind,
-                        "reason": item.reason,
+                        "reason": (
+                            item.reason
+                            if item.source_plans
+                            else "pending_official_source_metadata"
+                        ),
                         "coverage_start": item.coverage_start.isoformat(),
                         "coverage_end": item.coverage_end.isoformat(),
                         "expected_rows": item.expected_rows,
@@ -1465,6 +1517,11 @@ def synchronize_synchronized_production_archive(
             if item.get("active") is True
         }
         for raw_plan in cast(list[dict[str, object]], symbol_preview["plans"]):
+            if int(cast(int | str, raw_plan.get("missing_source_objects", 0))) == 0:
+                # The partition remains pending until official checksum/size
+                # metadata is published. Never submit an empty source set to
+                # the admission worker (which could only fail or emit no rows).
+                continue
             month = cast(str, raw_plan["month"])
             coverage_start = datetime.fromisoformat(cast(str, raw_plan["coverage_start"]))
             coverage_end = datetime.fromisoformat(cast(str, raw_plan["coverage_end"]))

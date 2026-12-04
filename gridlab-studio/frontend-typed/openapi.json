@@ -11090,6 +11090,364 @@
         "title": "ProductionArchiveBacktestBody",
         "type": "object"
       },
+      "ProductionArchiveInventoryDataset": {
+        "properties": {
+          "actual_admitted_bytes": {
+            "title": "Actual Admitted Bytes",
+            "type": "integer"
+          },
+          "analysis_readiness": {
+            "enum": [
+              "ready",
+              "unavailable"
+            ],
+            "title": "Analysis Readiness",
+            "type": "string"
+          },
+          "dataset_identity": {
+            "title": "Dataset Identity",
+            "type": "string"
+          },
+          "estimated_pending_download_bytes": {
+            "title": "Estimated Pending Download Bytes",
+            "type": "integer"
+          },
+          "estimated_pending_storage_bytes": {
+            "title": "Estimated Pending Storage Bytes",
+            "type": "integer"
+          },
+          "interval": {
+            "title": "Interval",
+            "type": "string"
+          },
+          "local_coverage": {
+            "$ref": "#/components/schemas/ProductionArchiveInventoryRange"
+          },
+          "local_duration_seconds": {
+            "title": "Local Duration Seconds",
+            "type": "integer"
+          },
+          "local_ranges": {
+            "items": {
+              "$ref": "#/components/schemas/ProductionArchiveInventoryRange"
+            },
+            "title": "Local Ranges",
+            "type": "array"
+          },
+          "manifest_identities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Manifest Identities",
+            "type": "array"
+          },
+          "metadata_state": {
+            "enum": [
+              "current",
+              "stale",
+              "conflicting"
+            ],
+            "title": "Metadata State",
+            "type": "string"
+          },
+          "partition_checksums": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Partition Checksums",
+            "type": "array"
+          },
+          "partition_identities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Partition Identities",
+            "type": "array"
+          },
+          "partition_source_identities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Partition Source Identities",
+            "type": "array"
+          },
+          "pending_partitions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pending Partitions",
+            "type": "array"
+          },
+          "preview_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Identity"
+          },
+          "quality_findings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Quality Findings",
+            "type": "array"
+          },
+          "quote_asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Asset"
+          },
+          "repair_plan": {
+            "items": {
+              "$ref": "#/components/schemas/ProductionArchiveRepairPlanItem"
+            },
+            "title": "Repair Plan",
+            "type": "array"
+          },
+          "source_coverage": {
+            "$ref": "#/components/schemas/ProductionArchiveInventorySourceCoverage"
+          },
+          "source_duration_seconds": {
+            "title": "Source Duration Seconds",
+            "type": "integer"
+          },
+          "source_identities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Identities",
+            "type": "array"
+          },
+          "strict_replay_blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Strict Replay Blockers",
+            "type": "array"
+          },
+          "strict_replay_readiness": {
+            "enum": [
+              "ready",
+              "partial",
+              "pending",
+              "blocked",
+              "unavailable"
+            ],
+            "title": "Strict Replay Readiness",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "verified_coverage": {
+            "$ref": "#/components/schemas/ProductionArchiveInventoryRange"
+          },
+          "verified_duration_seconds": {
+            "title": "Verified Duration Seconds",
+            "type": "integer"
+          },
+          "verified_ranges": {
+            "items": {
+              "$ref": "#/components/schemas/ProductionArchiveInventoryRange"
+            },
+            "title": "Verified Ranges",
+            "type": "array"
+          }
+        },
+        "required": [
+          "symbol",
+          "interval",
+          "source_coverage",
+          "source_duration_seconds",
+          "local_coverage",
+          "local_duration_seconds",
+          "local_ranges",
+          "verified_coverage",
+          "verified_duration_seconds",
+          "verified_ranges",
+          "actual_admitted_bytes",
+          "estimated_pending_download_bytes",
+          "estimated_pending_storage_bytes",
+          "pending_partitions",
+          "quality_findings",
+          "analysis_readiness",
+          "strict_replay_readiness",
+          "strict_replay_blockers",
+          "metadata_state",
+          "dataset_identity",
+          "partition_identities",
+          "partition_checksums",
+          "manifest_identities",
+          "source_identities",
+          "partition_source_identities"
+        ],
+        "title": "ProductionArchiveInventoryDataset",
+        "type": "object"
+      },
+      "ProductionArchiveInventoryRange": {
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identity"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          }
+        },
+        "title": "ProductionArchiveInventoryRange",
+        "type": "object"
+      },
+      "ProductionArchiveInventoryResponse": {
+        "description": "Read-only per-symbol archive readiness and metadata repair plan.",
+        "properties": {
+          "archive_id": {
+            "title": "Archive Id",
+            "type": "string"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/ProductionArchiveInventoryDataset"
+            },
+            "title": "Datasets",
+            "type": "array"
+          },
+          "inventory_identity": {
+            "title": "Inventory Identity",
+            "type": "string"
+          },
+          "metadata_findings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Metadata Findings",
+            "type": "array"
+          },
+          "metadata_identity": {
+            "title": "Metadata Identity",
+            "type": "string"
+          },
+          "metadata_state": {
+            "enum": [
+              "current",
+              "stale",
+              "conflicting"
+            ],
+            "title": "Metadata State",
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "retrieved_at": {
+            "format": "date-time",
+            "title": "Retrieved At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "archive_id",
+          "metadata_identity",
+          "retrieved_at",
+          "observed_at",
+          "metadata_state",
+          "metadata_findings",
+          "inventory_identity",
+          "datasets"
+        ],
+        "title": "ProductionArchiveInventoryResponse",
+        "type": "object"
+      },
+      "ProductionArchiveInventorySourceCoverage": {
+        "properties": {
+          "evidence_urls": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Urls",
+            "type": "array"
+          },
+          "first_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Date"
+          },
+          "intervals": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Intervals",
+            "type": "array"
+          },
+          "known_gap_dates": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Known Gap Dates",
+            "type": "array"
+          },
+          "last_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Date"
+          }
+        },
+        "title": "ProductionArchiveInventorySourceCoverage",
+        "type": "object"
+      },
       "ProductionArchivePartitionEvidence": {
         "properties": {
           "active": {
@@ -11287,6 +11645,125 @@
           "manifest_identity"
         ],
         "title": "ProductionArchivePartitionEvidence",
+        "type": "object"
+      },
+      "ProductionArchiveRepairPlanItem": {
+        "properties": {
+          "coverage_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage End"
+          },
+          "coverage_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Start"
+          },
+          "estimated_download_bytes": {
+            "default": 0,
+            "title": "Estimated Download Bytes",
+            "type": "integer"
+          },
+          "estimated_storage_bytes": {
+            "default": 0,
+            "title": "Estimated Storage Bytes",
+            "type": "integer"
+          },
+          "expected_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Rows"
+          },
+          "month": {
+            "title": "Month",
+            "type": "string"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "preserves_admitted_partition": {
+            "default": false,
+            "title": "Preserves Admitted Partition",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "source_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Kind"
+          },
+          "source_labels": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Labels",
+            "type": "array"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol",
+          "month",
+          "reason",
+          "operation"
+        ],
+        "title": "ProductionArchiveRepairPlanItem",
+        "type": "object"
+      },
+      "ProductionArchiveRepairRequest": {
+        "description": "Explicit execution of a reviewed, identity-bound archive repair plan.",
+        "properties": {
+          "inventory_identity": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Inventory Identity",
+            "type": "string"
+          },
+          "symbol": {
+            "maxLength": 20,
+            "minLength": 5,
+            "pattern": "^[A-Za-z0-9]+$",
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "inventory_identity",
+          "symbol"
+        ],
+        "title": "ProductionArchiveRepairRequest",
         "type": "object"
       },
       "ProductionDatasetProvenance": {
@@ -24751,6 +25228,110 @@
           }
         },
         "summary": "Cancel Panel Robustness Job"
+      }
+    },
+    "/api/studio/production-archive/inventory": {
+      "get": {
+        "description": "Return metadata-only archive readiness without scanning partition data.",
+        "operationId": "get_production_archive_inventory_api_studio_production_archive_inventory_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionArchiveInventoryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Production Archive Inventory"
+      }
+    },
+    "/api/studio/production-archive/repair": {
+      "post": {
+        "description": "Execute explicitly selected symbols from the current inventory plan.",
+        "operationId": "execute_production_archive_repair_api_studio_production_archive_repair_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductionArchiveRepairRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveSyncJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Execute Production Archive Repair"
       }
     },
     "/api/studio/research/benchmarks/jobs": {

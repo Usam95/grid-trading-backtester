@@ -845,7 +845,7 @@ def _panel_methodology(
         interval=proposed_contract.get("interval"),
     )
     methodology = {
-        "schema": "ticket113-panel-methodology/v1",
+        "schema": "ticket118-panel-methodology/v2",
         "classifications": {
             "frozen_configuration_historical_evaluation": "COMPUTED"
             if any(item.get("walk_forward_artifact_identity") for item in symbols)
@@ -897,10 +897,6 @@ def _panel_methodology(
             "execution_configuration_identity": bound_execution_configuration_identity,
             "development_dataset_identity": proposed_development.get("dataset_identity"),
         },
-        "evidence_binding": {
-            "execution_configuration_identity": bound_execution_configuration_identity,
-            "development_dataset_identity": proposed_development.get("dataset_identity"),
-        },
         "development_search": search_exposure
         or {"status": "NOT_BOUND", "reason": "no backend Search identity was supplied"},
         "symbol_results": symbols,
@@ -930,7 +926,7 @@ def _panel_methodology(
         },
     }
     methodology["identity"] = stable_identity(
-        "ticket113-panel-methodology/v1", methodology
+        "ticket118-panel-methodology/v2", methodology
     )
     return methodology
 

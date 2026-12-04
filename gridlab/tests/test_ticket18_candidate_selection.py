@@ -15,7 +15,12 @@ from gridlab.research.candidate_selection import (
 from gridlab.research.execution_identity import execution_configuration_identity
 from gridlab.research.methodology import development_search_binding_identity
 from gridlab.research.walk_forward import REQUIRED_HARD_GATE_MANIFEST
-from gridlab.research.development_holdout import add_months
+from gridlab.research.development_holdout import (
+    ROLLING_FOLDS,
+    TEST_MONTHS,
+    TRAIN_MONTHS,
+    add_months,
+)
 
 
 def _evidence(passed: bool = True) -> dict:
@@ -29,7 +34,8 @@ def _evidence(passed: bool = True) -> dict:
 
 def _development_base() -> dict:
     records = []
-    for index in range(48):
+    development_months = TRAIN_MONTHS + ROLLING_FOLDS * TEST_MONTHS
+    for index in range(development_months):
         absolute_month = 2021 * 12 + 6 + index
         timestamp = datetime(
             absolute_month // 12,
@@ -287,10 +293,10 @@ def test_ticket18_gate_rejects_misclassified_or_exposed_ticket16_folds() -> None
     def evidence() -> dict:
         folds = []
         start = datetime(2021, 1, 1, tzinfo=timezone.utc)
-        for index in range(8):
-            train_start = add_months(start, index * 3)
-            train_end = add_months(train_start, 24)
-            test_end = add_months(train_end, 3)
+        for index in range(ROLLING_FOLDS):
+            train_start = add_months(start, index * TEST_MONTHS)
+            train_end = add_months(train_start, TRAIN_MONTHS)
+            test_end = add_months(train_end, TEST_MONTHS)
             train_id = f"train-{index + 1}"
             test_id = f"test-{index + 1}"
             folds.append(

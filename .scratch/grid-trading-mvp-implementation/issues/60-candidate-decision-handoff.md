@@ -1,5 +1,14 @@
 # 60 — Record candidate decisions and prepare handoff
 
+## Ticket 118 calendar supersession
+
+New candidate handoffs must bind to Ticket 118's versioned 44-month source
+calendar (34 development months plus a 10-month reserved interval) and its
+22-month initial training/four 3-month fold geometry. The research panel remains
+five symbols with four qualifiers; the nine-symbol eligible source set does not
+expand that panel. Historical handoffs remain unchanged and do not satisfy the
+new identity contract.
+
 **What to build:** Let the operator review the backend-ranked eligible survivors,
 record why one exact symbol-specific candidate is selected, and prepare an
 immutable qualification handoff while preserving all rejected alternatives,
@@ -240,4 +249,24 @@ lifecycle tests passed; the candidate review API test passed; three V2 component
 tests passed, including a mock-backed decision remount. These checks do not prove
 a real eligible selection, complete historical exposure or an available holdout.
 Ticket 60 remains claimed, incomplete and not integrated; no acceptance box is
-closed by this checkpoint. The planned 2027–2028 holdout remains future data.
+closed by this checkpoint. The earlier 2027–2028 reservation is superseded for
+the current campaign by the Ticket 118 calendar described above; its reserved
+2026 interval remains historically exposed under Ticket 114.
+
+## Progress update: Ticket 118 integration (2026-12-04)
+
+The continuation incorporates the research integration branch through Ticket
+118. Candidate review now requires its exact source and development boundaries;
+the DSR reader requires the versioned v2 geometry, four complete contiguous
+three-month daily paths, and rejects stale 48/12 evidence. The DSR method has a
+new v2 identity. Ticket 16 producer tests use the current campaign calendar and
+continue to prove that only development records are supplied.
+
+Focused verification: 63 candidate, producer, binding, inspection, holdout and
+Ticket 114 gate tests passed. The candidate review API test also passed. Calendar
+policy controls in the candidate test mock unrelated hard gates; they do not prove
+a real eligible candidate. Ticket 117 and Ticket 108 remain separate online
+runtime work. The Ticket 114 historical exposure finding and incomplete
+inspection history continue to block eligible selection or unseen holdout
+claims. Ticket 60 remains incomplete and is not integrated into the research
+branch.

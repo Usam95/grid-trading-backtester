@@ -24,6 +24,9 @@ from gridlab.research.execution_policy import (
 )
 from gridlab.research.grid_search import ParamSpace, grid_search
 from gridlab.research.development_holdout import (
+    ROLLING_FOLDS,
+    TEST_MONTHS,
+    TRAIN_MONTHS,
     add_months,
     month_start,
     slice_development_records,
@@ -41,9 +44,6 @@ from gridlab.research.methodology import (
 from gridlab.research.parameter_space import APPROVED_RESEARCH_PARAMETER_PATHS
 
 
-ROLLING_FOLDS = 8
-TRAIN_MONTHS = 24
-TEST_MONTHS = 3
 COMMON_ALLOCATION_USDT = 250.0
 REQUIRED_SECTIONS = (
     "folds",
@@ -980,13 +980,13 @@ def walk_forward_evidence(
     expanding_summary = _path_summary(expanding)
     frozen_summary = _path_summary(frozen)
     rolling_gates = {
-        "positive_quarters": {"required": 6, "actual": rolling_summary["quarterly_positive"], "passed": rolling_summary["quarterly_positive"] >= 6},
+        "positive_quarters": {"required": 3, "actual": rolling_summary["quarterly_positive"], "passed": rolling_summary["quarterly_positive"] >= 3},
         "median_quarterly_return": {"required": "0.0075", "actual": str(rolling_summary["median_return"]), "passed": rolling_summary["median_return"] >= Decimal("0.0075")},
         "linked_annualized_return": {"required": "0.05", "actual": str(rolling_summary["linked_annualized_return"]), "passed": rolling_summary["linked_annualized_return"] >= Decimal("0.05")},
         "completed_cycles": {"required": 24, "actual": rolling_summary["completed_cycle_breadth"]["total_finalized_cycles"], "passed": rolling_summary["completed_cycle_breadth"]["total_finalized_cycles"] >= 24},
     }
     expanding_gates = {
-        "positive_quarters": {"required": 5, "actual": expanding_summary["quarterly_positive"], "passed": expanding_summary["quarterly_positive"] >= 5},
+        "positive_quarters": {"required": 3, "actual": expanding_summary["quarterly_positive"], "passed": expanding_summary["quarterly_positive"] >= 3},
         "linked_annualized_return": {"required": "0.03", "actual": str(expanding_summary["linked_annualized_return"]), "passed": expanding_summary["linked_annualized_return"] >= Decimal("0.03")},
         "completed_cycles": {"required": 24, "actual": expanding_summary["completed_cycle_breadth"]["total_finalized_cycles"], "passed": expanding_summary["completed_cycle_breadth"]["total_finalized_cycles"] >= 24},
     }
@@ -1057,7 +1057,7 @@ def walk_forward_evidence(
         and isinstance(item["retrospective_selection_exposure"], bool)
     ]
     methodology = {
-        "schema": "walk-forward-methodology/v1",
+        "schema": "walk-forward-methodology/v2",
         "classifications": {
             "frozen_configuration_historical_evaluation": "COMPUTED",
             "genuine_fold_local_parameter_selection": "COMPUTED"
@@ -1123,7 +1123,7 @@ def walk_forward_evidence(
             "frozen_candidate_sensitivity": frozen[0]["path_identity"],
         },
     }
-    methodology["identity"] = stable_identity("walk-forward-methodology/v1", methodology)
+    methodology["identity"] = stable_identity("walk-forward-methodology/v2", methodology)
     if progress is not None:
         progress("walk-forward:complete", 1.0)
     artifact = {

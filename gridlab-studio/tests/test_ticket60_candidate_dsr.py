@@ -109,6 +109,21 @@ def _ticket16() -> dict:
     }
 
 
+def _v2_calendar() -> dict:
+    return {
+        "schema": "development-holdout-calendar/v2",
+        "policy": "calendar-slice-from-walk-forward-fold-geometry/v2",
+        "geometry": {
+            "training_months": 22,
+            "rolling_folds": 4,
+            "test_months": 3,
+            "development_months": 34,
+            "holdout_months": 10,
+            "source_months": 44,
+        },
+    }
+
+
 def test_dsr_fails_closed_and_counts_unique_inspected_trials_from_full_ledger() -> None:
     result = evaluate_search_family_dsr(
         _job(), candidate_ordinal=0, ticket16_artifact=_ticket16()
@@ -121,7 +136,7 @@ def test_dsr_fails_closed_and_counts_unique_inspected_trials_from_full_ledger() 
     # independent inspected economic results.
     assert result["nonduplicated_trial_count"] == 2
     assert result["dsr_probability"] is None
-    assert any("primary rolling path" in reason for reason in result["blockers"])
+    assert any("calendar is stale" in reason for reason in result["blockers"])
     assert any("cross-research performance-selection exposure" in reason for reason in result["blockers"])
 
 
@@ -182,31 +197,89 @@ def test_incomplete_ledger_cannot_be_used() -> None:
 
 
 def test_daily_dsr_path_reconciles_every_fold_and_rejects_duplicate_days() -> None:
-    start = datetime(2023, 1, 1, tzinfo=timezone.utc)
+    start = datetime(2023, 4, 1, tzinfo=timezone.utc)
     folds = []
-    for fold in range(8):
-        daily = [
-            {
-                "date": (start + timedelta(days=fold * 4 + day)).date().isoformat(),
-                "return": "0.001",
-            }
-            for day in range(4)
-        ]
+    for fold in range(4):
+        month_index = start.year * 12 + start.month - 1 + fold * 3
+        fold_start = datetime(month_index // 12, month_index % 12 + 1, 1, tzinfo=timezone.utc)
+        end_index = month_index + 3
+        fold_end = datetime(end_index // 12, end_index % 12 + 1, 1, tzinfo=timezone.utc)
+        day_count = (fold_end - fold_start).days
+        daily = [{
+            "date": (fold_start + timedelta(days=day)).date().isoformat(),
+            "return": "0.001",
+        } for day in range(day_count)]
         folds.append({
             "path": "rolling_primary",
             "test": {
-                "start": (start + timedelta(days=fold * 4)).isoformat(),
-                "end_exclusive": (start + timedelta(days=(fold + 1) * 4)).isoformat(),
+                "start": fold_start.isoformat(),
+                "end_exclusive": fold_end.isoformat(),
             },
             "results": {
                 "daily_flow_adjusted_returns": daily,
-                "flow_adjusted_return": "0.004",
+                "flow_adjusted_return": str(day_count * 0.001),
             },
         })
-    artifact = {"evidence": {"folds": folds}}
-    assert daily_dsr_inputs(artifact) == [0.001] * 32
+    artifact = {"evidence": {"data_window_contract": _v2_calendar(), "folds": folds}}
+    assert daily_dsr_inputs(artifact) == pytest.approx(
+        [0.001] * sum(len(fold["results"]["daily_flow_adjusted_returns"]) for fold in folds)
+    )
     folds[1]["results"]["daily_flow_adjusted_returns"][0]["date"] = folds[0]["results"]["daily_flow_adjusted_returns"][-1]["date"]
     with pytest.raises(ValueError, match="duplicate or missing dates"):
+        daily_dsr_inputs(artifact)
+
+
+def test_daily_dsr_rejects_v1_or_stale_calendar_evidence() -> None:
+    artifact = {
+        "artifact_kind": "ticket16-standalone-development/v1",
+        "evidence": {"folds": []},
+    }
+    with pytest.raises(ValueError, match="calendar is stale"):
+        daily_dsr_inputs(artifact)
+
+
+def test_daily_dsr_rejects_stale_48_12_geometry() -> None:
+    stale = _v2_calendar()
+    stale["geometry"] = {
+        "training_months": 24,
+        "rolling_folds": 8,
+        "test_months": 3,
+        "development_months": 48,
+        "holdout_months": 12,
+        "source_months": 60,
+    }
+    with pytest.raises(ValueError, match="calendar is stale"):
+        daily_dsr_inputs({"evidence": {"data_window_contract": stale, "folds": []}})
+
+
+def test_daily_dsr_rejects_truncated_fold_returns() -> None:
+    start = datetime(2023, 4, 1, tzinfo=timezone.utc)
+    folds = []
+    for index in range(4):
+        month_index = start.year * 12 + start.month - 1 + index * 3
+        fold_start = datetime(month_index // 12, month_index % 12 + 1, 1, tzinfo=timezone.utc)
+        end_index = month_index + 3
+        fold_end = datetime(end_index // 12, end_index % 12 + 1, 1, tzinfo=timezone.utc)
+        days = (fold_end - fold_start).days - (1 if index == 0 else 0)
+        daily = [{
+            "date": (fold_start + timedelta(days=day)).date().isoformat(),
+            "return": "0.001",
+        } for day in range(days)]
+        folds.append({
+            "path": "rolling_primary",
+            "test": {"start": fold_start.isoformat(), "end_exclusive": fold_end.isoformat()},
+            "results": {
+                "daily_flow_adjusted_returns": daily,
+                "flow_adjusted_return": str(len(daily) * 0.001),
+            },
+        })
+    artifact = {
+        "evidence": {
+            "data_window_contract": _v2_calendar(),
+            "folds": folds,
+        }
+    }
+    with pytest.raises(ValueError, match="full three-month test fold"):
         daily_dsr_inputs(artifact)
 
 

@@ -1,5 +1,13 @@
 # 18 — Select adaptive candidates with bounded search and Studio handoff
 
+## Ticket 118 calendar supersession
+
+New campaign candidate selection must consume Ticket 16/17 evidence identified
+under Ticket 118's 34-month development and 10-month reserved interval within a
+44-month source calendar (22-month initial training, four 3-month test folds).
+Previously produced 48/12-era evidence remains historical and cannot be
+relabelled as conforming to the new method identity.
+
 **What to build:** Implement the minimum deterministic, evidence-safe candidate-selection procedure after Ticket 17. Search only the approved adaptive parameters on development evidence, apply Ticket 16/17 hard gates, account for every trial, correct for multiple testing, and produce one backend-owned candidate-selection artifact that the Studio can explain and hand off to Ticket 20. Defer sophisticated Sobol exploration, local plateau neighborhoods, and broad optimization heuristics until they are separately justified.
 
 **Blocked by:** 17 — Prove symbol, regime and adverse-execution robustness.

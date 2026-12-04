@@ -16,9 +16,9 @@ from gridlab.core.models import Candle
 from gridlab.research.execution_identity import execution_configuration_identity
 
 
-SOURCE_START = datetime(2020, 1, 1, tzinfo=timezone.utc)
-DEVELOPMENT_END = datetime(2024, 1, 1, tzinfo=timezone.utc)
-SOURCE_END = datetime(2025, 1, 1, tzinfo=timezone.utc)
+SOURCE_START = datetime(2023, 4, 1, tzinfo=timezone.utc)
+DEVELOPMENT_END = datetime(2026, 2, 1, tzinfo=timezone.utc)
+SOURCE_END = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
 def _monthly_development_records() -> list[Candle]:

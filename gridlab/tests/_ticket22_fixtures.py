@@ -16,7 +16,11 @@ from gridlab.api.canonical_translation import characterize_legacy_backtest
 from gridlab.canonical._identity import content_identity
 from gridlab.canonical.adaptation import AdaptationState, EvidenceQuality, PriorDecisionEvidence
 from gridlab.canonical.events import CanonicalEvent, DomainTime
-from gridlab.canonical.initial_epoch import BootstrapEvidence, PlanAdmissionContext
+from gridlab.canonical.initial_epoch import (
+    BootstrapEvidence,
+    PlanAdmissionContext,
+    derive_initial_epoch,
+)
 from gridlab.canonical.operator_controls import InventoryBasis
 from gridlab.canonical.safety import (
     CapitalCommitmentFacts,
@@ -44,11 +48,22 @@ def exact(value: str, kind: str = "quote_quantity") -> ExactDecimal:
 
 
 def active_fixture():
-    return characterize_legacy_backtest(
+    legacy = characterize_legacy_backtest(
         symbol="BTCEUR",
         decision_time=DomainTime(datetime(2025, 1, 2, 0, 0, tzinfo=UTC)),
         quality=EvidenceQuality.ADMITTED,
     )
+    active = derive_initial_epoch(
+        configuration=legacy.configuration,
+        observation=legacy.observation,
+        decision_time=legacy.event.received_time,
+        activation_price=legacy.observation.reference_price,
+        derivation_causation_id=legacy.event.event_id,
+        venue_rules=legacy.epoch.venue_rules,
+        bootstrap_evidence=BootstrapEvidence.incomplete(),
+    )
+    assert active.epoch is not None
+    return replace(legacy, epoch=active.epoch)
 
 
 def safety(*, clock: ClockEvidence | None = None) -> object:
