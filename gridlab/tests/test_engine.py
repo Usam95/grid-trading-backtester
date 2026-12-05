@@ -92,6 +92,20 @@ def test_spot_long_and_futures_short_bootstrap_configs_remain_valid():
     assert futures_short.bootstrap.side is PositionSide.SHORT
 
 
+def test_futures_short_bootstrap_still_emits_a_bootstrap_sell_fill():
+    result = BacktestEngine(
+        _cfg(
+            market_type=MarketType.FUTURES,
+            bootstrap=BootstrapConfig(base_fraction=0.5, side=PositionSide.SHORT),
+        )
+    ).run(ds(make_candles([100.0, 100.0])), SeedOnceStrategy([]))
+
+    assert len(result.fills) == 1
+    assert result.fills[0].reason == "bootstrap"
+    assert result.fills[0].side is Side.SELL
+    assert result.fills[0].qty == pytest.approx(5.0)
+
+
 def test_buy_limit_fills_next_bar_conservative():
     # Price path: 100 (seed), then dips to 95 on bar 1.
     candles = make_candles([100.0, 95.0, 96.0])
