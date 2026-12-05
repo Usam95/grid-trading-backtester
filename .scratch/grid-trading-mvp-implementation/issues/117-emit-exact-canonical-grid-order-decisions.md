@@ -8,7 +8,7 @@
 
 **Blocks:** 108 — Implement isolated ENGINEERING_PAPER runtime, specifically C intent parity, production order placement, accepted-order processing, and Paper economic effects. Ticket 108's existing non-economic connector, context, and recovery work may continue independently.
 
-**Status:** resolved (feature branch; integration pending)
+**Status:** resolved (feature branch tip `fe44259` is in `main` history at `399fbf9`)
 
 ## Why this ticket exists
 

@@ -41,3 +41,15 @@ To publish, create the appropriate file under `.scratch/<effort-slug>/`. To fetc
 - **Frontier:** open, unblocked, unclaimed children in numeric order.
 - **Claim:** change `Status: open` to `Status: claimed` before work.
 - **Resolve:** append `## Answer`, set `Status: resolved`, and add a gist/link under the map's `## Decisions so far`.
+
+## Current branch and worktree policy
+
+`main` is the canonical baseline and representative branch. The former
+`codex/regime-aware-research-studio-migration` integration branch is closed and
+must not be used as a base or merge target.
+
+For a ticket, create one dedicated `codex/ticket-NN-*` feature branch and
+worktree from the current `main` tip after all blockers are resolved. Keep
+implementation off `main`; merge the reviewed, verified feature branch back to
+`main`. Ensure the selected issue Markdown is available in that worktree when
+it is untracked at the main tip, and preserve unrelated user changes.

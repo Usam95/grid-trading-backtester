@@ -540,7 +540,7 @@ status snapshot above are authoritative for today’s frontier.
 - [Ticket 61 — Prove parity and retire replaced Research routes](issues/61-migration-parity-retirement.md) — resolved with the user-approved Search limitation; Classic parity and capacity qualification were waived, and the capacity guard remains fail-closed.
 - [Ticket 112 — Align canonical paired-cycle obligations with venue-accepted rung prices](issues/112-align-canonical-paired-cycle-obligations-with-venue-accepted-rung-prices.md) — **resolved and integrated** at `095d9c8f7108b1c950557599f0376d97901f5e64`. The possible archive-wide holdout-summary exposure is transferred to Ticket 114 and is not a Ticket 112 blocker.
 - [Ticket 115 — Preserve side-specific activation-rung prices in canonical grid plans](issues/115-preserve-side-specific-activation-rung-prices.md) — resolved after local integration and operator closeout; follows Ticket 112 and supplies Ticket 108's accepted-order price contract. The exact plan retains directional prices and v1 replay remains frozen where needed. Ticket 108 still owns its online order producer and economic persistence.
-  - [Ticket 117 — Emit exact canonical grid order decisions for historical and online execution](issues/117-emit-exact-canonical-grid-order-decisions.md) — resolved on the isolated feature branch at `ba392581ffcc36a54db79ca395686f3a961e6d64`, pending integration review. The additive exact producer and opt-in historical adapter cover initial and full-cycle decisions, canonical adaptation/transition safety, and direct producer parity. Ticket 108 still owns actual online-runtime consumption and parity before Paper effects, plus SQLite economic recovery.
+  - [Ticket 117 — Emit exact canonical grid order decisions for historical and online execution](issues/117-emit-exact-canonical-grid-order-decisions.md) — resolved on the isolated feature branch at `ba392581ffcc36a54db79ca395686f3a961e6d64`; its feature branch tip `fe44259` is in the current `main` history. The additive exact producer and opt-in historical adapter cover initial and full-cycle decisions, canonical adaptation/transition safety, and direct producer parity. Ticket 108 still owns actual online-runtime consumption and parity before Paper effects, plus SQLite economic recovery.
 - [Ticket 113 — Preserve walk-forward parameter-selection and evaluation integrity](issues/113-preserve-walk-forward-parameter-selection-and-evaluation-integrity.md) — resolved and locally integrated at `201fb11d2729a26b452fc655fafcdece5e8abea6`; implementation commits `2a65cf7b9ef24f2934630c123a6625436862fd2b` and `1a0caf7`.
 - [Ticket 114 — Prevent historically exposed ranges from qualifying as unseen holdouts](issues/114-prevent-reuse-of-historically-exposed-range-as-unseen-holdout.md) — ready-for-human proposal only; now records the Ticket 112 legacy audit-summary exposure as unverified metadata. It depends on resolved Tickets 101 and 103, blocks no current ticket, and is separate from approved corrective work.
 
@@ -726,19 +726,46 @@ commit, acceptance criteria, focused verification, non-goals, and completion
 report. Start a fresh task/context for each ticket and invoke the `implement`
 workflow with the complete ticket path.
 
-### Branch and merge policy for Tickets 52–67
+### Historical branch and merge policy for Tickets 52–67
 
-`codex/regime-aware-research-studio-migration` is the integration branch. No
-ticket is implemented directly on it. Each ticket declares one exact
-`codex/ticket-NN-*` feature branch and commit message in its own file.
+Tickets 52–67 used `codex/regime-aware-research-studio-migration` as their
+integration branch. That branch is closed; this historical record does not
+govern current ticket work.
 
-The agent creates its feature branch from the integration branch only after all
-blockers are merged. It commits only ticket-owned changes and reports the branch,
-commit SHA, verification, warnings, and next frontier. The integration branch is
-updated with `git merge --no-ff` only after the ticket is complete and reviewed.
-When agents run concurrently, use separate worktrees and perform merges from the
-dedicated integration worktree; a feature worktree must not try to check out an
-integration branch that is already checked out elsewhere. If a parallel sibling
-lands first, merge the updated integration branch into the remaining feature
-branch and rerun affected tests before integration.
+### Current branch and worktree policy
+
+`main` is the canonical baseline and representative branch for the system. For
+each ticket, create one dedicated `codex/ticket-NN-*` feature branch and
+worktree from the current `main` tip after all blockers are resolved. Keep
+implementation off `main`; after focused verification and review, merge the
+feature branch back into `main`. Do not use the closed integration branch as a
+base or merge target. Ensure the selected issue Markdown is present in the
+feature worktree when it is untracked at the main tip, and preserve unrelated
+user changes.
+
+## Canonical replay/accounting verification follow-up — Tickets 119–126
+
+The external canonical replay review was independently checked against local
+`main` at `399fbf9a5879e25309c69c2be486e634ff4f76e0`. Ticket 100 had already
+fixed the seed-eligibility and latency-transform findings. The remaining
+confirmed issues were split by independently mergeable fix; the unverified
+conservative stop-gap and reduce-only venue-quantization policies remain owner
+decisions. No production code was changed during this verification.
+
+### Ticket sequence and blockers
+
+- [Ticket 119 — Prevent global exits from overselling Spot holdings](issues/119-prevent-spot-exit-oversells.md) — `ready-for-human`; blocked by 123 for the partial-order reservation update if exit-priority Option A is selected.
+- [Ticket 120 — Reject short bootstrap configuration for Spot](issues/120-reject-short-spot-bootstrap.md) — `ready-for-agent`; independent Spot config guard.
+- [Ticket 121 — Deliver optimistic resting-order fills to the next strategy decision](issues/121-deliver-optimistic-resting-fills.md) — `ready-for-agent`; independent engine-loop correction.
+- [Ticket 122 — Pair cumulative partial grid fills](issues/122-pair-cumulative-partial-grid-fills.md) — `ready-for-agent`; partial buy slices must remain paired.
+- [Ticket 123 — Release reservations for partially filled orders](issues/123-release-partial-order-reservations.md) — `ready-for-agent`; updates reservation before the next strategy decision and unblocks Ticket 119's safe reservation restoration.
+- [Ticket 124 — Reject invalid OHLC at the engine input boundary](issues/124-reject-invalid-ohlc-engine-input.md) — `ready-for-agent`; split from CR-06 identity work.
+- [Ticket 125 — Describe `take_profit_frac` as a global exit](issues/125-correct-global-take-profit-description.md) — `ready-for-agent`; Studio declaration correction.
+- [Ticket 126 — Correct market-order reference-price documentation](issues/126-correct-market-order-reference-docstring.md) — `ready-for-agent`; documentation-only.
+
+Ticket 119's implementation waits for both the owner decision and Ticket 123;
+Tickets 120–126 are otherwise independent. Ticket 100 AC3 remains the owner of
+execution-identity default normalization and semantics versioning, and Ticket
+100 AC7 owns the later evidence-impact record. CR-08 is the final gate after
+economic fixes; it must not scan `.studio` or access the locked holdout.
 

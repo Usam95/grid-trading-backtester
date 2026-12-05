@@ -163,6 +163,22 @@ Use the default triage labels from `docs/agents/triage-labels.md`:
 `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and
 `wontfix`.
 
+## Branch and worktree policy
+
+`main` is the canonical baseline and representative branch for the system. The
+former `codex/regime-aware-research-studio-migration` integration branch is
+closed; do not use it as a base or merge target.
+
+For each ticket implementation, start from the current `main` tip after its
+blockers are resolved. Create a dedicated `codex/ticket-NN-*` feature branch and
+worktree. Do not implement directly on `main`. Complete focused verification
+and review, then merge the feature branch back into `main` from the main
+worktree.
+
+When a ticket or map exists only as untracked Markdown in another worktree,
+ensure the relevant issue file is available in the feature worktree without
+overwriting or carrying unrelated user changes.
+
 ## Verification commands
 
 Verification must be proportional to the change. Token, compute, and elapsed-time
