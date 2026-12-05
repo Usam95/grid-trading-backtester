@@ -1,15 +1,28 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
-from backend.research_candidate_decision import decide_search_candidates
+from backend.panel_robustness_jobs import (
+    PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+    TICKET17_ANALYSIS_INPUT_CONTRACT_SCHEMA,
+    TICKET17_DEVELOPMENT_DERIVATION_POLICY,
+)
+from backend.research_candidate_decision import (
+    TICKET118_DEVELOPMENT_END,
+    TICKET118_SOURCE_END,
+    TICKET118_SOURCE_START,
+    _ticket17_reasons,
+    decide_search_candidates,
+)
 from backend.research_performance_exposure import (
     PerformanceInspection,
     build_performance_exposure_ledger,
 )
 from backend.schemas import ResearchSearchJob
+from gridlab.canonical._identity import content_identity
 
 
 def _job() -> ResearchSearchJob:
@@ -94,6 +107,8 @@ def _evidence(job: ResearchSearchJob, ordinal: int):
     ticket16 = {
         "artifact_kind": "ticket16-standalone-development/v1",
         **common,
+        "selection_id": "selection-a",
+        "development_interval_policy": "ticket16-production-strict-snapshot/v1",
         "execution_configuration_identity": f"ticket16-execution-{ordinal}",
         "data_role": "development",
         "evidence": {
@@ -139,6 +154,8 @@ def _evidence(job: ResearchSearchJob, ordinal: int):
                 for _ in range(4)
             ],
             "data_window_contract": {
+                "symbol": "BTCEUR",
+                "interval": "1m",
                 "development": {
                     "dataset_identity": "derived-dataset-a",
                     "range_identity": "derived-range-a",
@@ -166,11 +183,320 @@ def _development():
     return {
         "project_id": "project-a",
         "role": "strict_replay",
+        "selection_id": "selection-a",
+        "source_dataset_id": "archive-dataset-a",
+        "symbol": "BTCEUR",
         "source_dataset_identity": "dataset-a",
         "source_range_identity": "range-a",
         "derived_dataset_identity": "derived-dataset-a",
         "derived_range_identity": "derived-range-a",
     }
+
+
+def _bound_ticket17(job: ResearchSearchJob, ordinal: int):
+    trial = job.trials[ordinal]
+    source_start = TICKET118_SOURCE_START.isoformat()
+    development_end = TICKET118_DEVELOPMENT_END.isoformat()
+    source_end = TICKET118_SOURCE_END.isoformat()
+    symbol = "BTCEUR"
+    calendar_identity = "ticket17-calendar-a"
+    archive_dataset_id = "archive-dataset-a"
+    manifest_identity = "manifest-a"
+    partition_identities = ["partition-a"]
+    analysis_source_identity = content_identity(
+        "panel-source-dataset/v1",
+        {
+            "symbol": symbol,
+            "dataset_id": archive_dataset_id,
+            "manifest_identity": manifest_identity,
+            "partition_identities": partition_identities,
+        },
+    )
+    analysis_source_range_identity = content_identity(
+        "panel-source-range/v1",
+        {
+            "dataset_identity": analysis_source_identity,
+            "source_interval": "1m",
+            "start": TICKET118_SOURCE_START,
+            "end": TICKET118_DEVELOPMENT_END,
+        },
+    )
+    resampling_contract = {
+        "source_interval": "1m",
+        "target_interval": "1d",
+        "algorithm": "ohlcv_utc_bucket_aggregation",
+        "algorithm_version": "v1",
+        "aggregation_boundary": "utc_day_start",
+        "aggregation_timezone": "UTC",
+        "window_start": source_start,
+        "window_end": development_end,
+        "source_window_end": source_end,
+        "calendar_identity": calendar_identity,
+    }
+    analysis = {
+        "schema": TICKET17_ANALYSIS_INPUT_CONTRACT_SCHEMA,
+        "symbol": symbol,
+        "source_dataset_id": archive_dataset_id,
+        "source_manifest_identity": manifest_identity,
+        "source_partition_identities": partition_identities,
+        "source_dataset_identity": analysis_source_identity,
+        "source_range_identity": analysis_source_range_identity,
+        "resampled_series_dataset_identity": "daily-series-a",
+        "resampled_series_range_identity": "daily-range-a",
+        "resampled_series_sequence_identity": "daily-sequence-a",
+        "source_interval": "1m",
+        "target_interval": "1d",
+        "algorithm": "ohlcv_utc_bucket_aggregation",
+        "algorithm_version": "v1",
+        "aggregation_boundary": "utc_day_start",
+        "aggregation_timezone": "UTC",
+        "resampling_contract_identity": content_identity(
+            "panel-resampling-contract/v1", resampling_contract
+        ),
+        "resampling_contract": resampling_contract,
+        "calendar_identity": calendar_identity,
+    }
+    symbol_contract = {
+        "symbol": symbol,
+        "source_origin_identity": archive_dataset_id,
+        "interval": "1d",
+        "derivation_policy": TICKET17_DEVELOPMENT_DERIVATION_POLICY,
+        "source": {
+            "start": source_start,
+            "end_exclusive": source_end,
+            "records_scope": "development_only",
+        },
+        "development": {
+            "start": source_start,
+            "end_exclusive": development_end,
+            "dataset_identity": "daily-development-a",
+            "range_identity": "daily-development-range-a",
+        },
+        "development_snapshot": {
+            "start": source_start,
+            "end_exclusive": development_end,
+            "dataset_identity": "daily-series-a",
+            "range_identity": "daily-range-a",
+            "sequence_identity": "daily-sequence-a",
+        },
+        "source_dataset_identity": "daily-series-a",
+        "source_range_identity": "daily-range-a",
+        "source_sequence_identity": "daily-sequence-a",
+        "analysis_input_contract": analysis,
+    }
+    ticket17 = {
+        "job_status": "COMPLETED",
+        "sealed": True,
+        "data_window_contract": symbol_contract,
+        "binding": {
+            "project_id": job.project_id,
+            "search_job_id": job.id,
+            "trial_ordinal": ordinal,
+            "search_family_identity": job.preview.family_identity,
+            "candidate_configuration_identity": trial.configuration_identity,
+            "engine_configuration_identity": trial.engine_configuration_identity,
+            "selection_id": "selection-a",
+            "source_dataset_id": archive_dataset_id,
+            "source_dataset_identity": "dataset-a",
+            "source_range_identity": "range-a",
+            "symbol": symbol,
+            "calendar_identity": calendar_identity,
+            "producer_identity": PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+            "request_start": source_start,
+            "request_end_exclusive": development_end,
+            "analysis_interval": "1d",
+            "analysis_input_contract": analysis,
+            "data_window_contract": symbol_contract,
+            "development_dataset_identity": "daily-development-a",
+            "development_range_identity": "daily-development-range-a",
+        },
+        "artifact": {
+            "schema": "panel-regime-adverse-evidence/v1",
+            "identity": {
+                "artifact_id": "sealed-panel-artifact-a",
+                "execution_configuration_identity": "ticket17-execution-a",
+                "development_dataset_identity": "daily-development-a",
+            },
+            "data_window_contracts": {symbol: symbol_contract},
+            "methodology": {
+                "candidate_configuration_identity": trial.configuration_identity,
+                "development_search": {
+                    "search_family_identity": job.preview.family_identity,
+                    "candidate_configuration_identity": trial.configuration_identity,
+                },
+                "evidence_binding": {
+                    "execution_configuration_identity": "ticket17-execution-a",
+                    "development_dataset_identity": "daily-development-a",
+                },
+            },
+            "provenance": {"computed": True, "unverified_sections": []},
+        },
+    }
+    ticket16 = {
+        "artifact_kind": "ticket16-standalone-development/v1",
+        "development_dataset_identity": "derived-dataset-a",
+        "development_range_identity": "derived-range-a",
+        "evidence": {
+            "data_window_contract": {
+                "source": {
+                    "start": source_start,
+                    "end_exclusive": source_end,
+                },
+                "development": {
+                    "start": source_start,
+                    "end_exclusive": development_end,
+                },
+            }
+        },
+    }
+    development = {
+        **_development(),
+        "selection_id": "selection-a",
+        "source_dataset_id": archive_dataset_id,
+        "symbol": symbol,
+        "calendar_identity": calendar_identity,
+        "project_request_boundaries": {
+            "start": source_start,
+            "end_exclusive": development_end,
+        },
+        "request_boundaries": {
+            "source_start": source_start,
+            "development_start": source_start,
+            "development_end_exclusive": development_end,
+            "source_end_exclusive": source_end,
+        },
+    }
+    return ticket17, ticket16, development
+
+
+def test_distinct_strict_and_daily_identities_can_pass_candidate_binding_policy(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Synthetic gates and economics prove policy eligibility only, not profitability."""
+    import backend.research_candidate_decision as policy
+
+    job = _job()
+    t17_by_trial = {}
+    t16_by_trial = {}
+    development = None
+    for trial in job.trials:
+        t17_by_trial[trial.ordinal], t16_by_trial[trial.ordinal], development = (
+            _bound_ticket17(job, trial.ordinal)
+        )
+    assert development is not None
+    evidence = {
+        trial.ordinal: {
+            "ticket16": {
+                **_evidence(job, trial.ordinal)["ticket16"],
+                "selection_id": "selection-a",
+                "development_interval_policy": "ticket16-production-strict-snapshot/v1",
+                "evidence": {
+                    **_evidence(job, trial.ordinal)["ticket16"]["evidence"],
+                    "data_window_contract": {
+                        **t16_by_trial[trial.ordinal]["evidence"]["data_window_contract"],
+                        "symbol": "BTCEUR",
+                        "interval": "1m",
+                        "development": {
+                            **t16_by_trial[trial.ordinal]["evidence"]["data_window_contract"]["development"],
+                            "dataset_identity": "derived-dataset-a",
+                            "range_identity": "derived-range-a",
+                        },
+                    },
+                },
+            },
+            "ticket17": t17_by_trial[trial.ordinal],
+        }
+        for trial in job.trials
+    }
+    monkeypatch.setattr(policy, "_ticket16_gate_passes", lambda *_: (True, "synthetic pass"))
+    monkeypatch.setattr(
+        policy,
+        "evaluate_search_family_dsr",
+        lambda *_args, **_kwargs: {
+            "blockers": [],
+            "nonduplicated_trial_count": 2,
+            "family_trial_count": 2,
+            "eligible": True,
+        },
+    )
+    monkeypatch.setattr(
+        policy,
+        "evaluate_gate_matrix",
+        lambda _artifact: [
+            SimpleNamespace(
+                name="synthetic_economic_gates",
+                status="PASSED",
+                reason="synthetic test fixture",
+            )
+        ],
+    )
+    monkeypatch.setattr(policy, "missing_ranking_metrics", lambda _trial: [])
+
+    result = decide_search_candidates(job, evidence, development)
+
+    assert result["decision_status"] == "ELIGIBLE"
+    assert [candidate["ordinal"] for candidate in result["eligible_candidates"]]
+    assert all(
+        candidate["eligible"]
+        for candidate in result["eligible_candidates"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_reason"),
+    [
+        ("wrong_symbol", "proposed symbol"),
+        ("missing_contract", "versioned per-symbol analysis-input contract is missing"),
+        ("changed_source", "selected archive dataset"),
+        ("changed_calendar", "candidate calendar"),
+        ("changed_configuration", "candidate_configuration_identity"),
+        ("changed_trial", "trial_ordinal does not match"),
+        ("changed_derivation", "resampling policy identity"),
+        ("stale_schema", "contract version is stale"),
+        ("stale_producer", "producer"),
+    ],
+)
+def test_ticket17_binding_negative_controls_fail_closed(
+    mutation: str, expected_reason: str
+):
+    job = _job()
+    trial = job.trials[0]
+    ticket17, ticket16, development = _bound_ticket17(job, trial.ordinal)
+    if mutation == "wrong_symbol":
+        proposed_symbol = "ETHEUR"
+    else:
+        proposed_symbol = "BTCEUR"
+        if mutation == "missing_contract":
+            ticket17["binding"].pop("analysis_input_contract")
+        elif mutation == "changed_source":
+            ticket17["binding"]["analysis_input_contract"][
+                "source_dataset_id"
+            ] = "other-archive"
+        elif mutation == "changed_calendar":
+            ticket17["binding"]["calendar_identity"] = "other-calendar"
+        elif mutation == "changed_configuration":
+            ticket17["binding"]["candidate_configuration_identity"] = "other-config"
+        elif mutation == "changed_trial":
+            ticket17["binding"]["trial_ordinal"] = 9
+        elif mutation == "changed_derivation":
+            ticket17["binding"]["analysis_input_contract"][
+                "resampling_contract"
+            ]["algorithm"] = "other-resampling-algorithm"
+        elif mutation == "stale_schema":
+            ticket17["binding"]["analysis_input_contract"]["schema"] = "ticket17-analysis-input/v0"
+        elif mutation == "stale_producer":
+            ticket17["binding"]["producer_identity"] = "gridlab/ticket-59/development-only-panel-robustness-job/v8"
+
+    reasons = _ticket17_reasons(
+        ticket17,
+        job=job,
+        trial=trial,
+        development=development,
+        ticket16=ticket16,
+        symbol=proposed_symbol,
+        calendar_identity=development["calendar_identity"],
+    )
+    assert any(expected_reason in reason for reason in reasons), reasons
 
 
 def test_known_prior_inspections_increase_count_without_granting_eligibility():

@@ -26,6 +26,7 @@ from backend.schemas import (
 )
 from backend.studio_panels import studio_production_panel_repository
 from backend.studio_runs import SqliteStudioRunStore, studio_run_store
+from backend.panel_robustness_jobs import PANEL_ROBUSTNESS_JOB_CODE_IDENTITY
 from gridlab.research.holdout_exposure import (
     ExposureCoverage,
     ExposureRange,
@@ -660,11 +661,14 @@ def test_candidate_get_reports_preparation_readiness_from_resolved_backend_evide
     selection = SimpleNamespace(
         selection_id="selection-get",
         project_id="project-get",
+        dataset_id="archive-data-get",
         role="strict_replay",
         strict_replay_readiness="ready",
         dataset_identity="source-data",
         range_identity="source-range",
         symbol="TESTEUR",
+        requested_start=datetime(2023, 4, 1, tzinfo=timezone.utc),
+        requested_end=datetime(2026, 12, 1, tzinfo=timezone.utc),
     )
     trial = ResearchSearchTrial(
         ordinal=0,
@@ -702,6 +706,19 @@ def test_candidate_get_reports_preparation_readiness_from_resolved_backend_evide
         "development_range_identity": "dev-range",
         "evidence": {"invariants": {"accounting": {"passed": True}}},
     }
+    analysis_contract = {
+        "schema": "ticket17-analysis-input/v1",
+        "symbol": "TESTEUR",
+        "calendar_identity": "calendar-get",
+    }
+    symbol_contract = {
+        "symbol": "TESTEUR",
+        "development": {
+            "dataset_identity": "dev-dataset",
+            "range_identity": "dev-range",
+        },
+        "analysis_input_contract": analysis_contract,
+    }
     panel_artifact = {
         "schema": "panel-regime-adverse-evidence/v1",
         "identity": {
@@ -709,12 +726,7 @@ def test_candidate_get_reports_preparation_readiness_from_resolved_backend_evide
             "execution_configuration_identity": "exec-get",
             "development_dataset_identity": "dev-dataset",
         },
-        "data_window_contract": {
-            "development": {
-                "dataset_identity": "dev-dataset",
-                "range_identity": "dev-range",
-            }
-        },
+        "data_window_contracts": {"TESTEUR": symbol_contract},
         "provenance": {"computed": True},
         "adverse_execution": {"fixture_backed": False},
         "invariants": {"accounting": {"passed": True}},
@@ -723,16 +735,25 @@ def test_candidate_get_reports_preparation_readiness_from_resolved_backend_evide
         project_id="project-get",
         job_id="search-get",
         candidate_ordinal=0,
+        result_id="result-get",
         candidate_configuration_identity="config-get",
         engine_configuration_identity="engine-get",
         dataset_identity="source-data",
         range_identity="source-range",
+        calendar_identity="calendar-get",
+        producer_identity=PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
         fold_selection=SimpleNamespace(search_family_identity=family),
     )
     panel_job = SimpleNamespace(
         status="COMPLETED",
         result=panel_artifact,
-        request=SimpleNamespace(candidate_binding=binding),
+        request=SimpleNamespace(
+            candidate_binding=binding,
+            dataset_id="archive-data-get",
+            start=selection.requested_start,
+            end=selection.requested_end,
+            analysis_interval="1d",
+        ),
     )
     store.get_research_search_job = lambda _: job
     store.latest_panel_robustness_job_by_cache_key = lambda _: panel_job

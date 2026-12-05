@@ -1286,7 +1286,7 @@ def test_ticket59_panel_identity_cannot_reuse_ticket46_full_window_cache(
     ticket46_identity = identity_for(resolved)
 
     assert development_only_identity.code == (
-        "gridlab/ticket-59/development-only-panel-robustness-job/v8"
+        "gridlab/ticket-59/development-only-panel-robustness-job/v9"
     )
     assert development_only_identity.cache_key != ticket46_identity.cache_key
 
@@ -1339,6 +1339,23 @@ def test_ticket102_reduced_scale_panel_route_binds_different_real_configurations
         "provenance"
     ]["unverified_sections"]
     assert second_artifact["provenance"]["computed"] is True
+    proposed_contract = first_artifact["data_window_contracts"]["BTCEUR"]
+    analysis_contract = proposed_contract["analysis_input_contract"]
+    assert analysis_contract["schema"] == "ticket17-analysis-input/v1"
+    assert analysis_contract["symbol"] == "BTCEUR"
+    assert analysis_contract["source_dataset_id"] == _dataset_id("BTCEUR")
+    assert analysis_contract["source_manifest_identity"]
+    assert analysis_contract["source_partition_identities"]
+    assert proposed_contract["derivation_policy"] == (
+        "ticket17-production-analysis-calendar-slice/v2"
+    )
+    assert analysis_contract["resampled_series_dataset_identity"] == (
+        proposed_contract["development_snapshot"]["dataset_identity"]
+    )
+    assert analysis_contract["resampled_series_range_identity"] == (
+        proposed_contract["development_snapshot"]["range_identity"]
+    )
+    assert analysis_contract["resampling_contract_identity"]
     assert (
         first_artifact["identity"]["execution_configuration_identity"]
         != (second_artifact["identity"]["execution_configuration_identity"])
@@ -1356,6 +1373,391 @@ def test_ticket102_reduced_scale_panel_route_binds_different_real_configurations
         first_panel_returns,
         second_panel_returns,
     )
+
+
+def test_ticket129_real_ticket16_and_ticket17_reach_candidate_decision_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use actual reduced-scale producers, binding, route adapter, and decision policy."""
+    import copy
+
+    import backend.app as candidate_app
+    import backend.research_candidate_decision as candidate_policy
+    import backend.research_ticket16_producer as ticket16_producer
+    from backend.gridlab_runs import (
+        build_gridlab_run_configuration_preview,
+        build_gridlab_studio_configuration,
+        resolve_gridlab_dataset_selection,
+    )
+    from backend.research_configurations import build_record, build_review
+    from backend.research_data_selection import bind_data_selection, build_data_selection
+    from backend.schemas import (
+        GridLabRunRequest,
+        GridLabRunSubmissionSpec,
+        PanelRobustnessJob,
+        ResearchConfigurationPreviewRequest,
+        ResearchProject,
+        ResearchProjectReferences,
+        ResearchSearchDomain,
+        ResearchSearchRequest,
+        ResearchSearchTrial,
+        StudioDatasetBrowserEntry,
+    )
+    from backend.studio_analysis import DatasetAnalysisService
+    from backend.research_ticket16_producer import (
+        Ticket16CandidateIdentity,
+        build_ticket16_candidate_artifact,
+    )
+    from backend.studio_runs import SqliteStudioRunStore
+    from gridlab.data.binance_panel import load_production_snapshot_candles
+    from test_ticket57_results_workspace import _completed_trial, _search_job
+
+    source_start = datetime(2023, 4, 1, tzinfo=timezone.utc)
+    development_end = datetime(2023, 6, 1, tzinfo=timezone.utc)
+    source_end = datetime(2024, 4, 1, tzinfo=timezone.utc)
+    archive_root = tmp_path / "ticket129-archive"
+    _write_fixture_archive(archive_root, start=source_start, end=source_end)
+    archive_index_path = archive_root / "index.json"
+    archive_index = json.loads(archive_index_path.read_text(encoding="utf-8"))
+    for dataset in archive_index["datasets"]:
+        for partition in dataset["partitions"]:
+            manifest_path = archive_root / partition["manifest_path"]
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["source_kind"] = "monthly_archive"
+            manifest["manifest_sha256"] = _sha256_json(
+                {
+                    key: value
+                    for key, value in manifest.items()
+                    if key != "manifest_sha256"
+                }
+            )
+            manifest_path.write_text(
+                json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+            )
+            partition.update(manifest)
+            partition.update(
+                interval="1m",
+                source_kind="monthly_archive",
+                verification_status="verified",
+                manifest_identity=manifest["manifest_sha256"],
+            )
+            partition["quality"]["rows"] = partition["row_count"]
+    archive_index_path.write_text(
+        json.dumps(archive_index, indent=2) + "\n", encoding="utf-8"
+    )
+    repository = FixedRepository(archive_root)
+
+    # Keep the canonical panel and all gates. Only shrink the fold calendar for
+    # this integration fixture; production Ticket 118 dates are unchanged.
+    development_calendar = importlib.import_module(
+        "gridlab.research.development_holdout"
+    )
+    walk_forward = importlib.import_module("gridlab.research.walk_forward")
+    panel_module = importlib.import_module("gridlab.research.panel_robustness")
+    panel_jobs = importlib.import_module("backend.panel_robustness_jobs")
+    monkeypatch.setattr(ticket16_producer, "TRAIN_MONTHS", 1)
+    monkeypatch.setattr(ticket16_producer, "ROLLING_FOLDS", 1)
+    monkeypatch.setattr(ticket16_producer, "TEST_MONTHS", 1)
+    monkeypatch.setattr(development_calendar, "TRAIN_MONTHS", 1)
+    monkeypatch.setattr(development_calendar, "ROLLING_FOLDS", 1)
+    monkeypatch.setattr(development_calendar, "TEST_MONTHS", 1)
+    for module in (walk_forward, panel_module, panel_jobs):
+        monkeypatch.setattr(module, "TRAIN_MONTHS", 1)
+        monkeypatch.setattr(module, "ROLLING_FOLDS", 1)
+        monkeypatch.setattr(module, "TEST_MONTHS", 1)
+    monkeypatch.setattr(panel_module, "REQUIRED_MONTHS", 24)
+    monkeypatch.setattr(panel_jobs, "REQUIRED_MONTHS", 24)
+    monkeypatch.setattr(candidate_policy, "ROLLING_FOLDS", 1)
+    monkeypatch.setattr(candidate_policy, "TICKET118_SOURCE_START", source_start)
+    monkeypatch.setattr(candidate_policy, "TICKET118_DEVELOPMENT_END", development_end)
+    monkeypatch.setattr(candidate_policy, "TICKET118_SOURCE_END", source_end)
+    monkeypatch.setattr(
+        candidate_app, "studio_production_panel_repository", lambda: repository
+    )
+
+    project_id = "ticket129-project"
+    project_now = datetime(2026, 12, 5, tzinfo=timezone.utc)
+    project = ResearchProject(
+        id=project_id,
+        name="Ticket 129 real evidence binding",
+        revision=1,
+        lifecycle_state="completed",
+        resume_step="candidates",
+        created_at=project_now,
+        updated_at=project_now,
+    )
+    browser = DatasetAnalysisService(archive_root).datasets()
+    archive = repository.get()
+    browser_entry = next(
+        row for row in browser["datasets"] if row["symbol"] == "BTCEUR"
+    )
+    resolved_selection = resolve_gridlab_dataset_selection(
+        browser,
+        archive,
+        "BTCEUR",
+        source_start,
+        development_end,
+        strict_replay=True,
+    )
+    selection = build_data_selection(
+        project,
+        resolved_selection,
+        StudioDatasetBrowserEntry.model_validate(browser_entry),
+        role="strict_replay",
+        project_revision=2,
+        now=project_now,
+    )
+    project_with_data, stale = bind_data_selection(project, selection, now=project_now)
+    selection = selection.model_copy(update={"staled_dependencies": stale})
+
+    database = tmp_path / "ticket129-studio.sqlite3"
+    store = SqliteStudioRunStore(database)
+    try:
+        store.save_project(project)
+        store.bind_data_selection_atomic(
+            selection, project_with_data, expected_revision=project.revision
+        )
+
+        defaults = build_gridlab_studio_configuration()
+        base_review = build_review(
+            ResearchConfigurationPreviewRequest(values={}),
+            project_id=project_id,
+            selection=selection,
+        )
+        configuration = build_record(
+            project_with_data, base_review, now=project_now
+        )
+        configuration_project, _ = candidate_app.bind_configuration(
+            project_with_data, configuration, now=project_now
+        )
+        trial_values = dict(configuration.requested)
+        trial_values["grid.levels"] = 12
+        candidate_review = build_review(
+            ResearchConfigurationPreviewRequest(values=trial_values),
+            project_id=project_id,
+            selection=selection,
+        )
+        domain = ResearchSearchDomain(path="grid.levels", values=[12, 13])
+        run_request = GridLabRunRequest(
+            dataset_identity=selection.dataset_identity,
+            range_identity=selection.range_identity,
+            start=selection.requested_start,
+            end=selection.requested_end,
+            strict_replay=True,
+            spec=GridLabRunSubmissionSpec.model_validate(candidate_review.effective),
+        )
+        engine_identity = build_gridlab_run_configuration_preview(
+            run_request,
+            defaults,
+            symbol=selection.symbol,
+            base_asset=selection.base_asset,
+            quote_asset=selection.quote_asset,
+        ).effective_identity
+
+        trial_result = copy.deepcopy(_completed_trial(0).result)
+        trial_result["dataset"]["selection"]["dataset"].update(
+            symbol=selection.symbol,
+            dataset_id=selection.dataset_id,
+            quote_asset=selection.quote_asset,
+        )
+        trial_result["dataset"]["snapshot"].update(
+            symbol=selection.symbol,
+            dataset_id=selection.dataset_id,
+            dataset_identity=selection.dataset_identity,
+            base_asset=selection.base_asset,
+            quote_asset=selection.quote_asset,
+        )
+        trial_result["submitted_configuration"]["effective_identity"] = (
+            engine_identity
+        )
+        trial = ResearchSearchTrial(
+            ordinal=0,
+            parameters={"grid.levels": 12},
+            configuration_identity=str(candidate_review.configuration_identity),
+            planned_engine_configuration_identity=engine_identity,
+            engine_configuration_identity=engine_identity,
+            status="COMPLETED",
+            execution_state="executed",
+            hard_gate_state="PASSED",
+            ranking_eligible=True,
+            result=trial_result,
+        )
+        job = _search_job(
+            project_id,
+            job_id="ticket129-search",
+            trials=[trial],
+        )
+        family_identity = "ticket129-search-family"
+        preview = job.preview.model_copy(
+            update={
+                "project_revision": configuration_project.revision,
+                "configuration_identity": configuration.configuration_id,
+                "dataset_identity": selection.dataset_identity,
+                "range_identity": selection.range_identity,
+                "family_identity": family_identity,
+                "effective": base_review.effective,
+                "normalized_domains": [domain],
+                "search_parameters": {"grid.levels": [12, 13]},
+                "raw_combination_count": 2,
+                "evaluated_trial_budget": 1,
+                "generated_trial_count": 1,
+            }
+        )
+        identity = job.identity.model_copy(
+            update={
+                "configuration": configuration.configuration_id,
+                "dataset": selection.dataset_identity,
+                "range": selection.range_identity,
+                "family": family_identity,
+                "request": "ticket129-search-request",
+                "cache_key": "ticket129-search-cache",
+            }
+        )
+        search_request = ResearchSearchRequest(
+            expected_revision=configuration_project.revision,
+            execution_mode="parameter_search",
+            domains=[domain],
+            trial_budget=1,
+        )
+        job = job.model_copy(
+            update={
+                "project_id": project_id,
+                "status": "COMPLETED",
+                "request": search_request,
+                "preview": preview,
+                "identity": identity,
+                "trials": [trial],
+                "planned_trials": 1,
+                "attempted_trials": 1,
+                "completed_trials": 1,
+                "failed_trials": 0,
+                "winner_eligible": True,
+                "result_storage": "embedded",
+            }
+        )
+        from backend.research_artifacts import trial_result_id
+
+        trial = trial.model_copy(
+            update={"result_id": trial_result_id(job, trial, trial.result)}
+        )
+        job = job.model_copy(update={"trials": [trial]})
+        project_with_search = configuration_project.model_copy(
+            update={
+                "references": ResearchProjectReferences(
+                    data=selection.selection_id,
+                    configuration=configuration.configuration_id,
+                    search=job.id,
+                )
+            }
+        )
+        store.save_project(project_with_search)
+        store.save_configuration(configuration)
+        store.save_research_search_job(job)
+
+        snapshot = repository.create_snapshot(
+            selection.dataset_id, source_start, development_end
+        )
+        ticket16 = build_ticket16_candidate_artifact(
+            identity=Ticket16CandidateIdentity(
+                project_id=project_id,
+                selection_id=selection.selection_id,
+                search_job_id=job.id,
+                trial_ordinal=trial.ordinal,
+                search_family_identity=family_identity,
+                candidate_configuration_identity=trial.configuration_identity,
+                engine_configuration_identity=engine_identity,
+                source_dataset_identity=selection.dataset_identity,
+                source_range_identity=selection.range_identity,
+            ),
+            base_configuration=candidate_review.effective,
+            search_space={"grid.levels": [12, 13]},
+            candidate_configurations=[
+                {"grid.levels": 12},
+                {"grid.levels": 13},
+            ],
+            development_records=load_production_snapshot_candles(
+                Path(snapshot["manifest_path"])
+            ),
+            source_start=source_start,
+            source_end_exclusive=source_end,
+            source_dataset_identity=selection.dataset_identity,
+            source_range_identity=selection.range_identity,
+            symbol=selection.symbol,
+            interval=selection.interval,
+            calendar={"coverage_complete": True, "missing_bucket_starts": []},
+        )
+        store.save_ticket16_development_artifact(ticket16)
+
+        selected, bound, bind_error = candidate_app._resolve_candidate_panel_binding(
+            project_id,
+            job.id,
+            trial.ordinal,
+            trial.result_id,
+            store,
+            repository,
+        )
+        assert bind_error is None, bind_error
+        assert bound is not None
+        resolved_panel = resolve_panel_robustness_request(
+            bound.request,
+            archive,
+            candidate_calendar=True,
+        )
+        assert (
+            resolved_panel.resampling_contract["calendar_readiness"]["status"]
+            == "ready"
+        )
+        panel_base = build_panel_robustness_base(resolved_panel, repository)
+        fold_selection = bound.binding.fold_selection
+        assert fold_selection is not None
+        panel_base["panel_space"] = fold_selection.parameter_space
+        panel_base["panel_candidate_configurations"] = (
+            fold_selection.candidate_configurations
+        )
+        panel_base["panel_fold_selection_contract"] = fold_selection.model_dump(
+            mode="json"
+        )
+        panel_artifact = service.run_panel_robustness_evidence(panel_base)
+        panel_job = PanelRobustnessJob(
+            id="ticket129-panel-job",
+            status="COMPLETED",
+            created_at=project_now,
+            updated_at=project_now,
+            started_at=project_now,
+            completed_at=project_now,
+            progress=100,
+            phase="SEALED",
+            request=bound.request,
+            identity=bound.identity,
+            result=panel_artifact,
+        )
+        store.save_panel_robustness_job(panel_job)
+
+        decision = candidate_app.get_research_candidate_decision_view(
+            project_id,
+            store=store,
+            archives=repository,
+            holdout_store=None,
+        )
+    finally:
+        store.close()
+
+    assert ticket16["evidence"]["provenance"]["computed"] is True
+    assert panel_artifact["provenance"]["computed"] is True
+    proposed_contract = panel_artifact["data_window_contracts"]["BTCEUR"]
+    assert proposed_contract["analysis_input_contract"]["symbol"] == "BTCEUR"
+    assert (
+        ticket16["execution_configuration_identity"]
+        != panel_artifact["identity"]["execution_configuration_identity"]
+    )
+    candidate = next(row for row in decision.candidates if row.candidate.candidate_ordinal == 0)
+    binding_rejections = [
+        reason
+        for reason in candidate.reasons
+        if (reason.startswith("Ticket 16 ") and not reason.startswith("Ticket 16 gate "))
+        or (reason.startswith("Ticket 17 ") and not reason.startswith("Ticket 17 gate "))
+    ]
+    assert binding_rejections == []
 
 
 def test_ticket49_partial_day_emits_daily_bar_with_gap_tracking() -> None:

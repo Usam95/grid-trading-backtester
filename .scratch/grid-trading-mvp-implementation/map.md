@@ -11,6 +11,8 @@ active branches, and worktrees before reserving a number.
 
 ## Decisions so far
 
+- Ticket 129 — resolved on `codex/ticket-129-bind-real-panel-evidence-to-candidate-decisions`: preserve the separate strict-minute and resampled-daily evidence identities and bind them through a verified per-symbol source/calendar contract. The reduced real-producer route test passed without erroneous identity rejection; synthetic policy economics do not imply profitability. See [Ticket 129](issues/129-bind-real-panel-evidence-to-candidate-decisions.md) and [ADR 002](../../docs/adr/002-bind-distinct-development-evidence.md).
+
 - [Ticket 61](issues/61-migration-parity-retirement.md) is resolved under the
   user's explicit direction to retire Classic Research, skip capacity testing,
   and merge with fresh Search blocked. The source-bound capacity report is stale;
@@ -770,4 +772,18 @@ their issue Answers. The owner-selected D1 engine-conservative defaults remain
 distinct from strict canonical candle assumptions. Ticket 100 AC7 remains
 unchecked and ready for human review pending approval of the CR-08 economic
 impact campaign; no locked-holdout access is part of this status update.
+
+## Copilot panel review remediation (2026-12-05)
+
+Reserved Tickets 129–131 after checking both repositories' issue files, linked worktrees, local/remote branch tips, and map/handoff reservations. The highest genuine occupied/reserved number was 128.
+
+Numbering correction: 129, 130, and 131 supersede the erroneous provisional allocations 203, 204, and 205 respectively. The earlier inventory mistakenly matched the `202` prefix of `2026` dates as a ticket number. Use only 129–131 in implementation handoffs and branch names; 203–205 are not active reservations.
+
+| Ticket | Status | Blocked by | Deliverable |
+| --- | --- | --- | --- |
+| [129](issues/129-bind-real-panel-evidence-to-candidate-decisions.md) | resolved | None | Satisfiable real-artifact candidate binding (F1) |
+| [130](issues/130-bound-panel-job-failure-recovery.md) | ready-for-agent | None | Bounded durable failure/retry behavior (F2) |
+| [131](issues/131-disclose-final-development-day-gaps.md) | ready-for-agent | None | Consistent final-day gap facts (F3) |
+
+Implement 129 first; serialize overlapping app.py changes with 130. These are scheduling constraints, not domain dependencies. Main agent owns identity decisions and final validation; Luna workers receive bounded ownership.
 

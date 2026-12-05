@@ -36,8 +36,12 @@ from gridlab.research.development_holdout import (
 
 
 PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = (
-    "gridlab/ticket-59/development-only-panel-robustness-job/v8"
+    "gridlab/ticket-59/development-only-panel-robustness-job/v9"
 )
+TICKET17_DEVELOPMENT_DERIVATION_POLICY = (
+    "ticket17-production-analysis-calendar-slice/v2"
+)
+TICKET17_ANALYSIS_INPUT_CONTRACT_SCHEMA = "ticket17-analysis-input/v1"
 TARGET_INTERVAL = "1d"
 SOURCE_INTERVAL = "1m"
 FINAL_PARTIAL_BUCKET_POLICY = "drop"
@@ -688,8 +692,8 @@ def identity_for(
         # Unbound requests keep their pre-existing identity; a bound request is
         # reusable only for this exact candidate, engine, dataset, and producer.
         request_payload["candidate_binding"] = candidate_binding.model_dump(mode="json")
-    request = content_identity("panel-robustness-request/v1", request_payload)
-    cache_key = content_identity("panel-robustness-cache/v1", {"request": request})
+    request = content_identity("panel-robustness-request/v2", request_payload)
+    cache_key = content_identity("panel-robustness-cache/v2", {"request": request})
     proposed_dataset = next(
         (
             item.dataset_id
@@ -963,9 +967,7 @@ def build_panel_robustness_base(
             source_dataset_identity=series.get("dataset_identity"),
             symbol=item.symbol,
             interval=str(resampling_contract.get("target_interval") or TARGET_INTERVAL),
-            derivation_policy=str(
-                resampling_contract.get("kind") or "production-panel-resampling/v1"
-            ),
+            derivation_policy=TICKET17_DEVELOPMENT_DERIVATION_POLICY,
             calendar=(
                 series.get("calendar")
                 if isinstance(series.get("calendar"), dict)
@@ -999,6 +1001,41 @@ def build_panel_robustness_base(
             "records_scope": "development_only",
         }
         development_contract["development_snapshot"] = development_snapshot
+        development_contract["analysis_input_contract"] = {
+            "schema": TICKET17_ANALYSIS_INPUT_CONTRACT_SCHEMA,
+            "symbol": item.symbol,
+            "source_dataset_id": item.dataset_id,
+            "source_manifest_identity": str(snapshot["manifest_sha256"]),
+            "source_partition_identities": list(
+                snapshot.get("partition_identities") or []
+            ),
+            "source_dataset_identity": resampling_identity.get(
+                "source_dataset_identity"
+            ),
+            "source_range_identity": resampling_identity.get("source_range_identity"),
+            "resampled_series_dataset_identity": series.get("dataset_identity"),
+            "resampled_series_range_identity": series.get("range_identity"),
+            "resampled_series_sequence_identity": resampling_identity.get(
+                "sequence_identity"
+            ),
+            "source_interval": resampling_identity.get("source_interval"),
+            "target_interval": resampling_identity.get("target_interval"),
+            "algorithm": resampling_identity.get("algorithm"),
+            "algorithm_version": resampling_identity.get("algorithm_version"),
+            "aggregation_boundary": resampling_identity.get(
+                "aggregation_boundary"
+            ),
+            "aggregation_timezone": resampling_identity.get(
+                "aggregation_timezone"
+            ),
+            "resampling_contract_identity": resampling_identity.get(
+                "contract_identity"
+            ),
+            "resampling_contract": copy.deepcopy(resampling_contract),
+            "calendar_identity": resolved.resampling_contract.get(
+                "calendar_identity"
+            ),
+        }
         development_contract["locked_holdout"] = {
             "start": development_contract["locked_holdout"]["start"],
             "end_exclusive": development_contract["locked_holdout"]["end_exclusive"],
