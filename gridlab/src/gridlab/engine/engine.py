@@ -542,6 +542,43 @@ class BacktestEngine:
             release_reservation(oid)
             events.append(OrderCancelledEvent(idx, ts, oid, why))
 
+        def restore_spot_sell_reservation_coverage(idx: int, ts: datetime) -> None:
+            """Give Spot exits priority while keeping regular sell reservations backed."""
+            if cfg.market_type is not MarketType.SPOT:
+                return
+            if ledger.long_qty <= 1e-15:
+                for order in tuple(open_orders.values()):
+                    if order.is_active and order.reduce_only and order.side is Side.SELL:
+                        cancel_order(
+                            order.id, idx, ts, "no_reducible_base_holdings"
+                        )
+            while reserved_base_total() > ledger.long_qty + 1e-12:
+                candidates = [
+                    order
+                    for order in open_orders.values()
+                    if order.is_active
+                    and order.side is Side.SELL
+                    and not order.reduce_only
+                    and order.id in reserved_base
+                ]
+                if not candidates:
+                    break
+
+                def reservation_priority(order: Order) -> tuple[float, int]:
+                    price = order.price if order.price is not None else order.stop_price or 0.0
+                    try:
+                        sequence = int(order.id[1:])
+                    except ValueError:
+                        sequence = 0
+                    return price, sequence
+
+                cancel_order(
+                    max(candidates, key=reservation_priority).id,
+                    idx,
+                    ts,
+                    "inventory_consumed_by_exit",
+                )
+
         def _execute(
             order: Order,
             price: float,
@@ -557,6 +594,20 @@ class BacktestEngine:
                 if qty_override is None
                 else min(qty_override, order.remaining_qty)
             )
+            if (
+                cfg.market_type is MarketType.SPOT
+                and order.reduce_only
+                and order.side is Side.SELL
+            ):
+                if ledger.long_qty <= 1e-15:
+                    cancel_order(
+                        order.id,
+                        idx,
+                        candle.timestamp,
+                        "no_reducible_base_holdings",
+                    )
+                    return 0.0
+                qty = min(qty, ledger.long_qty)
             if qty <= 0:
                 return 0.0
             # Partial-fill liquidity cap.
@@ -600,13 +651,15 @@ class BacktestEngine:
             else:
                 order.status = OrderStatus.PARTIALLY_FILLED
                 # Retain only the principal or margin needed for the unfilled
-                # remainder, priced from the order's original limit/stop basis.
+                # remainder, preserving the original limit price where present.
                 # reserve_for replaces the prior amount without touching any
                 # separately modeled fee coverage.
                 if not order.reduce_only:
                     reserve_for(order, price)
             if accounting is not None:
                 accounting.filled_order(fill, order)
+            if cfg.market_type is MarketType.SPOT and order.side is Side.SELL:
+                restore_spot_sell_reservation_coverage(idx, candle.timestamp)
             return qty
 
         def match_resting(candle: Candle, idx: int) -> tuple[Fill, ...]:

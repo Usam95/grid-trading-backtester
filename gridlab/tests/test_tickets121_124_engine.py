@@ -160,7 +160,70 @@ def test_partial_buy_resize_replaces_paired_sell_to_cover_cumulative_quantity() 
         and getattr(event, "side", None) is Side.SELL
     ]
     assert [event.qty for event in paired_places] == pytest.approx([0.25, 0.40])
-    assert strategy.pending_paired_sell_quantities[1] == pytest.approx(0.40)
+    assert strategy.pending_paired_sell_quantities[1] == pytest.approx(0.15)
+
+
+def test_partial_paired_sell_is_subtracted_once_before_a_later_buy_slice() -> None:
+    class ObservingGrid(GridStrategy):
+        observed_pair_coverage: tuple[float, float] | None = None
+        coverage_before_replace: tuple[float, float] | None = None
+
+        def on_bar(self, ctx):  # type: ignore[no-untyped-def]
+            actions = super().on_bar(ctx)
+            if ctx.bar_index == 3:
+                active = sum(
+                    order.remaining_qty
+                    for order in ctx.open_orders
+                    if order.client_tag == "grid:2" and order.side is Side.SELL
+                )
+                self.coverage_before_replace = (
+                    active,
+                    self.pending_paired_sell_quantities.get(1, 0.0),
+                )
+            if ctx.bar_index == 4:
+                active = sum(
+                    order.remaining_qty
+                    for order in ctx.open_orders
+                    if order.client_tag == "grid:2" and order.side is Side.SELL
+                )
+                self.observed_pair_coverage = (
+                    active,
+                    self.pending_paired_sell_quantities.get(1, 0.0),
+                )
+            return actions
+
+    candles = _data(
+        [
+            (100.0, 101.0, 99.0, 100.0, 10.0),
+            (96.0, 99.0, 94.0, 96.0, 0.5),
+            (96.0, 101.0, 96.0, 100.0, 0.2),
+            (96.0, 99.0, 94.0, 96.0, 0.3),
+            (96.0, 99.0, 96.0, 98.0, 10.0),
+        ]
+    )
+    config = _config(fill=FillConfig(mode=FillMode.CONSERVATIVE, participation=0.5))
+    strategy = ObservingGrid.from_config(
+        GridConfig(levels=5, lower=90, upper=110, direction="long"),
+        FixedBaseSizing(1.0),
+    )
+
+    result = BacktestEngine(config).run(candles, strategy)
+
+    buys = [fill.qty for fill in result.fills if fill.side is Side.BUY and fill.client_tag == "grid:1"]
+    paired_sells = [
+        fill.qty for fill in result.fills if fill.side is Side.SELL and fill.client_tag == "grid:2"
+    ]
+    placements = [
+        event.qty for event in result.events
+        if getattr(event, "client_tag", None) == "grid:2"
+        and getattr(event, "side", None) is Side.SELL
+    ]
+    assert buys == pytest.approx([0.25, 0.15])
+    assert paired_sells == pytest.approx([0.1])
+    assert placements == pytest.approx([0.25, 0.30])
+    assert strategy.coverage_before_replace == pytest.approx((0.15, 0.15))
+    assert strategy.observed_pair_coverage == pytest.approx((0.30, 0.0))
+    assert sum(buys) - sum(paired_sells) == pytest.approx(sum(strategy.observed_pair_coverage))
 
 
 @pytest.mark.skipif(find_spec("numba") is None, reason="compiled kernel requires optional numba")
