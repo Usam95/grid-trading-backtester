@@ -128,6 +128,13 @@ def _archive(*, end: datetime = datetime(2030, 1, 1, tzinfo=UTC)) -> dict[str, A
             {
                 "dataset_id": f"dataset-{symbol.lower()}",
                 "symbol": symbol,
+                "base_asset": symbol[:-3],
+                "quote_asset": "EUR",
+                "symbol_metadata": {
+                    "base_asset": symbol[:-3],
+                    "quote_asset": "EUR",
+                    "asset_identity_status": "admitted",
+                },
                 "analysis_ranges": ranges,
                 "verified_ranges": ranges,
                 "partitions": [
@@ -899,6 +906,15 @@ def _valid_walk_forward(symbol: str) -> dict[str, Any]:
                         "range_identity": test_range_identity,
                     },
                 },
+                "configuration_identity": f"configuration:{symbol}:{fold_number}",
+                "reset_proof": {
+                    "boundary": f"fold-{fold_number}-start",
+                    "reset_performed": True,
+                    "reset_fields": ["open_orders", "inventory_lots"],
+                    "state_empty_before_training": True,
+                    "cross_fold_state_carried": False,
+                    "fresh_runtime_instance": True,
+                },
                 "selection": {
                     "classification": "genuine_fold_local_parameter_selection",
                     "selection_exposed": False,
@@ -1001,6 +1017,24 @@ def _passing_artifact() -> dict[str, Any]:
         item["symbol"]: item["walk_forward"]["identity"]["artifact_id"]
         for item in symbol_results
     }
+    source_executions = [
+        {
+            "symbol": row["symbol"],
+            "fold": fold["fold"],
+            "source_execution_id": f"source-execution:{row['symbol']}:{fold['fold']}",
+            "test_data_identity": fold["data_identities"]["test"]["dataset_identity"],
+            "test_range_identity": fold["data_identities"]["test"]["range_identity"],
+            "configuration_identity": fold["configuration_identity"],
+            "selected_configuration_identity": fold["selection"][
+                "selected_configuration_identity"
+            ],
+            "execution_configuration_identity": f"execution-config:{row['symbol']}:{fold['fold']}",
+            "reset_proof": fold["reset_proof"],
+            "test": fold["test"],
+        }
+        for row in symbol_results
+        for fold in row["walk_forward"]["rolling_primary"]["folds"]
+    ]
     nested_independent = {
         "classification": "independent_out_of_sample_evidence",
         "eligible": True,
@@ -1013,7 +1047,7 @@ def _passing_artifact() -> dict[str, Any]:
         "reason": "synthetic complete independent evidence",
     }
     methodology = {
-        "schema": "ticket118-panel-methodology/v2",
+        "schema": "ticket118-panel-methodology/v3",
         "panel_candidate_eligibility": {
             "classification": "independent_fold_local_and_economic_panel_breadth",
             "passed": True,
@@ -1059,9 +1093,9 @@ def _passing_artifact() -> dict[str, Any]:
         },
         "independent_oos_evidence": nested_independent,
     }
-    methodology["identity"] = stable_identity("ticket118-panel-methodology/v2", methodology)
+    methodology["identity"] = stable_identity("ticket118-panel-methodology/v3", methodology)
     artifact: dict[str, Any] = {
-        "schema": "panel-regime-adverse-evidence/v1",
+        "schema": "panel-regime-adverse-evidence/v2",
         "data_window_contracts": {
             symbol: _synthetic_walk_forward_contract(symbol) for symbol in symbols
         },
@@ -1087,7 +1121,39 @@ def _passing_artifact() -> dict[str, Any]:
             "symbol_results": symbol_results,
         },
         "methodology": methodology,
+        "evidence_scope": {
+            "classification": "development_rolling_test_evidence",
+            "primary_path": "rolling_primary_test_folds",
+            "training_contributes_to_economic_results": False,
+            "holdout_exposed": False,
+            "final_promotion_status": "NOT_EVALUATED",
+        },
+        "rolling_test_attribution": {
+            "schema": "ticket17-rolling-test-attribution/v1",
+            "scope": "development_rolling_primary_test_folds",
+            "primary_path": "rolling_primary",
+            "fold_count": 4,
+            "holdout_exposed": False,
+            "training_contributes_to_economic_results": False,
+            "coverage_schema": "ticket17-regime-day-coverage/v1",
+            "source_execution_count": len(source_executions),
+            "source_executions": source_executions,
+        },
+        "diagnostics": {
+            "whole_development_replay": {
+                "status": "COMPUTED",
+                "scope": "complete_development_range_in_sample",
+                "eligible_for_candidate_gates": False,
+                "training_contributes_to_economic_results": True,
+                "holdout_exposed": False,
+            }
+        },
         "regimes": {
+            "coverage": {
+                "schema": "ticket17-regime-day-coverage/v1",
+                "proposed_symbol": {"passed": True, "cells": []},
+                "panel": {"passed": True, "cells": []},
+            },
             "cells": [
                 {"cell": f"{trend}:{vol}", "trend": trend, "volatility": vol,
                  "status": "VERIFIED" if index < 6 else "INSUFFICIENT_COVERAGE",
@@ -1105,7 +1171,7 @@ def _passing_artifact() -> dict[str, Any]:
         _put(artifact, gate["path"], _artifact_value(gate))
     artifact["methodology"]["independent_oos_evidence"] = nested_independent
     artifact["methodology"]["identity"] = stable_identity(
-        "ticket118-panel-methodology/v2",
+        "ticket118-panel-methodology/v3",
         {key: value for key, value in artifact["methodology"].items() if key != "identity"},
     )
     payload = {key: value for key, value in artifact.items() if key != "identity"}
@@ -1122,7 +1188,7 @@ def _rehash_panel_artifact(artifact: dict[str, Any]) -> None:
     methodology = artifact.get("methodology")
     if isinstance(methodology, dict):
         methodology["identity"] = stable_identity(
-            "ticket118-panel-methodology/v2",
+            "ticket118-panel-methodology/v3",
             {key: value for key, value in methodology.items() if key != "identity"},
         )
     payload = {key: value for key, value in artifact.items() if key != "identity"}
@@ -1161,6 +1227,26 @@ def test_ticket17_independent_evidence_accepts_an_external_proposed_symbol() -> 
     )
     artifact["data_window_contracts"][proposed] = _synthetic_walk_forward_contract(
         proposed
+    )
+    for fold in walk_forward["rolling_primary"]["folds"]:
+        artifact["rolling_test_attribution"]["source_executions"].append(
+            {
+                "symbol": proposed,
+                "fold": fold["fold"],
+                "source_execution_id": f"source-execution:{proposed}:{fold['fold']}",
+                "test_data_identity": fold["data_identities"]["test"]["dataset_identity"],
+                "test_range_identity": fold["data_identities"]["test"]["range_identity"],
+                "configuration_identity": fold["configuration_identity"],
+                "selected_configuration_identity": fold["selection"][
+                    "selected_configuration_identity"
+                ],
+                "execution_configuration_identity": f"execution-config:{proposed}:{fold['fold']}",
+                "reset_proof": fold["reset_proof"],
+                "test": fold["test"],
+            }
+        )
+    artifact["rolling_test_attribution"]["source_execution_count"] = len(
+        artifact["rolling_test_attribution"]["source_executions"]
     )
     artifact["data_window_contracts"][proposed] = _synthetic_walk_forward_contract(
         proposed
@@ -1205,6 +1291,17 @@ def test_ticket17_independent_evidence_accepts_an_external_proposed_symbol() -> 
     _rehash_panel_artifact(artifact)
 
     assert independent_fold_local_evidence(artifact)[0] is True
+
+
+def test_ticket17_legacy_full_development_artifact_is_not_independent_evidence() -> None:
+    artifact = _passing_artifact()
+    artifact["schema"] = "panel-regime-adverse-evidence/v1"
+    _rehash_panel_artifact(artifact)
+
+    accepted, reason = independent_fold_local_evidence(artifact)
+
+    assert accepted is False
+    assert "unsupported evidence schema" in reason
 
 
 @pytest.mark.parametrize(
@@ -1284,6 +1381,19 @@ def test_all_canonical_gates_pass_on_a_complete_artifact() -> None:
     assert evidence.gate_outcome == "PASSED"
     assert all(gate.status == "PASSED" for gate in evidence.gates)
     assert len(evidence.gates) == len(REQUIRED_HARD_GATE_MANIFEST)
+
+
+def test_legacy_ticket17_artifact_is_projected_as_stale() -> None:
+    artifact = _passing_artifact()
+    artifact["schema"] = "panel-regime-adverse-evidence/v1"
+    _rehash_panel_artifact(artifact)
+
+    evidence = _compose(_job(artifact)).robustness
+
+    assert evidence.status == "stale"
+    assert evidence.freshness == "stale"
+    assert evidence.gate_outcome == "NOT_EVALUATED"
+    assert any("legacy Ticket 17 artifact" in item for item in evidence.failure_reasons)
 
 
 def test_a_failed_gate_is_not_offset_by_passing_gates_or_superior_return() -> None:

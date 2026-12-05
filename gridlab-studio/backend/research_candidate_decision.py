@@ -29,6 +29,10 @@ from backend.schemas import ResearchSearchJob, ResearchSearchTrial
 from gridlab.canonical._identity import content_identity
 from gridlab.research.candidate_selection import _fold_cycle_provenance_is_valid
 from gridlab.research.methodology import independent_fold_local_evidence
+from gridlab.research.panel_robustness import (
+    TICKET17_EVIDENCE_SCHEMA,
+    TICKET17_ROLLING_ATTRIBUTION_SCHEMA,
+)
 from gridlab.research.walk_forward import (
     REQUIRED_HARD_GATE_MANIFEST as TICKET16_GATE_MANIFEST,
     REQUIRED_SECTIONS as TICKET16_REQUIRED_SECTIONS,
@@ -241,6 +245,128 @@ def _ticket16_reasons(
     return reasons
 
 
+def _ticket17_rolling_attribution_reasons(
+    artifact: Mapping[str, Any], *, proposed_symbol: str
+) -> list[str]:
+    prefix = "Ticket 17 rolling-test attribution"
+    attribution = artifact.get("rolling_test_attribution")
+    if not isinstance(attribution, Mapping):
+        return [f"{prefix} contract is missing"]
+    reasons: list[str] = []
+    if attribution.get("schema") != TICKET17_ROLLING_ATTRIBUTION_SCHEMA:
+        reasons.append(f"{prefix} version is stale or unsupported")
+    if attribution.get("scope") != "development_rolling_primary_test_folds":
+        reasons.append(f"{prefix} scope is incompatible")
+    if attribution.get("primary_path") != "rolling_primary":
+        reasons.append(f"{prefix} primary path is incompatible")
+    if attribution.get("fold_count") != ROLLING_FOLDS:
+        reasons.append(f"{prefix} fold count is incompatible")
+    if attribution.get("holdout_exposed") is not False:
+        reasons.append(f"{prefix} declares holdout exposure")
+    if attribution.get("training_contributes_to_economic_results") is not False:
+        reasons.append(f"{prefix} includes training in economic results")
+    if attribution.get("coverage_schema") != "ticket17-regime-day-coverage/v1":
+        reasons.append(f"{prefix} coverage version is stale or unsupported")
+    scope = artifact.get("evidence_scope")
+    if (
+        not isinstance(scope, Mapping)
+        or scope.get("classification") != "development_rolling_test_evidence"
+        or scope.get("training_contributes_to_economic_results") is not False
+        or scope.get("holdout_exposed") is not False
+        or scope.get("final_promotion_status") != "NOT_EVALUATED"
+    ):
+        reasons.append(f"{prefix} development-only scope declaration is missing or incompatible")
+
+    executions = attribution.get("source_executions")
+    if not isinstance(executions, list):
+        reasons.append(f"{prefix} source executions are missing")
+        return reasons
+    declared_count = attribution.get("source_execution_count")
+    if declared_count != len(executions):
+        reasons.append(f"{prefix} source execution count does not match its index")
+    proposed = [
+        item
+        for item in executions
+        if isinstance(item, Mapping)
+        and str(item.get("symbol") or "").upper() == proposed_symbol
+    ]
+    folds = [item.get("fold") for item in proposed]
+    if folds != list(range(1, ROLLING_FOLDS + 1)):
+        reasons.append(
+            f"{prefix} must contain one unique proposed-symbol execution for each rolling fold"
+        )
+    seen_source_ids: set[str] = set()
+    intervals: list[tuple[datetime, datetime]] = []
+    symbol_contracts = artifact.get("data_window_contracts")
+    symbol_contract = (
+        symbol_contracts.get(proposed_symbol)
+        if isinstance(symbol_contracts, Mapping)
+        else None
+    )
+    development_window = (
+        symbol_contract.get("development")
+        if isinstance(symbol_contract, Mapping)
+        else None
+    )
+    development_start = (
+        _utc_datetime(development_window.get("start"))
+        if isinstance(development_window, Mapping)
+        else None
+    )
+    development_end = (
+        _utc_datetime(development_window.get("end_exclusive"))
+        if isinstance(development_window, Mapping)
+        else None
+    )
+    for item in proposed:
+        source_id = item.get("source_execution_id")
+        if not isinstance(source_id, str) or not source_id or source_id in seen_source_ids:
+            reasons.append(f"{prefix} has a missing or duplicate source execution identity")
+        else:
+            seen_source_ids.add(source_id)
+        for field in (
+            "configuration_identity",
+            "test_data_identity",
+            "test_range_identity",
+            "selected_configuration_identity",
+            "execution_configuration_identity",
+        ):
+            if not isinstance(item.get(field), str) or not item[field]:
+                reasons.append(f"{prefix} fold {item.get('fold')} is missing {field}")
+        reset = item.get("reset_proof")
+        if (
+            not isinstance(reset, Mapping)
+            or reset.get("reset_performed") is not True
+            or reset.get("state_empty_before_training") is not True
+            or reset.get("cross_fold_state_carried") is not False
+        ):
+            reasons.append(f"{prefix} fold {item.get('fold')} lacks independent reset proof")
+        test = item.get("test")
+        start = _utc_datetime(test.get("start")) if isinstance(test, Mapping) else None
+        end = (
+            _utc_datetime(test.get("end_exclusive"))
+            if isinstance(test, Mapping)
+            else None
+        )
+        if start is None or end is None or end <= start:
+            reasons.append(f"{prefix} fold {item.get('fold')} has invalid test boundaries")
+            continue
+        if (
+            development_start is None
+            or development_end is None
+            or start < development_start
+            or end > development_end
+        ):
+            reasons.append(
+                f"{prefix} fold {item.get('fold')} falls outside the declared development window"
+            )
+        intervals.append((start, end))
+    for previous, current in zip(intervals, intervals[1:]):
+        if current[0] < previous[1]:
+            reasons.append(f"{prefix} proposed-symbol test intervals overlap")
+    return reasons
+
+
 def _ticket17_reasons(
     evidence: Any,
     *,
@@ -257,7 +383,7 @@ def _ticket17_reasons(
     binding = evidence.get("binding")
     if not isinstance(artifact, Mapping) or not isinstance(binding, Mapping):
         return ["sealed Ticket 17 artifact or backend binding envelope is unavailable"]
-    if artifact.get("schema") != "panel-regime-adverse-evidence/v1":
+    if artifact.get("schema") != TICKET17_EVIDENCE_SCHEMA:
         return ["Ticket 17 evidence is not a sealed panel-regime-adverse artifact"]
     if evidence.get("job_status") != "COMPLETED" or evidence.get("sealed") is not True:
         reasons = ["Ticket 17 job is not completed with a sealed artifact"]
@@ -269,6 +395,13 @@ def _ticket17_reasons(
     expected_symbol = str(symbol or development.get("symbol") or "").upper()
     if not expected_symbol:
         reasons.append("Ticket 17 proposed symbol is unavailable")
+    else:
+        reasons.extend(
+            _ticket17_rolling_attribution_reasons(
+                artifact,
+                proposed_symbol=expected_symbol,
+            )
+        )
     if not isinstance(contract, Mapping) or not isinstance(analysis, Mapping):
         reasons.append("Ticket 17 versioned per-symbol analysis-input contract is missing")
     else:

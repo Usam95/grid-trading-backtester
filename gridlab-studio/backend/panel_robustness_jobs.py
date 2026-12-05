@@ -36,7 +36,7 @@ from gridlab.research.development_holdout import (
 
 
 PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = (
-    "gridlab/ticket-59/development-only-panel-robustness-job/v10"
+    "gridlab/ticket-59/development-only-panel-robustness-job/v11"
 )
 TICKET17_DEVELOPMENT_DERIVATION_POLICY = (
     "ticket17-production-analysis-calendar-slice/v2"

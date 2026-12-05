@@ -2141,6 +2141,9 @@ class ResearchCandidateRobustnessEvidence(_Block):
     total_cells: Optional[int] = Field(default=None, ge=0)
     coverage_complete: Optional[bool] = None
     calendar_coverage_complete: Optional[bool] = None
+    evidence_scope: dict[str, Any] = Field(default_factory=dict)
+    regime_coverage: dict[str, Any] = Field(default_factory=dict)
+    diagnostic_whole_development_replay: dict[str, Any] = Field(default_factory=dict)
     regime_cells: list[dict[str, Any]] = Field(default_factory=list)
     adaptation_states: list[dict[str, Any]] = Field(default_factory=list)
     walk_forward: Optional[dict[str, Any]] = None

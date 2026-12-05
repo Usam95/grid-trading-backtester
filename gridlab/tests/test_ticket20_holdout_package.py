@@ -247,6 +247,15 @@ def _independent_ticket16_methodology(
                         "range_identity": test_range_id,
                     },
                 },
+                "configuration_identity": f"configuration:{symbol}:{index + 1}",
+                "reset_proof": {
+                    "boundary": f"fold-{index + 1}-start",
+                    "reset_performed": True,
+                    "reset_fields": ["open_orders", "inventory_lots"],
+                    "state_empty_before_training": True,
+                    "cross_fold_state_carried": False,
+                    "fresh_runtime_instance": True,
+                },
                     "selection": {
                     "classification": "genuine_fold_local_parameter_selection",
                     "selection_exposed": False,
@@ -430,6 +439,24 @@ def _independent_ticket17_artifact(
         frozen_exposure[symbol] = nested_methodology["frozen_candidate_exposure"]
 
     proposed = symbols[0]
+    source_executions = [
+        {
+            "symbol": row["symbol"],
+            "fold": fold["fold"],
+            "source_execution_id": f"source-execution:{row['symbol']}:{fold['fold']}",
+            "test_data_identity": fold["data_identities"]["test"]["dataset_identity"],
+            "test_range_identity": fold["data_identities"]["test"]["range_identity"],
+            "configuration_identity": fold["configuration_identity"],
+            "selected_configuration_identity": fold["selection"][
+                "selected_configuration_identity"
+            ],
+            "execution_configuration_identity": f"execution-config:{row['symbol']}:{fold['fold']}",
+            "reset_proof": fold["reset_proof"],
+            "test": fold["test"],
+        }
+        for row in rows
+        for fold in row["walk_forward"]["rolling_primary"]["folds"]
+    ]
     independent = {
         "classification": "independent_out_of_sample_evidence",
         "eligible": True,
@@ -442,7 +469,7 @@ def _independent_ticket17_artifact(
         "reason": "synthetic Ticket 17 independent fold-local evidence",
     }
     methodology = {
-        "schema": "ticket118-panel-methodology/v2",
+        "schema": "ticket118-panel-methodology/v3",
         "classifications": {
             "frozen_configuration_historical_evaluation": "COMPUTED",
             "genuine_fold_local_parameter_selection": "COMPUTED",
@@ -477,9 +504,9 @@ def _independent_ticket17_artifact(
             "values_exposed": False,
         },
     }
-    methodology["identity"] = stable_identity("ticket118-panel-methodology/v2", methodology)
+    methodology["identity"] = stable_identity("ticket118-panel-methodology/v3", methodology)
     artifact = {
-        "schema": "panel-regime-adverse-evidence/v1",
+        "schema": "panel-regime-adverse-evidence/v2",
         "development_search": source_search,
         "data_window_contracts": {
             symbol: _walk_forward_window_contract(
@@ -505,6 +532,40 @@ def _independent_ticket17_artifact(
             "symbol_results": rows,
         },
         "methodology": methodology,
+        "evidence_scope": {
+            "classification": "development_rolling_test_evidence",
+            "primary_path": "rolling_primary_test_folds",
+            "training_contributes_to_economic_results": False,
+            "holdout_exposed": False,
+            "final_promotion_status": "NOT_EVALUATED",
+        },
+        "rolling_test_attribution": {
+            "schema": "ticket17-rolling-test-attribution/v1",
+            "scope": "development_rolling_primary_test_folds",
+            "primary_path": "rolling_primary",
+            "fold_count": ROLLING_FOLDS,
+            "holdout_exposed": False,
+            "training_contributes_to_economic_results": False,
+            "coverage_schema": "ticket17-regime-day-coverage/v1",
+            "source_execution_count": len(source_executions),
+            "source_executions": source_executions,
+        },
+        "diagnostics": {
+            "whole_development_replay": {
+                "status": "COMPUTED",
+                "scope": "complete_development_range_in_sample",
+                "eligible_for_candidate_gates": False,
+                "training_contributes_to_economic_results": True,
+                "holdout_exposed": False,
+            }
+        },
+        "regimes": {
+            "coverage": {
+                "schema": "ticket17-regime-day-coverage/v1",
+                "proposed_symbol": {"passed": True, "cells": []},
+                "panel": {"passed": True, "cells": []},
+            }
+        },
     }
     payload = dict(artifact)
     artifact["identity"] = {
@@ -643,7 +704,7 @@ def _candidate_handoff_artifacts(
 def _reseal_ticket17(artifact: dict) -> None:
     methodology = artifact["methodology"]
     methodology["identity"] = stable_identity(
-        "ticket118-panel-methodology/v2",
+        "ticket118-panel-methodology/v3",
         {key: value for key, value in methodology.items() if key != "identity"},
     )
     payload = {key: value for key, value in artifact.items() if key != "identity"}
@@ -930,7 +991,7 @@ def test_ticket20_rejects_a_misclassified_ticket17_artifact() -> None:
     summary["walk_forward_artifact_identity"] = nested["identity"]["artifact_id"]
     panel_methodology = ticket17["methodology"]
     panel_methodology["identity"] = stable_identity(
-        "ticket118-panel-methodology/v2",
+        "ticket118-panel-methodology/v3",
         {key: value for key, value in panel_methodology.items() if key != "identity"},
     )
     payload = {key: value for key, value in ticket17.items() if key != "identity"}

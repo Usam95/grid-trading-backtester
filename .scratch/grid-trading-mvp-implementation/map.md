@@ -13,6 +13,8 @@ active branches, and worktrees before reserving a number.
 
 - Ticket 129 — resolved on `codex/ticket-129-bind-real-panel-evidence-to-candidate-decisions`: preserve the separate strict-minute and resampled-daily evidence identities and bind them through a verified per-symbol source/calendar contract. The reduced real-producer route test passed without erroneous identity rejection; synthetic policy economics do not imply profitability. See [Ticket 129](issues/129-bind-real-panel-evidence-to-candidate-decisions.md) and [ADR 002](../../docs/adr/002-bind-distinct-development-evidence.md).
 
+- Ticket 133 — resolved: Ticket 17 candidate gates now consume independently executed rolling primary test-fold evidence with unique classified-day coverage; whole-development replay remains diagnostic. See [Ticket 133](issues/133-bind-ticket17-gates-to-rolling-test-evidence.md). This unblocks Ticket 134; Ticket 135 remains a separate policy decision.
+
 - [Ticket 61](issues/61-migration-parity-retirement.md) is resolved under the
   user's explicit direction to retire Classic Research, skip capacity testing,
   and merge with fresh Search blocked. The source-bound capacity report is stale;
@@ -772,6 +774,10 @@ their issue Answers. The owner-selected D1 engine-conservative defaults remain
 distinct from strict canonical candle assumptions. Ticket 100 AC7 remains
 unchecked and ready for human review pending approval of the CR-08 economic
 impact campaign; no locked-holdout access is part of this status update.
+
+## Candidate selection evidence follow-up — 2026-12-05
+
+- [Ticket 133 — Bind Ticket 17 gates to rolling test evidence](issues/133-bind-ticket17-gates-to-rolling-test-evidence.md) — resolved; candidate gates consume independently executed rolling development test folds with explicit day coverage. Ticket 134 is now unblocked; Ticket 135 remains a separate policy decision.
 
 ## Copilot panel review remediation (2026-12-05)
 

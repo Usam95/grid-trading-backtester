@@ -15071,6 +15071,11 @@
             ],
             "title": "Coverage Complete"
           },
+          "diagnostic_whole_development_replay": {
+            "additionalProperties": true,
+            "title": "Diagnostic Whole Development Replay",
+            "type": "object"
+          },
           "error": {
             "anyOf": [
               {
@@ -15081,6 +15086,11 @@
               }
             ],
             "title": "Error"
+          },
+          "evidence_scope": {
+            "additionalProperties": true,
+            "title": "Evidence Scope",
+            "type": "object"
           },
           "failure_reasons": {
             "items": {
@@ -15234,6 +15244,11 @@
             },
             "title": "Regime Cells",
             "type": "array"
+          },
+          "regime_coverage": {
+            "additionalProperties": true,
+            "title": "Regime Coverage",
+            "type": "object"
           },
           "required_sections": {
             "items": {
