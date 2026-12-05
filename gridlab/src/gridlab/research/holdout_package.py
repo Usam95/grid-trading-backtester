@@ -373,7 +373,7 @@ class HoldoutFreeze:
         )
         ticket17_id = _verified_artifact_id(
             ticket17_artifact,
-            schema="panel-regime-adverse-evidence/v1",
+            schema="panel-regime-adverse-evidence/v2",
             prefix="sha256:sha256",
         )
         selection_id = _verified_artifact_id(

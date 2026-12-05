@@ -153,7 +153,7 @@ def _artifact_identity_valid(evidence: dict[str, Any]) -> tuple[bool, str]:
     if schema == "walk-forward-return-activity-evidence/v1":
         prefix = "sha256"
         report_payload: Any = {"report": payload}
-    elif schema == "panel-regime-adverse-evidence/v1":
+    elif schema == "panel-regime-adverse-evidence/v2":
         prefix = "sha256:sha256"
         report_payload = payload
     else:
@@ -658,7 +658,7 @@ def independent_fold_local_evidence(
     schema = evidence.get("schema")
     if schema == "walk-forward-return-activity-evidence/v1":
         return _ticket16_independent(evidence)
-    if schema != "panel-regime-adverse-evidence/v1":
+    if schema != "panel-regime-adverse-evidence/v2":
         return False, "unsupported evidence schema for independent fold-local qualification"
 
     identity_ok, identity_reason = _artifact_identity_valid(evidence)
@@ -666,7 +666,7 @@ def independent_fold_local_evidence(
         return False, identity_reason
     methodology = evidence.get("methodology")
     if not isinstance(methodology, dict) or not _methodology_identity_valid(
-        methodology, identity_kind="ticket118-panel-methodology/v2"
+        methodology, identity_kind="ticket118-panel-methodology/v3"
     ):
         return False, "Ticket 17 methodology identity is missing or invalid"
     identity = evidence.get("identity")
@@ -742,6 +742,139 @@ def independent_fold_local_evidence(
             methodology_by_symbol[item["symbol"]] = item
     if list(methodology_by_symbol) != expected_symbols:
         return False, "Ticket 17 methodology symbol identities do not match the panel"
+
+    attribution = evidence.get("rolling_test_attribution")
+    if not isinstance(attribution, dict):
+        return False, "Ticket 17 rolling-test attribution contract is missing"
+    source_executions = attribution.get("source_executions")
+    if (
+        attribution.get("schema") != "ticket17-rolling-test-attribution/v1"
+        or attribution.get("scope") != "development_rolling_primary_test_folds"
+        or attribution.get("primary_path") != "rolling_primary"
+        or attribution.get("fold_count") != ROLLING_FOLDS
+        or attribution.get("holdout_exposed") is not False
+        or attribution.get("training_contributes_to_economic_results") is not False
+        or attribution.get("coverage_schema") != "ticket17-regime-day-coverage/v1"
+        or not isinstance(source_executions, list)
+        or attribution.get("source_execution_count") != len(source_executions)
+    ):
+        return False, "Ticket 17 rolling-test attribution contract is incompatible"
+    scope = evidence.get("evidence_scope")
+    regimes = evidence.get("regimes")
+    coverage = regimes.get("coverage") if isinstance(regimes, dict) else None
+    if (
+        not isinstance(scope, dict)
+        or scope.get("classification") != "development_rolling_test_evidence"
+        or scope.get("training_contributes_to_economic_results") is not False
+        or scope.get("holdout_exposed") is not False
+        or scope.get("final_promotion_status") != "NOT_EVALUATED"
+        or not isinstance(coverage, dict)
+        or coverage.get("schema") != attribution.get("coverage_schema")
+    ):
+        return False, "Ticket 17 development scope or regime day-coverage identity is incompatible"
+    source_by_key: dict[tuple[str, int], dict[str, Any]] = {}
+    source_ids: set[str] = set()
+    for source in source_executions:
+        if not isinstance(source, dict):
+            return False, "Ticket 17 rolling-test source execution index is malformed"
+        symbol = source.get("symbol")
+        fold_number = source.get("fold")
+        source_id = source.get("source_execution_id")
+        if (
+            not isinstance(symbol, str)
+            or type(fold_number) is not int
+            or not isinstance(source_id, str)
+            or not source_id
+            or source_id in source_ids
+            or (symbol, fold_number) in source_by_key
+        ):
+            return False, "Ticket 17 rolling-test source execution identities are incomplete or duplicated"
+        source_ids.add(source_id)
+        source_by_key[(symbol, fold_number)] = source
+    expected_source_keys: set[tuple[str, int]] = set()
+    for symbol in expected_symbols:
+        walk_forward = by_symbol[symbol].get("walk_forward")
+        folds = (
+            (walk_forward.get("rolling_primary") or {}).get("folds")
+            if isinstance(walk_forward, dict)
+            else None
+        )
+        if folds is None and symbol != proposed:
+            continue
+        if not isinstance(folds, list) or len(folds) != ROLLING_FOLDS:
+            return False, f"Ticket 17 {symbol} rolling-primary fold evidence is incomplete"
+        expected_source_keys.update(
+            (symbol, fold_number) for fold_number in range(1, ROLLING_FOLDS + 1)
+        )
+    if set(source_by_key) != expected_source_keys:
+        return False, "Ticket 17 rolling-test source index does not match panel symbols and folds"
+
+    for symbol in expected_symbols:
+        walk_forward = by_symbol[symbol].get("walk_forward")
+        folds = (
+            (walk_forward.get("rolling_primary") or {}).get("folds")
+            if isinstance(walk_forward, dict)
+            else None
+        )
+        if folds is None and symbol != proposed:
+            continue
+        if not isinstance(folds, list) or len(folds) != ROLLING_FOLDS:
+            return False, f"Ticket 17 {symbol} rolling-primary fold evidence is incomplete"
+        contract = panel_contracts.get(symbol)
+        contract = contract if isinstance(contract, dict) else {}
+        development = contract.get("development")
+        development = development if isinstance(development, dict) else {}
+        development_start = _time(development.get("start"))
+        development_end = _time(development.get("end_exclusive"))
+        intervals: list[tuple[datetime, datetime]] = []
+        for expected_fold, fold in enumerate(folds, start=1):
+            if not isinstance(fold, dict) or fold.get("fold") != expected_fold:
+                return False, f"Ticket 17 {symbol} rolling-primary fold order is invalid"
+            source = source_by_key[(symbol, expected_fold)]
+            data_ids = fold.get("data_identities")
+            test_ids = data_ids.get("test") if isinstance(data_ids, dict) else None
+            selection = fold.get("selection")
+            expected_test = fold.get("test")
+            actual_test = source.get("test")
+            reset = fold.get("reset_proof")
+            if (
+                not isinstance(test_ids, dict)
+                or not isinstance(expected_test, dict)
+                or not isinstance(actual_test, dict)
+                or not isinstance(selection, dict)
+                or not isinstance(reset, dict)
+            ):
+                return False, f"Ticket 17 {symbol} fold {expected_fold} source bindings are incomplete"
+            if (
+                source.get("test_data_identity") != test_ids.get("dataset_identity")
+                or source.get("test_range_identity") != test_ids.get("range_identity")
+                or source.get("configuration_identity") != fold.get("configuration_identity")
+                or source.get("selected_configuration_identity")
+                != selection.get("selected_configuration_identity")
+                or source.get("test") != expected_test
+                or source.get("reset_proof") != reset
+                or not isinstance(source.get("execution_configuration_identity"), str)
+                or not source.get("execution_configuration_identity")
+                or reset.get("reset_performed") is not True
+                or reset.get("state_empty_before_training") is not True
+                or reset.get("cross_fold_state_carried") is not False
+            ):
+                return False, f"Ticket 17 {symbol} fold {expected_fold} does not match its rolling execution"
+            start = _time(actual_test.get("start"))
+            end = _time(actual_test.get("end_exclusive"))
+            if (
+                start is None
+                or end is None
+                or end <= start
+                or development_start is None
+                or development_end is None
+                or start < development_start
+                or end > development_end
+            ):
+                return False, f"Ticket 17 {symbol} fold {expected_fold} falls outside its development window"
+            intervals.append((start, end))
+        if any(current[0] < previous[1] for previous, current in zip(intervals, intervals[1:])):
+            return False, f"Ticket 17 {symbol} rolling test intervals overlap"
 
     eligible_symbols: list[str] = []
     details: dict[str, str] = {}

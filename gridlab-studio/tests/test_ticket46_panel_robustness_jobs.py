@@ -1857,7 +1857,7 @@ def test_ticket59_panel_identity_cannot_reuse_ticket46_full_window_cache(
     ticket46_identity = identity_for(resolved)
 
     assert development_only_identity.code == (
-        "gridlab/ticket-59/development-only-panel-robustness-job/v10"
+        "gridlab/ticket-59/development-only-panel-robustness-job/v11"
     )
     assert development_only_identity.cache_key != ticket46_identity.cache_key
 
@@ -1892,7 +1892,7 @@ def test_ticket131_resampling_identity_invalidates_legacy_panel_cache(
     assert resolved.resampling_contract["kind"] == "production-panel-resampling/v3"
     assert resolved.resampling_contract["algorithm_version"] == "v2"
     assert current_identity.code == (
-        "gridlab/ticket-59/development-only-panel-robustness-job/v10"
+        "gridlab/ticket-59/development-only-panel-robustness-job/v11"
     )
     assert current_identity.cache_key != legacy_identity.cache_key
 

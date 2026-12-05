@@ -92,6 +92,13 @@ def _job() -> ResearchSearchJob:
 
 def _evidence(job: ResearchSearchJob, ordinal: int):
     trial = job.trials[ordinal]
+    symbol = "BTCEUR"
+    symbol_contract = {
+        "development": {
+            "start": TICKET118_SOURCE_START.isoformat(),
+            "end_exclusive": TICKET118_DEVELOPMENT_END.isoformat(),
+        }
+    }
     common = {
         "project_id": "project-a",
         "search_job_id": "search-a",
@@ -168,12 +175,52 @@ def _evidence(job: ResearchSearchJob, ordinal: int):
         "sealed": True,
         "binding": {**common},
         "artifact": {
-            "schema": "panel-regime-adverse-evidence/v1",
+            "schema": "panel-regime-adverse-evidence/v2",
             "identity": {
                 "execution_configuration_identity": trial.engine_configuration_identity,
                 "development_dataset_identity": "derived-dataset-a",
             },
             "provenance": {"computed": True, "unverified_sections": []},
+            "evidence_scope": {
+                "classification": "development_rolling_test_evidence",
+                "primary_path": "rolling_primary_test_folds",
+                "training_contributes_to_economic_results": False,
+                "holdout_exposed": False,
+                "final_promotion_status": "NOT_EVALUATED",
+            },
+            "data_window_contracts": {symbol: symbol_contract},
+            "rolling_test_attribution": {
+                "schema": "ticket17-rolling-test-attribution/v1",
+                "scope": "development_rolling_primary_test_folds",
+                "primary_path": "rolling_primary",
+                "fold_count": 4,
+                "holdout_exposed": False,
+                "training_contributes_to_economic_results": False,
+                "coverage_schema": "ticket17-regime-day-coverage/v1",
+                "source_execution_count": 4,
+                "source_executions": [
+                    {
+                        "symbol": symbol,
+                        "fold": fold,
+                        "source_execution_id": f"source-execution-{ordinal}-{fold}",
+                        "test_data_identity": f"test-data-{fold}",
+                        "test_range_identity": f"test-range-{fold}",
+                        "configuration_identity": f"configuration-{fold}",
+                        "selected_configuration_identity": trial.configuration_identity,
+                        "execution_configuration_identity": f"execution-config-{fold}",
+                        "reset_proof": {
+                            "reset_performed": True,
+                            "state_empty_before_training": True,
+                            "cross_fold_state_carried": False,
+                        },
+                        "test": {
+                            "start": f"2024-0{fold}-01T00:00:00+00:00",
+                            "end_exclusive": f"2024-0{fold + 1}-01T00:00:00+00:00",
+                        },
+                    }
+                    for fold in range(1, 5)
+                ],
+            },
         },
     }
     return {"ticket16": ticket16, "ticket17": ticket17}
@@ -311,13 +358,52 @@ def _bound_ticket17(job: ResearchSearchJob, ordinal: int):
             "development_range_identity": "daily-development-range-a",
         },
         "artifact": {
-            "schema": "panel-regime-adverse-evidence/v1",
+            "schema": "panel-regime-adverse-evidence/v2",
             "identity": {
                 "artifact_id": "sealed-panel-artifact-a",
                 "execution_configuration_identity": "ticket17-execution-a",
                 "development_dataset_identity": "daily-development-a",
             },
             "data_window_contracts": {symbol: symbol_contract},
+            "evidence_scope": {
+                "classification": "development_rolling_test_evidence",
+                "primary_path": "rolling_primary_test_folds",
+                "training_contributes_to_economic_results": False,
+                "holdout_exposed": False,
+                "final_promotion_status": "NOT_EVALUATED",
+            },
+            "rolling_test_attribution": {
+                "schema": "ticket17-rolling-test-attribution/v1",
+                "scope": "development_rolling_primary_test_folds",
+                "primary_path": "rolling_primary",
+                "fold_count": 4,
+                "holdout_exposed": False,
+                "training_contributes_to_economic_results": False,
+                "coverage_schema": "ticket17-regime-day-coverage/v1",
+                "source_execution_count": 4,
+                "source_executions": [
+                    {
+                        "symbol": symbol,
+                        "fold": fold,
+                        "source_execution_id": f"source-execution:{ordinal}:{fold}",
+                        "test_data_identity": f"test-data-{fold}",
+                        "test_range_identity": f"test-range-{fold}",
+                        "configuration_identity": f"configuration-{fold}",
+                        "selected_configuration_identity": trial.configuration_identity,
+                        "execution_configuration_identity": f"execution-config-{fold}",
+                        "reset_proof": {
+                            "reset_performed": True,
+                            "state_empty_before_training": True,
+                            "cross_fold_state_carried": False,
+                        },
+                        "test": {
+                            "start": f"2024-0{fold}-01T00:00:00+00:00",
+                            "end_exclusive": f"2024-0{fold + 1}-01T00:00:00+00:00",
+                        },
+                    }
+                    for fold in range(1, 5)
+                ],
+            },
             "methodology": {
                 "candidate_configuration_identity": trial.configuration_identity,
                 "development_search": {
@@ -454,6 +540,13 @@ def test_distinct_strict_and_daily_identities_can_pass_candidate_binding_policy(
         ("changed_derivation", "resampling policy identity"),
         ("stale_schema", "contract version is stale"),
         ("stale_producer", "producer"),
+        ("legacy_artifact_schema", "sealed panel-regime-adverse artifact"),
+        ("missing_rolling_attribution", "rolling-test attribution"),
+        ("missing_rolling_scope", "rolling-test attribution"),
+        ("wrong_rolling_scope", "rolling-test attribution"),
+        ("incomplete_source_executions", "rolling-test attribution"),
+        ("duplicate_source_execution_fold", "rolling-test attribution"),
+        ("holdout_exposed", "rolling-test attribution"),
     ],
 )
 def test_ticket17_binding_negative_controls_fail_closed(
@@ -486,6 +579,21 @@ def test_ticket17_binding_negative_controls_fail_closed(
             ticket17["binding"]["analysis_input_contract"]["schema"] = "ticket17-analysis-input/v0"
         elif mutation == "stale_producer":
             ticket17["binding"]["producer_identity"] = "gridlab/ticket-59/development-only-panel-robustness-job/v8"
+        elif mutation == "legacy_artifact_schema":
+            ticket17["artifact"]["schema"] = "panel-regime-adverse-evidence/v1"
+        elif mutation == "missing_rolling_attribution":
+            ticket17["artifact"].pop("rolling_test_attribution")
+        elif mutation == "missing_rolling_scope":
+            ticket17["artifact"]["rolling_test_attribution"].pop("scope")
+        elif mutation == "wrong_rolling_scope":
+            ticket17["artifact"]["rolling_test_attribution"]["scope"] = "holdout"
+        elif mutation == "incomplete_source_executions":
+            ticket17["artifact"]["rolling_test_attribution"]["source_executions"].pop()
+        elif mutation == "duplicate_source_execution_fold":
+            executions = ticket17["artifact"]["rolling_test_attribution"]["source_executions"]
+            executions[-1]["fold"] = executions[0]["fold"]
+        elif mutation == "holdout_exposed":
+            ticket17["artifact"]["rolling_test_attribution"]["holdout_exposed"] = True
 
     reasons = _ticket17_reasons(
         ticket17,

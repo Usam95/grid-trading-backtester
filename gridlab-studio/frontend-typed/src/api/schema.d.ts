@@ -6817,8 +6817,16 @@ export interface components {
             };
             /** Coverage Complete */
             coverage_complete?: boolean | null;
+            /** Diagnostic Whole Development Replay */
+            diagnostic_whole_development_replay?: {
+                [key: string]: unknown;
+            };
             /** Error */
             error?: string | null;
+            /** Evidence Scope */
+            evidence_scope?: {
+                [key: string]: unknown;
+            };
             /** Failure Reasons */
             failure_reasons?: string[];
             /**
@@ -6865,6 +6873,10 @@ export interface components {
             regime_cells?: {
                 [key: string]: unknown;
             }[];
+            /** Regime Coverage */
+            regime_coverage?: {
+                [key: string]: unknown;
+            };
             /** Required Sections */
             required_sections?: string[];
             /**

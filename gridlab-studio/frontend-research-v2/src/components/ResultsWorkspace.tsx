@@ -64,6 +64,12 @@ function dateTime(value: string | null | undefined): string {
     : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(parsed);
 }
 
+function recordValue(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
 function errorMessage(reason: unknown, fallback: string): string {
   return reason instanceof Error && reason.message ? reason.message : fallback;
 }
@@ -1479,6 +1485,10 @@ function RobustnessEvidence({
   const artifactIdentities = Object.entries(robustness.identities ?? {})
     .filter(([, value]) => value);
   const auditRecords = robustness.audit_records ?? [];
+  const evidenceScope = recordValue(robustness.evidence_scope);
+  const regimeCoverage = recordValue(robustness.regime_coverage);
+  const proposedCoverage = recordValue(regimeCoverage.proposed_symbol);
+  const panelCoverage = recordValue(regimeCoverage.panel);
   return (
     <section id="result-section-robustness" className={`result-section card result-section--${robustness.status}`} aria-labelledby="result-robustness-heading">
       <h3 id="result-robustness-heading">Robustness</h3>
@@ -1542,9 +1552,12 @@ function RobustnessEvidence({
             <span> gate outcome — non-compensating: every gate below must pass; no score or return offsets a failure.</span>
           </p>
           <dl className="result-card__facts">
+            <div><dt>Evidence scope</dt><dd>{textValue(evidenceScope.classification)}</dd></div>
+            <div><dt>Final promotion</dt><dd>{evidenceScope.final_promotion_status === "NOT_EVALUATED" ? "Not evaluated" : "Not verified"}</dd></div>
             <div><dt>Unverified sections</dt><dd>{(robustness.unverified_sections ?? []).join(", ") || "None"}</dd></div>
             <div><dt>Populated regime cells</dt><dd>{textValue(robustness.populated_cells)} of {textValue(robustness.total_cells)}</dd></div>
-            <div><dt>Regime coverage complete</dt><dd>{robustness.coverage_complete ? "Yes" : "No — unobserved cells are reported, not filled"}</dd></div>
+            <div><dt>Proposed-symbol day coverage</dt><dd>{proposedCoverage.passed === true ? "Sufficient" : "Insufficient or not evaluated"}</dd></div>
+            <div><dt>Panel day coverage</dt><dd>{panelCoverage.passed === true ? "Sufficient" : "Insufficient or not evaluated"}</dd></div>
             <div><dt>Calendar coverage complete</dt><dd>{robustness.calendar_coverage_complete ? "Yes" : "No"}</dd></div>
           </dl>
           <ul className="result-gates" aria-label="Robustness gate matrix">

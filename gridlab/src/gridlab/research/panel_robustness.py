@@ -75,6 +75,16 @@ PANEL_SIZE = 5
 REGIME_TRENDS = ("DOWNTREND", "SIDEWAYS", "UPTREND")
 REGIME_VOLATILITIES = ("LOW", "NORMAL", "HIGH")
 ADAPTATION_STATES = ("RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "UNCERTAIN")
+TICKET17_EVIDENCE_SCHEMA = "panel-regime-adverse-evidence/v2"
+TICKET17_METHODOLOGY_SCHEMA = "ticket118-panel-methodology/v3"
+TICKET17_ROLLING_ATTRIBUTION_SCHEMA = "ticket17-rolling-test-attribution/v1"
+TICKET17_REGIME_DAY_COVERAGE_SCHEMA = "ticket17-regime-day-coverage/v1"
+MIN_PROPOSED_TREND_DAYS = 60
+MIN_PROPOSED_VOLATILITY_DAYS = 60
+MIN_PROPOSED_CELL_DAYS = 20
+MIN_PANEL_CELL_SYMBOL_DAYS = 120
+MIN_PANEL_CELL_SYMBOLS = 3
+MIN_PANEL_CELL_FOLDS = 4
 
 #: Derived from the canonical Ticket 16 fold geometry rather than guessed, so a
 #: symbol is never declared panel-eligible on a calendar walk-forward rejects.
@@ -100,9 +110,12 @@ SYNCHRONOUS_BUDGET_SECONDS = 5.0
 REQUIRED_SECTIONS = (
     "panel.symbol_results",
     "methodology",
+    "rolling_test_attribution",
+    "regimes.coverage",
     "regimes.cells",
     "adaptation",
     "economics",
+    "diagnostics.whole_development_replay",
     "gates",
     "concentration",
     "stress",
@@ -140,6 +153,11 @@ REQUIRED_HARD_GATE_MANIFEST = (
         "check": "true",
     },
     {"name": "regime_coverage_complete", "path": "regimes.coverage_complete", "check": "true"},
+    {
+        "name": "panel_regime_day_coverage",
+        "path": "gates.panel_regime_day_coverage.passed",
+        "check": "true",
+    },
     {
         "name": "calendar_coverage_complete",
         "path": "regimes.calendar_coverage_complete",
@@ -513,6 +531,320 @@ def _monthly_realized(trades: list[dict[str, Any]]) -> dict[Month, float]:
     return buckets
 
 
+def _adaptation_state(label: tuple[str | None, str | None]) -> str:
+    trend, volatility = label
+    if trend is None or volatility is None:
+        return "UNCERTAIN"
+    if trend == "UPTREND":
+        return "TREND_UP"
+    if trend == "DOWNTREND":
+        return "TREND_DOWN"
+    if volatility == "HIGH":
+        return "RANGE_HIGH_VOLATILITY"
+    return "RANGE_NORMAL"
+
+
+def _rolling_test_day_observations(
+    executions_by_symbol: dict[str, list[dict[str, Any]]],
+    labels_by_symbol: dict[str, dict[Month, tuple[str | None, str | None]]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Count only distinct, observed, classified UTC dates from rolling tests.
+
+    Training records are deliberately not accepted as a separate input. They
+    can influence the past-only monthly classifier labels, but only records
+    carried by a canonical rolling test execution can add coverage.
+    """
+    observed: dict[tuple[str, str], dict[str, Any]] = {}
+    first_records: dict[tuple[str, str], dict[str, Any]] = {}
+    duplicates: dict[tuple[str, str], dict[str, Any]] = {}
+    unclassified: set[tuple[str, str]] = set()
+    for symbol in sorted(executions_by_symbol):
+        labels = labels_by_symbol.get(symbol, {})
+        for execution in sorted(
+            executions_by_symbol[symbol], key=lambda item: int(item.get("fold", 0))
+        ):
+            test = execution.get("test")
+            if not isinstance(test, dict):
+                raise ValueError("rolling test execution has no exact test boundary")
+            start = _parse(test.get("start"))
+            end = _parse(test.get("end_exclusive"))
+            if end <= start:
+                raise ValueError("rolling test execution has an invalid test interval")
+            fold = int(execution.get("fold", 0))
+            records = execution.get("test_records")
+            if not isinstance(records, list):
+                raise ValueError("rolling test execution has no exact test records")
+            for record in records:
+                if not isinstance(record, dict) or record.get("timestamp") is None:
+                    raise ValueError("rolling test execution contains a malformed candle")
+                timestamp = _parse(record["timestamp"])
+                if not start <= timestamp < end:
+                    raise ValueError(
+                        "rolling test candle falls outside its declared test interval"
+                    )
+                day = timestamp.date().isoformat()
+                key = (symbol, day)
+                previous = first_records.get(key)
+                if previous is not None:
+                    duplicate = duplicates.setdefault(key, previous)
+                    duplicate.setdefault("duplicate_folds", [previous["fold"]])
+                    if fold not in duplicate["duplicate_folds"]:
+                        duplicate["duplicate_folds"].append(fold)
+                    continue
+                first_records[key] = {
+                    "symbol": symbol,
+                    "date": day,
+                    "fold": fold,
+                    "source_execution_id": execution.get("source_execution_id"),
+                }
+                label = labels.get((timestamp.year, timestamp.month))
+                classified = (
+                    isinstance(label, tuple) and len(label) == 2 and None not in label
+                )
+                if not classified:
+                    unclassified.add(key)
+                    label = (None, None)
+                trend, volatility = label
+                observed[key] = {
+                    "symbol": symbol,
+                    "date": day,
+                    "fold": fold,
+                    "trend": trend,
+                    "volatility": volatility,
+                    "cell": f"{trend}:{volatility}" if classified else None,
+                    "adaptation_state": _adaptation_state(label),
+                    "classified": classified,
+                    "source_execution_id": execution.get("source_execution_id"),
+                }
+    return (
+        [observed[key] for key in sorted(observed)],
+        [duplicates[key] for key in sorted(duplicates)],
+        len(unclassified),
+    )
+
+
+def _rolling_regime_day_coverage(
+    observations: list[dict[str, Any]],
+    *,
+    proposed_symbol: str,
+    panel_symbols: tuple[str, ...],
+) -> dict[str, Any]:
+    observations = [item for item in observations if item.get("classified") is True]
+    proposed = [item for item in observations if item["symbol"] == proposed_symbol]
+    proposed_trends = {
+        trend: sum(item["trend"] == trend for item in proposed)
+        for trend in REGIME_TRENDS
+    }
+    proposed_volatility = {
+        volatility: sum(item["volatility"] == volatility for item in proposed)
+        for volatility in REGIME_VOLATILITIES
+    }
+    proposed_cells: list[dict[str, Any]] = []
+    panel_cells: list[dict[str, Any]] = []
+    panel_symbol_set = set(panel_symbols)
+    for trend in REGIME_TRENDS:
+        for volatility in REGIME_VOLATILITIES:
+            cell_name = f"{trend}:{volatility}"
+            proposed_days = [item for item in proposed if item["cell"] == cell_name]
+            proposed_folds = sorted({item["fold"] for item in proposed_days})
+            proposed_cells.append(
+                {
+                    "cell": cell_name,
+                    "trend": trend,
+                    "volatility": volatility,
+                    "classified_days": len(proposed_days),
+                    "required_days": MIN_PROPOSED_CELL_DAYS,
+                    "folds": proposed_folds,
+                    "source_execution_ids": sorted(
+                        {
+                            item["source_execution_id"]
+                            for item in proposed_days
+                            if item.get("source_execution_id")
+                        }
+                    ),
+                    "passed": len(proposed_days) >= MIN_PROPOSED_CELL_DAYS,
+                }
+            )
+            panel_days = [
+                item
+                for item in observations
+                if item["symbol"] in panel_symbol_set and item["cell"] == cell_name
+            ]
+            panel_symbols_observed = sorted({item["symbol"] for item in panel_days})
+            panel_folds = sorted({item["fold"] for item in panel_days})
+            panel_cells.append(
+                {
+                    "cell": cell_name,
+                    "trend": trend,
+                    "volatility": volatility,
+                    "symbol_days": len(panel_days),
+                    "required_symbol_days": MIN_PANEL_CELL_SYMBOL_DAYS,
+                    "symbols": panel_symbols_observed,
+                    "symbol_count": len(panel_symbols_observed),
+                    "required_symbols": MIN_PANEL_CELL_SYMBOLS,
+                    "folds": panel_folds,
+                    "fold_count": len(panel_folds),
+                    "required_folds": MIN_PANEL_CELL_FOLDS,
+                    "source_execution_ids": sorted(
+                        {
+                            item["source_execution_id"]
+                            for item in panel_days
+                            if item.get("source_execution_id")
+                        }
+                    ),
+                    "passed": (
+                        len(panel_days) >= MIN_PANEL_CELL_SYMBOL_DAYS
+                        and len(panel_symbols_observed) >= MIN_PANEL_CELL_SYMBOLS
+                        and len(panel_folds) >= MIN_PANEL_CELL_FOLDS
+                    ),
+                }
+            )
+    trend_rows = [
+        {
+            "class": trend,
+            "classified_days": proposed_trends[trend],
+            "required_days": MIN_PROPOSED_TREND_DAYS,
+            "passed": proposed_trends[trend] >= MIN_PROPOSED_TREND_DAYS,
+        }
+        for trend in REGIME_TRENDS
+    ]
+    volatility_rows = [
+        {
+            "class": volatility,
+            "classified_days": proposed_volatility[volatility],
+            "required_days": MIN_PROPOSED_VOLATILITY_DAYS,
+            "passed": proposed_volatility[volatility] >= MIN_PROPOSED_VOLATILITY_DAYS,
+        }
+        for volatility in REGIME_VOLATILITIES
+    ]
+    proposed_passed = (
+        all(item["passed"] for item in trend_rows)
+        and all(item["passed"] for item in volatility_rows)
+        and all(item["passed"] for item in proposed_cells)
+    )
+    panel_passed = all(item["passed"] for item in panel_cells)
+    return {
+        "schema": TICKET17_REGIME_DAY_COVERAGE_SCHEMA,
+        "counting_unit": "distinct observed classified UTC dates",
+        "training_days_counted": False,
+        "zero_exposure_dates_counted": True,
+        "source_gaps_counted": False,
+        "unclassified_dates_counted": False,
+        "stress_reruns_counted": False,
+        "proposed_symbol": {
+            "symbol": proposed_symbol,
+            "trend_classes": trend_rows,
+            "volatility_classes": volatility_rows,
+            "cells": proposed_cells,
+            "passed": proposed_passed,
+        },
+        "panel": {
+            "symbols": sorted(panel_symbol_set),
+            "cells": panel_cells,
+            "passed": panel_passed,
+        },
+    }
+
+
+def _rolling_test_attribution_contract(
+    executions_by_symbol: dict[str, list[dict[str, Any]]],
+    *,
+    proposed_symbol: str,
+    verified_symbols: set[str],
+) -> tuple[dict[str, Any], list[str]]:
+    source_executions: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for symbol in sorted(executions_by_symbol):
+        executions = sorted(
+            executions_by_symbol[symbol], key=lambda item: int(item.get("fold", 0))
+        )
+        folds = [item.get("fold") for item in executions]
+        if symbol in verified_symbols and folds != list(range(1, ROLLING_FOLDS + 1)):
+            errors.append(
+                f"{symbol} does not expose exactly {ROLLING_FOLDS} canonical rolling test executions"
+            )
+        intervals: list[tuple[datetime, datetime]] = []
+        for execution in executions:
+            test = execution.get("test")
+            reset = execution.get("reset_proof")
+            required_strings = (
+                "source_execution_id",
+                "test_data_identity",
+                "test_range_identity",
+                "selected_configuration_identity",
+                "execution_configuration_identity",
+            )
+            if any(
+                not isinstance(execution.get(field), str) or not execution[field]
+                for field in required_strings
+            ):
+                errors.append(f"{symbol} fold {execution.get('fold')} has incomplete identities")
+                continue
+            if not isinstance(test, dict) or not isinstance(reset, dict):
+                errors.append(f"{symbol} fold {execution.get('fold')} lacks test or reset evidence")
+                continue
+            if (
+                reset.get("reset_performed") is not True
+                or reset.get("state_empty_before_training") is not True
+                or reset.get("cross_fold_state_carried") is not False
+            ):
+                errors.append(f"{symbol} fold {execution.get('fold')} lacks an independent reset proof")
+            try:
+                start = _parse(test.get("start"))
+                end = _parse(test.get("end_exclusive"))
+            except (TypeError, ValueError):
+                errors.append(f"{symbol} fold {execution.get('fold')} has invalid test boundaries")
+                continue
+            if end <= start:
+                errors.append(f"{symbol} fold {execution.get('fold')} has invalid test boundaries")
+                continue
+            intervals.append((start, end))
+            source_executions.append(
+                {
+                    "symbol": symbol,
+                    "fold": execution.get("fold"),
+                    "source_execution_id": execution["source_execution_id"],
+                    "test_data_identity": execution["test_data_identity"],
+                    "test_range_identity": execution["test_range_identity"],
+                    "configuration_identity": execution.get("configuration_identity"),
+                    "selected_configuration_identity": execution[
+                        "selected_configuration_identity"
+                    ],
+                    "execution_configuration_identity": execution[
+                        "execution_configuration_identity"
+                    ],
+                    "reset_proof": copy.deepcopy(reset),
+                    "test": copy.deepcopy(test),
+                }
+            )
+        for prior, current in zip(intervals, intervals[1:]):
+            if current[0] < prior[1]:
+                errors.append(f"{symbol} rolling test intervals overlap")
+    proposed_folds = sorted(
+        item["fold"] for item in source_executions if item["symbol"] == proposed_symbol
+    )
+    if proposed_folds != list(range(1, ROLLING_FOLDS + 1)):
+        errors.append("proposed symbol is missing one or more rolling test executions")
+    return (
+        {
+            "schema": TICKET17_ROLLING_ATTRIBUTION_SCHEMA,
+            "scope": "development_rolling_primary_test_folds",
+            "primary_path": "rolling_primary",
+            "fold_count": ROLLING_FOLDS,
+            "holdout_exposed": False,
+            "training_use": [
+                "causal_classifier_warmup",
+                "fold_local_configuration_selection",
+            ],
+            "training_contributes_to_economic_results": False,
+            "coverage_schema": TICKET17_REGIME_DAY_COVERAGE_SCHEMA,
+            "source_execution_count": len(source_executions),
+            "source_executions": source_executions,
+        },
+        errors,
+    )
+
+
 def _drawdown_of(sequence: list[float]) -> float:
     """Worst peak-to-trough decline of a cumulative realized-PnL path.
 
@@ -582,6 +914,7 @@ def _panel_symbol_result(
     space: dict[str, Any],
     *,
     progress: Callable[[str, float], None] | None = None,
+    execution_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Run the real Ticket 16 machinery for one panel symbol, or fail closed."""
     if not records:
@@ -685,6 +1018,7 @@ def _panel_symbol_result(
             candidate_configurations=candidate_configurations,
             methodology_context=methodology_context,
             progress=progress,
+            _capture_rolling_test_execution=execution_sink,
         )
     except (ValueError, KeyError) as exc:
         # Recorded, never swallowed: an unexplained gap must be visible.
@@ -891,7 +1225,7 @@ def _panel_methodology(
         interval=proposed_contract.get("interval"),
     )
     methodology = {
-        "schema": "ticket118-panel-methodology/v2",
+        "schema": TICKET17_METHODOLOGY_SCHEMA,
         "classifications": {
             "frozen_configuration_historical_evaluation": "COMPUTED"
             if any(item.get("walk_forward_artifact_identity") for item in symbols)
@@ -906,6 +1240,13 @@ def _panel_methodology(
             "development_search": "BOUND" if search_exposure else "NOT_BOUND",
             "independent_out_of_sample_evidence": "ELIGIBLE" if eligible else "INELIGIBLE",
             "locked_promotion_holdout": "SEALED_NOT_EVALUATED",
+        },
+        "primary_regime_evidence": {
+            "scope": "development_rolling_primary_test_folds",
+            "training_contributes_to_economic_results": False,
+            "attribution_schema": TICKET17_ROLLING_ATTRIBUTION_SCHEMA,
+            "coverage_schema": TICKET17_REGIME_DAY_COVERAGE_SCHEMA,
+            "holdout_exposed": False,
         },
         "independent_oos_evidence": {
             "classification": "independent_out_of_sample_evidence"
@@ -965,7 +1306,7 @@ def _panel_methodology(
             "values_exposed": False,
         },
     }
-    methodology["identity"] = stable_identity("ticket118-panel-methodology/v2", methodology)
+    methodology["identity"] = stable_identity(TICKET17_METHODOLOGY_SCHEMA, methodology)
     return methodology
 
 
@@ -992,7 +1333,11 @@ def _execution_budget(
     walk_forward_runs = sum(1 for item in symbol_results if item.get("status") == "VERIFIED")
     candidate_evaluation_runs = walk_forward_runs * ROLLING_FOLDS * 2 * candidate_count
     fold_test_runs = walk_forward_runs * ROLLING_FOLDS * 3
-    producer_runs = 2 + len(STRESS_NAMES) if primary_path_executed else 0
+    producer_runs = (
+        1 + ROLLING_FOLDS * (1 + len(STRESS_NAMES))
+        if primary_path_executed
+        else 0
+    )
     return {
         "fold_candidate_evaluation_runs": candidate_evaluation_runs,
         "fold_candidate_count": candidate_count,
@@ -1001,6 +1346,7 @@ def _execution_budget(
         "producer_evaluation_runs": producer_runs,
         "engine_runs": candidate_evaluation_runs + fold_test_runs + producer_runs,
         "walk_forward_runs": walk_forward_runs,
+        "rolling_test_execution_capture": True,
         "supports_progress_and_cancellation": True,
     }
 
@@ -1057,48 +1403,73 @@ def _development_only_walk_forward_contract(
 
 
 def _regime_cells(
-    records: Records,
-    labels: dict[Month, tuple[str | None, str | None]],
+    observations: list[dict[str, Any]],
+    coverage: dict[str, Any],
     monthly_pnl: dict[Month, float],
+    net_pnl_by_day: dict[str, float],
     initial_cash: float,
+    proposed_symbol: str,
 ) -> list[dict[str, Any]]:
-    """Attribute one contiguous run's realized economics to the nine cells.
-
-    Deliberately *not* nine separate backtests over stitched months: splicing
-    non-contiguous months into one series manufactures price jumps that never
-    happened, and every jump would be attributed to the strategy.
-    """
+    """Attribute only canonical rolling test executions to the nine cells."""
     cells: list[dict[str, Any]] = []
+    coverage_by_cell = {
+        item["cell"]: item for item in coverage["proposed_symbol"]["cells"]
+    }
     for trend in REGIME_TRENDS:
         for volatility in REGIME_VOLATILITIES:
-            months = sorted(m for m, label in labels.items() if label == (trend, volatility))
-            if not months:
-                cells.append(
-                    {
-                        "cell": f"{trend}:{volatility}",
-                        "trend": trend,
-                        "volatility": volatility,
-                        "status": "INSUFFICIENT_COVERAGE",
-                        "reason": "the declared calendar contains no month classified into this cell",
-                        "calendar_months": 0,
-                        "flow_adjusted_return": None,
-                        "risk": {"max_drawdown": None},
-                    }
-                )
-                continue
+            name = f"{trend}:{volatility}"
+            cell_observations = [
+                item
+                for item in observations
+                if item.get("classified") is True
+                and item["symbol"] == proposed_symbol
+                and item["cell"] == name
+            ]
+            days = sorted({item["date"] for item in cell_observations})
+            months = sorted({_month_of(day) for day in days})
             series = [monthly_pnl.get(month, 0.0) for month in months]
             realized = sum(series)
+            net = sum(net_pnl_by_day.get(day, 0.0) for day in days)
+            coverage_item = coverage_by_cell[name]
+            enough_days = len(days) >= MIN_PROPOSED_CELL_DAYS
             cells.append(
                 {
-                    "cell": f"{trend}:{volatility}",
+                    "cell": name,
+                    "scope": "development_rolling_primary_test_folds",
                     "trend": trend,
                     "volatility": volatility,
-                    "status": "VERIFIED",
+                    "status": "VERIFIED" if enough_days else "INSUFFICIENT_COVERAGE",
+                    "reason": None
+                    if enough_days
+                    else (
+                        f"{len(days)} distinct classified rolling test days; "
+                        f"{MIN_PROPOSED_CELL_DAYS} required"
+                    ),
                     "calendar_months": len(months),
+                    "calendar_days": len(days),
+                    "required_days": MIN_PROPOSED_CELL_DAYS,
                     "months": [f"{year}-{month:02d}" for year, month in months],
+                    "folds": sorted({item["fold"] for item in cell_observations}),
+                    "source_execution_ids": sorted(
+                        {
+                            item["source_execution_id"]
+                            for item in cell_observations
+                            if item.get("source_execution_id")
+                        }
+                    ),
                     "realized_pnl": realized,
-                    "flow_adjusted_return": realized / initial_cash,
-                    "risk": {"max_drawdown": _drawdown_of(series)},
+                    "realized_only_flow_adjusted_return": realized / initial_cash,
+                    "net_pnl": net,
+                    "net_flow_adjusted_return": net / initial_cash,
+                    "net_minus_realized_pnl": net - realized,
+                    "attribution_basis": "realized_completed_cycle_pnl_by_close_month",
+                    "flow_adjusted_return": (
+                        realized / initial_cash if enough_days else None
+                    ),
+                    "risk": {
+                        "max_drawdown": _drawdown_of(series) if enough_days else None
+                    },
+                    "coverage_passed": coverage_item["passed"],
                 }
             )
     return cells
@@ -1110,6 +1481,9 @@ def _adaptation(
     trades: list[dict[str, Any]],
     grid: dict[str, Any],
     initial_cash: float,
+    *,
+    observations: list[dict[str, Any]],
+    source_execution_ids: list[str],
 ) -> dict[str, Any]:
     """Observed market states and the two behavioural claims that are checkable.
 
@@ -1122,26 +1496,28 @@ def _adaptation(
     """
     state_of: dict[Month, str] = {}
     for month, (trend, volatility) in labels.items():
-        if trend is None or volatility is None:
-            state_of[month] = "UNCERTAIN"
-        elif trend == "UPTREND":
-            state_of[month] = "TREND_UP"
-        elif trend == "DOWNTREND":
-            state_of[month] = "TREND_DOWN"
-        elif volatility == "HIGH":
-            state_of[month] = "RANGE_HIGH_VOLATILITY"
-        else:
-            state_of[month] = "RANGE_NORMAL"
+        state_of[month] = _adaptation_state((trend, volatility))
 
     states = []
     for state in ADAPTATION_STATES:
         months = sorted(month for month, value in state_of.items() if value == state)
         realized = sum(monthly_pnl.get(month, 0.0) for month in months)
+        state_days = [
+            item for item in observations if item["adaptation_state"] == state
+        ]
         states.append(
             {
                 "state": state,
                 "covered": bool(months),
                 "calendar_months": len(months),
+                "calendar_days": len({item["date"] for item in state_days}),
+                "source_execution_ids": sorted(
+                    {
+                        item["source_execution_id"]
+                        for item in state_days
+                        if item.get("source_execution_id")
+                    }
+                ),
                 "realized_pnl": realized if months else None,
                 "flow_adjusted_return": (realized / initial_cash) if months else None,
             }
@@ -1163,6 +1539,9 @@ def _adaptation(
     ]
 
     return {
+        "scope": "development_rolling_primary_test_folds",
+        "source_execution_ids": source_execution_ids,
+        "training_economic_results_included": False,
         "states": states,
         "downtrend_no_chase": {
             "rule": "no entry may fill below the declared grid lower bound during a TREND_DOWN month",
@@ -1215,13 +1594,19 @@ def _invariants(
 
 
 def _stress(
-    spec: dict[str, Any], records: Records, baseline: dict[str, Any]
+    spec: dict[str, Any],
+    records: Records,
+    baseline: dict[str, Any],
+    *,
+    progress: Callable[[str, float], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Re-run the engine once per adverse setting over transformed inputs."""
     baseline_return = _metric(baseline, "total_return")
     baseline_identity = _execution_identity(spec)
     items: list[dict[str, Any]] = []
-    for name in STRESS_NAMES:
+    for index, name in enumerate(STRESS_NAMES):
+        if progress is not None:
+            progress(f"stress:{name}", index / max(len(STRESS_NAMES), 1))
         stressed_spec, stressed_records = TRANSFORMS[name](spec, records)
         stressed_spec = copy.deepcopy(stressed_spec)
         stressed_spec["data"] = {"kind": "dataframe", "records": _candles(stressed_records)}
@@ -1251,6 +1636,100 @@ def _stress(
             }
         )
     return items
+
+
+def _aggregate_rolling_stress(
+    fold_stresses: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Keep every adverse replay fold-local and summarize without compounding."""
+    settings: list[dict[str, Any]] = []
+    for name in STRESS_NAMES:
+        rows = [
+            setting
+            for fold in fold_stresses
+            for setting in fold.get("settings", [])
+            if setting.get("name") == name
+        ]
+        identities = [
+            row.get("execution_configuration_identity")
+            for row in rows
+            if row.get("execution_configuration_identity")
+        ]
+        results = [float(row["result"]) for row in rows if row.get("result") is not None]
+        baseline_results = [
+            float(row["baseline_result"])
+            for row in rows
+            if row.get("baseline_result") is not None
+        ]
+        drawdowns = [
+            float(row["drawdown"]) for row in rows if row.get("drawdown") is not None
+        ]
+        settings.append(
+            {
+                "name": name,
+                "assumption": rows[0].get("assumption") if rows else None,
+                "assumptions_by_fold": [
+                    {"fold": fold["fold"], "assumption": setting.get("assumption")}
+                    for fold in fold_stresses
+                    for setting in fold.get("settings", [])
+                    if setting.get("name") == name
+                ],
+                "execution_configuration_identity": _identity(
+                    "ticket17-rolling-stress-configurations/v1", identities
+                )
+                if identities
+                else None,
+                "changed_execution_configuration": bool(rows)
+                and all(row.get("changed_execution_configuration") is True for row in rows),
+                "changed_replay_inputs": bool(rows)
+                and all(row.get("changed_replay_inputs") is True for row in rows),
+                "changed_execution_path": bool(rows)
+                and len(rows) == len(fold_stresses)
+                and all(row.get("changed_execution_path") is True for row in rows),
+                "changed_result": any(row.get("changed_result") is True for row in rows),
+                "baseline_result": sum(baseline_results) if rows else None,
+                "result": sum(results) if rows else None,
+                "drawdown": min(drawdowns) if drawdowns else None,
+                "within_risk": bool(rows)
+                and len(rows) == len(fold_stresses)
+                and all(row.get("within_risk") is True for row in rows),
+                "terminal_stop": any(row.get("terminal_stop") is True for row in rows),
+                "completed_cycles": sum(
+                    int(row.get("completed_cycles", 0) or 0) for row in rows
+                ),
+                "source_execution_ids": [fold.get("source_execution_id") for fold in fold_stresses],
+                "folds": [
+                    {
+                        "fold": fold.get("fold"),
+                        "source_execution_id": fold.get("source_execution_id"),
+                        **setting,
+                    }
+                    for fold in fold_stresses
+                    for setting in fold.get("settings", [])
+                    if setting.get("name") == name
+                ],
+            }
+        )
+    inert = [item["name"] for item in settings if not item["changed_execution_path"]]
+    ineffective = [item["name"] for item in settings if not item["changed_result"]]
+    combined = next(item for item in settings if item["name"] == "combined")
+    return {
+        "scope": "development_rolling_primary_test_folds",
+        "folds": fold_stresses,
+        "settings": settings,
+        "every_setting_changed_execution_path": not inert,
+        "settings_without_execution_change": inert,
+        "settings_without_result_change": ineffective,
+        "combined": {
+            "positive": (combined["result"] or 0.0) > 0.0,
+            "flow_adjusted_total_result": combined["result"],
+            "drawdown": combined["drawdown"],
+            "terminal_stop": combined["terminal_stop"],
+            "within_risk": combined["within_risk"],
+            "event_capable": True,
+            "source_execution_ids": combined["source_execution_ids"],
+        },
+    }
 
 
 def _insufficient_regime_cells(reason: str) -> list[dict[str, Any]]:
@@ -1403,6 +1882,7 @@ def panel_regime_adverse_evidence(
 
     # --- Panel breadth -----------------------------------------------------
     symbol_results: list[dict[str, Any]] = []
+    rolling_executions_by_symbol: dict[str, list[dict[str, Any]]] = {}
     for index, symbol in enumerate(symbols):
         _tick(f"panel:{symbol}", 0.6 * index / max(len(symbols), 1))
 
@@ -1412,6 +1892,13 @@ def panel_regime_adverse_evidence(
                 0.6 * (current_index + fraction) / max(len(symbols), 1),
             )
 
+        rolling_executions_by_symbol[symbol] = []
+
+        def capture_execution(
+            execution: dict[str, Any], *, current_symbol: str = symbol
+        ) -> None:
+            rolling_executions_by_symbol[current_symbol].append(execution)
+
         symbol_results.append(
             _panel_symbol_result(
                 base,
@@ -1419,8 +1906,66 @@ def panel_regime_adverse_evidence(
                 _records(base, symbol),
                 space,
                 progress=symbol_progress,
+                execution_sink=capture_execution,
             )
         )
+
+    verified_symbols = {
+        str(item["symbol"])
+        for item in symbol_results
+        if item.get("status") == "VERIFIED"
+    }
+    rolling_test_attribution, attribution_errors = _rolling_test_attribution_contract(
+        rolling_executions_by_symbol,
+        proposed_symbol=proposed,
+        verified_symbols=verified_symbols,
+    )
+    if attribution_errors:
+        unverified.append("rolling_test_attribution")
+    labels_by_symbol = {
+        symbol: label_months(_records(base, symbol)) for symbol in symbols
+    }
+    try:
+        rolling_day_observations, duplicate_days, unclassified_test_days = (
+            _rolling_test_day_observations(
+                rolling_executions_by_symbol,
+                labels_by_symbol,
+            )
+        )
+    except (TypeError, ValueError) as exc:
+        rolling_day_observations = []
+        duplicate_days = []
+        unclassified_test_days = 0
+        attribution_errors.append(str(exc))
+        unverified.append("rolling_test_attribution")
+    if duplicate_days:
+        attribution_errors.append(
+            f"{len(duplicate_days)} duplicate symbol-days were excluded from rolling coverage"
+        )
+        unverified.append("rolling_test_attribution")
+    rolling_coverage = _rolling_regime_day_coverage(
+        rolling_day_observations,
+        proposed_symbol=proposed,
+        panel_symbols=symbols,
+    )
+    rolling_coverage.update(
+        {
+            "unclassified_test_days": unclassified_test_days,
+            "duplicate_symbol_days_excluded": len(duplicate_days),
+            "duplicate_day_details": duplicate_days,
+        }
+    )
+    evidence_scope = {
+        "classification": "development_rolling_test_evidence",
+        "primary_path": "rolling_primary_test_folds",
+        "training_data_use": [
+            "causal_classifier_warmup",
+            "fold_local_configuration_selection",
+        ],
+        "training_contributes_to_economic_results": False,
+        "holdout_exposed": False,
+        "final_promotion_status": "NOT_EVALUATED",
+    }
 
     methodology = _panel_methodology(
         base,
@@ -1440,8 +1985,10 @@ def panel_regime_adverse_evidence(
     if any(item["status"] != "VERIFIED" for item in symbol_results):
         unverified.append("panel.symbol_results")
 
-    # --- Proposed-symbol contiguous run -----------------------------------
-    _tick("primary-run", 0.6)
+    # --- Descriptive whole-development replay -----------------------------
+    # This run is retained for comparison only. Candidate gates consume the
+    # independently executed rolling tests captured above.
+    _tick("whole-development-diagnostic", 0.6)
     primary_records = _records(base, proposed)
     primary_window_contract = data_window_contracts.get(proposed) or {}
     primary_development = primary_window_contract.get("development") or {}
@@ -1469,6 +2016,7 @@ def panel_regime_adverse_evidence(
                 "concentration",
                 "stress",
                 "invariants",
+                "diagnostics.whole_development_replay",
             ]
         )
         elapsed = time.monotonic() - started
@@ -1485,10 +2033,13 @@ def panel_regime_adverse_evidence(
         cells = _insufficient_regime_cells(reason)
         adaptation = _insufficient_adaptation(reason)
         stress_items = _insufficient_stress(base, reason)
+        rolling_test_attribution["validation_errors"] = list(attribution_errors)
         incomplete_artifact: dict[str, Any] = {
-            "schema": "panel-regime-adverse-evidence/v1",
+            "schema": TICKET17_EVIDENCE_SCHEMA,
             "data_window_contracts": data_window_contracts,
             "execution_policy": conservative_execution_policy(),
+            "evidence_scope": evidence_scope,
+            "rolling_test_attribution": rolling_test_attribution,
             "provenance": {
                 "computed": False,
                 "kind": "INCOMPLETE",
@@ -1529,7 +2080,7 @@ def panel_regime_adverse_evidence(
                     "trend": trend_parameters.as_identity(),
                     "volatility": volatility_parameters.as_identity(),
                 },
-                "attribution_basis": "realized pnl of completed cycles bucketed by real closed_at",
+                "attribution_basis": "rolling test-fold realized pnl by real closed_at",
                 "panel_resolution": copy.deepcopy(base.get("panel_contract") or {}),
             },
             "methodology": methodology,
@@ -1555,6 +2106,7 @@ def panel_regime_adverse_evidence(
                 "symbol_results": symbol_results,
             },
             "regimes": {
+                "scope": "development_rolling_primary_test_folds",
                 "classifier": "past-only-trend-volatility/v1",
                 "threshold_identities": {
                     "trend": trend_parameters.as_identity(),
@@ -1564,6 +2116,7 @@ def panel_regime_adverse_evidence(
                 "observed_cells": 0,
                 "total_cells": len(cells),
                 "coverage_complete": False,
+                "coverage": rolling_coverage,
                 "coverage_note": reason,
                 "calendar_coverage_complete": False,
                 "calendar_gap_facts": copy.deepcopy(
@@ -1573,6 +2126,14 @@ def panel_regime_adverse_evidence(
                 "coverage_is_non_duplicated": True,
             },
             "adaptation": adaptation,
+            "diagnostics": {
+                "whole_development_replay": {
+                    "status": "NOT_RUN",
+                    "scope": "complete_development_range_in_sample",
+                    "eligible_for_candidate_gates": False,
+                    "reason": reason,
+                }
+            },
             "economics": {
                 "flow_adjusted_total_result": {
                     "value": 0.0,
@@ -1619,8 +2180,25 @@ def panel_regime_adverse_evidence(
                     "actual": 0,
                     "passed": False,
                 },
+                "panel_regime_day_coverage": {
+                    "required": {
+                        "symbol_days_per_cell": MIN_PANEL_CELL_SYMBOL_DAYS,
+                        "symbols_per_cell": MIN_PANEL_CELL_SYMBOLS,
+                        "folds_per_cell": MIN_PANEL_CELL_FOLDS,
+                    },
+                    "actual": rolling_coverage["panel"]["cells"],
+                    "passed": False,
+                },
             },
             "concentration": {
+                "scope": "development_rolling_primary_test_folds",
+                "source_execution_ids": sorted(
+                    {
+                        item["source_execution_id"]
+                        for item in rolling_test_attribution["source_executions"]
+                        if item.get("source_execution_id")
+                    }
+                ),
                 "one_symbol_or_interval_dominates": None,
                 "max_symbol_share": None,
                 "max_interval_share": None,
@@ -1631,6 +2209,8 @@ def panel_regime_adverse_evidence(
                 "reason": reason,
             },
             "stress": {
+                "scope": "development_rolling_primary_test_folds",
+                "source_execution_ids": [],
                 "settings": stress_items,
                 "every_setting_changed_execution_path": False,
                 "settings_without_execution_change": list(STRESS_NAMES),
@@ -1661,7 +2241,7 @@ def panel_regime_adverse_evidence(
         incomplete_artifact["identity"] = {
             "artifact_id": _identity("sha256", incomplete_artifact),
             "report_id": _identity("sha256", incomplete_artifact),
-            "schema_identity": _identity("schema", "panel-regime-adverse-evidence/v1"),
+            "schema_identity": _identity("schema", TICKET17_EVIDENCE_SCHEMA),
             "configuration_identity": _configuration_identity(base),
             "execution_configuration_identity": execution_configuration_identity(
                 base,
@@ -1673,53 +2253,167 @@ def panel_regime_adverse_evidence(
         return incomplete_artifact
     primary_spec = _spec_for(base, proposed, primary_records)
     initial_cash = float(primary_spec["initial_cash"])
-    primary = _run(primary_spec, include_paired_cycle_evidence=True)
-    trades = _trades(primary)
-
-    if _ledger_truncated(primary):
-        # Attribution over a truncated ledger under-reports the tail of the
-        # calendar, which would quietly bias every later month toward zero.
+    diagnostic_primary = _run(primary_spec, include_paired_cycle_evidence=True)
+    diagnostic_trades = _trades(diagnostic_primary)
+    proposed_executions = sorted(
+        rolling_executions_by_symbol.get(proposed, []),
+        key=lambda item: int(item.get("fold", 0)),
+    )
+    if len(proposed_executions) != ROLLING_FOLDS:
+        unverified.append("rolling_test_attribution")
+    if any(_ledger_truncated(item["execution_result"]) for item in proposed_executions):
         unverified.extend(["regimes.cells", "adaptation", "concentration"])
 
+    trades: list[dict[str, Any]] = []
+    for execution in proposed_executions:
+        for trade in _trades(execution["execution_result"]):
+            trades.append(
+                {
+                    **trade,
+                    "source_fold": execution["fold"],
+                    "source_execution_id": execution["source_execution_id"],
+                }
+            )
     monthly_pnl = _monthly_realized(trades)
     trend_parameters = TrendParameters()
     volatility_parameters = VolatilityParameters()
-    labels = label_months(
-        primary_records,
-        trend_parameters=trend_parameters,
-        volatility_parameters=volatility_parameters,
+    labels = labels_by_symbol.get(proposed, {})
+    proposed_test_months = {
+        _month_of(item["date"])
+        for item in rolling_day_observations
+        if item["symbol"] == proposed
+    }
+    labels = {month: labels[month] for month in proposed_test_months if month in labels}
+    proposed_observations = [
+        item for item in rolling_day_observations if item["symbol"] == proposed
+    ]
+    proposed_source_execution_ids = sorted(
+        {
+            item["source_execution_id"]
+            for item in proposed_executions
+            if item.get("source_execution_id")
+        }
+    )
+    net_pnl_by_day: dict[str, float] = {}
+    rolling_net_pnl = 0.0
+    observed_dates = {item["date"] for item in proposed_observations}
+    for execution in proposed_executions:
+        for daily in execution.get("daily_flow_adjusted_returns", []):
+            if not isinstance(daily, dict) or not isinstance(daily.get("date"), str):
+                continue
+            day = daily["date"]
+            daily_pnl = float(daily.get("return", 0.0)) * initial_cash
+            rolling_net_pnl += daily_pnl
+            if day in observed_dates and day not in net_pnl_by_day:
+                net_pnl_by_day[day] = daily_pnl
+    rolling_flow_adjusted_return = sum(
+        float(item.get("flow_adjusted_return", 0.0))
+        for item in proposed_executions
     )
 
     # --- Regime evidence ---------------------------------------------------
     _tick("regimes", 0.7)
-    cells = _regime_cells(primary_records, labels, monthly_pnl, initial_cash)
+    cells = _regime_cells(
+        proposed_observations,
+        rolling_coverage,
+        monthly_pnl,
+        net_pnl_by_day,
+        initial_cash,
+        proposed,
+    )
     verified_cells = [cell for cell in cells if cell["status"] == "VERIFIED"]
     primary_calendar = _series_calendar(base, proposed)
     calendar_coverage_complete = bool(primary_calendar.get("coverage_complete", True))
-    coverage_complete = len(verified_cells) == len(cells) and calendar_coverage_complete
+    proposed_day_coverage_passed = rolling_coverage["proposed_symbol"]["passed"]
+    panel_day_coverage_passed = rolling_coverage["panel"]["passed"]
+    coverage_complete = proposed_day_coverage_passed and calendar_coverage_complete
 
     # --- Adaptation --------------------------------------------------------
     _tick("adaptation", 0.75)
     adaptation = _adaptation(
-        labels, monthly_pnl, trades, primary_spec.get("grid") or {}, initial_cash
+        labels,
+        monthly_pnl,
+        trades,
+        primary_spec.get("grid") or {},
+        initial_cash,
+        observations=proposed_observations,
+        source_execution_ids=proposed_source_execution_ids,
     )
 
     # --- Adverse execution -------------------------------------------------
     _tick("stress", 0.8)
-    stress_items = _stress(primary_spec, primary_records, primary)
-    combined = next(item for item in stress_items if item["name"] == "combined")
+    fold_stresses: list[dict[str, Any]] = []
+    for index, execution in enumerate(proposed_executions):
+        stress_start = 0.8 + 0.12 * index / max(len(proposed_executions), 1)
+        stress_span = 0.12 / max(len(proposed_executions), 1)
+        fold_stresses.append(
+            {
+                "fold": execution["fold"],
+                "source_execution_id": execution["source_execution_id"],
+                "test": copy.deepcopy(execution["test"]),
+                "test_data_identity": execution["test_data_identity"],
+                "settings": _stress(
+                    execution["execution_spec"],
+                    execution["test_records"],
+                    execution["execution_result"],
+                    progress=lambda stage, fraction, low=stress_start, span=stress_span: _tick(
+                        stage, low + fraction * span
+                    ),
+                ),
+            }
+        )
+    stress_summary = _aggregate_rolling_stress(fold_stresses)
+    stress_items = stress_summary["settings"]
     # A setting that changed neither the execution configuration nor the replay
     # inputs never ran as a stress at all, and that *is* an uncomputed section.
     # A setting that changed the inputs but not the outcome is a finding about
     # this dataset, reported plainly rather than hidden or treated as a defect.
-    inert = [item["name"] for item in stress_items if not item["changed_execution_path"]]
-    ineffective = [item["name"] for item in stress_items if not item["changed_result"]]
+    inert = stress_summary["settings_without_execution_change"]
     if inert:
         unverified.append("stress")
 
     # --- Invariants --------------------------------------------------------
     _tick("invariants", 0.95)
-    invariants = _invariants(primary, primary_spec, trades)
+    invariant_folds = []
+    for index, execution in enumerate(proposed_executions):
+        _tick(
+            f"replay-invariant:fold-{execution['fold']}",
+            0.95 + 0.04 * index / max(len(proposed_executions), 1),
+        )
+        invariant_folds.append(
+            {
+                "fold": execution["fold"],
+                "source_execution_id": execution["source_execution_id"],
+                "invariants": _invariants(
+                    execution["execution_result"],
+                    execution["execution_spec"],
+                    _trades(execution["execution_result"]),
+                ),
+            }
+        )
+    invariants = {
+        "scope": "development_rolling_primary_test_folds",
+        "folds": invariant_folds,
+        "source_execution_ids": proposed_source_execution_ids,
+        **{
+            name: {
+                "checked": next(
+                    (
+                        fold["invariants"][name]["checked"]
+                        for fold in invariant_folds
+                        if name in fold["invariants"]
+                    ),
+                    name,
+                ),
+                "passed": bool(invariant_folds)
+                and all(
+                    fold["invariants"].get(name, {}).get("passed") is True
+                    for fold in invariant_folds
+                ),
+            }
+            for name in REQUIRED_INVARIANTS
+        },
+    }
 
     # --- Concentration and attribution ------------------------------------
     positive_symbols = {
@@ -1740,13 +2434,37 @@ def panel_regime_adverse_evidence(
     dominated = any(share > CONCENTRATION_LIMIT for share in shares)
 
     realized_total = sum(float(t.get("pnl", 0.0) or 0.0) for t in trades)
-    paired_cycles = primary.get("paired_cycles")
-    pair_cycle_report = primary.get("paired_cycle_provenance")
-    if not isinstance(paired_cycles, list):
-        paired_cycles = []
-    cycle_ids = [item.get("cycle_id") for item in paired_cycles if isinstance(item, dict)]
+    paired_cycles: list[dict[str, Any]] = []
+    pair_cycle_reports: list[dict[str, Any]] = []
+    for execution in proposed_executions:
+        execution_result = execution["execution_result"]
+        fold_cycles = execution_result.get("paired_cycles")
+        if isinstance(fold_cycles, list):
+            paired_cycles.extend(
+                {
+                    **cycle,
+                    "source_fold": execution["fold"],
+                    "source_execution_id": execution["source_execution_id"],
+                }
+                for cycle in fold_cycles
+                if isinstance(cycle, dict)
+            )
+        pair_cycle_reports.append(
+            {
+                "fold": execution["fold"],
+                "source_execution_id": execution["source_execution_id"],
+                "report": execution_result.get("paired_cycle_provenance"),
+            }
+        )
+    cycle_ids = [
+        f"{item.get('source_fold')}:{item.get('cycle_id')}"
+        for item in paired_cycles
+        if isinstance(item, dict)
+    ]
     obligation_ids = [
-        item.get("paired_obligation_id") for item in paired_cycles if isinstance(item, dict)
+        f"{item.get('source_fold')}:{item.get('paired_obligation_id')}"
+        for item in paired_cycles
+        if isinstance(item, dict)
     ]
     cycle_results: list[float] = []
     cycle_values_valid = True
@@ -1760,12 +2478,17 @@ def panel_regime_adverse_evidence(
             cycle_values_valid = False
     cycle_realized_total = sum(cycle_results)
     cycle_trace_valid = (
-        isinstance(pair_cycle_report, dict)
-        and pair_cycle_report.get("available") is True
-        and pair_cycle_report.get("source") == "canonical-allocation-projection/v1"
-        and isinstance(pair_cycle_report.get("identity"), str)
-        and bool(pair_cycle_report.get("identity"))
-        and pair_cycle_report.get("count") == len(paired_cycles)
+        len(pair_cycle_reports) == ROLLING_FOLDS
+        and all(
+            isinstance(item.get("report"), dict)
+            and item["report"].get("available") is True
+            and item["report"].get("source") == "canonical-allocation-projection/v1"
+            and isinstance(item["report"].get("identity"), str)
+            and bool(item["report"].get("identity"))
+            and item["report"].get("count")
+            == sum(cycle.get("source_fold") == item["fold"] for cycle in paired_cycles)
+            for item in pair_cycle_reports
+        )
         and len(cycle_ids) == len(paired_cycles)
         and len(obligation_ids) == len(paired_cycles)
         and all(isinstance(value, str) and value for value in cycle_ids)
@@ -1786,9 +2509,17 @@ def panel_regime_adverse_evidence(
         value for month, value in monthly_pnl.items() if month in classified_months
     )
     unattributed_realized = realized_total - attributed_realized
-    buy_and_hold = float(
-        ((primary.get("benchmarks") or {}).get("buy_and_hold") or {}).get("total_return", 0.0)
-        or 0.0
+    attributed_net = sum(float(cell["net_pnl"]) for cell in cells)
+    proposed_unclassified_days = sum(
+        item["symbol"] == proposed and item.get("classified") is False
+        for item in rolling_day_observations
+    )
+    buy_and_hold = sum(
+        float(
+            (((execution["execution_result"].get("benchmarks") or {}).get("buy_and_hold") or {}).get("total_return", 0.0))
+            or 0.0
+        )
+        for execution in proposed_executions
     )
 
     verified_returns = [
@@ -1813,11 +2544,14 @@ def panel_regime_adverse_evidence(
     elapsed = time.monotonic() - started
     unverified = sorted(dict.fromkeys(unverified))
     computed = not unverified
+    rolling_test_attribution["validation_errors"] = list(attribution_errors)
 
     artifact: dict[str, Any] = {
-        "schema": "panel-regime-adverse-evidence/v1",
+        "schema": TICKET17_EVIDENCE_SCHEMA,
         "data_window_contracts": data_window_contracts,
         "execution_policy": conservative_execution_policy(),
+        "evidence_scope": evidence_scope,
+        "rolling_test_attribution": rolling_test_attribution,
         "provenance": {
             "computed": computed,
             "kind": "COMPUTED" if computed else "INCOMPLETE",
@@ -1830,9 +2564,10 @@ def panel_regime_adverse_evidence(
                 else "Some required sections could not be computed from the declared data."
             ),
             "detail": (
-                "Panel breadth comes from independent walk-forward executions per symbol; "
-                "regime and interval economics are attributed from the real trade ledger; "
-                "each adverse setting is a separate engine run over transformed inputs."
+                "Primary regime, adaptation, stress, and concentration evidence comes only "
+                "from independently executed rolling test folds; training is used only for "
+                "past-only classifier warmup and fold-local selection. Whole-development "
+                "replay is descriptive."
                 if computed
                 else "Sections listed in unverified_sections are not evidence and must not be "
                 "read as robustness. See each section's reason field."
@@ -1867,7 +2602,7 @@ def panel_regime_adverse_evidence(
                 "trend": trend_parameters.as_identity(),
                 "volatility": volatility_parameters.as_identity(),
             },
-            "attribution_basis": "realized pnl of completed cycles bucketed by real closed_at",
+            "attribution_basis": "rolling test-fold realized pnl by real closed_at",
             "panel_resolution": copy.deepcopy(base.get("panel_contract") or {}),
         },
         "methodology": methodology,
@@ -1892,6 +2627,7 @@ def panel_regime_adverse_evidence(
             "symbol_results": symbol_results,
         },
         "regimes": {
+            "scope": "development_rolling_primary_test_folds",
             "classifier": "past-only-trend-volatility/v1",
             "threshold_identities": {
                 "trend": trend_parameters.as_identity(),
@@ -1901,14 +2637,15 @@ def panel_regime_adverse_evidence(
             "observed_cells": len(verified_cells),
             "total_cells": len(cells),
             "coverage_complete": coverage_complete,
+            "coverage": rolling_coverage,
             "coverage_note": (
-                "Every analytical cell was observed in the declared calendar."
+                "Every proposed-symbol regime coverage minimum was met in rolling test dates."
                 if coverage_complete
                 else (
                     str(primary_calendar.get("coverage_note"))
                     if not calendar_coverage_complete and primary_calendar.get("coverage_note")
-                    else "The declared calendar never entered every cell; unobserved cells report "
-                    "INSUFFICIENT_COVERAGE rather than a filled-in value."
+                    else "One or more proposed-symbol rolling test classes or cells did not meet "
+                    "the specified distinct-day minimum; insufficient evidence is not a negative result."
                 )
             ),
             "calendar_coverage_complete": calendar_coverage_complete,
@@ -1919,6 +2656,24 @@ def panel_regime_adverse_evidence(
             "coverage_is_non_duplicated": True,
         },
         "adaptation": adaptation,
+        "diagnostics": {
+            "whole_development_replay": {
+                "status": "COMPUTED",
+                "scope": "complete_development_range_in_sample",
+                "eligible_for_candidate_gates": False,
+                "training_contributes_to_economic_results": True,
+                "holdout_exposed": False,
+                "source_dataset_identity": primary_development.get("dataset_identity"),
+                "start": primary_development.get("start"),
+                "end_exclusive": primary_development.get("end_exclusive"),
+                "flow_adjusted_return": _metric(diagnostic_primary, "total_return"),
+                "realized_pnl": sum(
+                    float(trade.get("pnl", 0.0) or 0.0) for trade in diagnostic_trades
+                ),
+                "completed_cycles": len(diagnostic_trades),
+                "max_drawdown": _metric(diagnostic_primary, "max_drawdown"),
+            }
+        },
         "economics": {
             "flow_adjusted_total_result": {
                 "value": sum(verified_returns),
@@ -1926,6 +2681,14 @@ def panel_regime_adverse_evidence(
                 "per_symbol_allocation": initial_cash,
                 "verified_symbols": len(verified_returns),
                 "currency": "quote",
+                "scope": "development_rolling_primary_test_folds",
+            },
+            "proposed_symbol_rolling_result": {
+                "value": rolling_flow_adjusted_return,
+                "folds": len(proposed_executions),
+                "denominator_per_fold": initial_cash,
+                "aggregation": "sum_of_independent_fixed_allocation_fold_returns",
+                "source_execution_ids": proposed_source_execution_ids,
             },
             "positive_realized_paired_cycle_evidence": {
                 "value": realized_total,
@@ -1933,32 +2696,39 @@ def panel_regime_adverse_evidence(
                 "cycles": len(paired_cycles),
                 "cycle_provenance": {
                     "computed": cycle_trace_valid,
-                    "source": (
-                        pair_cycle_report.get("source")
-                        if isinstance(pair_cycle_report, dict)
-                        else None
-                    ),
-                    "identity": (
-                        pair_cycle_report.get("identity")
-                        if isinstance(pair_cycle_report, dict)
-                        else None
+                    "source": "canonical-allocation-projection/v1",
+                    "identity": _identity(
+                        "ticket17-rolling-paired-cycle-provenance/v1",
+                        pair_cycle_reports,
                     ),
                     "count": len(paired_cycles),
                     "cycle_ids": cycle_ids,
                     "paired_obligation_ids": obligation_ids,
                     "cycle_realized_result": cycle_realized_total,
                     "matches_trade_ledger": cycle_result_matches_ledger,
+                    "scope": "development_rolling_primary_test_folds",
+                    "source_execution_ids": proposed_source_execution_ids,
+                    "reports_by_fold": pair_cycle_reports,
                 },
                 "separate_gate": True,
             },
             "regime_attribution": {
+                "scope": "development_rolling_primary_test_folds",
+                "source_execution_ids": proposed_source_execution_ids,
                 "attributed_to_cells": attributed_realized,
                 "unattributed_warmup": unattributed_realized,
                 "unclassified_months": len(labels) - len(classified_months),
+                "unclassified_test_days": proposed_unclassified_days,
+                "net_flow_adjusted_attributed_to_cells": attributed_net,
+                "net_flow_adjusted_test_result": rolling_net_pnl,
+                "net_minus_realized_attributed_result": attributed_net
+                - attributed_realized,
+                "realized_only_and_net_results_are_distinct": True,
                 "note": (
-                    "Realized pnl from months whose preceding history was too short to "
-                    "classify is reported here rather than assigned to a cell, so the nine "
-                    "cells never appear to account for more than the run earned."
+                    "Only rolling test-fold economics are attributed. Training candles warm "
+                    "the past-only classifier but contribute no results or coverage. Cell "
+                    "flow_adjusted_return remains realized-only; net daily mark-to-market "
+                    "attribution is reported separately so the two measures are not conflated."
                 ),
             },
             "buy_and_hold_base_appreciation": {
@@ -1990,10 +2760,28 @@ def panel_regime_adverse_evidence(
             "regime_coverage_complete": {
                 "required": len(cells),
                 "actual": len(verified_cells),
+                "minimums": rolling_coverage["proposed_symbol"],
                 "passed": coverage_complete,
+            },
+            "panel_regime_day_coverage": {
+                "required": {
+                    "symbol_days_per_cell": MIN_PANEL_CELL_SYMBOL_DAYS,
+                    "symbols_per_cell": MIN_PANEL_CELL_SYMBOLS,
+                    "folds_per_cell": MIN_PANEL_CELL_FOLDS,
+                },
+                "actual": rolling_coverage["panel"]["cells"],
+                "passed": panel_day_coverage_passed,
             },
         },
         "concentration": {
+            "scope": "development_rolling_primary_test_folds",
+            "source_execution_ids": sorted(
+                {
+                    item["source_execution_id"]
+                    for item in rolling_test_attribution["source_executions"]
+                    if item.get("source_execution_id")
+                }
+            ),
             "one_symbol_or_interval_dominates": dominated,
             "max_symbol_share": max_symbol_share,
             "max_interval_share": max_interval_share,
@@ -2002,20 +2790,7 @@ def panel_regime_adverse_evidence(
             "accepted_limit": CONCENTRATION_LIMIT,
             "passed": not dominated,
         },
-        "stress": {
-            "settings": stress_items,
-            "every_setting_changed_execution_path": not inert,
-            "settings_without_execution_change": inert,
-            "settings_without_result_change": ineffective,
-            "combined": {
-                "positive": combined["result"] > 0,
-                "flow_adjusted_total_result": combined["result"],
-                "drawdown": combined["drawdown"],
-                "terminal_stop": combined["terminal_stop"],
-                "within_risk": combined["within_risk"],
-                "event_capable": True,
-            },
-        },
+        "stress": stress_summary,
         "invariants": invariants,
         "studio_seam": {
             "evidence_artifact": "ticket17/panel-regime-adverse-evidence.json",
@@ -2028,7 +2803,7 @@ def panel_regime_adverse_evidence(
     artifact["identity"] = {
         "artifact_id": _identity("sha256", artifact),
         "report_id": _identity("sha256", artifact),
-        "schema_identity": _identity("schema", "panel-regime-adverse-evidence/v1"),
+        "schema_identity": _identity("schema", TICKET17_EVIDENCE_SCHEMA),
         "configuration_identity": _configuration_identity(primary_spec),
         "execution_configuration_identity": methodology["evidence_binding"][
             "execution_configuration_identity"

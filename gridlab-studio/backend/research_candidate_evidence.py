@@ -22,6 +22,7 @@ from backend.schemas import (
 from gridlab.research.panel_robustness import (
     REQUIRED_HARD_GATE_MANIFEST,
     REQUIRED_SECTIONS,
+    TICKET17_EVIDENCE_SCHEMA,
 )
 from gridlab.research.methodology import independent_fold_local_evidence
 
@@ -66,6 +67,29 @@ def _evaluate_gate(
     if check == "true":
         if value is None:
             return result("MISSING", f"{path} is absent from the sealed artifact")
+        proposed_coverage = _at(artifact, "regimes.coverage.proposed_symbol")
+        panel_coverage = _at(artifact, "regimes.coverage.panel")
+        if value is False and name in {
+            "positive_regime_cells",
+            "sideways_aggregate",
+            "adverse_cells_within_risk",
+            "regime_coverage_gate",
+            "regime_coverage_complete",
+        } and isinstance(proposed_coverage, dict) and proposed_coverage.get("passed") is False:
+            return result(
+                "FAILED",
+                "insufficient classified rolling test-day coverage in one or more proposed-symbol classes or cells; this is not a negative measured performance result",
+            )
+        if (
+            value is False
+            and name == "panel_regime_day_coverage"
+            and isinstance(panel_coverage, dict)
+            and panel_coverage.get("passed") is False
+        ):
+            return result(
+                "FAILED",
+                "insufficient rolling test symbol-days, panel symbols, or test folds; this is not a negative measured performance result",
+            )
         return (
             result("PASSED", f"{path} is true")
             if value is True
@@ -242,6 +266,15 @@ def _regime_cells(artifact: dict[str, Any]) -> list[dict[str, Any]]:
         "status",
         "reason",
         "calendar_months",
+        "calendar_days",
+        "required_days",
+        "folds",
+        "source_execution_ids",
+        "realized_pnl",
+        "realized_only_flow_adjusted_return",
+        "net_pnl",
+        "net_flow_adjusted_return",
+        "net_minus_realized_pnl",
         "flow_adjusted_return",
     )
     return [
@@ -463,6 +496,50 @@ def _audit_records(
         summary=dict(artifact.get("panel") or {}),
         gate_names=("panel_breadth",),
     )
+    rolling_attribution = artifact.get("rolling_test_attribution") or {}
+    evidence_scope = artifact.get("evidence_scope") or {}
+    source_executions = rolling_attribution.get("source_executions")
+    source_executions = source_executions if isinstance(source_executions, list) else []
+    add_record(
+        key="rolling_test_attribution",
+        label="Rolling test-fold evidence scope",
+        path="rolling_test_attribution",
+        section_names=("rolling_test_attribution",),
+        dimensions={
+            "scope": rolling_attribution.get("scope"),
+            "fold_count": rolling_attribution.get("fold_count"),
+            "source_execution_count": rolling_attribution.get("source_execution_count"),
+            "source_execution_ids": [
+                item.get("source_execution_id")
+                for item in source_executions
+                if isinstance(item, dict)
+            ],
+            "training_contributes_to_economic_results": rolling_attribution.get(
+                "training_contributes_to_economic_results"
+            ),
+            "holdout_exposed": rolling_attribution.get("holdout_exposed"),
+        },
+        summary={**evidence_scope, **rolling_attribution},
+    )
+    diagnostic_replay = _at(artifact, "diagnostics.whole_development_replay")
+    add_record(
+        key="whole_development_diagnostic",
+        label="Whole-development replay diagnostic",
+        path="diagnostics.whole_development_replay",
+        section_names=("diagnostics.whole_development_replay",),
+        dimensions={
+            field: diagnostic_replay.get(field)
+            for field in (
+                "scope",
+                "eligible_for_candidate_gates",
+                "training_contributes_to_economic_results",
+                "holdout_exposed",
+                "source_dataset_identity",
+            )
+            if isinstance(diagnostic_replay, dict) and field in diagnostic_replay
+        },
+        summary=diagnostic_replay if isinstance(diagnostic_replay, dict) else {},
+    )
     for symbol in symbols:
         name = str(symbol.get("symbol") or "unknown")
         add_record(
@@ -508,7 +585,23 @@ def _audit_records(
             ),
         },
         summary=regime_coverage,
-        gate_names=("regime_coverage_gate", "regime_coverage_complete"),
+        gate_names=(
+            "regime_coverage_gate",
+            "regime_coverage_complete",
+            "panel_regime_day_coverage",
+        ),
+    )
+    add_record(
+        key="panel_regime_day_coverage",
+        label="Cross-symbol regime day coverage",
+        path="regimes.coverage.panel",
+        section_names=("regimes.coverage",),
+        dimensions={
+            "scope": "development_rolling_primary_test_folds",
+            "cells": len((regime_coverage.get("coverage") or {}).get("panel", {}).get("cells", [])),
+        },
+        summary=(regime_coverage.get("coverage") or {}).get("panel", {}),
+        gate_names=("panel_regime_day_coverage",),
     )
     regime_gates = (
         "positive_regime_cells",
@@ -529,6 +622,10 @@ def _audit_records(
                     "trend",
                     "volatility",
                     "calendar_months",
+                    "calendar_days",
+                    "required_days",
+                    "folds",
+                    "source_execution_ids",
                     "required_months",
                     "calendar_coverage",
                     "months",
@@ -849,10 +946,7 @@ def _robustness_from_job(
         )
 
     artifact = job.result
-    if (
-        not isinstance(artifact, dict)
-        or artifact.get("schema") != "panel-regime-adverse-evidence/v1"
-    ):
+    if not isinstance(artifact, dict):
         return ResearchCandidateRobustnessEvidence(
             **{
                 **base,
@@ -867,6 +961,23 @@ def _robustness_from_job(
                 if stale_reasons
                 else "The completed job has no sealed panel-regime-adverse artifact; it fails closed."
             ),
+        )
+    if artifact.get("schema") != TICKET17_EVIDENCE_SCHEMA:
+        legacy = artifact.get("schema") == "panel-regime-adverse-evidence/v1"
+        reason = (
+            "completed job contains a legacy Ticket 17 artifact without rolling test-fold attribution"
+            if legacy
+            else "completed job contains an unsupported Ticket 17 artifact schema"
+        )
+        return ResearchCandidateRobustnessEvidence(
+            **{
+                **base,
+                "status": "stale",
+                "freshness": "stale",
+                "failure_reasons": [*stale_reasons, reason],
+            },
+            reason=reason,
+            gate_outcome="NOT_EVALUATED",
         )
 
     provenance = artifact.get("provenance") or {}
@@ -968,6 +1079,13 @@ def _robustness_from_job(
         total_cells=len(cells),
         coverage_complete=regimes.get("coverage_complete") is True,
         calendar_coverage_complete=regimes.get("calendar_coverage_complete") is True,
+        evidence_scope=dict(artifact.get("evidence_scope") or {}),
+        regime_coverage=dict(regimes.get("coverage") or {}),
+        diagnostic_whole_development_replay=dict(
+            _at(artifact, "diagnostics.whole_development_replay")
+            if isinstance(_at(artifact, "diagnostics.whole_development_replay"), dict)
+            else {}
+        ),
         regime_cells=cells,
         adaptation_states=list((artifact.get("adaptation") or {}).get("states") or []),
         walk_forward=walk_forward,

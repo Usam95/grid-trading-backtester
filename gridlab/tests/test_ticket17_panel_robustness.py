@@ -111,12 +111,82 @@ def test_ticket17_reports_its_measured_execution_budget(evidence: dict) -> None:
     assert budget["walk_forward_runs"] >= 1
     assert budget["fold_candidate_evaluation_runs"] == budget["walk_forward_runs"] * 4 * 2
     assert budget["fold_test_evaluation_runs"] == budget["walk_forward_runs"] * 4 * 3
-    assert budget["producer_evaluation_runs"] == 2 + len(adverse_execution.STRESS_NAMES)
+    assert budget["producer_evaluation_runs"] == 1 + 4 * (
+        1 + len(adverse_execution.STRESS_NAMES)
+    )
     assert budget["engine_runs"] == (
         budget["fold_candidate_evaluation_runs"]
         + budget["fold_test_evaluation_runs"]
         + budget["producer_evaluation_runs"]
     )
+
+
+def test_ticket133_coverage_counts_unique_classified_test_dates_not_exposure() -> None:
+    executions = {
+        "BTCEUR": [
+            {
+                "fold": 1,
+                "source_execution_id": "test-execution-1",
+                "test": {
+                    "start": "2024-01-01T00:00:00+00:00",
+                    "end_exclusive": "2024-02-02T00:00:00+00:00",
+                },
+                "test_records": [
+                    {"timestamp": "2024-01-01T00:00:00+00:00"},
+                    {"timestamp": "2024-01-01T12:00:00+00:00"},
+                    {"timestamp": "2024-01-02T00:00:00+00:00"},
+                    {"timestamp": "2024-02-01T00:00:00+00:00"},
+                ],
+            }
+        ]
+    }
+    labels = {
+        "BTCEUR": {
+            (2024, 1): ("SIDEWAYS", "NORMAL"),
+            (2024, 2): (None, None),
+        }
+    }
+
+    observations, duplicates, unclassified = (
+        panel_robustness_module._rolling_test_day_observations(executions, labels)
+    )
+    coverage = panel_robustness_module._rolling_regime_day_coverage(
+        observations,
+        proposed_symbol="BTCEUR",
+        panel_symbols=("BTCEUR",),
+    )
+    cells = panel_robustness_module._regime_cells(
+        observations,
+        coverage,
+        {(2024, 1): 10.0},
+        {"2024-01-01": 2.0, "2024-01-02": 3.0},
+        250.0,
+        "BTCEUR",
+    )
+    sideways_normal = next(
+        item for item in cells if item["cell"] == "SIDEWAYS:NORMAL"
+    )
+    coverage_cell = next(
+        item
+        for item in coverage["proposed_symbol"]["cells"]
+        if item["cell"] == "SIDEWAYS:NORMAL"
+    )
+
+    assert [item["date"] for item in observations] == [
+        "2024-01-01",
+        "2024-01-02",
+        "2024-02-01",
+    ]
+    assert len(duplicates) == 1
+    assert unclassified == 1
+    assert coverage_cell["classified_days"] == 2
+    assert coverage_cell["passed"] is False
+    assert sideways_normal["status"] == "INSUFFICIENT_COVERAGE"
+    assert sideways_normal["realized_pnl"] == 10.0
+    assert sideways_normal["net_pnl"] == 5.0
+    assert sideways_normal["flow_adjusted_return"] is None
+    assert sideways_normal["realized_only_flow_adjusted_return"] == pytest.approx(0.04)
+    assert sideways_normal["coverage_passed"] is False
 
 
 def test_ticket113_ticket17_uses_search_bound_candidates_for_fold_local_selection(
@@ -292,14 +362,47 @@ def test_ticket17_evidence_depends_on_strategy_configuration(
     )
 
 
-def test_ticket17_regime_cells_are_not_all_identical(evidence: dict) -> None:
-    """A fixture would emit the same number everywhere; a measurement will not."""
-    returns = [
-        cell["flow_adjusted_return"]
-        for cell in evidence["regimes"]["cells"]
-        if cell["status"] == "VERIFIED"
+def test_ticket17_regime_cells_trace_to_rolling_test_evidence(evidence: dict) -> None:
+    """Every cell must use the dated, independently executed test-fold scope."""
+    proposed_symbol = evidence["panel"]["proposed_symbol"]
+    proposed_executions = [
+        item
+        for item in evidence["rolling_test_attribution"]["source_executions"]
+        if item["symbol"] == proposed_symbol
     ]
-    assert len(set(returns)) > 1
+    proposed_execution_ids = {
+        item["source_execution_id"] for item in proposed_executions
+    }
+    all_execution_ids = {
+        item["source_execution_id"]
+        for item in evidence["rolling_test_attribution"]["source_executions"]
+    }
+    coverage_by_cell = {
+        item["cell"]: item
+        for item in evidence["regimes"]["coverage"]["proposed_symbol"]["cells"]
+    }
+
+    assert len(proposed_execution_ids) == 4
+    assert evidence["regimes"]["scope"] == "development_rolling_primary_test_folds"
+    assert evidence["concentration"]["scope"] == "development_rolling_primary_test_folds"
+    assert set(evidence["concentration"]["source_execution_ids"]) == all_execution_ids
+    for cell in evidence["regimes"]["cells"]:
+        coverage = coverage_by_cell[cell["cell"]]
+        assert cell["scope"] == "development_rolling_primary_test_folds"
+        assert cell["calendar_days"] == coverage["classified_days"]
+        assert cell["source_execution_ids"] == coverage["source_execution_ids"]
+        assert set(cell["source_execution_ids"]) <= proposed_execution_ids
+        assert cell["realized_only_flow_adjusted_return"] == pytest.approx(
+            cell["realized_pnl"] / evidence["economics"]["proposed_symbol_rolling_result"][
+                "denominator_per_fold"
+            ]
+        )
+        if cell["status"] == "VERIFIED":
+            assert cell["flow_adjusted_return"] == pytest.approx(
+                cell["realized_only_flow_adjusted_return"]
+            )
+        else:
+            assert cell["flow_adjusted_return"] is None
 
 
 # --- Gates can fail ------------------------------------------------------
@@ -437,6 +540,8 @@ def test_ticket17_missing_production_window_for_proposed_symbol_returns_incomple
         "invariants",
         "panel.symbol_results",
         "regimes.cells",
+        "rolling_test_attribution",
+        "diagnostics.whole_development_replay",
         "stress",
     }
     assert artifact["panel"]["breadth_rule"]["passed"] is False
@@ -686,8 +791,16 @@ def test_ticket17_incomplete_artifact_still_records_effective_fill_mode() -> Non
 
 def test_ticket17_invariants_state_what_they_checked(evidence: dict) -> None:
     invariants = evidence["invariants"]
-    assert set(invariants) == {"accounting", "inventory", "cycles", "fees", "replay", "safety"}
-    for name, item in invariants.items():
+    required_checks = {"accounting", "inventory", "cycles", "fees", "replay", "safety"}
+    assert required_checks <= set(invariants)
+    assert invariants["scope"] == "development_rolling_primary_test_folds"
+    assert invariants["source_execution_ids"]
+    assert len(invariants["folds"]) == 4
+    assert {
+        item["source_execution_id"] for item in invariants["folds"]
+    } == set(invariants["source_execution_ids"])
+    for name in required_checks:
+        item = invariants[name]
         assert item["checked"], f"{name} does not say what it verified"
         assert isinstance(item["passed"], bool)
 
@@ -816,6 +929,119 @@ def test_ticket17_panel_aggregation_does_not_compound_reset_fold_returns(
     assert all(item["expanding_return"] == pytest.approx(8.0) for item in verified)
     assert artifact["economics"]["flow_adjusted_total_result"]["value"] == pytest.approx(40.0)
     assert artifact["economics"]["flow_adjusted_total_result"]["value"] < 100.0
+
+
+def test_ticket133_positive_full_development_diagnostic_cannot_offset_test_fold_losses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = panel_base()
+    monkeypatch.setattr(
+        walk_forward_module, "grid_search", lambda *args, **kwargs: [{"params": {}}]
+    )
+
+    def losing_test_run(spec, **_kwargs):
+        records = spec["data"]["records"]
+        return {
+            "metrics": {
+                "total_return": -0.2,
+                "final_equity": 200.0,
+                "max_drawdown": -0.1,
+                "fees_paid": 0.0,
+            },
+            "final_equity": 200.0,
+            "fees_paid": 0.0,
+            "trades": [],
+            "paired_cycles": [],
+            "paired_cycle_provenance": {
+                "available": True,
+                "source": "canonical-allocation-projection/v1",
+                "identity": "synthetic-test-cycle-ledger",
+                "count": 0,
+            },
+            "full_equity_observations": [
+                {"timestamp": row["timestamp"], "equity": 200.0}
+                for row in records
+            ],
+        }
+
+    def positive_diagnostic_or_matching_test_replay(spec, **_kwargs):
+        records = spec["data"]["records"]
+        full_development = len(records) > 20
+        result = 0.6 if full_development else -0.2
+        equity = 400.0 if full_development else 200.0
+        return {
+            "metrics": {
+                "total_return": result,
+                "final_equity": equity,
+                "max_drawdown": -0.05,
+                "fees_paid": 0.0,
+            },
+            "final_equity": equity,
+            "fees_paid": 0.0,
+            "trades": [],
+            "paired_cycles": [],
+            "paired_cycle_provenance": {
+                "available": True,
+                "source": "canonical-allocation-projection/v1",
+                "identity": "synthetic-diagnostic-cycle-ledger",
+                "count": 0,
+            },
+            "benchmarks": {"buy_and_hold": {"total_return": 0.05}},
+        }
+
+    monkeypatch.setattr(walk_forward_module, "run_backtest", losing_test_run)
+    monkeypatch.setattr(
+        panel_robustness_module,
+        "_run",
+        positive_diagnostic_or_matching_test_replay,
+    )
+
+    def synthetic_stress(spec, _records, baseline, **_kwargs):
+        baseline_return = float(baseline["metrics"]["total_return"])
+        return [
+            {
+                "name": name,
+                "assumption": {"description": f"synthetic {name}"},
+                "execution_configuration_identity": f"stress:{spec['symbol']}:{name}",
+                "changed_execution_configuration": True,
+                "changed_replay_inputs": True,
+                "changed_execution_path": True,
+                "changed_result": True,
+                "baseline_result": baseline_return,
+                "result": baseline_return - 0.01,
+                "drawdown": -0.1,
+                "within_risk": True,
+                "terminal_stop": False,
+                "completed_cycles": 0,
+            }
+            for name in adverse_execution.STRESS_NAMES
+        ]
+
+    monkeypatch.setattr(panel_robustness_module, "_stress", synthetic_stress)
+
+    artifact = panel_regime_adverse_evidence(base)
+
+    assert artifact["diagnostics"]["whole_development_replay"][
+        "flow_adjusted_return"
+    ] == pytest.approx(0.6)
+    assert artifact["diagnostics"]["whole_development_replay"][
+        "eligible_for_candidate_gates"
+    ] is False
+    assert artifact["economics"]["proposed_symbol_rolling_result"]["value"] == pytest.approx(
+        -0.8
+    )
+    assert artifact["economics"]["proposed_symbol_rolling_result"]["folds"] == 4
+    assert artifact["regimes"]["coverage"]["proposed_symbol"]["passed"] is False
+    assert any(
+        cell["status"] == "INSUFFICIENT_COVERAGE"
+        for cell in artifact["regimes"]["cells"]
+    )
+    assert artifact["evidence_scope"]["final_promotion_status"] == "NOT_EVALUATED"
+    assert all(
+        item["reset_proof"]["cross_fold_state_carried"] is False
+        for item in artifact["rolling_test_attribution"]["source_executions"]
+        if item["symbol"] == base["symbol"]
+    )
 
 
 def _btc_scale_mismatched_base() -> dict[str, object]:
@@ -966,9 +1192,11 @@ def test_ticket17_dataset_identity_tracks_the_data_not_the_symbol_name(evidence:
         for index, row in enumerate(records)
         if datetime.fromisoformat(str(row["timestamp"])) < development_end
     )
+    changed_close = float(records[development_index]["close"]) * 1.05
     records[development_index] = {
         **records[development_index],
-        "close": float(records[development_index]["close"]) * 1.05,
+        "close": changed_close,
+        "high": max(float(records[development_index]["high"]), changed_close),
     }
     altered["panel_data"][proposed] = {"kind": "dataframe", "records": records}  # type: ignore[index]
     altered["data"] = altered["panel_data"][proposed]  # type: ignore[index]

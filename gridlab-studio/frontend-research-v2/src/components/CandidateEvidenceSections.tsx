@@ -490,30 +490,118 @@ export function RegimeAdaptationEvidence({
       </section>
     );
   }
+  const evidenceScope = recordValue(robustness.evidence_scope);
+  const regimeCoverage = recordValue(robustness.regime_coverage);
+  const proposedCoverage = recordValue(regimeCoverage.proposed_symbol);
+  const panelCoverage = recordValue(regimeCoverage.panel);
+  const proposedCells = recordList(proposedCoverage.cells);
+  const proposedClassCoverage = [
+    ...recordList(proposedCoverage.trend_classes).map((item) => ({
+      dimension: "Trend",
+      className: item.class,
+      classifiedDays: item.classified_days,
+      requiredDays: item.required_days,
+      passed: item.passed,
+    })),
+    ...recordList(proposedCoverage.volatility_classes).map((item) => ({
+      dimension: "Volatility",
+      className: item.class,
+      classifiedDays: item.classified_days,
+      requiredDays: item.required_days,
+      passed: item.passed,
+    })),
+  ];
+  const panelCells = recordList(panelCoverage.cells);
+  const diagnostic = recordValue(robustness.diagnostic_whole_development_replay);
   return (
     <section className="result-section card" aria-labelledby="result-regime-evidence-heading">
       <h3 id="result-regime-evidence-heading">Analytical regimes and adaptation states</h3>
-      <p className="muted">Regime cells classify market months. Adaptation states describe observed market states and are kept separate from cells.</p>
+      <p>
+        Evidence scope: <strong>{textValue(evidenceScope.classification)}</strong> using independent rolling primary test folds.
+        Training data may warm the past-only classifier and select each fold's configuration; training dates do not contribute economic results or counted coverage.
+      </p>
+      <p role="note">Final promotion is not evaluated here. The reserved holdout was not read.</p>
+      <p className="muted">Regime cells classify observed UTC test dates. Dates with zero exposure count; source gaps, duplicate dates, and unclassified dates do not count. Adaptation states remain separate from the nine regime cells.</p>
+      <h4>Proposed-symbol coverage minimums</h4>
+      <p>{textValue(proposedCoverage.symbol)} · {proposedCoverage.passed === true ? "All proposed-symbol day minimums passed" : "One or more minimums are insufficient; this is not a negative performance result"}</p>
       <table className="regime-table">
-        <caption>Nine analytical regime cells</caption>
-        <thead><tr><th scope="col">Cell</th><th scope="col">Evidence</th><th scope="col">Months</th><th scope="col">Flow-adjusted return</th><th scope="col">Artifact record</th></tr></thead>
+        <caption>Trend and volatility class coverage for the proposed symbol</caption>
+        <thead><tr><th scope="col">Classification</th><th scope="col">Class</th><th scope="col">Observed days</th><th scope="col">Required days</th><th scope="col">Coverage</th></tr></thead>
+        <tbody>
+          {proposedClassCoverage.map((item) => (
+            <tr key={`${textValue(item.dimension)}:${textValue(item.className)}`}>
+              <th scope="row">{textValue(item.dimension)}</th>
+              <td>{textValue(item.className)}</td>
+              <td>{textValue(item.classifiedDays)}</td>
+              <td>{textValue(item.requiredDays)}</td>
+              <td>{item.passed === true ? "Sufficient" : "Insufficient"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <table className="regime-table">
+        <caption>Distinct classified UTC days from rolling test folds</caption>
+        <thead><tr><th scope="col">Regime cell</th><th scope="col">Observed days</th><th scope="col">Required days</th><th scope="col">Coverage</th><th scope="col">Source folds</th></tr></thead>
+        <tbody>
+          {proposedCells.map((cell) => (
+            <tr key={textValue(cell.cell)}>
+              <th scope="row">{textValue(cell.cell)}</th>
+              <td>{textValue(cell.classified_days)}</td>
+              <td>{textValue(cell.required_days)}</td>
+              <td>{cell.passed === true ? "Sufficient" : "Insufficient"}</td>
+              <td>{stringList(cell.folds).join(", ") || "None"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h4>Cross-symbol panel coverage</h4>
+      <p>{panelCoverage.passed === true ? "All panel day minimums passed" : "Panel coverage is insufficient; the breadth result is not a negative performance result"}</p>
+      <table className="regime-table">
+        <caption>Distinct symbol-days across the configured panel</caption>
+        <thead><tr><th scope="col">Regime cell</th><th scope="col">Symbol-days</th><th scope="col">Symbols</th><th scope="col">Test folds</th><th scope="col">Coverage</th></tr></thead>
+        <tbody>
+          {panelCells.map((cell) => (
+            <tr key={textValue(cell.cell)}>
+              <th scope="row">{textValue(cell.cell)}</th>
+              <td>{textValue(cell.symbol_days)} of {textValue(cell.required_symbol_days)}</td>
+              <td>{textValue(cell.symbol_count)} of {textValue(cell.required_symbols)} · {stringList(cell.symbols).join(", ")}</td>
+              <td>{textValue(cell.fold_count)} of {textValue(cell.required_folds)} · {stringList(cell.folds).join(", ")}</td>
+              <td>{cell.passed === true ? "Sufficient" : "Insufficient"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h4>Whole-development replay diagnostic</h4>
+      <p role="note">This single replay includes the full development range and is descriptive only. It never contributes to candidate gates.</p>
+      <dl className="result-card__facts">
+        <div><dt>Diagnostic status</dt><dd>{textValue(diagnostic.status)}</dd></div>
+        <div><dt>Scope</dt><dd>{textValue(diagnostic.scope)}</dd></div>
+        <div><dt>Eligible for candidate gates</dt><dd>{diagnostic.eligible_for_candidate_gates === false ? "No" : "Not verified"}</dd></div>
+        <div><dt>Flow-adjusted return</dt><dd>{textValue(diagnostic.flow_adjusted_return)}</dd></div>
+        <div><dt>Realized PnL</dt><dd>{textValue(diagnostic.realized_pnl)}</dd></div>
+        <div><dt>Maximum drawdown</dt><dd>{textValue(diagnostic.max_drawdown)}</dd></div>
+      </dl>
+      <table className="regime-table">
+        <caption>Nine rolling-test analytical regime cells</caption>
+        <thead><tr><th scope="col">Cell</th><th scope="col">Evidence</th><th scope="col">Classified days</th><th scope="col">Realized cycle return</th><th scope="col">Net return</th><th scope="col">Artifact record</th></tr></thead>
         <tbody>
           {(robustness.regime_cells ?? []).map((cell) => (
             <tr key={textValue(cell.cell)}>
               <th scope="row">{textValue(cell.cell)}</th>
               <td>
                 {cell.status === "VERIFIED"
-                  ? "Populated"
+                  ? "Coverage sufficient"
                   : !robustness.computed
                     ? "Not computed"
                     : !robustness.calendar_coverage_complete
-                      ? `Incomplete calendar coverage; cell status is unverified (${textValue(cell.reason)})`
+                      ? `Incomplete source calendar; coverage status is unverified (${textValue(cell.reason)})`
                       : cell.status === "INSUFFICIENT_COVERAGE"
-                        ? `Computed, no observations (${textValue(cell.reason)})`
+                        ? `Insufficient evidence (${textValue(cell.reason)})`
                         : `Unverified (${textValue(cell.status)})`}
               </td>
-              <td><AuditedValue value={cell.calendar_months} records={robustness.audit_records} recordKey={`regime_cell_${textValue(cell.cell).replaceAll(":", "_")}`} hrefForKey={auditHref} label={`${textValue(cell.cell)} covered months`} /></td>
-              <td><AuditedValue value={cell.flow_adjusted_return} records={robustness.audit_records} recordKey={`regime_cell_${textValue(cell.cell).replaceAll(":", "_")}`} hrefForKey={auditHref} label={`${textValue(cell.cell)} return`} /></td>
+              <td><AuditedValue value={`${textValue(cell.calendar_days)} of ${textValue(cell.required_days)}`} records={robustness.audit_records} recordKey={`regime_cell_${textValue(cell.cell).replaceAll(":", "_")}`} hrefForKey={auditHref} label={`${textValue(cell.cell)} classified test days`} /></td>
+              <td><AuditedValue value={cell.realized_only_flow_adjusted_return} records={robustness.audit_records} recordKey={`regime_cell_${textValue(cell.cell).replaceAll(":", "_")}`} hrefForKey={auditHref} label={`${textValue(cell.cell)} realized cycle return`} /></td>
+              <td><AuditedValue value={cell.net_flow_adjusted_return} records={robustness.audit_records} recordKey={`regime_cell_${textValue(cell.cell).replaceAll(":", "_")}`} hrefForKey={auditHref} label={`${textValue(cell.cell)} net return`} /></td>
               <td>
                 <AuditRecordLink records={robustness.audit_records} recordKey={`regime_cell_${textValue(cell.cell).replaceAll(":", "_")}`} hrefForKey={auditHref}>
                   Review {textValue(cell.cell)} evidence

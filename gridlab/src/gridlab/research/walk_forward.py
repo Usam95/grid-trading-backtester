@@ -454,6 +454,7 @@ def walk_forward_evidence(
     candidate_configurations: list[dict[str, Any]] | None = None,
     methodology_context: dict[str, Any] | None = None,
     progress: Callable[[str, float], None] | None = None,
+    _capture_rolling_test_execution: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Produce the Ticket 16 rolling/expanding evidence bundle.
 
@@ -813,41 +814,96 @@ def walk_forward_evidence(
         )
         report_engine_run(f"fold:{window['fold']}:rolling:test")
         test_records = _candles_to_records(test)
-        rolling.append(
-            _fold_result(
-                primary,
+        rolling_fold = _fold_result(
+            primary,
+            rolling_spec,
+            window,
+            path="rolling_primary",
+            params=selected,
+            reset=_reset_proof(window["fold"], window, rolling_spec["data"]["records"], test_records, primary.get("trades", [])),
+            training_records=_candles_to_records(train),
+            test_records=test_records,
+            source_origin_identity=source_origin_identity,
+            selection={
+                **path_selection(
+                    "rolling_primary",
+                    "genuine_fold_local_parameter_selection"
+                    if rolling_qualified
+                    else "fold_local_selection_not_qualified"
+                    if len(candidate_pool) > 1
+                    else "frozen_configuration_historical_evaluation",
+                ),
+                "selected_configuration_identity": _stable_identity(
+                    "fold-selected-configuration/v1",
+                    {"base": _candidate_identity_base(rolling_train), "params": selected},
+                ),
+                "fold_configuration": _candidate_identity_base(rolling_train)
+                if calibration else None,
+                "fold_calibration": calibration,
+                "fold_calibration_anchor": centre if calibration else None,
+                "objective": objective,
+                "candidate_evaluations": candidate_evaluations,
+                "qualified_for_independent_oos": rolling_qualified,
+                "selection_exposed": False,
+            },
+        )
+        rolling.append(rolling_fold)
+        if _capture_rolling_test_execution is not None:
+            test_data_identity = rolling_fold["data_identities"]["test"]["dataset_identity"]
+            execution_identity = execution_configuration_identity(
                 rolling_spec,
-                window,
-                path="rolling_primary",
-                params=selected,
-                reset=_reset_proof(window["fold"], window, rolling_spec["data"]["records"], test_records, primary.get("trades", [])),
-                training_records=_candles_to_records(train),
-                test_records=test_records,
-                source_origin_identity=source_origin_identity,
-                selection={
-                    **path_selection(
-                        "rolling_primary",
-                        "genuine_fold_local_parameter_selection"
-                        if rolling_qualified
-                        else "fold_local_selection_not_qualified"
-                        if len(candidate_pool) > 1
-                        else "frozen_configuration_historical_evaluation",
+                development_dataset_identity=test_data_identity,
+                interval=window_contract.get("interval"),
+            )
+            source_execution_id = _stable_identity(
+                "ticket17-rolling-test-execution/v1",
+                {
+                    "symbol": rolling_spec.get("symbol"),
+                    "fold": rolling_fold["fold"],
+                    "test": rolling_fold["test"],
+                    "test_data_identity": test_data_identity,
+                    "selected_configuration_identity": rolling_fold["selection"][
+                        "selected_configuration_identity"
+                    ],
+                    "execution_configuration_identity": execution_identity,
+                    "reset_proof": rolling_fold["reset_proof"],
+                    "final_equity": primary.get("final_equity"),
+                    "trades": primary.get("trades", []),
+                    "daily_flow_adjusted_returns": rolling_fold["results"].get(
+                        "daily_flow_adjusted_returns", []
                     ),
-                    "selected_configuration_identity": _stable_identity(
-                        "fold-selected-configuration/v1",
-                        {"base": _candidate_identity_base(rolling_train), "params": selected},
-                    ),
-                    "fold_configuration": _candidate_identity_base(rolling_train)
-                    if calibration else None,
-                    "fold_calibration": calibration,
-                    "fold_calibration_anchor": centre if calibration else None,
-                    "objective": objective,
-                    "candidate_evaluations": candidate_evaluations,
-                    "qualified_for_independent_oos": rolling_qualified,
-                    "selection_exposed": False,
                 },
             )
-        )
+            _capture_rolling_test_execution(
+                {
+                    "source_execution_id": source_execution_id,
+                    "symbol": rolling_spec.get("symbol"),
+                    "fold": rolling_fold["fold"],
+                    "test": copy.deepcopy(rolling_fold["test"]),
+                    "test_data_identity": test_data_identity,
+                    "test_range_identity": rolling_fold["data_identities"]["test"][
+                        "range_identity"
+                    ],
+                    "configuration_identity": rolling_fold["configuration_identity"],
+                    "selected_configuration_identity": rolling_fold["selection"][
+                        "selected_configuration_identity"
+                    ],
+                    "execution_configuration_identity": execution_identity,
+                    "reset_proof": copy.deepcopy(rolling_fold["reset_proof"]),
+                    "flow_adjusted_return": rolling_fold["results"][
+                        "flow_adjusted_return"
+                    ],
+                    "drawdown": rolling_fold["results"]["drawdown"],
+                    "final_equity": rolling_fold["results"]["final_equity"],
+                    "fees_paid": rolling_fold["results"]["fees_paid"],
+                    "daily_flow_adjusted_returns": copy.deepcopy(
+                        rolling_fold["results"].get("daily_flow_adjusted_returns", [])
+                    ),
+                    "test_records": copy.deepcopy(test_records),
+                    "execution_spec": copy.deepcopy(rolling_spec),
+                    "execution_result": copy.deepcopy(primary),
+                }
+            )
 
         expanding_train = _slice_months(candles, windows[0]["training_start"], window["training_end_exclusive"])
         sensitivity_train = copy.deepcopy(base)
