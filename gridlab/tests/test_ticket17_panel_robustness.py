@@ -652,6 +652,7 @@ def test_adverse_transform_identity_binds_parameters_and_transformed_records() -
     assert first["transform_identity"].startswith("sha256:")
     assert first["transform_identity"] == repeated["transform_identity"]
     assert first["transform_identity"] != changed["transform_identity"]
+    assert "transformed open is clamped into the compressed high/low range" in first["description"]
 
 
 def test_ticket17_rejects_optimistic_fill_mode() -> None:

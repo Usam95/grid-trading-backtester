@@ -9,8 +9,9 @@ Key rules (vs. the optimistic-only old engine):
 * LIMIT orders fill only if the bar's range touches the limit price. They fill
   at the limit price, except on a gap through the price, where they fill at the
   (more realistic, better-for-resting-order) open price.
-* MARKET orders fill at a supplied reference price (bar open in conservative
-  mode, bar close in optimistic same-bar mode) plus adverse slippage.
+* Immediate market actions use the decision candle's close as their reference
+  price in both fill modes, plus adverse slippage. Fill mode still affects other
+  intrabar eligibility and ordering decisions made by the engine.
 * STOP orders trigger when the bar trades through the stop, and fill at the
   STOP PRICE plus adverse slippage — not at the bar close (a real old-engine
   bug that made stop-losses look better than they are).

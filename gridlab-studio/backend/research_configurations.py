@@ -675,12 +675,13 @@ _DEFINITIONS += (
         _field(
             "grid.take_profit_frac",
             "Risk and constraints",
-            "Per-rung take-profit offset",
-            "Optional offset applied to paired rung exits.",
+            "Global take-profit fraction",
+            "Optional reduce-only exit for all base holdings at a fraction above "
+            "the grid upper bound.",
             "fraction",
             "0 or greater",
-            increase="Moves configured per-rung exits farther from entries.",
-            decrease="Moves exits closer to paired rung prices.",
+            increase="Moves the global exit farther above the grid upper bound.",
+            decrease="Moves the global exit closer to the grid upper bound.",
         ),
         _field(
             "grid.stop_loss_frac",

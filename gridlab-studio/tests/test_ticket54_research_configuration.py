@@ -291,6 +291,11 @@ def test_spot_catalogue_and_backend_owned_input_safety(tmp_path: Path) -> None:
             for field in catalogue["fields"]
             if field["path"] == "fill.participation"
         )
+        take_profit = next(
+            field
+            for field in catalogue["fields"]
+            if field["path"] == "grid.take_profit_frac"
+        )
         allocation = next(
             field for field in catalogue["fields"] if field["path"] == "initial_cash"
         )
@@ -300,6 +305,11 @@ def test_spot_catalogue_and_backend_owned_input_safety(tmp_path: Path) -> None:
         assert bootstrap["allowed_values"] == ["LONG"]
         assert "more bar volume" in participation["increase_consequence"]
         assert "Constrains" in participation["decrease_consequence"]
+        assert take_profit["name"] == "Global take-profit fraction"
+        assert "reduce-only exit for all base holdings" in take_profit["purpose"]
+        assert "above the grid upper bound" in take_profit["purpose"]
+        assert "farther above the grid upper bound" in take_profit["increase_consequence"]
+        assert "closer to the grid upper bound" in take_profit["decrease_consequence"]
         assert allocation["default_value"] == 250.0
         assert allocation["fixed"] is True
 

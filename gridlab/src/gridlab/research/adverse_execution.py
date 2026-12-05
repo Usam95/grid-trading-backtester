@@ -108,9 +108,10 @@ def _compressed_range_records(records: Records) -> Records:
 
     This is the replay-input form of reaction latency for a resting-order grid:
     by the time the order reacts, the wick has passed, so levels that were only
-    touched at the extreme no longer fill. Unlike lagging or shifting prices it
-    changes *which levels are reachable*, which is what a grid depends on, and
-    it uses no future information.
+    touched at the extreme no longer fill. The transformed open is clamped into
+    the compressed high/low range so it remains reachable in the replay input.
+    Unlike lagging or shifting prices this changes *which levels are reachable*,
+    which is what a grid depends on, and it uses no future information.
     """
     compressed: Records = []
     for row in records:
@@ -213,7 +214,8 @@ def _assumption_from_transform(
             ),
             "latency": (
                 f"only {LATENCY_RANGE_RETAINED} of each bar's range remains reachable; "
-                "wick extremes are missed"
+                "wick extremes are missed, and the transformed open is clamped into "
+                "the compressed high/low range"
             ),
             "combined": "all adverse assumptions applied together",
         }[name],
