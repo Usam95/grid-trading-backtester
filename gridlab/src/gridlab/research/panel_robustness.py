@@ -465,9 +465,9 @@ def _spec_for(base: dict[str, Any], symbol: str, records: Records) -> dict[str, 
 
 def _execution_identity(spec: dict[str, Any]) -> str:
     """Identity of the assumptions that decide *how* orders fill, not what data."""
-    return _identity(
-        "execution/v1",
-        {key: spec.get(key) for key in ("fees", "slippage", "fill", "exchange_rules", "venue")},
+    return execution_configuration_identity(
+        spec,
+        development_dataset_identity=None,
     )
 
 

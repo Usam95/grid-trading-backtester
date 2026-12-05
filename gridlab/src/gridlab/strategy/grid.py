@@ -115,6 +115,7 @@ class GridStrategy(Strategy):
         self._seeded = False
         self._stop_price: Optional[float] = None
         self._take_price: Optional[float] = None
+        self._untradeable_exit_base_qty = 0.0
         self._current_epoch_started_bar: int = -1
         self._current_grid_plan_epoch_id: str | None = None
         self._last_transition_activated_bar: int | None = None
@@ -128,6 +129,10 @@ class GridStrategy(Strategy):
         self._last_candidate_sell_prices: tuple[float, ...] = ()
         self._pending_transition_late_fills: list[Fill] = []
         self._pending_transition_late_fill_order_ids_seen: set[str] = set()
+        # Net base acquired at each origin rung that still needs a paired sell.
+        self._unpaired_base_by_rung: dict[int, float] = {}
+        # Portion of each obligation not represented by an active paired sell.
+        self._pending_paired_sell_qty_by_rung: dict[int, float] = {}
 
         # Grid-plan epoch evidence: one record per (re)build of ``self.plan``,
         # in execution order. Adaptive Studio evidence and tests read this
@@ -341,9 +346,21 @@ class GridStrategy(Strategy):
         if self._canonical_configuration_id is not None and not ctx.exact_decision_mode:
             self.exact_decision_refusals.append("canonical_exact_decision_mode_required")
             return []
+        if not ctx.exact_decision_mode and self.plan is not None and ctx.fills_this_bar:
+            return self._react_to_fills(ctx)
         # Leave positions open by default; the engine/report mark-to-market the
         # final bar. Callers that want realized-only results can flatten here.
         return []
+
+    @property
+    def pending_paired_sell_quantities(self) -> dict[int, float]:
+        """Unpaired base not currently covered by an active paired sell."""
+        return dict(self._pending_paired_sell_qty_by_rung)
+
+    @property
+    def untradeable_exit_base_qty(self) -> float:
+        """Spot base below the configured venue step after exit sizing."""
+        return self._untradeable_exit_base_qty
 
     def _exact_mode_is_supported(self, request: OrderDecisionInput) -> bool:
         """Keep the opt-in adapter within the legacy policy it can prove equivalent."""
@@ -1411,12 +1428,32 @@ class GridStrategy(Strategy):
         plan = self.plan
         assert plan is not None
         actions: list[EngineAction] = []
+        reaction_order: list[tuple[str, object]] = []
         active_tags = {o.client_tag for o in ctx.open_orders if o.client_tag}
         top = len(plan.levels) - 1
+        buy_rungs_touched: dict[int, Fill] = {}
 
         for fill in ctx.fills_this_bar:
             tag = fill.client_tag
             if not tag or not tag.startswith("grid:"):
+                continue
+            if fill.side is Side.SELL and tag in {"grid:take", "grid:stop"}:
+                # Global exits consume the same Spot base as paired obligations.
+                # Attribute their sold quantity deterministically across the
+                # outstanding rung obligations so later fills cannot recreate
+                # a paired sale against inventory already exited.
+                remaining_exit_qty = fill.qty
+                for origin_rung in sorted(tuple(self._unpaired_base_by_rung)):
+                    outstanding = self._unpaired_base_by_rung[origin_rung]
+                    consumed = min(outstanding, remaining_exit_qty)
+                    outstanding -= consumed
+                    remaining_exit_qty -= consumed
+                    if outstanding <= _EPS:
+                        self._unpaired_base_by_rung.pop(origin_rung, None)
+                    else:
+                        self._unpaired_base_by_rung[origin_rung] = outstanding
+                    if remaining_exit_qty <= _EPS:
+                        break
                 continue
             try:
                 i = int(tag.split(":", 1)[1])
@@ -1426,44 +1463,39 @@ class GridStrategy(Strategy):
             if fill.side is Side.BUY:
                 # Bought at rung i -> place a take-profit SELL one rung up.
                 j = i + 1
-                if j <= top and f"grid:{j}" not in active_tags:
-                    if self.filter_policy.allow(Side.SELL, ctx):
-                        price = plan.sell_prices[j] if plan.sell_prices else self._level_price(j)
-                        qty = (
-                            fill.qty - fill.fee
-                            if self._backtest_config is not None
-                            and fill.fee_asset == self._backtest_config.base_asset
-                            else fill.qty
+                if j <= top:
+                    qty = (
+                        fill.qty - fill.fee
+                        if self._backtest_config is not None
+                        and fill.fee_asset == self._backtest_config.base_asset
+                        else fill.qty
+                    )
+                    if qty > 0:
+                        self._unpaired_base_by_rung[i] = (
+                            self._unpaired_base_by_rung.get(i, 0.0) + qty
                         )
-                        if qty <= 0:
-                            continue
-                        provenance = fill.grid_provenance
-                        epoch_id = (
-                            provenance.grid_plan_epoch_id
-                            if provenance is not None
-                            else self._current_grid_plan_epoch_id
-                        )
-                        if epoch_id is None:
-                            continue
-                        actions.append(
-                            EngineAction.place_limit(
-                                Side.SELL,
-                                price,
-                                qty,
-                                client_tag=f"grid:{j}",
-                                grid_intent=GridOrderIntent(
-                                    grid_plan_epoch_id=epoch_id,
-                                    rung_id=f"rung:{j}",
-                                    paired_rung_id=f"rung:{i}",
-                                    paired_price=fill.price,
-                                    role="paired_sell",
-                                    origin_order_id=fill.order_id,
-                                ),
-                            )
-                        )
-                        active_tags.add(f"grid:{j}")
+                        if i not in buy_rungs_touched:
+                            reaction_order.append(("paired_sell", i))
+                        buy_rungs_touched[i] = fill
+                continue
             else:
                 # Sold at rung i -> place a re-buy BUY one rung down.
+                sell_reactions: list[EngineAction] = []
+                if fill.grid_provenance is not None:
+                    paired_tag = fill.grid_provenance.paired_rung_id
+                    try:
+                        origin_rung = int(paired_tag.split(":", 1)[1])
+                    except (AttributeError, IndexError, ValueError):
+                        origin_rung = i - 1
+                else:
+                    origin_rung = i - 1
+                if origin_rung >= 0:
+                    pending = self._unpaired_base_by_rung.get(origin_rung, 0.0)
+                    remaining = max(0.0, pending - fill.qty)
+                    if remaining <= _EPS:
+                        self._unpaired_base_by_rung.pop(origin_rung, None)
+                    else:
+                        self._unpaired_base_by_rung[origin_rung] = remaining
                 j = i - 1
                 if j >= 0 and f"grid:{j}" not in active_tags:
                     policy_allows_buy = self.filter_policy.allow(Side.BUY, ctx)
@@ -1478,7 +1510,7 @@ class GridStrategy(Strategy):
                         )
                         if epoch_id is None:
                             continue
-                        actions.append(
+                        sell_reactions.append(
                             EngineAction.place_limit(
                                 Side.BUY,
                                 price,
@@ -1499,7 +1531,7 @@ class GridStrategy(Strategy):
                         decision = decision_method(ctx) if decision_method is not None else None
                         provenance = fill.grid_provenance
                         if decision is not None and provenance is not None and provenance.paired_obligation_id:
-                            actions.append(
+                            sell_reactions.append(
                                 EngineAction.suppress_replacement(
                                     ReplacementSuppressionIntent(
                                         causal_order_id=fill.order_id,
@@ -1515,36 +1547,184 @@ class GridStrategy(Strategy):
                                     )
                                 )
                             )
+                if sell_reactions:
+                    reaction_order.append(("actions", sell_reactions))
+
+        active_pair_quantity_by_origin: dict[int, float] = {}
+        for order in ctx.open_orders:
+            if order.side is not Side.SELL or not order.client_tag:
+                continue
+            try:
+                paired_rung = int(order.client_tag.split(":", 1)[1])
+            except (IndexError, ValueError):
+                continue
+            origin_rung = paired_rung - 1
+            if origin_rung >= 0:
+                active_pair_quantity_by_origin[origin_rung] = (
+                    active_pair_quantity_by_origin.get(origin_rung, 0.0)
+                    + order.remaining_qty
+                )
+
+        for origin_rung, total in self._unpaired_base_by_rung.items():
+            pending = max(
+                0.0, total - active_pair_quantity_by_origin.get(origin_rung, 0.0)
+            )
+            if pending <= _EPS:
+                self._pending_paired_sell_qty_by_rung.pop(origin_rung, None)
+            else:
+                self._pending_paired_sell_qty_by_rung[origin_rung] = pending
+        for origin_rung in tuple(self._pending_paired_sell_qty_by_rung):
+            if origin_rung not in self._unpaired_base_by_rung:
+                self._pending_paired_sell_qty_by_rung.pop(origin_rung, None)
+
+        for reaction_kind, payload in reaction_order:
+            if reaction_kind == "actions":
+                actions.extend(payload)  # type: ignore[arg-type]
+                continue
+            origin_rung = int(payload)
+            fill = buy_rungs_touched[origin_rung]
+            paired_rung = origin_rung + 1
+            if not self.filter_policy.allow(Side.SELL, ctx):
+                continue
+            price = (
+                plan.sell_prices[paired_rung]
+                if plan.sell_prices
+                else self._level_price(paired_rung)
+            )
+            quantity = self._unpaired_base_by_rung.get(origin_rung, 0.0)
+            if quantity <= _EPS:
+                continue
+            provenance = fill.grid_provenance
+            epoch_id = (
+                provenance.grid_plan_epoch_id
+                if provenance is not None
+                else self._current_grid_plan_epoch_id
+            )
+            if epoch_id is None:
+                continue
+
+            paired_tag = f"grid:{paired_rung}"
+            existing = next(
+                (
+                    order
+                    for order in ctx.open_orders
+                    if order.client_tag == paired_tag and order.side is Side.SELL
+                ),
+                None,
+            )
+            if existing is not None:
+                if abs(existing.remaining_qty - quantity) <= _EPS:
+                    continue
+                actions.append(EngineAction.cancel(existing.id))
+            elif paired_tag in active_tags:
+                # Another active order occupies this rung; retain the pending
+                # quantity until that occupancy is gone.
+                continue
+
+            actions.append(
+                EngineAction.place_limit(
+                    Side.SELL,
+                    price,
+                    quantity,
+                    client_tag=paired_tag,
+                    grid_intent=GridOrderIntent(
+                        grid_plan_epoch_id=epoch_id,
+                        rung_id=f"rung:{paired_rung}",
+                        paired_rung_id=f"rung:{origin_rung}",
+                        paired_price=fill.price,
+                        role="paired_sell",
+                        origin_order_id=fill.order_id,
+                    ),
+                )
+            )
         return actions
 
     def _manage_exits(self, ctx: StrategyContext) -> list[EngineAction]:
         plan = self.plan
         assert plan is not None
         stop, take = self.exit_policy.stop_take_prices(plan, ctx)
-        if stop is None and take is None:
-            return []
         actions: list[EngineAction] = []
         net = ctx.account.base_inventory
+        spot_mode = (
+            self._backtest_config is not None
+            and self._backtest_config.market_type.value == "SPOT"
+        )
+        if spot_mode and net <= _EPS:
+            for order in ctx.open_orders:
+                if order.client_tag in {"grid:stop", "grid:take"}:
+                    actions.append(EngineAction.cancel(order.id))
+            self._stop_price = None
+            self._take_price = None
+            self._untradeable_exit_base_qty = 0.0
+            return actions
+        if stop is None and take is None:
+            return []
         if abs(net) <= _EPS:
             return []
         side = Side.SELL if net > 0 else Side.BUY
         qty = abs(net)
+        desired_qty = qty
+        if (
+            spot_mode
+            and self._backtest_config.exchange_rules.enabled
+            and self._backtest_config.exchange_rules.step_size > 0
+        ):
+            desired_qty = ExchangeQuantizer(
+                self._backtest_config.exchange_rules
+            ).quantize_qty(qty)
+        self._untradeable_exit_base_qty = max(0.0, qty - desired_qty)
 
-        # Replace stop only when its level changes (keeps it resting & eligible).
-        if stop is not None and (self._stop_price is None or abs(stop - self._stop_price) > _EPS):
-            for o in ctx.open_orders:
-                if o.client_tag == "grid:stop":
-                    actions.append(EngineAction.cancel(o.id))
-            actions.append(
-                EngineAction.place_stop(side, stop, qty, reduce_only=True, client_tag="grid:stop")
+        if desired_qty <= _EPS:
+            for order in ctx.open_orders:
+                if order.client_tag in {"grid:stop", "grid:take"}:
+                    actions.append(EngineAction.cancel(order.id))
+            self._stop_price = None
+            self._take_price = None
+            return actions
+
+        def update_exit(
+            *,
+            tag: str,
+            price: float,
+            stop_order: bool,
+        ) -> None:
+            stored_price = self._stop_price if stop_order else self._take_price
+            existing = next(
+                (order for order in ctx.open_orders if order.client_tag == tag), None
             )
-            self._stop_price = stop
-        if take is not None and (self._take_price is None or abs(take - self._take_price) > _EPS):
-            for o in ctx.open_orders:
-                if o.client_tag == "grid:take":
-                    actions.append(EngineAction.cancel(o.id))
-            actions.append(
-                EngineAction.place_limit(side, take, qty, reduce_only=True, client_tag="grid:take")
+            existing_price = (
+                (existing.stop_price if stop_order else existing.price)
+                if existing is not None
+                else None
             )
-            self._take_price = take
+            if (
+                existing is not None
+                and existing_price is not None
+                and abs(existing_price - price) <= _EPS
+                and abs(existing.remaining_qty - desired_qty) <= _EPS
+            ):
+                return
+            if existing is not None:
+                actions.append(EngineAction.cancel(existing.id))
+            elif stored_price is not None and abs(stored_price - price) <= _EPS:
+                return
+            if stop_order:
+                actions.append(
+                    EngineAction.place_stop(
+                        side, price, desired_qty, reduce_only=True, client_tag=tag
+                    )
+                )
+                self._stop_price = price
+            else:
+                actions.append(
+                    EngineAction.place_limit(
+                        side, price, desired_qty, reduce_only=True, client_tag=tag
+                    )
+                )
+                self._take_price = price
+
+        if stop is not None:
+            update_exit(tag="grid:stop", price=stop, stop_order=True)
+        if take is not None:
+            update_exit(tag="grid:take", price=take, stop_order=False)
         return actions

@@ -50,6 +50,10 @@ class ClosedTrade:
         return self.pnl > 0.0
 
 
+class SpotInventoryViolation(RuntimeError):
+    """A Spot fill would deliver more base than the ledger owns."""
+
+
 class Ledger:
     """Cash + FIFO position lots. Derives equity and the closed-trade list."""
 
@@ -140,6 +144,12 @@ class Ledger:
         """Apply a fill, updating cash + lots and emitting any closed trades."""
         if fill.qty <= 0:
             return []
+        if (
+            self.market_type is MarketType.SPOT
+            and fill.side is Side.SELL
+            and fill.qty > self.long_qty + 1e-12
+        ):
+            raise SpotInventoryViolation("Spot sell fill exceeds owned base holdings")
         if fill.fee < 0:
             raise ValueError("fill fee cannot be negative")
         base_fee_buy = (

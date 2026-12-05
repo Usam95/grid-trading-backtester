@@ -743,29 +743,31 @@ base or merge target. Ensure the selected issue Markdown is present in the
 feature worktree when it is untracked at the main tip, and preserve unrelated
 user changes.
 
-## Canonical replay/accounting verification follow-up — Tickets 119–126
+## Canonical replay/accounting verification follow-up — Tickets 119–128
 
 The external canonical replay review was independently checked against local
-`main` at `399fbf9a5879e25309c69c2be486e634ff4f76e0`. Ticket 100 had already
-fixed the seed-eligibility and latency-transform findings. The remaining
-confirmed issues were split by independently mergeable fix; the unverified
-conservative stop-gap and reduce-only venue-quantization policies remain owner
-decisions. No production code was changed during this verification.
+`main` at `399fbf9a5879e25309c69c2be486e634ff4f76e0`. Ticket 100 fixed causal
+seed eligibility and the latency-transform OHLC defect. Its AC3 execution
+identity now binds the owner-selected D1 engine-conservative policy and
+T119/T127/T128 semantics version. The separate AC7 controlled economic-impact
+comparison remains pending owner approval for the CR-08 campaign.
 
 ### Ticket sequence and blockers
 
-- [Ticket 119 — Prevent global exits from overselling Spot holdings](issues/119-prevent-spot-exit-oversells.md) — `ready-for-human`; blocked by 123 for the partial-order reservation update if exit-priority Option A is selected.
-- [Ticket 120 — Reject short bootstrap configuration for Spot](issues/120-reject-short-spot-bootstrap.md) — `ready-for-agent`; independent Spot config guard.
-- [Ticket 121 — Deliver optimistic resting-order fills to the next strategy decision](issues/121-deliver-optimistic-resting-fills.md) — `ready-for-agent`; independent engine-loop correction.
-- [Ticket 122 — Pair cumulative partial grid fills](issues/122-pair-cumulative-partial-grid-fills.md) — `ready-for-agent`; partial buy slices must remain paired.
-- [Ticket 123 — Release reservations for partially filled orders](issues/123-release-partial-order-reservations.md) — `ready-for-agent`; updates reservation before the next strategy decision and unblocks Ticket 119's safe reservation restoration.
-- [Ticket 124 — Reject invalid OHLC at the engine input boundary](issues/124-reject-invalid-ohlc-engine-input.md) — `ready-for-agent`; split from CR-06 identity work.
-- [Ticket 125 — Describe `take_profit_frac` as a global exit](issues/125-correct-global-take-profit-description.md) — `ready-for-agent`; Studio declaration correction.
-- [Ticket 126 — Correct market-order reference-price documentation](issues/126-correct-market-order-reference-docstring.md) — `ready-for-agent`; documentation-only.
+- [Ticket 119 — Prevent global exits from overselling Spot holdings](issues/119-prevent-spot-exit-oversells.md) — resolved under owner-selected Option A (exit priority); Ticket 123 unblocked reservation restoration.
+- [Ticket 120 — Reject short bootstrap configuration for Spot](issues/120-reject-short-spot-bootstrap.md) — resolved; Spot SHORT bootstrap is rejected while Spot LONG and Futures behavior remain covered.
+- [Ticket 121 — Deliver optimistic resting-order fills to the next strategy decision](issues/121-deliver-optimistic-resting-fills.md) — resolved; optimistic fills reach the next decision exactly once, including final-bar `on_finish`.
+- [Ticket 122 — Pair cumulative partial grid fills](issues/122-pair-cumulative-partial-grid-fills.md) — resolved; cumulative partial BUY quantity is paired without duplicate fills.
+- [Ticket 123 — Release reservations for partially filled orders](issues/123-release-partial-order-reservations.md) — resolved; partial reservations resize before the next decision and unblocked Ticket 119.
+- [Ticket 124 — Reject invalid OHLC at the engine input boundary](issues/124-reject-invalid-ohlc-engine-input.md) — resolved; invalid candle ordering is rejected before preparation/bootstrap.
+- [Ticket 125 — Describe `take_profit_frac` as a global exit](issues/125-correct-global-take-profit-description.md) — resolved; catalogue declaration and focused assertion corrected.
+- [Ticket 126 — Correct market-order reference-price documentation](issues/126-correct-market-order-reference-docstring.md) — resolved; immediate market actions are documented at decision-candle close plus slippage.
+- [Ticket 127 — Price gap-through STOP fills from open](issues/127-price-gap-through-stop-fills-from-open.md) — resolved under the owner-selected gap-open reference policy; D1 semantics versioning is recorded under Ticket 100, alongside directional gap pricing, adverse slippage, exact reference/compiled parity, and kernel v4.
+- [Ticket 128 — Quantize Spot reduce-only quantities to venue steps](issues/128-quantize-spot-reduce-only-quantities-to-venue-steps.md) — resolved under floor-and-visible-residual policy; Ticket 119 unblocked this work.
 
-Ticket 119's implementation waits for both the owner decision and Ticket 123;
-Tickets 120–126 are otherwise independent. Ticket 100 AC3 remains the owner of
-execution-identity default normalization and semantics versioning, and Ticket
-100 AC7 owns the later evidence-impact record. CR-08 is the final gate after
-economic fixes; it must not scan `.studio` or access the locked holdout.
+Tickets 119–128 are implemented and have focused verification recorded in
+their issue Answers. The owner-selected D1 engine-conservative defaults remain
+distinct from strict canonical candle assumptions. Ticket 100 AC7 remains
+unchecked and ready for human review pending approval of the CR-08 economic
+impact campaign; no locked-holdout access is part of this status update.
 

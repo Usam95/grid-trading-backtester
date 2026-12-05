@@ -40,7 +40,7 @@ except ImportError:  # pragma: no cover - exercised by the reference fallback.
     njit = _fallback_njit
 
 
-KERNEL_VERSION = "gridlab-numba-resting-order-match/v3"
+KERNEL_VERSION = "gridlab-numba-resting-order-match/v4"
 EXECUTION_SCOPE = "canonical-resting-order-resolution"
 SUPPORTED_FEATURE_MATRIX = (
     ("adapter_workspace", "bounded-reusable-order-and-match-buffers/v1"),
@@ -629,10 +629,11 @@ def _match_resting_orders(
                 if triggered:
                     if order_type == 1:
                         filled = True
+                        reference = max(stop, candle_open) if side > 0 else min(stop, candle_open)
                         fill_price = (
-                            stop * (1.0 + slippage_fraction)
+                            reference * (1.0 + slippage_fraction)
                             if side > 0
-                            else stop * (1.0 - slippage_fraction)
+                            else reference * (1.0 - slippage_fraction)
                         )
                         liquidity = 1
                         reason = 1

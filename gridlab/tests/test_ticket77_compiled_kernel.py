@@ -203,6 +203,57 @@ def test_adversarial_gap_partial_fill_stop_and_fee_path_has_parity() -> None:
 
 @pytest.mark.skipif(
     __import__("importlib.util").util.find_spec("numba") is None,
+    reason="Ticket 127 compiled differential requires the optional numba dependency",
+)
+def test_gap_open_stop_pricing_has_forced_kernel_reference_parity() -> None:
+    candles = _data(
+        [
+            (100.0, 101.0, 99.0, 100.0, 10.0),
+            (90.0, 92.0, 88.0, 89.0, 10.0),
+            (88.0, 90.0, 86.0, 87.0, 10.0),
+            (110.0, 116.0, 109.0, 114.0, 10.0),
+        ]
+    )
+    actions = [
+        EngineAction.place_stop(Side.SELL, 95.0, 0.1),  # gap down: open reference
+        EngineAction.place_stop(Side.SELL, 88.0, 0.1),  # exact touch: stop reference
+        EngineAction.place_stop(Side.SELL, 87.0, 0.1),  # later intrabar: stop reference
+        EngineAction.place_stop(Side.SELL, 85.0, 0.1),  # no trigger
+        EngineAction.place_stop(Side.BUY, 105.0, 0.1),   # gap up: open reference
+        EngineAction.place_stop(Side.BUY, 112.0, 0.1),  # intrabar: stop reference
+        EngineAction.place_stop(Side.BUY, 130.0, 0.1),  # no trigger
+    ]
+    config = _config(
+        initial_cash=1_000.0,
+        bootstrap=BootstrapConfig(base_fraction=0.5),
+        slippage=SlippageConfig(spread_frac=0.0, impact_frac=0.001),
+        fill=FillConfig(mode=FillMode.CONSERVATIVE, fill_gaps_at_open=False),
+    )
+
+    reference = BacktestEngine(config).run(
+        candles, _SeedStrategy(actions), execution="reference"
+    )
+    compiled = BacktestEngine(config).run(
+        candles, _SeedStrategy(actions), execution="compiled"
+    )
+
+    _assert_engine_parity(reference, compiled)
+    assert compiled.timing.compiled_kernel_calls > 0
+    stop_fills = [fill for fill in compiled.fills if fill.reason == "stop"]
+    assert [fill.side for fill in stop_fills] == [
+        Side.SELL,
+        Side.SELL,
+        Side.SELL,
+        Side.BUY,
+        Side.BUY,
+    ]
+    assert [fill.price for fill in stop_fills] == pytest.approx(
+        [89.91, 87.912, 86.913, 110.11, 112.112]
+    )
+
+
+@pytest.mark.skipif(
+    __import__("importlib.util").util.find_spec("numba") is None,
     reason="Ticket 77 compiled verification requires the optional numba dependency",
 )
 def test_adversarial_extreme_prices_insufficient_holdings_and_terminal_state() -> None:

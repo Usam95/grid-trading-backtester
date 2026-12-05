@@ -2,9 +2,14 @@
 
 **Type:** correctness / Spot inventory / accounting
 
-**Blocked by:** 123 (reservation must reflect partial fills before exit-priority restoration)
+**Blocked by:** 123 (resolved; Ticket 123 unblocked exit-priority reservation restoration)
 
-**Status:** ready-for-human
+**Status:** resolved
+
+**Owner decision:** Option A — exit priority. Reduce-only Spot SELL fills are
+capped at current base holdings; regular SELL reservations that become
+unbacked are cancelled deterministically. Ticket 123 must resize partial-fill
+reservations before this repair runs.
 
 **Source:** CR-01, F1; confirmed against local `main` SHA
 `399fbf9a5879e25309c69c2be486e634ff4f76e0`.
@@ -47,17 +52,17 @@ coverage. Ticket 123 is the dependency for that sequence.
 
 ## Acceptance criteria
 
-- [ ] After the owner choice, no Spot fill can create negative base holdings or
+- [x] After the owner choice, no Spot fill can create negative base holdings or
       a Spot short lot.
-- [ ] The stale-take reproduction and a matching stale-stop case reconcile
+- [x] The stale-take reproduction and a matching stale-stop case reconcile
       quote, base, fees, and final equity.
-- [ ] Exit orders are cancelled at zero holdings and resized when holdings
+- [x] Exit orders are cancelled at zero holdings and resized when holdings
       change, if that is part of the selected policy.
-- [ ] Any sell reservation made unbacked by an exit is handled deterministically
+- [x] Any sell reservation made unbacked by an exit is handled deterministically
       under the selected policy.
-- [ ] Reference and forced-kernel compiled runs agree exactly for affected
+- [x] Reference and forced-kernel compiled runs agree exactly for affected
       fills, fees, ledger state, and final equity.
-- [ ] The ledger oversell guard rejects before mutating fees or lots.
+- [x] The ledger oversell guard rejects before mutating fees or lots.
 
 ## Files and verification
 
@@ -69,3 +74,20 @@ projection-accounting scope. Test in both reference and kernel-forced compiled
 paths where the changed matching path applies.
 
 No production code or tests were changed as part of this verification.
+
+## Answer
+
+Implemented with the owner-selected exit-priority policy. Stale global take and
+stop fills are capped to owned Spot base, and exit priority deterministically
+cancels regular sell orders whose reservations become unbacked. The ledger
+rejects an oversell before fees or lots mutate. Ticket 123 was completed first
+and unblocked this reservation repair.
+
+- `python -m pytest gridlab/tests/test_ticket119_128_exit_safety.py -q` — 5
+  passed before the direct clamp regression was added.
+- `python -m pytest gridlab/tests/test_ticket119_128_exit_safety.py::test_reduce_only_spot_sell_fill_is_clamped_to_owned_base -q` — 1 passed.
+- Reference and compiled stale-exit cases are covered by
+  `test_stale_global_exit_cannot_create_spot_short_and_has_kernel_parity`.
+
+Implementation commit: `7e4901e` (`Prevent Spot exit oversells`). Later venue
+step handling is recorded under Ticket 128.

@@ -333,6 +333,22 @@ A fast historical simulation using OHLCV bars and explicit conservative assumpti
 **Event replay**:
 A higher-fidelity validation mode that feeds recorded market and account events through the strategy decision core.
 
+**Engine conservative fill mode (D1)**:
+The engine's candle-based `conservative` mode: resting orders become eligible on a later candle, touches count as fills, resting limits may receive a favorable candle-open improvement on a gap, and participation is uncapped unless configured. Triggered stop-market gaps use the directional candle-open reference plus adverse slippage. This is an explicit OHLCV simulation policy, not proof of executable liquidity.
+_Avoid_: Strict canonical candle assumptions, guaranteed conservative execution
+
+**Strict canonical candle assumptions**:
+The separate `conservative_fill_assumptions()` contract for canonical candle simulation: resting orders require strict price penetration, same-candle resting fills and favorable gap improvement are disallowed, and eligible volume is capped at the declared 5% fraction. This contract does not redefine the engine's D1 `conservative` defaults.
+_Avoid_: Engine conservative fill mode
+
+**Stop-market gap reference**:
+For a triggered gap-through SELL STOP, the candle-open reference is `min(stop, open)`; for a BUY STOP it is `max(stop, open)`. Apply adverse slippage afterward. An intrabar trigger uses the stop reference. OHLC observations do not establish available liquidity.
+_Avoid_: Guaranteed stop price
+
+**Venue-step exit residual**:
+When Spot venue rules configure a quantity step, reduce-only SELL order and matched quantities are floored to that step and capped at owned base. Any untradeable remainder stays visible as residual inventory; it is never rounded up or disposed automatically. Without a configured step, exact close quantities remain available.
+_Avoid_: Dust, discarded remainder
+
 **Live parity**:
 The guarantee that equivalent canonical inputs and state lead the strategy decision core to equivalent order intents across backtest, replay, paper, and live modes.
 _Avoid_: Identical fills

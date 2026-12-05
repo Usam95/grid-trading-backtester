@@ -236,6 +236,13 @@ class BacktestEngine:
         input_materialization_seconds = perf_counter() - input_started
         n = len(candles)
 
+        for candle_index, candle in enumerate(candles):
+            if not (
+                candle.low <= candle.open <= candle.high
+                and candle.low <= candle.close <= candle.high
+            ):
+                raise ValueError(f"invalid OHLC values at candle index {candle_index}")
+
         if exact_order_decision_provider is not None and accounting is None:
             raise ValueError("exact historical decisions require canonical allocation accounting")
         if exact_order_decision_provider is not None and not candles:
@@ -421,12 +428,32 @@ class BacktestEngine:
             if self.quantizer.enabled:
                 ref_price = action.price if action.price is not None else price_ref
                 if action.reduce_only:
-                    # Never strand inventory: round price only, keep the close qty.
+                    # Preserve reduce-only price behavior. Spot sells with a
+                    # declared lot step close only a venue-valid portion of
+                    # currently owned base; any residual stays in the ledger.
                     if action.price is not None and ref_price > 0:
                         q_price = self.quantizer.quantize_price(ref_price)
                         limit_price = q_price
                     if action.stop_price is not None:
                         q_stop = self.quantizer.quantize_price(action.stop_price)
+                    if (
+                        cfg.market_type is MarketType.SPOT
+                        and action.side is Side.SELL
+                    ):
+                        closeable_qty = min(q_qty, ledger.long_qty)
+                        res = self.quantizer.apply(
+                            ref_price, closeable_qty, side=Side.SELL
+                        )
+                        if not res.ok:
+                            record_rejection(
+                                RejectReason.MIN_NOTIONAL
+                                if res.reason == "min_notional"
+                                else RejectReason.MIN_QTY
+                            )
+                            if accounting is not None and action.grid_intent is not None:
+                                accounting.rejected_order(action.grid_intent)
+                            return
+                        q_qty = res.qty
                 else:
                     res = self.quantizer.apply(
                         ref_price,
@@ -535,6 +562,43 @@ class BacktestEngine:
             release_reservation(oid)
             events.append(OrderCancelledEvent(idx, ts, oid, why))
 
+        def restore_spot_sell_reservation_coverage(idx: int, ts: datetime) -> None:
+            """Give Spot exits priority while keeping regular sell reservations backed."""
+            if cfg.market_type is not MarketType.SPOT:
+                return
+            if ledger.long_qty <= 1e-15:
+                for order in tuple(open_orders.values()):
+                    if order.is_active and order.reduce_only and order.side is Side.SELL:
+                        cancel_order(
+                            order.id, idx, ts, "no_reducible_base_holdings"
+                        )
+            while reserved_base_total() > ledger.long_qty + 1e-12:
+                candidates = [
+                    order
+                    for order in open_orders.values()
+                    if order.is_active
+                    and order.side is Side.SELL
+                    and not order.reduce_only
+                    and order.id in reserved_base
+                ]
+                if not candidates:
+                    break
+
+                def reservation_priority(order: Order) -> tuple[float, int]:
+                    price = order.price if order.price is not None else order.stop_price or 0.0
+                    try:
+                        sequence = int(order.id[1:])
+                    except ValueError:
+                        sequence = 0
+                    return price, sequence
+
+                cancel_order(
+                    max(candidates, key=reservation_priority).id,
+                    idx,
+                    ts,
+                    "inventory_consumed_by_exit",
+                )
+
         def _execute(
             order: Order,
             price: float,
@@ -550,14 +614,88 @@ class BacktestEngine:
                 if qty_override is None
                 else min(qty_override, order.remaining_qty)
             )
+            if (
+                cfg.market_type is MarketType.SPOT
+                and order.reduce_only
+                and order.side is Side.SELL
+            ):
+                if ledger.long_qty <= 1e-15:
+                    cancel_order(
+                        order.id,
+                        idx,
+                        candle.timestamp,
+                        "no_reducible_base_holdings",
+                    )
+                    return 0.0
+                if cfg.exchange_rules.enabled:
+                    closeable_qty = min(order.remaining_qty, ledger.long_qty)
+                    venue_available = (
+                        self.quantizer.quantize_qty(closeable_qty)
+                        if cfg.exchange_rules.step_size > 0
+                        else closeable_qty
+                    )
+                    if venue_available <= 0:
+                        record_rejection(RejectReason.MIN_QTY)
+                        cancel_order(
+                            order.id,
+                            idx,
+                            candle.timestamp,
+                            "reduce_only_quantity_below_venue_step",
+                        )
+                        return 0.0
+                    if cfg.exchange_rules.min_qty > 0 and venue_available + 1e-12 < cfg.exchange_rules.min_qty:
+                        record_rejection(RejectReason.MIN_QTY)
+                        cancel_order(
+                            order.id,
+                            idx,
+                            candle.timestamp,
+                            "reduce_only_quantity_below_venue_minimum",
+                        )
+                        return 0.0
+                    if (
+                        cfg.exchange_rules.min_notional > 0
+                        and venue_available * price + 1e-9 < cfg.exchange_rules.min_notional
+                    ):
+                        record_rejection(RejectReason.MIN_NOTIONAL)
+                        cancel_order(
+                            order.id,
+                            idx,
+                            candle.timestamp,
+                            "reduce_only_quantity_below_venue_minimum",
+                        )
+                        return 0.0
+                qty = min(qty, ledger.long_qty)
             if qty <= 0:
                 return 0.0
             # Partial-fill liquidity cap.
             if part is not None and candle.volume > 0 and order.type is not OrderType.MARKET:
                 cap = part * candle.volume
                 qty = min(qty, cap)
+            if (
+                cfg.market_type is MarketType.SPOT
+                and order.reduce_only
+                and order.side is Side.SELL
+                and cfg.exchange_rules.enabled
+            ):
+                # Check the actual matched portion against venue minima after
+                # holdings and participation caps; a zero step means exact
+                # quantities, not disabled minimum validation.
+                if cfg.exchange_rules.step_size > 0:
+                    qty = self.quantizer.quantize_qty(qty)
                 if qty <= 0:
+                    record_rejection(RejectReason.MIN_QTY)
                     return 0.0
+                if cfg.exchange_rules.min_qty > 0 and qty + 1e-12 < cfg.exchange_rules.min_qty:
+                    record_rejection(RejectReason.MIN_QTY)
+                    return 0.0
+                if (
+                    cfg.exchange_rules.min_notional > 0
+                    and qty * price + 1e-9 < cfg.exchange_rules.min_notional
+                ):
+                    record_rejection(RejectReason.MIN_NOTIONAL)
+                    return 0.0
+            if qty <= 0:
+                return 0.0
             fee, fee_asset = self.fee_model.native_fee(
                 side=order.side,
                 quantity=qty,
@@ -592,16 +730,25 @@ class BacktestEngine:
                 open_orders.pop(order.id, None)
             else:
                 order.status = OrderStatus.PARTIALLY_FILLED
+                # Retain only the principal or margin needed for the unfilled
+                # remainder, preserving the original limit price where present.
+                # reserve_for replaces the prior amount without touching any
+                # separately modeled fee coverage.
+                if not order.reduce_only:
+                    reserve_for(order, price)
             if accounting is not None:
                 accounting.filled_order(fill, order)
+            if cfg.market_type is MarketType.SPOT and order.side is Side.SELL:
+                restore_spot_sell_reservation_coverage(idx, candle.timestamp)
             return qty
 
-        def match_resting(candle: Candle, idx: int) -> None:
+        def match_resting(candle: Candle, idx: int) -> tuple[Fill, ...]:
             """Resolve resting limit/stop orders against this candle.
 
             Uses an adverse two-segment intrabar path so fills and liquidation
             are sequenced pessimistically in conservative mode.
             """
+            fills_start = len(fills_log)
             if execution_selection.matcher is not None:
                 orders = tuple(open_orders.values())
                 matches = execution_selection.matcher.match(
@@ -626,7 +773,7 @@ class BacktestEngine:
                             match.reason,
                             qty_override=match.qty,
                         )
-                return
+                return tuple(fills_log[fills_start:])
 
             down_bar = candle.close <= candle.open
             # Segment order: (first extreme reached, then second). For a down
@@ -668,6 +815,7 @@ class BacktestEngine:
             for o in second_pass:
                 if o.is_active:
                     try_fill(o)
+            return tuple(fills_log[fills_start:])
 
         def check_liquidation(candle: Candle, idx: int) -> None:
             nonlocal liquidated
@@ -843,6 +991,7 @@ class BacktestEngine:
 
         # -- main loop ------------------------------------------------------
 
+        optimistic_pending_fills: tuple[Fill, ...] = ()
         for idx, candle in enumerate(candles):
             bar_fills_start = len(fills_log)
 
@@ -871,13 +1020,15 @@ class BacktestEngine:
                     phase="bar", candle=candle, bar_index=idx, fills=exact_fills
                 )
                 ctx = StrategyContext(
-                    candle, make_account(candle, idx), tuple(open_orders.values()), (), idx,
+                    candle, make_account(candle, idx), tuple(open_orders.values()),
+                    optimistic_pending_fills, idx,
                     exact_inputs,
                     exact_order_decision_provider is not None,
                 )
+                optimistic_pending_fills = ()
                 apply_actions(strategy.on_bar(ctx), candle, idx, created_bar=idx - 1)
                 exact_fill_cursor = len(fills_log)
-                match_resting(candle, idx)
+                optimistic_pending_fills = match_resting(candle, idx)
                 check_liquidation(candle, idx)
 
             record_equity(candle)
@@ -894,7 +1045,8 @@ class BacktestEngine:
                 phase="finish", candle=last, bar_index=n - 1, fills=exact_fills
             )
             ctx_end = StrategyContext(
-                last, make_account(last, n - 1), tuple(open_orders.values()), (), n - 1,
+                last, make_account(last, n - 1), tuple(open_orders.values()),
+                optimistic_pending_fills if not conservative else (), n - 1,
                 exact_inputs,
                 exact_order_decision_provider is not None,
             )

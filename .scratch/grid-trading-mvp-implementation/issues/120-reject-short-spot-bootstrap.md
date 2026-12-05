@@ -4,7 +4,7 @@
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Source:** CR-09, new finding N1; confirmed against local `main` SHA
 `399fbf9a5879e25309c69c2be486e634ff4f76e0`.
@@ -24,13 +24,13 @@ boundary.
 
 ## Acceptance criteria
 
-- [ ] `BacktestConfig` rejects Spot `BootstrapConfig.side=SHORT` with
+- [x] `BacktestConfig` rejects Spot `BootstrapConfig.side=SHORT` with
       `ValueError("SPOT market cannot bootstrap a short position")`.
-- [ ] Spot LONG bootstrap remains unchanged.
-- [ ] Futures bootstrap behavior remains unchanged.
-- [ ] A focused config/engine regression fails before the guard and passes
+- [x] Spot LONG bootstrap remains unchanged.
+- [x] Futures bootstrap behavior remains unchanged.
+- [x] A focused config/engine regression fails before the guard and passes
       afterward.
-- [ ] No changes to fill-time exit clamping; Ticket 119 owns that separate
+- [x] No changes to fill-time exit clamping; Ticket 119 owns that separate
       account-level invariant.
 
 ## Files and verification
@@ -39,3 +39,16 @@ boundary.
 - Test: one focused test in the existing configuration or engine test module.
 - Run only that test and the smallest directly affected test if necessary.
 - No full suites, benchmarks, research replay, or holdout access.
+
+## Answer
+
+Spot short bootstrap is rejected at configuration validation with the declared
+error; Spot LONG and Futures behavior remain covered by focused config and
+Futures execution checks.
+
+- Spot/LONG/Futures configuration selection — 2 passed.
+- Futures SHORT bootstrap fill — 1 passed.
+
+Implementation commits: `95befb7` (`fix: reject spot short bootstrap`) and
+`18f2716` (`test: preserve futures short bootstrap`). Ticket 119 remains the
+separate account-level fill invariant.
