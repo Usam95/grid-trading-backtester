@@ -51,22 +51,41 @@ decision record, that record controls until both are reconciled explicitly.
 
 ## Research and validation thresholds
 
-| Quantity | Current value | Normative source |
-| --- | --- | --- |
-| Historical window | **60** approved months: **48** development + **12** locked holdout | comprehensive spec acceptance 1 |
-| Rolling folds | **8 ×** (24 training months + 3 test months) | comprehensive spec acceptance 2 |
-| Robustness panel | **5** symbols; proposed plus at least four of five pass | comprehensive spec acceptance 4 |
-| Regime support | each trend/volatility class **≥ 60 days**; each cell **≥ 20 days** | comprehensive spec acceptance 5 |
-| Positive regimes | **≥ 5 of 9** plus aggregate sideways; no positive cell contributes over **70%** of positive-cell profit | comprehensive spec acceptance 5 |
-| Search budget | **512** Sobol points per spacing stratum; **≤ 4** plateau seeds; **51-point** neighborhoods | comprehensive spec acceptance 6 |
-| Deflated Sharpe Ratio confidence | **≥ 0.95** | comprehensive spec acceptance 7 |
-| Rolling return gates | **≥ 6/8** positive quarters; median **≥ 0.75%**; linked annualized **≥ 5.0%** | comprehensive spec acceptance 8 |
-| Expanding return gates | **≥ 5/8** positive quarters; annualized **≥ 3.0%** | comprehensive spec acceptance 8 |
-| Holdout return | minute and event holdouts each **≥ 4.0%** | comprehensive spec acceptance 9 |
-| Cross-fidelity difference | absolute return and max-drawdown differences each **≤ 1 percentage point** | comprehensive spec acceptance 9 |
-| Cycle evidence | rolling/expanding each **≥ 24** cycles; ≥2 in six of eight folds; each holdout **≥ 12** cycles across ≥8 UTC months | comprehensive spec acceptance 10 |
-| Paper participation | baseline **≤ 5%** of reusable observed volume; adverse **2.5%** | comprehensive spec §5 and acceptance 11 |
-| Adverse queue ahead | **2×** baseline | validation decision record |
+Research values below distinguish the current implementation from the approved
+requirement and retained historical policy. A current implementation value is
+not automatically an approved promotion requirement. The comprehensive
+specification is the source for approved requirements unless a later accepted
+decision explicitly supersedes it.
+
+| Quantity | Current implementation / applicability | Approved requirement | Historical policy or threshold origin |
+| --- | --- | --- | --- |
+| New-production source calendar | **44** complete calendar months, 2023-04-01 through 2026-11-30 UTC; **34** development months followed by **10** reserved months | Ticket 118 calendar v2 | The older **60**-month / 48-development + 12-holdout calendar remains valid for historical artifacts only (comprehensive spec acceptance 1); retain those identities and Answers. |
+| Development geometry | **22** initial training months, then **4** non-overlapping rolling test folds of **3** months each | Same geometry; positive-quarter gate counts are re-expressed as **3 of 4** | Ticket 118 decision and `development-holdout-calendar/v2`; monetary, cycle, fee, execution, and risk thresholds were to remain unchanged unless separately reviewed. |
+| Reserved interval | 2026-02-01 through 2026-11-30 UTC; dates have been historically exposed | Reserved historical dates may be evaluated only under an honestly labeled, separately authorized policy; they are **not an unseen holdout** | Ticket 114 exposure gate remains controlling. Do not claim unseen-holdout or promotion qualification from these dates. |
+| Robustness panel | **5** research symbols; **4** required qualifiers | Proposed symbol plus at least **4 of 5** panel symbols satisfy positive rolling and expanding breadth rules | Comprehensive spec acceptance 4. The nine-symbol eligible source set in Ticket 118 is not the research panel. |
+| Regime support | Proposed symbol: **60 distinct classified test days** per trend/volatility class and **20** per cell. Panel: **120 symbol-days per cell**, across at least **3 symbols** and **4 test folds**. | Same minimums; insufficient evidence remains distinct from a measured negative result | The proposed-symbol floors originate in comprehensive spec acceptance 5. Panel-day/fold floors are the Ticket 133 development-coverage contract. Count only distinct rolling-test dates; training may warm causal labels but supplies no economic results or counted coverage. |
+| Positive regimes | Current evidence reports positive cells and sideways aggregate separately | At least **5 of 9** cells and positive aggregate sideways result | Comprehensive spec acceptance 5. Threshold remains **5 of 9**, not a current verdict inferred from historical Ticket 17 Answers. |
+| Regime result concentration | Implemented admission gate: no single positive regime cell contributes over **70%** of positive-cell net result. Positive-symbol and positive-month shares remain diagnostics; they do not substitute for or alter the regime-cell gate. | Same | The **70%** threshold originates in comprehensive spec acceptance 5 and is implemented under Ticket 134; see [ADR 003](../docs/adr/003-ticket17-regime-cell-concentration.md). The former **35%** symbol/month admission policy is historical implementation policy, not the approved regime-cell requirement. |
+| Cycle evidence | Current implementation requires **24 total** completed cycles on each rolling and expanding path across the **12 test months**. No per-fold minimum is added under the current owner decision. | Preserve the **24**-cycle total across the **12 test months**, with positive aggregate realized cycle result. Holdout requirement remains **12** cycles across at least **8 UTC months**, where applicable under a valid holdout policy. | Comprehensive spec acceptance 10 historically specified **24** cycles per path and at least **2** in **6 of 8** folds. The 6-of-8 breadth is historical policy for the former eight-fold calendar and is not mechanically rescaled to four folds. Ticket 118 required preserving cycle thresholds; the current owner decision clarifies applicability without changing the 24 total. |
+| Qualification claim scope | Symbol-specific qualification is the default claim; cross-symbol generalization is optional and requires the generalization evidence track. | Both claims require own-symbol out-of-sample evidence, costs/stress, provenance, execution/accounting safety, and complete inspection/multiple-testing controls. Panel breadth is mandatory only for generalization; panel observations affecting selection are recorded in the exposure ledger. | Ticket 135 approved this distinction. A symbol-specific result does not claim generalization; current cross-symbol panel calibration is not identical frozen-candidate transfer. |
+| Search budget | Fresh Search is blocked by its fail-closed capacity guard; no current qualified envelope | **512** Sobol points per spacing stratum; at most **4** plateau seeds; **51-point** neighborhoods | Comprehensive spec acceptance 6 is the historical requirement, not a current capacity qualification. Do not bypass the guard or reuse the stale envelope. |
+| Deflated Sharpe Ratio confidence | Existing candidate gate | **≥ 0.95** | Comprehensive spec acceptance 7 |
+| Rolling return gates | Calendar v2 uses four tests | **≥ 3/4** positive test quarters; median **≥ 0.75%**; linked annualized **≥ 5.0%** | The positive-quarter count is the Ticket 118 re-expression of acceptance 8's former **6/8**. Median and annualized thresholds retain their original source. |
+| Expanding return gates | Calendar v2 uses the same four test boundaries | **≥ 3/4** positive test quarters; annualized **≥ 3.0%** | Ticket 118 re-expresses acceptance 8's former **5/8** positive quarters as **3/4**; annualized threshold retained. |
+| Holdout return and fidelity | Reserved dates are exposed historical dates; no unseen-holdout status | Historical specification: minute and event holdout returns each **≥ 4.0%**; absolute return and max-drawdown differences each **≤ 1 percentage point** | Comprehensive spec acceptance 9. Applicability to the exposed reserved interval is unresolved; this is not evidence that the gate passed. |
+| Paper participation | baseline **≤ 5%** of reusable observed volume; adverse **2.5%** | Same | Comprehensive spec §5 and acceptance 11 |
+| Adverse queue ahead | **2×** baseline | Same | Validation decision record |
+
+[Ticket 133](../.scratch/grid-trading-mvp-implementation/issues/133-bind-ticket17-gates-to-rolling-test-evidence.md)
+binds candidate-eligible Ticket 17 gate evidence to independent rolling
+test-fold executions. Ticket 134 implements the positive-regime-cell
+net-result concentration gate; see [ADR 003](../docs/adr/003-ticket17-regime-cell-concentration.md).
+[Ticket 135](../.scratch/grid-trading-mvp-implementation/issues/135-decide-symbol-specific-qualification-policy.md)
+records the approved distinction between symbol-specific qualification and
+cross-symbol generalization. Historical Answers remain records of their own
+evidence and must not be rewritten into current verdicts. In particular,
+Ticket 17's historical “5 of 9” result is not the current verdict for
+calendar-v2 evidence.
 
 ## Qualification and promotion intervals
 
