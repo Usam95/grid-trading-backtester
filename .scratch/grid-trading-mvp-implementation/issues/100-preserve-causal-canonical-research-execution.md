@@ -12,7 +12,7 @@ fill behavior is genuinely no more favorable than the declared baseline.
 
 **Blocked by:** None — can start immediately.
 
-**Status:** resolved
+**Status:** ready-for-human
 
 ## Why this ticket exists
 
@@ -63,7 +63,7 @@ resolved from the current code and captured in tests before selecting a repair.
       predates the first candle on which its order is eligible.
 - [x] Adverse transforms pass deterministic and generated OHLC-invariant tests,
       including gap-up, gap-down, flat, and extreme-range candles.
-- [x] A controlled comparison records any change to fills, ledger fingerprints,
+- [ ] A controlled comparison records any change to fills, ledger fingerprints,
       accounting, and downstream evidence caused by the correction; changed
       economics are reported, not normalized away.
 - [x] Existing inventory, fee, paired-rung, terminal-disposal, and deterministic
@@ -176,3 +176,29 @@ author and committer identities were verified as `usam.sersultanov@gmail.com`.
 The commit is not merged or pushed; the integration branch remains at `7cb5718`.
 Ticket 101's only blocker is Ticket 100, so it is now unblocked by the issue
 tracker convention. No holdout slicing or candidate binding was started.
+
+## Follow-up update — 2026-12-05
+
+The owner selected **D1**, retaining the engine's existing `conservative` fill
+defaults: resting-order touch fills count, resting limits may receive a
+favorable gap-open improvement, and participation is uncapped unless configured.
+This remains distinct from `conservative_fill_assumptions()`, which requires
+strict penetration, disallows favorable gap improvement, and applies its
+declared 5% eligible-volume fraction. The mode names do not make those contracts
+interchangeable.
+
+Ticket 127 adds directional stop-market gap-open references and Ticket 128 adds
+venue-step floor/residual behavior. Research execution identity now records the
+combined policy as
+`gridlab-engine-conservative-d1-t119-t127-t128/v1`. AC3 identity completion is
+implemented: omitted/default fill settings normalize to the effective engine
+configuration, and the declared semantics version and selected policy are part
+of execution identity. Follow-up implementation commits are `873bf9b` and
+`26e619e`; focused identity regressions are in
+`gridlab/tests/test_ticket100_execution_identity.py`.
+
+AC7 remains unchecked. Its controlled old/new economic-impact comparison is a
+separate CR-08 campaign and awaits owner approval; no campaign or locked-holdout
+evaluation is claimed here. Historical Ticket 17 evidence remains invalidated
+as recorded in the historical Answer above. Ticket 100 is therefore ready for
+human review, not wholly complete.
