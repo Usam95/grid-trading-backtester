@@ -15,7 +15,7 @@ from gridlab.config.models import (
     SlippageConfig,
 )
 from gridlab.core.actions import ActionType, EngineAction
-from gridlab.core.enums import FillMode, MarketType, OrderType, Side
+from gridlab.core.enums import FillMode, MarketType, OrderType, PositionSide, Side
 from gridlab.core.events import OrderPlacedEvent
 from gridlab.engine.engine import BacktestEngine
 from gridlab.strategy.base import Strategy
@@ -45,6 +45,51 @@ def _cfg(**kw):
     base = dict(initial_cash=1000.0, fees=FeeConfig(0.0, 0.0), slippage=SlippageConfig(0.0, 0.0))
     base.update(kw)
     return BacktestConfig(**base)
+
+
+def test_spot_short_bootstrap_is_rejected_before_engine_run_side_effects():
+    candles = make_candles([100.0, 101.0])
+
+    class RunMustNotStart(Strategy):
+        started = False
+
+        def on_start(self, ctx):
+            self.started = True
+            raise AssertionError("strategy ran before invalid config was rejected")
+
+        def on_bar(self, ctx):
+            return []
+
+    strategy = RunMustNotStart()
+    result = None
+
+    with pytest.raises(
+        ValueError, match="^SPOT market cannot bootstrap a short position$"
+    ):
+        result = BacktestEngine(
+            _cfg(
+                bootstrap=BootstrapConfig(
+                    base_fraction=0.5,
+                    side=PositionSide.SHORT,
+                )
+            )
+        ).run(ds(candles), strategy)
+
+    assert strategy.started is False
+    assert result is None
+
+
+def test_spot_long_and_futures_short_bootstrap_configs_remain_valid():
+    spot_long = _cfg(
+        bootstrap=BootstrapConfig(base_fraction=0.5, side=PositionSide.LONG)
+    )
+    futures_short = _cfg(
+        market_type=MarketType.FUTURES,
+        bootstrap=BootstrapConfig(base_fraction=0.5, side=PositionSide.SHORT),
+    )
+
+    assert spot_long.bootstrap.side is PositionSide.LONG
+    assert futures_short.bootstrap.side is PositionSide.SHORT
 
 
 def test_buy_limit_fills_next_bar_conservative():

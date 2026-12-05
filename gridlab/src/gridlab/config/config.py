@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from gridlab.core.enums import MarketType
+from gridlab.core.enums import MarketType, PositionSide
 from gridlab.config.models import (
     FeeConfig,
     SlippageConfig,
@@ -55,3 +55,8 @@ class BacktestConfig:
             raise ValueError("SPOT market cannot use leverage > 1.0")
         if self.market_type is MarketType.SPOT and self.margin.allow_short:
             raise ValueError("SPOT market cannot allow shorting")
+        if (
+            self.market_type is MarketType.SPOT
+            and self.bootstrap.side is PositionSide.SHORT
+        ):
+            raise ValueError("SPOT market cannot bootstrap a short position")
