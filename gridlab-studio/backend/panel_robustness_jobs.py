@@ -36,7 +36,7 @@ from gridlab.research.development_holdout import (
 
 
 PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = (
-    "gridlab/ticket-59/development-only-panel-robustness-job/v9"
+    "gridlab/ticket-59/development-only-panel-robustness-job/v10"
 )
 TICKET17_DEVELOPMENT_DERIVATION_POLICY = (
     "ticket17-production-analysis-calendar-slice/v2"
@@ -45,6 +45,9 @@ TICKET17_ANALYSIS_INPUT_CONTRACT_SCHEMA = "ticket17-analysis-input/v1"
 TARGET_INTERVAL = "1d"
 SOURCE_INTERVAL = "1m"
 FINAL_PARTIAL_BUCKET_POLICY = "drop"
+RESAMPLING_CONTRACT_KIND = "production-panel-resampling/v3"
+RESAMPLING_ALGORITHM = "ohlcv_utc_bucket_aggregation"
+RESAMPLING_ALGORITHM_VERSION = "v2"
 CANDIDATE_CALENDAR_POLICY = "latest-maximum-canonical-breadth-analysis-calendar/v3"
 
 
@@ -377,11 +380,11 @@ def _resolve_candidate_calendar(
     )
     specification["symbol"] = proposed_symbol
     contract = {
-        "kind": "production-panel-resampling/v2",
+        "kind": RESAMPLING_CONTRACT_KIND,
         "source_interval": SOURCE_INTERVAL,
         "target_interval": request.analysis_interval,
         "algorithm": "ohlcv_utc_bucket_aggregation",
-        "algorithm_version": "v1",
+        "algorithm_version": RESAMPLING_ALGORITHM_VERSION,
         "aggregation_boundary": "utc_day_start",
         "aggregation_timezone": "UTC",
         "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
@@ -521,11 +524,11 @@ def resolve_panel_robustness_request(
     development_end = add_months(window_start, development_months)
 
     contract = {
-        "kind": "production-panel-resampling/v2",
+        "kind": RESAMPLING_CONTRACT_KIND,
         "source_interval": SOURCE_INTERVAL,
         "target_interval": request.analysis_interval,
         "algorithm": "ohlcv_utc_bucket_aggregation",
-        "algorithm_version": "v1",
+        "algorithm_version": RESAMPLING_ALGORITHM_VERSION,
         "aggregation_boundary": "utc_day_start",
         "aggregation_timezone": "UTC",
         "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
@@ -723,6 +726,20 @@ def resample_panel_minutes(
     candles: Iterable[Any],
     contract: dict[str, Any],
 ) -> dict[str, Any]:
+    final_partial_bucket_policy = str(
+        contract.get("final_partial_bucket_policy", FINAL_PARTIAL_BUCKET_POLICY)
+    )
+    if final_partial_bucket_policy != FINAL_PARTIAL_BUCKET_POLICY:
+        raise ValueError(
+            f"unsupported final partial bucket policy: {final_partial_bucket_policy}"
+        )
+    versioned_contract = {
+        **contract,
+        "kind": RESAMPLING_CONTRACT_KIND,
+        "algorithm": RESAMPLING_ALGORITHM,
+        "algorithm_version": RESAMPLING_ALGORITHM_VERSION,
+        "final_partial_bucket_policy": final_partial_bucket_policy,
+    }
     records: list[dict[str, Any]] = []
     missing_bucket_starts: list[str] = []
     dropped_partial_bucket_start: str | None = None
@@ -763,18 +780,21 @@ def resample_panel_minutes(
             aggregate["volume"] += float(candle.volume)
 
     for bucket_start in expected_bucket_starts:
+        # A partial final bucket is dropped only when the requested window ends
+        # inside it. Equality means the endpoint is aligned; missing source
+        # minutes in that full day are a data gap governed by Ticket 49.
+        if (
+            bucket_start + bucket_size > end
+            and final_partial_bucket_policy == "drop"
+        ):
+            dropped_partial_bucket_start = bucket_start.isoformat()
+            continue
         aggregate = by_bucket.get(bucket_start)
         expected_minutes = int(bucket_size.total_seconds() // 60)
         if aggregate is None:
             missing_bucket_starts.append(bucket_start.isoformat())
             continue
         if aggregate["count"] < expected_minutes:
-            if (
-                bucket_start + bucket_size >= end
-                and FINAL_PARTIAL_BUCKET_POLICY == "drop"
-            ):
-                dropped_partial_bucket_start = bucket_start.isoformat()
-                continue
             # Otherwise: emit daily bar with sub-daily gap tracking
             sub_daily_gap_days += 1
             sub_daily_gap_minutes += expected_minutes - aggregate["count"]
@@ -829,8 +849,8 @@ def resample_panel_minutes(
         source_range_identity=source_range_identity,
         source_interval=str(contract.get("source_interval", SOURCE_INTERVAL)),
         target_interval=str(contract.get("target_interval", TARGET_INTERVAL)),
-        algorithm=str(contract.get("algorithm", "ohlcv_utc_bucket_aggregation")),
-        algorithm_version=str(contract.get("algorithm_version", "v1")),
+        algorithm=RESAMPLING_ALGORITHM,
+        algorithm_version=RESAMPLING_ALGORITHM_VERSION,
         aggregation_boundary=str(contract.get("aggregation_boundary", "utc_day_start")),
         aggregation_timezone=str(contract.get("aggregation_timezone", "UTC")),
         requested_start=start,
@@ -846,7 +866,13 @@ def resample_panel_minutes(
             f"dropped the trailing partial {TARGET_INTERVAL} bucket starting "
             f"{dropped_partial_bucket_start} by contract"
             if dropped_partial_bucket_start is not None
-            else f"resampled {TARGET_INTERVAL} calendar is complete"
+            else (
+                f"resampled {TARGET_INTERVAL} calendar is complete with "
+                f"{sub_daily_gap_days} sub-daily gap day(s) and "
+                f"{sub_daily_gap_minutes} missing minute(s)"
+                if sub_daily_gap_days
+                else f"resampled {TARGET_INTERVAL} calendar is complete"
+            )
         )
     )
     return {
@@ -860,9 +886,9 @@ def resample_panel_minutes(
         "source_manifest_identity": source_manifest_identity,
         "source_partition_identities": partition_identities,
         "resampling": {
-            **contract,
+            **versioned_contract,
             "contract_identity": content_identity(
-                "panel-resampling-contract/v1", contract
+                "panel-resampling-contract/v1", versioned_contract
             ),
             "series_identity": series_identity,
             "range_identity": derived_identity.range_identity,
@@ -871,6 +897,8 @@ def resample_panel_minutes(
             "sequence_identity": derived_identity.sequence_identity,
         },
         "calendar": {
+            "window_start": start.astimezone(timezone.utc).isoformat(),
+            "window_end_exclusive": end.astimezone(timezone.utc).isoformat(),
             "expected_bucket_count": len(expected_bucket_starts),
             "observed_bucket_count": len(records),
             "missing_bucket_starts": missing_bucket_starts,
