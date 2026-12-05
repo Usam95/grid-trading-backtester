@@ -115,6 +115,7 @@ class GridStrategy(Strategy):
         self._seeded = False
         self._stop_price: Optional[float] = None
         self._take_price: Optional[float] = None
+        self._untradeable_exit_base_qty = 0.0
         self._current_epoch_started_bar: int = -1
         self._current_grid_plan_epoch_id: str | None = None
         self._last_transition_activated_bar: int | None = None
@@ -355,6 +356,11 @@ class GridStrategy(Strategy):
     def pending_paired_sell_quantities(self) -> dict[int, float]:
         """Unpaired base not currently covered by an active paired sell."""
         return dict(self._pending_paired_sell_qty_by_rung)
+
+    @property
+    def untradeable_exit_base_qty(self) -> float:
+        """Spot base below the configured venue step after exit sizing."""
+        return self._untradeable_exit_base_qty
 
     def _exact_mode_is_supported(self, request: OrderDecisionInput) -> bool:
         """Keep the opt-in adapter within the legacy policy it can prove equivalent."""
@@ -1649,6 +1655,7 @@ class GridStrategy(Strategy):
                     actions.append(EngineAction.cancel(order.id))
             self._stop_price = None
             self._take_price = None
+            self._untradeable_exit_base_qty = 0.0
             return actions
         if stop is None and take is None:
             return []
@@ -1656,6 +1663,16 @@ class GridStrategy(Strategy):
             return []
         side = Side.SELL if net > 0 else Side.BUY
         qty = abs(net)
+        desired_qty = qty
+        if (
+            spot_mode
+            and self._backtest_config.exchange_rules.enabled
+            and self._backtest_config.exchange_rules.step_size > 0
+        ):
+            desired_qty = ExchangeQuantizer(
+                self._backtest_config.exchange_rules
+            ).quantize_qty(qty)
+        self._untradeable_exit_base_qty = max(0.0, qty - desired_qty)
 
         def update_exit(
             *,
@@ -1676,7 +1693,7 @@ class GridStrategy(Strategy):
                 existing is not None
                 and existing_price is not None
                 and abs(existing_price - price) <= _EPS
-                and abs(existing.remaining_qty - qty) <= _EPS
+                and abs(existing.remaining_qty - desired_qty) <= _EPS
             ):
                 return
             if existing is not None:

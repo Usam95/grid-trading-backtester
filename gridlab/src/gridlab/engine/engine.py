@@ -428,12 +428,33 @@ class BacktestEngine:
             if self.quantizer.enabled:
                 ref_price = action.price if action.price is not None else price_ref
                 if action.reduce_only:
-                    # Never strand inventory: round price only, keep the close qty.
+                    # Preserve reduce-only price behavior. Spot sells with a
+                    # declared lot step close only a venue-valid portion of
+                    # currently owned base; any residual stays in the ledger.
                     if action.price is not None and ref_price > 0:
                         q_price = self.quantizer.quantize_price(ref_price)
                         limit_price = q_price
                     if action.stop_price is not None:
                         q_stop = self.quantizer.quantize_price(action.stop_price)
+                    if (
+                        cfg.market_type is MarketType.SPOT
+                        and action.side is Side.SELL
+                        and cfg.exchange_rules.step_size > 0
+                    ):
+                        closeable_qty = min(q_qty, ledger.long_qty)
+                        res = self.quantizer.apply(
+                            ref_price, closeable_qty, side=Side.SELL
+                        )
+                        if not res.ok:
+                            record_rejection(
+                                RejectReason.MIN_NOTIONAL
+                                if res.reason == "min_notional"
+                                else RejectReason.MIN_QTY
+                            )
+                            if accounting is not None and action.grid_intent is not None:
+                                accounting.rejected_order(action.grid_intent)
+                            return
+                        q_qty = res.qty
                 else:
                     res = self.quantizer.apply(
                         ref_price,
@@ -607,6 +628,40 @@ class BacktestEngine:
                         "no_reducible_base_holdings",
                     )
                     return 0.0
+                if cfg.exchange_rules.enabled and cfg.exchange_rules.step_size > 0:
+                    venue_available = self.quantizer.quantize_qty(
+                        min(order.remaining_qty, ledger.long_qty)
+                    )
+                    if venue_available <= 0:
+                        record_rejection(RejectReason.MIN_QTY)
+                        cancel_order(
+                            order.id,
+                            idx,
+                            candle.timestamp,
+                            "reduce_only_quantity_below_venue_step",
+                        )
+                        return 0.0
+                    if cfg.exchange_rules.min_qty > 0 and venue_available + 1e-12 < cfg.exchange_rules.min_qty:
+                        record_rejection(RejectReason.MIN_QTY)
+                        cancel_order(
+                            order.id,
+                            idx,
+                            candle.timestamp,
+                            "reduce_only_quantity_below_venue_minimum",
+                        )
+                        return 0.0
+                    if (
+                        cfg.exchange_rules.min_notional > 0
+                        and venue_available * price + 1e-9 < cfg.exchange_rules.min_notional
+                    ):
+                        record_rejection(RejectReason.MIN_NOTIONAL)
+                        cancel_order(
+                            order.id,
+                            idx,
+                            candle.timestamp,
+                            "reduce_only_quantity_below_venue_minimum",
+                        )
+                        return 0.0
                 qty = min(qty, ledger.long_qty)
             if qty <= 0:
                 return 0.0
@@ -614,6 +669,14 @@ class BacktestEngine:
             if part is not None and candle.volume > 0 and order.type is not OrderType.MARKET:
                 cap = part * candle.volume
                 qty = min(qty, cap)
+                if (
+                    cfg.market_type is MarketType.SPOT
+                    and order.reduce_only
+                    and order.side is Side.SELL
+                    and cfg.exchange_rules.enabled
+                    and cfg.exchange_rules.step_size > 0
+                ):
+                    qty = self.quantizer.quantize_qty(qty)
                 if qty <= 0:
                     return 0.0
             fee, fee_asset = self.fee_model.native_fee(

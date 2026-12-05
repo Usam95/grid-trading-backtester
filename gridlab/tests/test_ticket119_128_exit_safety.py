@@ -21,7 +21,7 @@ from gridlab.data.source import InMemoryDataSource
 from gridlab.engine.engine import BacktestEngine
 from gridlab.strategy.base import Strategy
 from gridlab.strategy.grid import GridStrategy
-from gridlab.strategy.policies.sizing import FixedQuoteSizing
+from gridlab.strategy.policies.sizing import FixedBaseSizing, FixedQuoteSizing
 
 
 UTC = timezone.utc
@@ -59,6 +59,82 @@ class _KernelGrid(GridStrategy):
             EngineAction.place_limit(Side.BUY, 1.0, 0.001, client_tag="kernel:one"),
             EngineAction.place_limit(Side.BUY, 1.0, 0.001, client_tag="kernel:two"),
         ]
+
+
+class _FractionalExitStrategy(Strategy):
+    """Use a participation-limited resting buy to create fractional holdings."""
+
+    def __init__(self) -> None:
+        self._residual_close_attempted = False
+        self.pending_exit_at_bar3: tuple[float, float] | None = None
+
+    def on_start(self, ctx):  # type: ignore[no-untyped-def]
+        return [
+            EngineAction.place_limit(Side.BUY, 99.5, 0.03, client_tag="fractional-buy"),
+            *(
+                EngineAction.place_limit(Side.BUY, 1.0, 0.01, client_tag=f"kernel:{i}")
+                for i in range(5)
+            ),
+        ]
+
+    def on_bar(self, ctx):  # type: ignore[no-untyped-def]
+        active_exit = next(
+            (
+                order
+                for order in ctx.open_orders
+                if order.client_tag == "grid:take" and order.side is Side.SELL
+            ),
+            None,
+        )
+        if ctx.bar_index == 3:
+            self.pending_exit_at_bar3 = (
+                ctx.account.base_inventory,
+                active_exit.remaining_qty if active_exit is not None else 0.0,
+            )
+        if active_exit is not None:
+            return []
+        if ctx.account.base_inventory <= 0:
+            return []
+        if ctx.account.base_inventory < 0.01 and self._residual_close_attempted:
+            return []
+        if ctx.account.base_inventory < 0.01:
+            self._residual_close_attempted = True
+        return [
+            EngineAction.place_limit(
+                Side.SELL,
+                105.0,
+                ctx.account.base_inventory,
+                reduce_only=True,
+                client_tag="grid:take",
+            )
+        ]
+
+
+def _fractional_exit_run(
+    *, execution: str, step_size: float, close_volume: float = 10.0
+):
+    candles = _data(
+        [
+            (100.0, 101.0, 100.0, 100.0, 100.0),
+            (100.0, 101.0, 99.0, 100.0, 0.05),
+            (100.0, 106.0, 100.0, 100.0, close_volume),
+            (100.0, 101.0, 100.0, 100.0, 10.0),
+        ]
+    )
+    config = _config(
+        initial_cash=100.0,
+        fill=FillConfig(mode=FillMode.CONSERVATIVE, participation=0.5),
+        exchange_rules=ExchangeRulesConfig(
+            enabled=step_size > 0,
+            tick_size=0.01,
+            step_size=step_size,
+            min_qty=step_size,
+            min_notional=0.0,
+        )
+    )
+    strategy = _FractionalExitStrategy()
+    result = BacktestEngine(config).run(candles, strategy, execution=execution)
+    return result, strategy
 
 
 def _exit_reproduction(*, exit_kind: str, execution: str):
@@ -257,3 +333,168 @@ def test_spot_ledger_rejects_oversell_before_mutating_fees_or_lots() -> None:
         )
 
     assert (ledger.cash, ledger.long_qty, ledger.fees_paid, ledger.open_lot_count) == before
+
+
+@pytest.mark.skipif(find_spec("numba") is None, reason="compiled kernel requires optional numba")
+def test_fractional_spot_exit_floors_to_venue_step_and_preserves_residual_with_parity() -> None:
+    reference, reference_strategy = _fractional_exit_run(execution="reference", step_size=0.01)
+    compiled, compiled_strategy = _fractional_exit_run(execution="compiled", step_size=0.01)
+
+    reference_exit = [fill for fill in reference.fills if fill.client_tag == "grid:take"]
+    compiled_exit = [fill for fill in compiled.fills if fill.client_tag == "grid:take"]
+    assert [fill.qty for fill in reference_exit] == pytest.approx([0.02])
+    assert [fill.qty for fill in compiled_exit] == pytest.approx([0.02])
+    assert [
+        fill.qty for fill in reference.fills if fill.client_tag == "fractional-buy"
+    ] == pytest.approx([0.025])
+    assert float(reference.final_base_holdings) == pytest.approx(0.005)
+    assert float(compiled.final_base_holdings) == pytest.approx(0.005)
+    assert compiled.timing.compiled_kernel_calls > 0
+    assert compiled.fills == reference.fills
+    assert compiled.events == reference.events
+    assert compiled.economic_fingerprint == reference.economic_fingerprint
+    assert len(
+        [
+            event for event in reference.events
+            if getattr(event, "client_tag", None) == "grid:take"
+        ]
+    ) == 1
+
+
+@pytest.mark.skipif(find_spec("numba") is None, reason="compiled kernel requires optional numba")
+def test_participation_capped_reduce_only_fill_stays_step_aligned_and_order_remains_open() -> None:
+    reference, reference_strategy = _fractional_exit_run(
+        execution="reference", step_size=0.01, close_volume=0.03
+    )
+    compiled, compiled_strategy = _fractional_exit_run(
+        execution="compiled", step_size=0.01, close_volume=0.03
+    )
+
+    reference_exit = [fill for fill in reference.fills if fill.client_tag == "grid:take"]
+    compiled_exit = [fill for fill in compiled.fills if fill.client_tag == "grid:take"]
+    assert [fill.qty for fill in reference_exit] == pytest.approx([0.01])
+    assert [fill.qty for fill in compiled_exit] == pytest.approx([0.01])
+    assert all(round(fill.qty / 0.01) * 0.01 == pytest.approx(fill.qty) for fill in reference_exit)
+    assert float(reference.final_base_holdings) == pytest.approx(0.015)
+    assert reference_strategy.pending_exit_at_bar3 == pytest.approx((0.015, 0.01))
+    assert compiled_strategy.pending_exit_at_bar3 == pytest.approx((0.015, 0.01))
+    assert compiled.timing.compiled_kernel_calls > 0
+    assert compiled.fills == reference.fills
+    assert compiled.events == reference.events
+    assert compiled.economic_fingerprint == reference.economic_fingerprint
+
+
+@pytest.mark.skipif(find_spec("numba") is None, reason="compiled kernel requires optional numba")
+def test_substep_participation_cap_keeps_reduce_only_order_pending() -> None:
+    reference, reference_strategy = _fractional_exit_run(
+        execution="reference", step_size=0.01, close_volume=0.01
+    )
+    compiled, compiled_strategy = _fractional_exit_run(
+        execution="compiled", step_size=0.01, close_volume=0.01
+    )
+
+    assert not [fill for fill in reference.fills if fill.client_tag == "grid:take"]
+    assert not [fill for fill in compiled.fills if fill.client_tag == "grid:take"]
+    assert float(reference.final_base_holdings) == pytest.approx(0.025)
+    assert reference_strategy.pending_exit_at_bar3 == pytest.approx((0.025, 0.02))
+    assert compiled_strategy.pending_exit_at_bar3 == pytest.approx((0.025, 0.02))
+    assert compiled.timing.compiled_kernel_calls > 0
+    assert compiled.fills == reference.fills
+    assert compiled.events == reference.events
+    assert compiled.economic_fingerprint == reference.economic_fingerprint
+
+
+def test_fractional_spot_exit_without_declared_step_keeps_exact_close_quantity() -> None:
+    result, _ = _fractional_exit_run(execution="reference", step_size=0.0)
+
+    exit_fills = [fill for fill in result.fills if fill.client_tag == "grid:take"]
+    assert [fill.qty for fill in exit_fills] == pytest.approx([0.025])
+    assert result.final_base_holdings == 0
+
+
+def test_reduce_only_spot_close_below_step_is_rejected_with_residual_visible() -> None:
+    class TinyClose(Strategy):
+        def on_start(self, ctx):  # type: ignore[no-untyped-def]
+            return [EngineAction.place_limit(Side.BUY, 100.0, 0.01, client_tag="tiny-buy")]
+
+        def on_bar(self, ctx):  # type: ignore[no-untyped-def]
+            if ctx.account.base_inventory <= 0:
+                return []
+            return [
+                EngineAction.place_limit(
+                    Side.SELL, 105.0, ctx.account.base_inventory,
+                    reduce_only=True, client_tag="grid:take",
+                )
+            ]
+
+    config = _config(
+        initial_cash=100.0,
+        fill=FillConfig(mode=FillMode.CONSERVATIVE, participation=0.5),
+        exchange_rules=ExchangeRulesConfig(
+            enabled=True, tick_size=0.01, step_size=0.01, min_qty=0.01, min_notional=0.0
+        )
+    )
+    result = BacktestEngine(config).run(
+        _data([(100.0, 101.0, 100.0, 100.0, 10.0), (100.0, 101.0, 99.0, 100.0, 0.01)]),
+        TinyClose(),
+    )
+
+    assert float(result.final_base_holdings) == pytest.approx(0.005)
+    assert result.rejections.get("min_qty", 0) == 1
+    assert not any(
+        getattr(event, "client_tag", None) == "grid:take"
+        for event in result.events
+        if hasattr(event, "qty")
+    )
+
+
+def test_grid_exit_size_tracks_venue_step_without_repeated_replacement() -> None:
+    class ExitSizingGrid(GridStrategy):
+        def on_start(self, ctx):  # type: ignore[no-untyped-def]
+            return [
+                *super().on_start(ctx),
+                EngineAction.place_limit(Side.BUY, 1.0, 0.01, client_tag="kernel:one"),
+                EngineAction.place_limit(Side.BUY, 1.0, 0.01, client_tag="kernel:two"),
+            ]
+
+    grid = GridConfig(
+        levels=5,
+        lower=90.0,
+        upper=100.0,
+        direction="long",
+        take_profit_frac=0.05,
+    )
+    strategy = ExitSizingGrid.from_config(grid, FixedBaseSizing(0.03))
+    config = _config(
+        fill=FillConfig(mode=FillMode.CONSERVATIVE, participation=0.5),
+        exchange_rules=ExchangeRulesConfig(
+            enabled=True, tick_size=0.01, step_size=0.01, min_qty=0.01, min_notional=0.0
+        ),
+    )
+    result = BacktestEngine(config).run(
+        _data(
+            [
+                (100.0, 100.0, 100.0, 100.0, 10.0),
+                (100.0, 100.0, 97.0, 99.0, 0.05),
+                (100.0, 102.0, 100.0, 101.0, 10.0),
+                (100.0, 102.0, 100.0, 101.0, 10.0),
+            ]
+        ),
+        strategy,
+    )
+
+    take_places = [
+        event for event in result.events
+        if getattr(event, "client_tag", None) == "grid:take"
+        and type(event).__name__ == "OrderPlacedEvent"
+    ]
+    take_cancels = [
+        event for event in result.events
+        if type(event).__name__ == "OrderCancelledEvent"
+        and event.order_id == take_places[0].order_id
+    ]
+    assert [event.qty for event in take_places] == pytest.approx([0.02])
+    assert len(take_cancels) == 1
+    assert result.rejections.get("min_qty", 0) == 1
+    assert float(result.final_base_holdings) == pytest.approx(0.005)
+    assert strategy.untradeable_exit_base_qty == pytest.approx(0.005)
