@@ -381,9 +381,12 @@ def _validate_ticket16_development_artifact(artifact: Any) -> None:
     development = contract.get("development")
     development = development if isinstance(development, Mapping) else {}
     snapshot = evidence.get("development_snapshot")
+    if not isinstance(snapshot, Mapping):
+        snapshot = contract.get("development_snapshot")
     snapshot = snapshot if isinstance(snapshot, Mapping) else {}
     methodology = evidence.get("methodology")
     methodology = methodology if isinstance(methodology, Mapping) else {}
+    methodology_schema = methodology.get("schema")
     methodology_identity = methodology.get("identity")
     methodology_payload = {
         key: value for key, value in methodology.items() if key != "identity"
@@ -404,8 +407,10 @@ def _validate_ticket16_development_artifact(artifact: Any) -> None:
         or development.get("range_identity") != artifact["development_range_identity"]
         or snapshot.get("dataset_identity") != evidence_dataset_identity
         or snapshot.get("range_identity") != artifact["development_range_identity"]
+        or methodology_schema
+        not in {"walk-forward-methodology/v1", "walk-forward-methodology/v2"}
         or methodology_identity
-        != stable_identity("walk-forward-methodology/v1", methodology_payload)
+        != stable_identity(str(methodology_schema), methodology_payload)
         or artifact.get("search_candidate_binding") != expected_search_binding
         or methodology.get("development_search") != expected_search_binding
     ):

@@ -338,6 +338,27 @@ def test_ticket16_store_rejects_shape_only_and_mismatched_development_evidence(
     store.close()
 
 
+def test_ticket16_store_accepts_current_walk_forward_methodology_identity(
+    tmp_path,
+):
+    artifact = _artifact()
+    evidence = artifact["evidence"]
+    methodology = evidence["methodology"]
+    methodology["schema"] = "walk-forward-methodology/v2"
+    methodology.pop("identity", None)
+    methodology["identity"] = stable_identity(
+        "walk-forward-methodology/v2", methodology
+    )
+    snapshot = evidence.pop("development_snapshot")
+    evidence["data_window_contract"]["development_snapshot"] = snapshot
+    _seal_evidence(evidence)
+
+    store = SqliteStudioRunStore(tmp_path / "studio.sqlite3")
+    store.save_project(_project())
+    store.save_ticket16_development_artifact(artifact)
+    store.close()
+
+
 def test_ticket16_artifact_retrieval_verifies_persisted_content_digest(tmp_path):
     database = tmp_path / "studio.sqlite3"
     store = SqliteStudioRunStore(database)

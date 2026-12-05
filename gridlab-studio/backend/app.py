@@ -11,7 +11,7 @@ import io
 import os
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -120,6 +120,7 @@ from backend.schemas import (
     ResearchSearchJob,
     ResearchSearchPreview,
     ResearchSearchRequest,
+    ResearchSearchTrial,
     ResearchCandidateEvidence,
     ResearchCandidateDecisionView,
     ResearchCandidateDecisionCandidate,
@@ -148,6 +149,7 @@ from backend.research_candidate_binding import (
 from backend.research_candidate_evidence import compose_candidate_evidence
 from backend.research_candidate_decision import (
     TICKET118_DEVELOPMENT_END,
+    TICKET118_SOURCE_START,
     TICKET118_SOURCE_END,
     decide_search_candidates,
 )
@@ -192,6 +194,7 @@ from backend.experiments_jobs import (
     synthetic_dataset_identity,
 )
 from backend.panel_robustness_jobs import (
+    PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
     build_panel_robustness_base,
     identity_for as panel_robustness_identity_for,
     resolve_panel_robustness_request,
@@ -3343,6 +3346,102 @@ def _resolve_candidate_panel_binding(
     return selected, bound, None
 
 
+def _ticket17_candidate_decision_envelope(
+    *,
+    panel_job: PanelRobustnessJob,
+    selection: ResearchDataSelection,
+    search_job: ResearchSearchJob,
+    trial: ResearchSearchTrial,
+) -> tuple[dict[str, Any] | None, list[str], str | None]:
+    """Resolve one candidate's proposed-symbol contract without merging series IDs."""
+    artifact = panel_job.result
+    binding = panel_job.request.candidate_binding
+    if (
+        not isinstance(artifact, Mapping)
+        or binding is None
+        or binding.fold_selection is None
+    ):
+        return None, [], "sealed Ticket 17 artifact or candidate binding is missing"
+    symbol = str(selection.symbol or "").upper()
+    contracts = artifact.get("data_window_contracts")
+    symbol_contract = (
+        contracts.get(symbol) if isinstance(contracts, Mapping) else None
+    )
+    if not isinstance(symbol_contract, Mapping):
+        return (
+            None,
+            [],
+            f"Ticket 17 data-window contract for proposed symbol {symbol} is missing",
+        )
+
+    analysis_input = symbol_contract.get("analysis_input_contract")
+    development = symbol_contract.get("development")
+    development = development if isinstance(development, Mapping) else {}
+    request = panel_job.request
+    errors: list[str] = []
+    if (
+        request.dataset_id != selection.dataset_id
+        or request.start != selection.requested_start
+        or request.end != selection.requested_end
+    ):
+        errors.append(
+            "Ticket 17 request dataset or boundaries do not match the current project selection"
+        )
+    if (
+        binding.project_id != search_job.project_id
+        or binding.job_id != search_job.id
+        or binding.candidate_ordinal != trial.ordinal
+        or binding.result_id != trial.result_id
+        or binding.candidate_configuration_identity != trial.configuration_identity
+        or binding.engine_configuration_identity != trial.engine_configuration_identity
+        or binding.dataset_identity != selection.dataset_identity
+        or binding.range_identity != selection.range_identity
+        or binding.producer_identity != PANEL_ROBUSTNESS_JOB_CODE_IDENTITY
+    ):
+        errors.append(
+            "Ticket 17 backend binding does not match the current Search trial, project selection, or producer"
+        )
+    artifact_identity = artifact.get("identity")
+    artifact_identity = (
+        artifact_identity if isinstance(artifact_identity, Mapping) else {}
+    )
+    fold = binding.fold_selection
+    return (
+        {
+            "artifact": dict(artifact),
+            "data_window_contract": dict(symbol_contract),
+            "job_status": panel_job.status,
+            "sealed": bool(artifact_identity.get("artifact_id")),
+            "binding": {
+                "project_id": binding.project_id,
+                "search_job_id": binding.job_id,
+                "trial_ordinal": binding.candidate_ordinal,
+                "search_family_identity": (
+                    fold.search_family_identity if fold is not None else None
+                ),
+                "candidate_configuration_identity": binding.candidate_configuration_identity,
+                "engine_configuration_identity": binding.engine_configuration_identity,
+                "selection_id": selection.selection_id,
+                "source_dataset_id": request.dataset_id,
+                "source_dataset_identity": binding.dataset_identity,
+                "source_range_identity": binding.range_identity,
+                "symbol": symbol,
+                "calendar_identity": binding.calendar_identity,
+                "producer_identity": binding.producer_identity,
+                "request_start": request.start.isoformat(),
+                "request_end_exclusive": request.end.isoformat(),
+                "analysis_interval": request.analysis_interval,
+                "analysis_input_contract": analysis_input,
+                "data_window_contract": dict(symbol_contract),
+                "development_dataset_identity": development.get("dataset_identity"),
+                "development_range_identity": development.get("range_identity"),
+            },
+        },
+        errors,
+        None,
+    )
+
+
 @app.get(
     "/api/studio/research/projects/{project_id}/results/"
     "search-jobs/{job_id}/trials/{ordinal}/evidence",
@@ -3661,6 +3760,7 @@ def get_research_candidate_decision_view(
         derived_dataset = None
         derived_range = None
         derived_identities: set[tuple[str, str]] = set()
+        candidate_calendar_identities: set[str] = set()
         for trial in job.trials:
             if (
                 trial.status != "COMPLETED"
@@ -3725,42 +3825,62 @@ def get_research_candidate_decision_view(
                     "sealed Ticket 17 job is missing or incomplete"
                 )
                 continue
-            raw = panel_job.result
-            binding = panel_job.request.candidate_binding
-            fold = binding.fold_selection if binding else None
-            if not isinstance(raw, dict) or binding is None or fold is None:
+            envelope, binding_errors, blocker = _ticket17_candidate_decision_envelope(
+                panel_job=panel_job,
+                selection=selection,
+                search_job=job,
+                trial=trial,
+            )
+            per_trial[trial.ordinal]["binding_errors"].extend(binding_errors)
+            if blocker or envelope is None:
                 per_trial[trial.ordinal]["binding_errors"].append(
-                    "sealed Ticket 17 artifact or fold binding is missing"
+                    blocker or "sealed Ticket 17 evidence envelope is unavailable"
                 )
                 continue
-            raw_identity = raw.get("identity") or {}
-            raw_development = (raw.get("data_window_contract") or {}).get(
-                "development"
-            ) or {}
-            per_trial[trial.ordinal]["ticket17"] = {
-                "artifact": raw,
-                "job_status": panel_job.status,
-                "sealed": bool(raw_identity.get("artifact_id")),
-                "binding": {
-                    "project_id": binding.project_id,
-                    "search_job_id": binding.job_id,
-                    "trial_ordinal": binding.candidate_ordinal,
-                    "search_family_identity": fold.search_family_identity,
-                    "candidate_configuration_identity": binding.candidate_configuration_identity,
-                    "engine_configuration_identity": binding.engine_configuration_identity,
-                    "source_dataset_identity": binding.dataset_identity,
-                    "source_range_identity": binding.range_identity,
-                    "development_dataset_identity": raw_development.get(
-                        "dataset_identity"
-                    ),
-                    "development_range_identity": raw_development.get("range_identity"),
-                },
-            }
+            binding_data = envelope["binding"]
+            calendar_identity = binding_data.get("calendar_identity")
+            if calendar_identity:
+                candidate_calendar_identities.add(str(calendar_identity))
+            per_trial[trial.ordinal]["ticket17"] = envelope
         if len(derived_identities) > 1:
             for entry in per_trial.values():
                 entry["binding_errors"].append(
                     "Search family has conflicting derived development dataset or range identities"
                 )
+        if len(candidate_calendar_identities) > 1:
+            for entry in per_trial.values():
+                entry["binding_errors"].append(
+                    "Search family has conflicting Ticket 17 candidate calendar identities"
+                )
+        ticket16_evidence = next(
+            (
+                entry["ticket16"].get("evidence")
+                for entry in per_trial.values()
+                if isinstance(entry.get("ticket16"), dict)
+                and isinstance(entry["ticket16"].get("evidence"), dict)
+            ),
+            {},
+        )
+        ticket16_window = ticket16_evidence.get("data_window_contract")
+        ticket16_window = (
+            ticket16_window if isinstance(ticket16_window, dict) else {}
+        )
+        ticket16_source = ticket16_window.get("source")
+        ticket16_source = ticket16_source if isinstance(ticket16_source, dict) else {}
+        ticket16_development = ticket16_window.get("development")
+        ticket16_development = (
+            ticket16_development if isinstance(ticket16_development, dict) else {}
+        )
+        request_boundaries = {
+            "source_start": ticket16_source.get("start")
+            or TICKET118_SOURCE_START.isoformat(),
+            "development_start": ticket16_development.get("start")
+            or TICKET118_SOURCE_START.isoformat(),
+            "development_end_exclusive": ticket16_development.get("end_exclusive")
+            or TICKET118_DEVELOPMENT_END.isoformat(),
+            "source_end_exclusive": ticket16_source.get("end_exclusive")
+            or TICKET118_SOURCE_END.isoformat(),
+        }
         family_identity = job.preview.family_identity
         if not isinstance(family_identity, str) or not family_identity:
             raise HTTPException(
@@ -3776,10 +3896,21 @@ def get_research_candidate_decision_view(
                 {
                     "project_id": project_id,
                     "role": selection.role,
+                    "selection_id": getattr(selection, "selection_id", None),
+                    "source_dataset_id": getattr(selection, "dataset_id", None),
                     "source_dataset_identity": selection.dataset_identity,
                     "source_range_identity": selection.range_identity,
                     "derived_dataset_identity": derived_dataset,
                     "derived_range_identity": derived_range,
+                    "calendar_identity": next(
+                        iter(candidate_calendar_identities), None
+                    ),
+                    "symbol": selection.symbol.upper(),
+                    "project_request_boundaries": {
+                        "start": selection.requested_start.isoformat(),
+                        "end_exclusive": selection.requested_end.isoformat(),
+                    },
+                    "request_boundaries": request_boundaries,
                 },
                 exposure_ledger=exposure_ledger,
             )
