@@ -6,9 +6,10 @@ import json
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 from typing import Any
 
 import numpy as np
@@ -481,6 +482,366 @@ def _wait_for_job(client: TestClient, job_id: str) -> dict[str, Any]:
     raise AssertionError(f"panel job {job_id} did not finish")
 
 
+def _wait_for_panel_job_state(
+    client: TestClient,
+    job_id: str,
+    *,
+    status: str,
+    attempt_count: int,
+) -> dict[str, Any]:
+    for _ in range(500):
+        job = client.get(f"/api/studio/panel-robustness/jobs/{job_id}").json()
+        if job.get("status") == status and job.get("attempt_count", 0) >= attempt_count:
+            return job
+        time.sleep(0.02)
+    raise AssertionError(
+        f"panel job {job_id} did not reach {status} on attempt {attempt_count}"
+    )
+
+
+def _install_fake_panel_job_execution(monkeypatch, run) -> None:
+    monkeypatch.setattr(
+        app_module,
+        "build_panel_robustness_base",
+        lambda *_args, **_kwargs: {
+            "symbol": "BTCEUR",
+            "data": {"kind": "dataframe", "records": []},
+            "panel_data": {},
+        },
+    )
+    monkeypatch.setattr(service, "run_panel_robustness_evidence", run)
+
+
+def test_ticket130_deterministic_failure_is_terminal_and_restart_does_not_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_fixture_archive_index_only(tmp_path)
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    calls = 0
+
+    def fail_deterministically(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        raise ValueError("candidate panel identity is inconsistent")
+
+    _install_fake_panel_job_execution(monkeypatch, fail_deterministically)
+    with _client(tmp_path) as client:
+        first = client.post(
+            "/api/studio/panel-robustness/jobs", json=_job_request(tmp_path)
+        ).json()
+        failed = _wait_for_panel_job_state(
+            client, first["id"], status="FAILED", attempt_count=1
+        )
+
+        assert failed["phase"] == "FAILED"
+        assert failed["completed_at"] is not None
+        assert failed["error"] == (
+            "ValueError: candidate panel identity is inconsistent"
+        )
+        assert failed["max_attempts"] == 3
+        assert any(
+            item.get("attempt") == 1 and item.get("error") == failed["error"]
+            for item in failed["worker_history"]
+        )
+
+        resume_local_research_jobs()
+        assert calls == 1
+
+        second = client.post(
+            "/api/studio/panel-robustness/jobs", json=_job_request(tmp_path)
+        ).json()
+        assert second["id"] != first["id"]
+        second_failed = _wait_for_panel_job_state(
+            client, second["id"], status="FAILED", attempt_count=1
+        )
+        assert second_failed["id"] == second["id"]
+        assert calls == 2
+
+
+def test_ticket130_transient_failure_resubmission_reuses_and_dispatches_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_fixture_archive_index_only(tmp_path)
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    calls = 0
+
+    def fail_once(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("temporary archive read failure")
+        return {
+            "schema": "panel-regime-adverse-evidence/v1",
+            "provenance": {"computed": True, "unverified_sections": []},
+        }
+
+    _install_fake_panel_job_execution(monkeypatch, fail_once)
+    with _client(tmp_path) as client:
+        first = client.post(
+            "/api/studio/panel-robustness/jobs", json=_job_request(tmp_path)
+        ).json()
+        resumable = _wait_for_panel_job_state(
+            client, first["id"], status="RESUMABLE", attempt_count=1
+        )
+        assert resumable["completed_at"] is None
+        assert resumable["error"] == "OSError: temporary archive read failure"
+
+        retried = client.post(
+            "/api/studio/panel-robustness/jobs", json=_job_request(tmp_path)
+        ).json()
+        assert retried["id"] == first["id"]
+        completed = _wait_for_panel_job_state(
+            client, first["id"], status="COMPLETED", attempt_count=2
+        )
+
+    assert calls == 2
+    assert completed["completed_at"] is not None
+    assert completed["phase"] == "SEALED"
+    assert completed["error"] is None
+    assert [
+        item.get("attempt")
+        for item in completed["worker_history"]
+        if item.get("checkpoint") == "validated-request"
+    ] == [1, 2]
+    assert any(
+        item.get("attempt") == 1
+        and item.get("error") == "OSError: temporary archive read failure"
+        for item in completed["worker_history"]
+    )
+
+
+def test_ticket130_concurrent_resubmissions_use_one_active_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_fixture_archive_index_only(tmp_path)
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    calls: list[int] = []
+    calls_lock = Lock()
+    retry_started = Event()
+    release_retry = Event()
+
+    def fail_once_then_wait(*_args, **_kwargs):
+        with calls_lock:
+            calls.append(len(calls) + 1)
+            call_number = len(calls)
+        if call_number == 1:
+            raise OSError("temporary archive read failure")
+        retry_started.set()
+        release_retry.wait(5)
+        return {
+            "schema": "panel-regime-adverse-evidence/v1",
+            "provenance": {"computed": True, "unverified_sections": []},
+        }
+
+    _install_fake_panel_job_execution(monkeypatch, fail_once_then_wait)
+    with _client(tmp_path) as client:
+        request = _job_request(tmp_path)
+        created = client.post(
+            "/api/studio/panel-robustness/jobs", json=request
+        ).json()
+        _wait_for_panel_job_state(
+            client, created["id"], status="RESUMABLE", attempt_count=1
+        )
+
+        def resubmit() -> dict[str, Any]:
+            return client.post(
+                "/api/studio/panel-robustness/jobs", json=request
+            ).json()
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first = executor.submit(resubmit)
+                second = executor.submit(resubmit)
+                assert retry_started.wait(3)
+                first_result = first.result(timeout=3)
+                second_result = second.result(timeout=3)
+        finally:
+            release_retry.set()
+
+        assert first_result["id"] == created["id"]
+        assert second_result["id"] == created["id"]
+        completed = _wait_for_panel_job_state(
+            client, created["id"], status="COMPLETED", attempt_count=2
+        )
+
+    assert len(calls) == 2
+    assert completed["attempt_count"] == 2
+
+
+def test_ticket130_stale_lease_cannot_publish_after_recovery_claim(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "studio.sqlite3"
+    now = datetime(2026, 12, 5, tzinfo=timezone.utc)
+    job_id = "ticket130-stale-worker"
+    request = app_module.PanelRobustnessJobRequest.model_validate(
+        {
+            "base": {"symbol": "BTCEUR"},
+            "dataset_id": "ticket130-dataset",
+            "start": START,
+            "end": END,
+            "analysis_interval": "1d",
+        }
+    )
+    identity = app_module.PanelRobustnessJobIdentity(
+        request="ticket130-request",
+        proposed_dataset="ticket130-dataset",
+        code="ticket130-code",
+        configuration="ticket130-configuration",
+        contract="ticket130-contract",
+        cache_key="ticket130-cache",
+    )
+    job = app_module.PanelRobustnessJob(
+        id=job_id,
+        status="QUEUED",
+        created_at=now,
+        updated_at=now,
+        progress=0,
+        phase="QUEUED",
+        request=request,
+        identity=identity,
+    )
+
+    with SqliteStudioRunStore(database) as store:
+        store.save_panel_robustness_job(job)
+        store.register_heavy_job("panel_robustness", job_id, created_at=now)
+        first_lease = store.claim_heavy_job(
+            "panel_robustness",
+            job_id,
+            lease_token="ticket130-first-lease",
+            now=now,
+            lease_seconds=1,
+        )
+        assert first_lease is not None and first_lease.acquired
+        first_attempt = store.begin_panel_robustness_attempt(
+            job_id, lease_token="ticket130-first-lease", now=now
+        )
+        assert first_attempt is not None
+        assert first_attempt.attempt_count == 1
+
+        recovered_lease = store.claim_heavy_job(
+            "panel_robustness",
+            job_id,
+            lease_token="ticket130-recovery-lease",
+            now=now + timedelta(seconds=2),
+        )
+        assert recovered_lease is not None and recovered_lease.acquired
+        second_attempt = store.begin_panel_robustness_attempt(
+            job_id,
+            lease_token="ticket130-recovery-lease",
+            now=now + timedelta(seconds=2),
+        )
+        assert second_attempt is not None
+        assert second_attempt.attempt_count == 2
+
+        stale_completion = first_attempt.model_copy(
+            update={
+                "status": "COMPLETED",
+                "updated_at": now + timedelta(seconds=3),
+                "completed_at": now + timedelta(seconds=3),
+                "phase": "SEALED",
+                "progress": 100,
+                "result": {"schema": "stale-result"},
+            }
+        )
+        assert not store.save_panel_robustness_job_if_owned(
+            stale_completion, lease_token="ticket130-first-lease"
+        )
+        expired_completion = second_attempt.model_copy(
+            update={
+                "status": "COMPLETED",
+                "updated_at": now + timedelta(seconds=70),
+                "completed_at": now + timedelta(seconds=70),
+                "phase": "SEALED",
+                "progress": 100,
+                "result": {"schema": "expired-lease-result"},
+            }
+        )
+        assert not store.save_panel_robustness_job_if_owned(
+            expired_completion, lease_token="ticket130-recovery-lease"
+        )
+        current = store.get_panel_robustness_job(job_id)
+
+    assert current is not None
+    assert current.status == "RUNNING"
+    assert current.attempt_count == 2
+    assert current.result is None
+
+
+def test_ticket130_startup_recovery_keeps_retry_budget_across_restarts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_fixture_archive_index_only(tmp_path)
+    monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(tmp_path / "studio.sqlite3"))
+    calls = 0
+
+    def always_transient(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        raise OSError(f"temporary archive read failure {calls}")
+
+    _install_fake_panel_job_execution(monkeypatch, always_transient)
+    with _client(tmp_path) as client:
+        created = client.post(
+            "/api/studio/panel-robustness/jobs", json=_job_request(tmp_path)
+        ).json()
+        first = _wait_for_panel_job_state(
+            client, created["id"], status="RESUMABLE", attempt_count=1
+        )
+        assert first["max_attempts"] == 3
+
+        resume_local_research_jobs()
+        second = _wait_for_panel_job_state(
+            client, created["id"], status="RESUMABLE", attempt_count=2
+        )
+        assert second["max_attempts"] == 3
+
+        resume_local_research_jobs()
+        exhausted = _wait_for_panel_job_state(
+            client, created["id"], status="FAILED", attempt_count=3
+        )
+        assert exhausted["completed_at"] is not None
+        assert "retry budget exhausted" in exhausted["error"].lower()
+
+        resume_local_research_jobs()
+        assert calls == 3
+        assert exhausted["attempt_count"] == 3
+
+
+def test_ticket130_legacy_resumable_job_gets_bounded_attempt_defaults() -> None:
+    payload = {
+        "id": "legacy-panel-job",
+        "status": "RESUMABLE",
+        "created_at": START,
+        "updated_at": START,
+        "started_at": START,
+        "progress": 30,
+        "phase": "FAILED",
+        "worker_history": [{"phase": "FAILED", "checkpoint": "failure"}],
+        "error": "OSError: legacy interrupted read",
+        "request": {
+            "base": {"symbol": "BTCEUR"},
+            "dataset_id": "legacy-dataset",
+            "start": START,
+            "end": END,
+            "analysis_interval": "1d",
+        },
+        "identity": {
+            "request": "legacy-request",
+            "proposed_dataset": "legacy-dataset",
+            "code": "legacy-code",
+            "configuration": "legacy-configuration",
+            "contract": "legacy-contract",
+            "cache_key": "legacy-cache",
+        },
+    }
+
+    legacy = app_module.PanelRobustnessJob.model_validate(payload)
+
+    assert legacy.attempt_count == 1
+    assert legacy.max_attempts == 3
+
+
 def _strip_identities(artifact: dict[str, Any]) -> dict[str, Any]:
     payload = json.loads(json.dumps(artifact))
     payload.pop("identity", None)
@@ -838,6 +1199,8 @@ def test_ticket46_panel_job_cancellation_and_resume_are_durable(
     # developer's default Studio database can resume unrelated real archive jobs.
     monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(database))
     release = Event()
+    worker_returned = Event()
+    producer_calls = 0
 
     monkeypatch.setattr(
         app_module,
@@ -869,11 +1232,16 @@ def test_ticket46_panel_job_cancellation_and_resume_are_durable(
     )
 
     def fake_run(*_args, **_kwargs):
-        release.wait(2)
-        return {
-            "schema": "panel-regime-adverse-evidence/v1",
-            "provenance": {"computed": True, "unverified_sections": []},
-        }
+        nonlocal producer_calls
+        producer_calls += 1
+        try:
+            release.wait(2)
+            return {
+                "schema": "panel-regime-adverse-evidence/v1",
+                "provenance": {"computed": True, "unverified_sections": []},
+            }
+        finally:
+            worker_returned.set()
 
     monkeypatch.setattr(service, "run_panel_robustness_evidence", fake_run)
 
@@ -920,31 +1288,24 @@ def test_ticket46_panel_job_cancellation_and_resume_are_durable(
             ).json()
             assert cancelled["status"] == "CANCELLED"
             release.set()
-        release.clear()
-        with SqliteStudioRunStore(database) as store:
-            resumable = store.get_panel_robustness_job(created["id"])
-            assert resumable is not None
-            store.save_panel_robustness_job(
-                resumable.model_copy(
-                    update={
-                        "status": "RESUMABLE",
-                        "phase": "FAILED",
-                        "checkpoint": "failure",
-                    }
-                )
-            )
-        monkeypatch.setenv("GRIDLAB_STUDIO_DATABASE", str(database))
-        release.set()
-        resume_local_research_jobs()
+        assert worker_returned.wait(2)
+
         for _ in range(100):
             with SqliteStudioRunStore(database) as store:
-                resumed = store.get_panel_robustness_job(created["id"])
-            if resumed and resumed.status == "COMPLETED":
+                finished = store.get_panel_robustness_job(created["id"])
+            if finished and finished.capacity and finished.capacity.state == "RELEASED":
                 break
             time.sleep(0.02)
-        assert resumed is not None
-        assert resumed.status == "COMPLETED"
-        assert resumed.result is not None
+        assert finished is not None
+        assert finished.status == "CANCELLED"
+
+        resume_local_research_jobs()
+        with SqliteStudioRunStore(database) as store:
+            recovered = store.get_panel_robustness_job(created["id"])
+        assert recovered is not None
+        assert recovered.status == "CANCELLED"
+        assert recovered.result is None
+        assert producer_calls == 1
     finally:
         app.dependency_overrides.clear()
 

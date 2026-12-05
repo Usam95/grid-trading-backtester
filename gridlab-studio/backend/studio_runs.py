@@ -2157,6 +2157,192 @@ class SqliteStudioRunStore:
             raise ValueError(f"unclassified Studio job family: {family}")
         return job.model_copy(update={"capacity": self.get_heavy_job_capacity(job.id)})
 
+    @staticmethod
+    def _panel_job_retry_exhausted(
+        job: PanelRobustnessJob, *, now: datetime
+    ) -> PanelRobustnessJob:
+        reason = (
+            "panel robustness retry budget exhausted "
+            f"({job.attempt_count}/{job.max_attempts})"
+        )
+        if job.error:
+            reason = f"{reason}; last failure: {job.error}"
+        return job.model_copy(
+            update={
+                "status": "FAILED",
+                "updated_at": now,
+                "completed_at": now,
+                "phase": "FAILED",
+                "checkpoint": "retry-exhausted",
+                "error": reason,
+                "worker_history": [
+                    *job.worker_history,
+                    {
+                        "attempt": job.attempt_count,
+                        "phase": "FAILED",
+                        "checkpoint": "retry-exhausted",
+                        "error": reason,
+                    },
+                ],
+            }
+        )
+
+    def _panel_robustness_lease_is_current(
+        self, job_id: str, *, lease_token: str, now: datetime | None = None
+    ) -> bool:
+        now = now or datetime.now(timezone.utc)
+        capacity = self._capacity_row_in_transaction(job_id)
+        if (
+            capacity is None
+            or capacity[2] != "panel_robustness"
+            or capacity[3] != "RUNNING"
+            or capacity[6] != lease_token
+        ):
+            return False
+        expires_at = self._capacity_datetime(capacity[9])
+        return expires_at is not None and expires_at > now
+
+    def queue_panel_robustness_retry(
+        self, job_id: str, *, now: datetime | None = None
+    ) -> PanelRobustnessJob | None:
+        """Queue one explicit retry and reset its shared admission atomically."""
+        now = now or datetime.now(timezone.utc)
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._connection.execute(
+                "SELECT payload_json, status FROM studio_panel_robustness_jobs "
+                "WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                self._connection.commit()
+                return None
+            current = PanelRobustnessJob.model_validate_json(row[0])
+            if current.status != "RESUMABLE":
+                self._connection.commit()
+                return self.attach_heavy_job_capacity(current, "panel_robustness")
+            if current.attempt_count >= current.max_attempts:
+                failed = self._panel_job_retry_exhausted(current, now=now)
+                self._connection.execute(
+                    "UPDATE studio_panel_robustness_jobs SET updated_at = ?, "
+                    "status = ?, payload_json = ? WHERE job_id = ? AND status = 'RESUMABLE'",
+                    (
+                        now.isoformat(),
+                        failed.status,
+                        failed.model_dump_json(),
+                        job_id,
+                    ),
+                )
+                capacity = self._capacity_row_in_transaction(job_id)
+                if capacity is not None and capacity[2] == "panel_robustness":
+                    self._connection.execute(
+                        f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'RELEASED', "
+                        "lease_token = NULL, lease_acquired_at = NULL, "
+                        "lease_heartbeat_at = NULL, lease_expires_at = NULL, "
+                        "updated_at = ?, reason = ? WHERE job_id = ?",
+                        (now.isoformat(), "panel retry budget exhausted", job_id),
+                    )
+                self._connection.commit()
+                return self.attach_heavy_job_capacity(failed, "panel_robustness")
+
+            queued = current.model_copy(
+                update={
+                    "status": "QUEUED",
+                    "updated_at": now,
+                    "completed_at": None,
+                    "progress": 0,
+                    "phase": "QUEUED",
+                    "checkpoint": "retry-requested",
+                    "worker_history": [
+                        *current.worker_history,
+                        {
+                            "attempt": current.attempt_count + 1,
+                            "phase": "QUEUED",
+                            "checkpoint": "retry-requested",
+                        },
+                    ],
+                }
+            )
+            self._connection.execute(
+                "UPDATE studio_panel_robustness_jobs SET updated_at = ?, "
+                "status = ?, payload_json = ? WHERE job_id = ? AND status = 'RESUMABLE'",
+                (now.isoformat(), queued.status, queued.model_dump_json(), job_id),
+            )
+            capacity = self._capacity_row_in_transaction(job_id)
+            if capacity is None:
+                self._connection.execute(
+                    f"INSERT INTO {_HEAVY_CAPACITY_TABLE} "
+                    "(job_id, family, state, created_at, updated_at) "
+                    "VALUES (?, 'panel_robustness', 'QUEUED', ?, ?)",
+                    (job_id, current.created_at.isoformat(), now.isoformat()),
+                )
+            elif capacity[2] != "panel_robustness":
+                raise ValueError(
+                    f"job {job_id} is already admitted as family {capacity[2]}"
+                )
+            elif capacity[3] == "CANCELLED":
+                raise ValueError("a cancelled panel job cannot be retried")
+            else:
+                self._connection.execute(
+                    f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'QUEUED', "
+                    "lease_token = NULL, lease_acquired_at = NULL, "
+                    "lease_heartbeat_at = NULL, lease_expires_at = NULL, "
+                    "updated_at = ?, reason = ? WHERE job_id = ?",
+                    (now.isoformat(), "panel retry requested", job_id),
+                )
+            self._connection.commit()
+            return self.attach_heavy_job_capacity(queued, "panel_robustness")
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def fail_exhausted_resumable_panel_jobs(
+        self, *, now: datetime | None = None
+    ) -> int:
+        """Terminalize exhausted legacy/resumable panel jobs before startup recovery."""
+        now = now or datetime.now(timezone.utc)
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            rows = self._connection.execute(
+                "SELECT job_id, payload_json FROM studio_panel_robustness_jobs "
+                "WHERE status = 'RESUMABLE'"
+            ).fetchall()
+            exhausted = [
+                (str(job_id), PanelRobustnessJob.model_validate_json(payload))
+                for job_id, payload in rows
+            ]
+            exhausted = [
+                (job_id, job)
+                for job_id, job in exhausted
+                if job.attempt_count >= job.max_attempts
+            ]
+            for job_id, job in exhausted:
+                failed = self._panel_job_retry_exhausted(job, now=now)
+                self._connection.execute(
+                    "UPDATE studio_panel_robustness_jobs SET updated_at = ?, "
+                    "status = ?, payload_json = ? WHERE job_id = ? AND status = 'RESUMABLE'",
+                    (
+                        now.isoformat(),
+                        failed.status,
+                        failed.model_dump_json(),
+                        job_id,
+                    ),
+                )
+                capacity = self._capacity_row_in_transaction(job_id)
+                if capacity is not None and capacity[2] == "panel_robustness":
+                    self._connection.execute(
+                        f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'RELEASED', "
+                        "lease_token = NULL, lease_acquired_at = NULL, "
+                        "lease_heartbeat_at = NULL, lease_expires_at = NULL, "
+                        "updated_at = ?, reason = ? WHERE job_id = ?",
+                        (now.isoformat(), "panel retry budget exhausted", job_id),
+                    )
+            self._connection.commit()
+            return len(exhausted)
+        except Exception:
+            self._connection.rollback()
+            raise
+
     def register_heavy_job(
         self, family: str, job_id: str, *, created_at: datetime
     ) -> StudioJobCapacity:
@@ -7263,6 +7449,226 @@ class SqliteStudioRunStore:
         return (
             None if row is None else ExperimentsJob.model_validate(json.loads(row[0]))
         )
+
+    def begin_panel_robustness_attempt(
+        self,
+        job_id: str,
+        *,
+        lease_token: str,
+        now: datetime | None = None,
+    ) -> PanelRobustnessJob | None:
+        """Spend one durable attempt only after the shared lease is acquired."""
+        now = now or datetime.now(timezone.utc)
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._connection.execute(
+                "SELECT payload_json, status FROM studio_panel_robustness_jobs "
+                "WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                self._connection.commit()
+                return None
+            current = PanelRobustnessJob.model_validate_json(row[0])
+            if (
+                current.status not in {"QUEUED", "RUNNING", "RESUMABLE"}
+                or not self._panel_robustness_lease_is_current(
+                    job_id, lease_token=lease_token, now=now
+                )
+            ):
+                self._connection.commit()
+                return None
+            if current.attempt_count >= current.max_attempts:
+                failed = self._panel_job_retry_exhausted(current, now=now)
+                self._connection.execute(
+                    "UPDATE studio_panel_robustness_jobs SET updated_at = ?, "
+                    "status = ?, payload_json = ? WHERE job_id = ? AND status = ?",
+                    (
+                        now.isoformat(),
+                        failed.status,
+                        failed.model_dump_json(),
+                        job_id,
+                        current.status,
+                    ),
+                )
+                self._connection.commit()
+                return None
+
+            worker_history = list(current.worker_history)
+            if current.error and not any(
+                item.get("error") == current.error for item in worker_history
+            ):
+                worker_history.append(
+                    {
+                        "attempt": current.attempt_count,
+                        "phase": "FAILED",
+                        "checkpoint": "legacy-failure",
+                        "error": current.error,
+                    }
+                )
+            attempt_count = current.attempt_count + 1
+            started_at = current.started_at or now
+            job = current.model_copy(
+                update={
+                    "status": "RUNNING",
+                    "updated_at": now,
+                    "started_at": started_at,
+                    "completed_at": None,
+                    "elapsed_seconds": max(
+                        int((now - started_at).total_seconds()), 0
+                    ),
+                    "attempt_count": attempt_count,
+                    "progress": 5,
+                    "phase": "ADMITTING",
+                    "checkpoint": "validated-request",
+                    "error": None,
+                    "worker_history": [
+                        *worker_history,
+                        {
+                            "attempt": attempt_count,
+                            "phase": "ADMITTING",
+                            "checkpoint": "validated-request",
+                        },
+                    ],
+                }
+            )
+            self._connection.execute(
+                "UPDATE studio_panel_robustness_jobs SET updated_at = ?, "
+                "status = 'RUNNING', payload_json = ? WHERE job_id = ? AND status = ?",
+                (now.isoformat(), job.model_dump_json(), job_id, current.status),
+            )
+            self._connection.commit()
+            return job
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def panel_robustness_worker_is_current(
+        self, job_id: str, *, lease_token: str, attempt_count: int
+    ) -> bool:
+        row = self._connection.execute(
+            "SELECT payload_json FROM studio_panel_robustness_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        current = PanelRobustnessJob.model_validate_json(row[0])
+        return bool(
+            current.status == "RUNNING"
+            and current.attempt_count == attempt_count
+            and self._panel_robustness_lease_is_current(
+                job_id, lease_token=lease_token
+            )
+        )
+
+    def save_panel_robustness_job_if_owned(
+        self, job: PanelRobustnessJob, *, lease_token: str
+    ) -> bool:
+        """Fence progress and terminal writes by current lease and attempt."""
+        allowed_statuses = {
+            "RUNNING",
+            "RESUMABLE",
+            "COMPLETED",
+            "FAILED",
+            "CANCELLED",
+        }
+        if job.status not in allowed_statuses:
+            return False
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_panel_robustness_jobs "
+                "WHERE job_id = ?",
+                (job.id,),
+            ).fetchone()
+            if row is None:
+                self._connection.commit()
+                return False
+            current = PanelRobustnessJob.model_validate_json(row[0])
+            if (
+                current.status != "RUNNING"
+                or current.identity != job.identity
+                or current.attempt_count != job.attempt_count
+                or not self._panel_robustness_lease_is_current(
+                    job.id, lease_token=lease_token, now=job.updated_at
+                )
+            ):
+                self._connection.commit()
+                return False
+            self._connection.execute(
+                "UPDATE studio_panel_robustness_jobs SET updated_at = ?, status = ?, "
+                "payload_json = ? WHERE job_id = ? AND status = 'RUNNING'",
+                (
+                    job.updated_at.isoformat(),
+                    job.status,
+                    job.model_dump_json(),
+                    job.id,
+                ),
+            )
+            self._connection.commit()
+            return True
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    def cancel_panel_robustness_job(
+        self, job_id: str, *, now: datetime | None = None
+    ) -> PanelRobustnessJob | None:
+        """Cancel atomically so terminal completion cannot race the request."""
+        now = now or datetime.now(timezone.utc)
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_panel_robustness_jobs "
+                "WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                self._connection.commit()
+                return None
+            current = PanelRobustnessJob.model_validate_json(row[0])
+            if current.status in {"COMPLETED", "CANCELLED", "FAILED"}:
+                self._connection.commit()
+                return self.attach_heavy_job_capacity(current, "panel_robustness")
+            started_at = current.started_at
+            cancelled = current.model_copy(
+                update={
+                    "status": "CANCELLED",
+                    "updated_at": now,
+                    "completed_at": now,
+                    "elapsed_seconds": max(
+                        int((now - started_at).total_seconds()), 0
+                    )
+                    if started_at is not None
+                    else current.elapsed_seconds,
+                    "phase": "CANCELLED",
+                    "checkpoint": "cancelled",
+                    "worker_history": [
+                        *current.worker_history,
+                        {"phase": "CANCELLED", "checkpoint": "cancelled"},
+                    ],
+                }
+            )
+            self._connection.execute(
+                "UPDATE studio_panel_robustness_jobs SET updated_at = ?, "
+                "status = 'CANCELLED', payload_json = ? WHERE job_id = ?",
+                (now.isoformat(), cancelled.model_dump_json(), job_id),
+            )
+            capacity = self._capacity_row_in_transaction(job_id)
+            if capacity is not None and capacity[2] == "panel_robustness":
+                if capacity[3] in {"QUEUED", "INTERRUPTED", "RELEASED"}:
+                    self._connection.execute(
+                        f"UPDATE {_HEAVY_CAPACITY_TABLE} SET state = 'CANCELLED', "
+                        "lease_token = NULL, lease_acquired_at = NULL, "
+                        "lease_heartbeat_at = NULL, lease_expires_at = NULL, "
+                        "updated_at = ?, reason = ? WHERE job_id = ?",
+                        (now.isoformat(), "panel job cancelled", job_id),
+                    )
+            self._connection.commit()
+            return self.attach_heavy_job_capacity(cancelled, "panel_robustness")
+        except Exception:
+            self._connection.rollback()
+            raise
 
     def save_panel_robustness_job(self, job: PanelRobustnessJob) -> None:
         self._connection.execute(

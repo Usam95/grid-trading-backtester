@@ -392,6 +392,9 @@ def _finalize_queued_heavy_cancellation(
         if family == "benchmarks":
             store.save_benchmark_job(_finalize_benchmark_cancellation(current))
             return
+        if family == "panel_robustness":
+            store.cancel_panel_robustness_job(job_id, now=now)
+            return
         store_method = cast(
             Callable[[Any], Any],
             {
@@ -414,7 +417,9 @@ def _finalize_queued_heavy_cancellation(
         )
 
 
-def _execute_admitted_heavy_job(family: str, job_id: str, database: Path) -> None:
+def _execute_admitted_heavy_job(
+    family: str, job_id: str, database: Path, *, lease_token: str
+) -> None:
     with SqliteStudioRunStore(database) as store:
         job = _heavy_job_record(store, family, job_id)
     if job is None:
@@ -426,7 +431,9 @@ def _execute_admitted_heavy_job(family: str, job_id: str, database: Path) -> Non
     elif family == "archive_sync":
         _execute_archive_sync_job(job_id, database)
     elif family == "panel_robustness":
-        _execute_panel_robustness_job(job_id, job.request, database)
+        _execute_panel_robustness_job(
+            job_id, job.request, database, lease_token=lease_token
+        )
     elif family == "gridlab_runs":
         repository = studio_production_panel_repository()
         root = getattr(repository, "root", DEFAULT_ARCHIVE)
@@ -476,7 +483,9 @@ def _run_admitted_heavy_job(family: str, job_id: str, database: Path) -> None:
     heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
     heartbeat_thread.start()
     try:
-        _execute_admitted_heavy_job(family, job_id, database)
+        _execute_admitted_heavy_job(
+            family, job_id, database, lease_token=lease_token
+        )
     finally:
         stop_heartbeat.set()
         heartbeat_thread.join(timeout=1.0)
@@ -534,6 +543,7 @@ def resume_local_research_jobs() -> None:
         for job_id, status in search_job_statuses:
             if status in {"CANCELLING", "CANCELLED"}:
                 store.finalize_cancelling_research_search_job(job_id)
+        store.fail_exhausted_resumable_panel_jobs()
         store.recover_heavy_job_admissions()
         admissions = store.list_heavy_job_admissions()
     for capacity in admissions:
@@ -1479,14 +1489,24 @@ def _materialize_panel_robustness_job(
     )
 
 
-def _active_panel_job_is_cancelled(database: Path, job_id: str) -> bool:
+def _active_panel_job_is_cancelled(
+    database: Path, job_id: str, *, lease_token: str, attempt_count: int
+) -> bool:
     with SqliteStudioRunStore(database) as store:
-        current = store.get_panel_robustness_job(job_id)
-    return current is None or current.status == "CANCELLED"
+        return not store.panel_robustness_worker_is_current(
+            job_id, lease_token=lease_token, attempt_count=attempt_count
+        )
 
 
 def _update_panel_robustness_progress(
-    database: Path, job_id: str, *, phase: str, checkpoint: str, progress: int
+    database: Path,
+    job_id: str,
+    *,
+    lease_token: str,
+    attempt_count: int,
+    phase: str,
+    checkpoint: str,
+    progress: int,
 ) -> None:
     """Checkpoint callback invoked by the panel-robustness producer between sub-runs.
 
@@ -1497,25 +1517,37 @@ def _update_panel_robustness_progress(
     """
     with SqliteStudioRunStore(database) as store:
         current = store.get_panel_robustness_job(job_id)
-        if current is None or current.status == "CANCELLED":
+        if current is None or not store.panel_robustness_worker_is_current(
+            job_id, lease_token=lease_token, attempt_count=attempt_count
+        ):
             raise EvidenceCancelled(f"cancelled during {checkpoint}")
-        store.save_panel_robustness_job(
-            _apply_panel_robustness_job_updates(
-                current,
-                status="RUNNING",
-                phase=phase,
-                progress=progress,
-                checkpoint=checkpoint,
-                worker_history=[
-                    *current.worker_history,
-                    {"phase": phase, "checkpoint": checkpoint},
-                ],
-            )
+        updated = _apply_panel_robustness_job_updates(
+            current,
+            status="RUNNING",
+            phase=phase,
+            progress=progress,
+            checkpoint=checkpoint,
+            worker_history=[
+                *current.worker_history,
+                {
+                    "attempt": attempt_count,
+                    "phase": phase,
+                    "checkpoint": checkpoint,
+                },
+            ],
         )
+        if not store.save_panel_robustness_job_if_owned(
+            updated, lease_token=lease_token
+        ):
+            raise EvidenceCancelled(f"worker lease expired during {checkpoint}")
 
 
 def _execute_panel_robustness_job(
-    job_id: str, request: PanelRobustnessJobRequest, database: Path | None = None
+    job_id: str,
+    request: PanelRobustnessJobRequest,
+    database: Path | None = None,
+    *,
+    lease_token: str,
 ) -> None:
     """Run the Ticket 17 panel-robustness job outside the request lifecycle.
 
@@ -1527,26 +1559,16 @@ def _execute_panel_robustness_job(
     cancellation is requested always completes first.
     """
     database = database or _research_store_path()
-    expected_identity: PanelRobustnessJobIdentity | None = None
+    attempt: PanelRobustnessJob | None = None
     try:
         with SqliteStudioRunStore(database) as store:
-            current = store.get_panel_robustness_job(job_id)
-            if current is None or current.status == "CANCELLED":
-                return
-            expected_identity = current.identity
-            store.save_panel_robustness_job(
-                _apply_panel_robustness_job_updates(
-                    current,
-                    status="RUNNING",
-                    phase="ADMITTING",
-                    progress=5,
-                    checkpoint="validated-request",
-                    worker_history=[
-                        *current.worker_history,
-                        {"phase": "ADMITTING", "checkpoint": "validated-request"},
-                    ],
-                )
+            attempt = store.begin_panel_robustness_attempt(
+                job_id, lease_token=lease_token
             )
+            if attempt is None:
+                return
+        expected_identity = attempt.identity
+        attempt_count = attempt.attempt_count
         repository = studio_production_panel_repository()
         archive = repository.get(refresh=False)
         resolved = resolve_panel_robustness_request(
@@ -1573,6 +1595,8 @@ def _execute_panel_robustness_job(
         _update_panel_robustness_progress(
             database,
             job_id,
+            lease_token=lease_token,
+            attempt_count=attempt_count,
             phase="RESOLVING_PANEL",
             checkpoint="panel-window-resolved",
             progress=10,
@@ -1583,11 +1607,18 @@ def _execute_panel_robustness_job(
             progress=lambda stage, fraction: _update_panel_robustness_progress(
                 database,
                 job_id,
+                lease_token=lease_token,
+                attempt_count=attempt_count,
                 phase="RESAMPLING" if stage.startswith("resolve:") else "REPLAYING",
                 checkpoint=stage,
                 progress=min(95, max(10, int(round(10 + 80 * fraction)))),
             ),
-            should_cancel=lambda: _active_panel_job_is_cancelled(database, job_id),
+            should_cancel=lambda: _active_panel_job_is_cancelled(
+                database,
+                job_id,
+                lease_token=lease_token,
+                attempt_count=attempt_count,
+            ),
         )
         if request.candidate_binding is not None:
             fold_selection = request.candidate_binding.fold_selection
@@ -1607,62 +1638,119 @@ def _execute_panel_robustness_job(
             progress=lambda stage, fraction: _update_panel_robustness_progress(
                 database,
                 job_id,
+                lease_token=lease_token,
+                attempt_count=attempt_count,
                 phase="REPLAYING",
                 checkpoint=stage,
                 progress=min(99, max(45, int(round(45 + 50 * fraction)))),
             ),
-            should_cancel=lambda: _active_panel_job_is_cancelled(database, job_id),
+            should_cancel=lambda: _active_panel_job_is_cancelled(
+                database,
+                job_id,
+                lease_token=lease_token,
+                attempt_count=attempt_count,
+            ),
         )
         with SqliteStudioRunStore(database) as store:
             current = store.get_panel_robustness_job(job_id)
-            if current is None or current.status == "CANCELLED":
+            if (
+                current is None
+                or current.status != "RUNNING"
+                or current.attempt_count != attempt_count
+            ):
                 return
-            store.save_panel_robustness_job(
-                _apply_panel_robustness_job_updates(
-                    current,
-                    status="COMPLETED",
-                    phase="SEALED",
-                    progress=100,
-                    checkpoint="sealed-result",
-                    result=artifact,
-                    worker_history=[
-                        *current.worker_history,
-                        {"phase": "SEALED", "checkpoint": "sealed-result"},
-                    ],
-                )
+            completed = _apply_panel_robustness_job_updates(
+                current,
+                status="COMPLETED",
+                phase="SEALED",
+                progress=100,
+                checkpoint="sealed-result",
+                result=artifact,
+                error=None,
+                worker_history=[
+                    *current.worker_history,
+                    {
+                        "attempt": attempt_count,
+                        "phase": "SEALED",
+                        "checkpoint": "sealed-result",
+                    },
+                ],
+            )
+            store.save_panel_robustness_job_if_owned(
+                completed, lease_token=lease_token
             )
     except EvidenceCancelled:
         with SqliteStudioRunStore(database) as store:
             current = store.get_panel_robustness_job(job_id)
-            if current is not None and current.status != "CANCELLED":
-                store.save_panel_robustness_job(
-                    _apply_panel_robustness_job_updates(
-                        current,
-                        status="CANCELLED",
-                        phase="CANCELLED",
-                        checkpoint="cancelled",
-                        worker_history=[
-                            *current.worker_history,
-                            {"phase": "CANCELLED", "checkpoint": "cancelled"},
-                        ],
-                    )
+            if (
+                current is not None
+                and current.status == "RUNNING"
+                and attempt is not None
+                and current.attempt_count == attempt.attempt_count
+            ):
+                cancelled = _apply_panel_robustness_job_updates(
+                    current,
+                    status="CANCELLED",
+                    phase="CANCELLED",
+                    checkpoint="cancelled",
+                    worker_history=[
+                        *current.worker_history,
+                        {
+                            "attempt": attempt.attempt_count,
+                            "phase": "CANCELLED",
+                            "checkpoint": "cancelled",
+                        },
+                    ],
+                )
+                store.save_panel_robustness_job_if_owned(
+                    cancelled, lease_token=lease_token
                 )
     except Exception as exc:  # noqa: BLE001
         with SqliteStudioRunStore(database) as store:
             current = store.get_panel_robustness_job(job_id)
-            if current is not None:
-                store.save_panel_robustness_job(
-                    _apply_panel_robustness_job_updates(
-                        current,
-                        status="RESUMABLE",
-                        phase="FAILED",
-                        checkpoint="failure",
-                        error=f"{type(exc).__name__}: {exc}",
-                        worker_history=[
-                            *current.worker_history,
-                            {"phase": "FAILED", "checkpoint": "failure"},
-                        ],
-                    )
+            if (
+                current is not None
+                and current.status == "RUNNING"
+                and attempt is not None
+                and current.attempt_count == attempt.attempt_count
+            ):
+                retryable = isinstance(exc, (OSError, TimeoutError, ConnectionError))
+                exhausted = retryable and current.attempt_count >= current.max_attempts
+                failure_text = f"{type(exc).__name__}: {exc}"
+                status = "RESUMABLE" if retryable and not exhausted else "FAILED"
+                checkpoint = (
+                    "retry-exhausted"
+                    if exhausted
+                    else "retryable-failure"
+                    if retryable
+                    else "deterministic-failure"
+                )
+                visible_error = (
+                    f"panel robustness retry budget exhausted "
+                    f"({current.attempt_count}/{current.max_attempts}); "
+                    f"last failure: {failure_text}"
+                    if exhausted
+                    else failure_text
+                )
+                failed = _apply_panel_robustness_job_updates(
+                    current,
+                    status=status,
+                    phase="FAILED",
+                    checkpoint=checkpoint,
+                    error=visible_error,
+                    worker_history=[
+                        *current.worker_history,
+                        {
+                            "attempt": current.attempt_count,
+                            "phase": "FAILED",
+                            "checkpoint": checkpoint,
+                            "retryable": retryable,
+                            "error": failure_text,
+                        },
+                    ],
+                )
+                store.save_panel_robustness_job_if_owned(
+                    failed, lease_token=lease_token
                 )
 
 
@@ -5429,15 +5517,24 @@ def _create_or_reuse_panel_robustness_job(
     store: SqliteStudioRunStore,
 ) -> PanelRobustnessJob:
     now = datetime.now(timezone.utc)
+    dispatch_job_id: str | None = None
     with _JOB_CREATION_LOCK:
         existing = store.latest_panel_robustness_job_by_cache_key(identity.cache_key)
         if (
             existing is not None
             and existing.status in _JOB_RESUME_ELIGIBLE_STATUSES["panel_robustness"]
         ):
-            return _materialize_panel_robustness_job(existing)
+            if existing.status != "RESUMABLE":
+                return _materialize_panel_robustness_job(existing)
+            queued = store.queue_panel_robustness_retry(existing.id)
+            if queued is not None and queued.status == "QUEUED":
+                existing = queued
+                dispatch_job_id = queued.id
+            elif queued is not None and queued.status != "FAILED":
+                return _materialize_panel_robustness_job(queued)
         if (
             existing is not None
+            and dispatch_job_id is None
             and existing.status == "COMPLETED"
             and existing.result is not None
         ):
@@ -5461,19 +5558,24 @@ def _create_or_reuse_panel_robustness_job(
             )
             store.save_panel_robustness_job(cached)
             return cached
-        job = PanelRobustnessJob(
-            id=str(uuid4()),
-            status="QUEUED",
-            created_at=now,
-            updated_at=now,
-            progress=0,
-            phase="QUEUED",
-            request=body,
-            identity=identity,
-        )
-        store.save_panel_robustness_job(job)
-    _dispatch_heavy_job("panel_robustness", job.id, store.database)
-    return store.attach_heavy_job_capacity(job, "panel_robustness")
+        if dispatch_job_id is None:
+            job = PanelRobustnessJob(
+                id=str(uuid4()),
+                status="QUEUED",
+                created_at=now,
+                updated_at=now,
+                progress=0,
+                phase="QUEUED",
+                request=body,
+                identity=identity,
+            )
+            store.save_panel_robustness_job(job)
+            dispatch_job_id = job.id
+    _dispatch_heavy_job("panel_robustness", dispatch_job_id, store.database)
+    dispatched = store.get_panel_robustness_job(dispatch_job_id)
+    if dispatched is None:
+        raise RuntimeError("panel robustness job disappeared after admission")
+    return _materialize_panel_robustness_job(dispatched)
 
 
 @app.get("/api/studio/panel-robustness/jobs", response_model=list[PanelRobustnessJob])
@@ -5506,23 +5608,9 @@ def get_panel_robustness_job(
 def cancel_panel_robustness_job(
     job_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
 ) -> PanelRobustnessJob:
-    job = store.get_panel_robustness_job(job_id)
-    if job is None:
+    cancelled = store.cancel_panel_robustness_job(job_id)
+    if cancelled is None:
         raise HTTPException(status_code=404, detail="Panel robustness job not found")
-    if job.status in {"COMPLETED", "CANCELLED", "FAILED"}:
-        return _materialize_panel_robustness_job(job)
-    cancelled = _apply_panel_robustness_job_updates(
-        job,
-        status="CANCELLED",
-        phase="CANCELLED",
-        checkpoint="cancelled",
-        worker_history=[
-            *job.worker_history,
-            {"phase": "CANCELLED", "checkpoint": "cancelled"},
-        ],
-    )
-    store.save_panel_robustness_job(cancelled)
-    store.cancel_heavy_job(job_id)
     return _materialize_panel_robustness_job(cancelled)
 
 

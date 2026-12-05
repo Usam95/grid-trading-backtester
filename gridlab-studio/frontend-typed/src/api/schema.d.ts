@@ -5278,6 +5278,11 @@ export interface components {
         /** PanelRobustnessJob */
         PanelRobustnessJob: {
             /**
+             * Attempt Count
+             * @default 0
+             */
+            attempt_count: number;
+            /**
              * Cache Hit
              * @default false
              */
@@ -5304,6 +5309,11 @@ export interface components {
             /** Id */
             id: string;
             identity: components["schemas"]["PanelRobustnessJobIdentity"];
+            /**
+             * Max Attempts
+             * @default 3
+             */
+            max_attempts: number;
             /** Phase */
             phase: string;
             /** Progress */
