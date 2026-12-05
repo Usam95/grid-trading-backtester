@@ -236,6 +236,13 @@ class BacktestEngine:
         input_materialization_seconds = perf_counter() - input_started
         n = len(candles)
 
+        for candle_index, candle in enumerate(candles):
+            if not (
+                candle.low <= candle.open <= candle.high
+                and candle.low <= candle.close <= candle.high
+            ):
+                raise ValueError(f"invalid OHLC values at candle index {candle_index}")
+
         if exact_order_decision_provider is not None and accounting is None:
             raise ValueError("exact historical decisions require canonical allocation accounting")
         if exact_order_decision_provider is not None and not candles:
@@ -592,16 +599,23 @@ class BacktestEngine:
                 open_orders.pop(order.id, None)
             else:
                 order.status = OrderStatus.PARTIALLY_FILLED
+                # Retain only the principal or margin needed for the unfilled
+                # remainder, priced from the order's original limit/stop basis.
+                # reserve_for replaces the prior amount without touching any
+                # separately modeled fee coverage.
+                if not order.reduce_only:
+                    reserve_for(order, price)
             if accounting is not None:
                 accounting.filled_order(fill, order)
             return qty
 
-        def match_resting(candle: Candle, idx: int) -> None:
+        def match_resting(candle: Candle, idx: int) -> tuple[Fill, ...]:
             """Resolve resting limit/stop orders against this candle.
 
             Uses an adverse two-segment intrabar path so fills and liquidation
             are sequenced pessimistically in conservative mode.
             """
+            fills_start = len(fills_log)
             if execution_selection.matcher is not None:
                 orders = tuple(open_orders.values())
                 matches = execution_selection.matcher.match(
@@ -626,7 +640,7 @@ class BacktestEngine:
                             match.reason,
                             qty_override=match.qty,
                         )
-                return
+                return tuple(fills_log[fills_start:])
 
             down_bar = candle.close <= candle.open
             # Segment order: (first extreme reached, then second). For a down
@@ -668,6 +682,7 @@ class BacktestEngine:
             for o in second_pass:
                 if o.is_active:
                     try_fill(o)
+            return tuple(fills_log[fills_start:])
 
         def check_liquidation(candle: Candle, idx: int) -> None:
             nonlocal liquidated
@@ -843,6 +858,7 @@ class BacktestEngine:
 
         # -- main loop ------------------------------------------------------
 
+        optimistic_pending_fills: tuple[Fill, ...] = ()
         for idx, candle in enumerate(candles):
             bar_fills_start = len(fills_log)
 
@@ -871,13 +887,15 @@ class BacktestEngine:
                     phase="bar", candle=candle, bar_index=idx, fills=exact_fills
                 )
                 ctx = StrategyContext(
-                    candle, make_account(candle, idx), tuple(open_orders.values()), (), idx,
+                    candle, make_account(candle, idx), tuple(open_orders.values()),
+                    optimistic_pending_fills, idx,
                     exact_inputs,
                     exact_order_decision_provider is not None,
                 )
+                optimistic_pending_fills = ()
                 apply_actions(strategy.on_bar(ctx), candle, idx, created_bar=idx - 1)
                 exact_fill_cursor = len(fills_log)
-                match_resting(candle, idx)
+                optimistic_pending_fills = match_resting(candle, idx)
                 check_liquidation(candle, idx)
 
             record_equity(candle)
@@ -894,7 +912,8 @@ class BacktestEngine:
                 phase="finish", candle=last, bar_index=n - 1, fills=exact_fills
             )
             ctx_end = StrategyContext(
-                last, make_account(last, n - 1), tuple(open_orders.values()), (), n - 1,
+                last, make_account(last, n - 1), tuple(open_orders.values()),
+                optimistic_pending_fills if not conservative else (), n - 1,
                 exact_inputs,
                 exact_order_decision_provider is not None,
             )

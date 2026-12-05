@@ -128,6 +128,10 @@ class GridStrategy(Strategy):
         self._last_candidate_sell_prices: tuple[float, ...] = ()
         self._pending_transition_late_fills: list[Fill] = []
         self._pending_transition_late_fill_order_ids_seen: set[str] = set()
+        # Net base acquired at each origin rung that still needs a paired sell.
+        # Active paired orders are projections of this obligation; keeping the
+        # obligation separately lets a later partial buy resize that order.
+        self._pending_paired_sell_qty_by_rung: dict[int, float] = {}
 
         # Grid-plan epoch evidence: one record per (re)build of ``self.plan``,
         # in execution order. Adaptive Studio evidence and tests read this
@@ -341,9 +345,16 @@ class GridStrategy(Strategy):
         if self._canonical_configuration_id is not None and not ctx.exact_decision_mode:
             self.exact_decision_refusals.append("canonical_exact_decision_mode_required")
             return []
+        if not ctx.exact_decision_mode and self.plan is not None and ctx.fills_this_bar:
+            return self._react_to_fills(ctx)
         # Leave positions open by default; the engine/report mark-to-market the
         # final bar. Callers that want realized-only results can flatten here.
         return []
+
+    @property
+    def pending_paired_sell_quantities(self) -> dict[int, float]:
+        """Net base still awaiting a paired sell, including untradeable remainders."""
+        return dict(self._pending_paired_sell_qty_by_rung)
 
     def _exact_mode_is_supported(self, request: OrderDecisionInput) -> bool:
         """Keep the opt-in adapter within the legacy policy it can prove equivalent."""
@@ -1413,6 +1424,7 @@ class GridStrategy(Strategy):
         actions: list[EngineAction] = []
         active_tags = {o.client_tag for o in ctx.open_orders if o.client_tag}
         top = len(plan.levels) - 1
+        buy_rungs_touched: dict[int, Fill] = {}
 
         for fill in ctx.fills_this_bar:
             tag = fill.client_tag
@@ -1426,44 +1438,36 @@ class GridStrategy(Strategy):
             if fill.side is Side.BUY:
                 # Bought at rung i -> place a take-profit SELL one rung up.
                 j = i + 1
-                if j <= top and f"grid:{j}" not in active_tags:
-                    if self.filter_policy.allow(Side.SELL, ctx):
-                        price = plan.sell_prices[j] if plan.sell_prices else self._level_price(j)
-                        qty = (
-                            fill.qty - fill.fee
-                            if self._backtest_config is not None
-                            and fill.fee_asset == self._backtest_config.base_asset
-                            else fill.qty
+                if j <= top:
+                    qty = (
+                        fill.qty - fill.fee
+                        if self._backtest_config is not None
+                        and fill.fee_asset == self._backtest_config.base_asset
+                        else fill.qty
+                    )
+                    if qty > 0:
+                        self._pending_paired_sell_qty_by_rung[i] = (
+                            self._pending_paired_sell_qty_by_rung.get(i, 0.0) + qty
                         )
-                        if qty <= 0:
-                            continue
-                        provenance = fill.grid_provenance
-                        epoch_id = (
-                            provenance.grid_plan_epoch_id
-                            if provenance is not None
-                            else self._current_grid_plan_epoch_id
-                        )
-                        if epoch_id is None:
-                            continue
-                        actions.append(
-                            EngineAction.place_limit(
-                                Side.SELL,
-                                price,
-                                qty,
-                                client_tag=f"grid:{j}",
-                                grid_intent=GridOrderIntent(
-                                    grid_plan_epoch_id=epoch_id,
-                                    rung_id=f"rung:{j}",
-                                    paired_rung_id=f"rung:{i}",
-                                    paired_price=fill.price,
-                                    role="paired_sell",
-                                    origin_order_id=fill.order_id,
-                                ),
-                            )
-                        )
-                        active_tags.add(f"grid:{j}")
+                        buy_rungs_touched[i] = fill
+                continue
             else:
                 # Sold at rung i -> place a re-buy BUY one rung down.
+                if fill.grid_provenance is not None:
+                    paired_tag = fill.grid_provenance.paired_rung_id
+                    try:
+                        origin_rung = int(paired_tag.split(":", 1)[1])
+                    except (AttributeError, IndexError, ValueError):
+                        origin_rung = i - 1
+                else:
+                    origin_rung = i - 1
+                if origin_rung >= 0:
+                    pending = self._pending_paired_sell_qty_by_rung.get(origin_rung, 0.0)
+                    remaining = max(0.0, pending - fill.qty)
+                    if remaining <= _EPS:
+                        self._pending_paired_sell_qty_by_rung.pop(origin_rung, None)
+                    else:
+                        self._pending_paired_sell_qty_by_rung[origin_rung] = remaining
                 j = i - 1
                 if j >= 0 and f"grid:{j}" not in active_tags:
                     policy_allows_buy = self.filter_policy.allow(Side.BUY, ctx)
@@ -1515,6 +1519,62 @@ class GridStrategy(Strategy):
                                     )
                                 )
                             )
+
+        for origin_rung, fill in sorted(buy_rungs_touched.items()):
+            paired_rung = origin_rung + 1
+            if not self.filter_policy.allow(Side.SELL, ctx):
+                continue
+            price = (
+                plan.sell_prices[paired_rung]
+                if plan.sell_prices
+                else self._level_price(paired_rung)
+            )
+            quantity = self._pending_paired_sell_qty_by_rung.get(origin_rung, 0.0)
+            if quantity <= _EPS:
+                continue
+            provenance = fill.grid_provenance
+            epoch_id = (
+                provenance.grid_plan_epoch_id
+                if provenance is not None
+                else self._current_grid_plan_epoch_id
+            )
+            if epoch_id is None:
+                continue
+
+            paired_tag = f"grid:{paired_rung}"
+            existing = next(
+                (
+                    order
+                    for order in ctx.open_orders
+                    if order.client_tag == paired_tag and order.side is Side.SELL
+                ),
+                None,
+            )
+            if existing is not None:
+                if abs(existing.remaining_qty - quantity) <= _EPS:
+                    continue
+                actions.append(EngineAction.cancel(existing.id))
+            elif paired_tag in active_tags:
+                # Another active order occupies this rung; retain the pending
+                # quantity until that occupancy is gone.
+                continue
+
+            actions.append(
+                EngineAction.place_limit(
+                    Side.SELL,
+                    price,
+                    quantity,
+                    client_tag=paired_tag,
+                    grid_intent=GridOrderIntent(
+                        grid_plan_epoch_id=epoch_id,
+                        rung_id=f"rung:{paired_rung}",
+                        paired_rung_id=f"rung:{origin_rung}",
+                        paired_price=fill.price,
+                        role="paired_sell",
+                        origin_order_id=fill.order_id,
+                    ),
+                )
+            )
         return actions
 
     def _manage_exits(self, ctx: StrategyContext) -> list[EngineAction]:
