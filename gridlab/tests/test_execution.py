@@ -92,6 +92,41 @@ def test_stop_fill_includes_slippage():
     assert res.price == pytest.approx(95.0 * 0.99)  # adverse for a sell
 
 
+@pytest.mark.parametrize(
+    ("side", "stop", "bar", "expected_reference"),
+    [
+        (Side.SELL, 95.0, (90.0, 92.0, 88.0, 89.0), 90.0),
+        (Side.BUY, 105.0, (110.0, 112.0, 109.0, 111.0), 110.0),
+        (Side.SELL, 95.0, (100.0, 102.0, 90.0, 91.0), 95.0),
+    ],
+)
+def test_stop_market_uses_adverse_gap_open_or_intrabar_stop_reference(
+    side, stop, bar, expected_reference
+):
+    cfg = FillConfig(fill_gaps_at_open=False)
+    slip = SlippageModel(SlippageConfig(0.0, 0.01))
+    order = Order(symbol="X", side=side, type=OrderType.STOP, qty=1.0, stop_price=stop)
+
+    result = resolve_fill(order, candle(*bar), cfg, slip, market_ref_price=100.0)
+
+    expected_price = expected_reference * (1.01 if side is Side.BUY else 0.99)
+    assert result.filled
+    assert result.price == pytest.approx(expected_price)
+
+
+def test_stop_market_does_not_fill_when_candle_does_not_trigger():
+    order = Order(symbol="X", side=Side.SELL, type=OrderType.STOP, qty=1.0, stop_price=95.0)
+    result = resolve_fill(
+        order,
+        candle(100.0, 102.0, 96.0, 101.0),
+        FillConfig(),
+        SlippageModel(SlippageConfig(0.0, 0.01)),
+        market_ref_price=100.0,
+    )
+
+    assert not result.filled
+
+
 # ---- constraints ----------------------------------------------------------
 
 def test_spot_sell_without_inventory_rejected():

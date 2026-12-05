@@ -12,9 +12,9 @@ Key rules (vs. the optimistic-only old engine):
 * Immediate market actions use the decision candle's close as their reference
   price in both fill modes, plus adverse slippage. Fill mode still affects other
   intrabar eligibility and ordering decisions made by the engine.
-* STOP orders trigger when the bar trades through the stop, and fill at the
-  STOP PRICE plus adverse slippage — not at the bar close (a real old-engine
-  bug that made stop-losses look better than they are).
+* STOP orders trigger when the bar trades through the stop. They use the stop
+  price plus adverse slippage for an intrabar trigger, or the candle open plus
+  adverse slippage when the candle opens through the stop.
 * Eligibility (same-bar vs next-bar) and adverse intrabar ordering are decided
   by the engine; this function only answers "does it fill, and where".
 """
@@ -100,8 +100,11 @@ def _resolve_stop(order: Order, candle: Candle, cfg: FillConfig, slip: SlippageM
     if not triggered:
         return _no_fill()
     if order.type is OrderType.STOP:
-        # Stop-market: execute at the stop price with adverse slippage.
-        exec_price = slip.apply(stop, order.side)
+        # A gap-through stop executes from the opening market; an intrabar
+        # trigger uses the stop as its reference. This is separate from the
+        # configurable favorable-open behavior for resting limit orders.
+        reference = max(stop, candle.open) if order.side is Side.BUY else min(stop, candle.open)
+        exec_price = slip.apply(reference, order.side)
         return FillResult(True, exec_price, Liquidity.TAKER, "stop")
     # STOP_LIMIT: once triggered, behaves like a limit at order.price.
     limit_price = order.price if order.price is not None else stop
