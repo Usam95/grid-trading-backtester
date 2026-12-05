@@ -2452,6 +2452,8 @@ class PanelRobustnessJob(_Block):
     phase: str
     checkpoint: Optional[str] = None
     worker_history: list[dict[str, Any]] = Field(default_factory=list)
+    attempt_count: int = Field(default=0, ge=0)
+    max_attempts: int = Field(default=3, ge=1)
     error: Optional[str] = None
     request: PanelRobustnessJobRequest
     identity: PanelRobustnessJobIdentity
@@ -2459,6 +2461,20 @@ class PanelRobustnessJob(_Block):
     cached_from_job_id: Optional[str] = None
     result: Optional[dict[str, Any]] = None
     capacity: Optional[StudioJobCapacity] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_legacy_attempt_budget(cls, value: Any) -> Any:
+        """Treat a legacy unfinished panel job as having spent one attempt."""
+        if not isinstance(value, dict):
+            return value
+        payload = dict(value)
+        if "attempt_count" not in payload:
+            payload["attempt_count"] = (
+                0 if payload.get("status") == "QUEUED" else 1
+            )
+        payload.setdefault("max_attempts", 3)
+        return payload
 
 
 class Ticket16CandidateEvidenceRequest(_Block):

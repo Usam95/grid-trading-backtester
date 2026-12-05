@@ -10810,6 +10810,12 @@
       },
       "PanelRobustnessJob": {
         "properties": {
+          "attempt_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Attempt Count",
+            "type": "integer"
+          },
           "cache_hit": {
             "default": false,
             "title": "Cache Hit",
@@ -10887,6 +10893,12 @@
           },
           "identity": {
             "$ref": "#/components/schemas/PanelRobustnessJobIdentity"
+          },
+          "max_attempts": {
+            "default": 3,
+            "minimum": 1.0,
+            "title": "Max Attempts",
+            "type": "integer"
           },
           "phase": {
             "title": "Phase",
