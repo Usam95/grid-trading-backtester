@@ -31,6 +31,8 @@ _NON_EXECUTION_KEYS = {
     "panel_space",
     "n_trials",
     "dataset_identities",
+    "execution",
+    "venue",
 }
 
 
@@ -59,6 +61,10 @@ def execution_configuration_payload(
     normalized = normalize_research_spec(deepcopy(spec))
     data = _data_section(normalized)
     execution = {key: value for key, value in normalized.items() if key not in _NON_EXECUTION_KEYS}
+    effective_configuration = {
+        key: normalized[key]
+        for key in ("fees", "slippage", "fill", "exchange_rules")
+    }
     execution["symbol"] = str(normalized.get("symbol") or data.get("symbol") or "UNKNOWN").upper()
     return {
         "schema": EXECUTION_CONFIGURATION_SCHEMA,
@@ -67,7 +73,7 @@ def execution_configuration_payload(
         "interval": (
             str(interval).strip().lower() if interval is not None else _interval(normalized)
         ),
-        "execution_policy": conservative_execution_policy(),
+        "execution_policy": conservative_execution_policy(effective_configuration),
         "evidence_policy_identity": EVIDENCE_POLICY_IDENTITY,
     }
 

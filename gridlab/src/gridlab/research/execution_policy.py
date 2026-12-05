@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from copy import deepcopy
 from typing import Any
 
+from gridlab.config.models import (
+    ExchangeRulesConfig,
+    FeeConfig,
+    FillConfig,
+    SlippageConfig,
+)
+from gridlab.core.enums import FillMode
+from gridlab.execution.exchange_rules import preset as exchange_rules_preset
 
 CONSERVATIVE_FILL_MODE = "conservative"
+EXECUTION_SEMANTICS_VERSION = "gridlab-engine-conservative-d1-t119-t127-t128/v1"
 
 
 def require_conservative_fill_mode(mode: object | None = None) -> str:
@@ -19,25 +29,76 @@ def require_conservative_fill_mode(mode: object | None = None) -> str:
     return CONSERVATIVE_FILL_MODE
 
 
-def conservative_execution_policy() -> dict[str, str]:
-    """The causal policy fields recorded in evidence identities."""
+def conservative_execution_policy(
+    effective_configuration: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The selected D1 engine semantics and effective execution settings."""
+    effective_fill = (effective_configuration or {}).get("fill", {})
+    fill_on_touch = effective_fill.get("fill_on_touch", True)
+    fill_gaps_at_open = effective_fill.get("fill_gaps_at_open", True)
+    participation = effective_fill.get("participation")
     return {
+        "semantics_version": EXECUTION_SEMANTICS_VERSION,
         "fill_mode": CONSERVATIVE_FILL_MODE,
         "resting_order_eligibility": "first_later_candle",
         "bootstrap_acquisition": "separate_candle_zero_open_fill",
+        "default_fill_assumptions": {
+            "fill_on_touch": True,
+            "fill_gaps_at_open": True,
+            "participation": None,
+        },
+        "limit_fill_on_touch": fill_on_touch,
+        "favorable_limit_gap_fill": "candle_open" if fill_gaps_at_open else "limit_price",
+        "participation_cap": "unlimited" if participation is None else participation,
+        "stop_market_gap_reference": "first_tradable_candle_open_before_adverse_slippage",
+        "spot_exit_policy": "exit_priority_clamp_to_holdings_cancel_unbacked_sell_reservations",
+        "spot_reduce_only_quantity_policy": (
+            "floor_sell_quantity_to_venue_step_when_configured_preserve_visible_residual"
+        ),
+        "effective_configuration": effective_configuration or {},
+    }
+
+
+def _effective_execution_configuration(spec: dict[str, Any]) -> dict[str, Any]:
+    """Resolve cost, fill, and venue defaults exactly as engine config does."""
+    fill_values = dict(spec.get("fill") or {})
+    fill_values["mode"] = FillMode(
+        require_conservative_fill_mode(fill_values.get("mode"))
+    )
+    fill = asdict(FillConfig(**fill_values))
+    fill["mode"] = fill["mode"].value
+
+    fees = asdict(FeeConfig(**(spec.get("fees") or {})))
+    slippage = asdict(SlippageConfig(**(spec.get("slippage") or {})))
+
+    explicit_rules = spec.get("exchange_rules")
+    venue = str(spec.get("venue") or "").strip().lower()
+    if explicit_rules:
+        rules = ExchangeRulesConfig(**explicit_rules)
+    elif venue:
+        rules = exchange_rules_preset(venue, str(spec.get("symbol") or ""))
+    else:
+        rules = ExchangeRulesConfig()
+
+    return {
+        "fees": fees,
+        "slippage": slippage,
+        "fill": fill,
+        "exchange_rules": asdict(rules),
     }
 
 
 def normalize_research_spec(spec: dict[str, Any]) -> dict[str, Any]:
-    """Return a spec with its effective conservative fill mode made explicit."""
+    """Resolve execution defaults while preserving strategy inputs and backend.
+
+    AC3's semantic normalization scope is all fill, fee, slippage, and venue
+    rule fields. Other strategy/economic inputs remain identity-bound as
+    declared because their default resolution belongs to their own builders.
+    """
     normalized = deepcopy(spec)
-    fill = normalized.get("fill")
-    if fill is None:
-        fill = {}
-    if not isinstance(fill, dict):
-        raise ValueError("research fill configuration must be an object")
-    fill["mode"] = require_conservative_fill_mode(fill.get("mode"))
-    normalized["fill"] = fill
+    effective = _effective_execution_configuration(spec)
+    normalized.update(effective)
+    normalized["venue"] = ""
     return normalized
 
 
