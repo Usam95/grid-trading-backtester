@@ -36,6 +36,24 @@ def test_execution_identity_resolves_defaults_and_equivalent_venue_rules() -> No
         "venue": "",
         "exchange_rules": asdict(exchange_rules_preset("", "BTCUSDT")),
     }
+    integer_zero_defaults = {
+        **omitted,
+        "fees": {"maker": 0.0002, "taker": 0.0005, "buy_fee_asset": "quote"},
+        "slippage": {"spread_frac": 0, "impact_frac": 0.0005},
+        "fill": {
+            "mode": "conservative",
+            "fill_on_touch": True,
+            "fill_gaps_at_open": True,
+            "participation": None,
+        },
+        "exchange_rules": {
+            "enabled": False,
+            "tick_size": 0,
+            "step_size": 0,
+            "min_qty": 0,
+            "min_notional": 0,
+        },
+    }
     venue_preset = {**omitted, "venue": "binance"}
     explicit_venue_rules = {
         **omitted,
@@ -43,6 +61,7 @@ def test_execution_identity_resolves_defaults_and_equivalent_venue_rules() -> No
     }
 
     assert _identity(omitted) == _identity(explicit_defaults)
+    assert _identity(omitted) == _identity(integer_zero_defaults)
     assert _identity(venue_preset) == _identity(explicit_venue_rules)
 
     payload = execution_configuration_payload(

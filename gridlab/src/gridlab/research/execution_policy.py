@@ -67,9 +67,15 @@ def _effective_execution_configuration(spec: dict[str, Any]) -> dict[str, Any]:
     )
     fill = asdict(FillConfig(**fill_values))
     fill["mode"] = fill["mode"].value
+    if fill["participation"] is not None:
+        fill["participation"] = float(fill["participation"])
 
     fees = asdict(FeeConfig(**(spec.get("fees") or {})))
+    for key in ("maker", "taker"):
+        fees[key] = float(fees[key])
     slippage = asdict(SlippageConfig(**(spec.get("slippage") or {})))
+    for key in ("spread_frac", "impact_frac"):
+        slippage[key] = float(slippage[key])
 
     explicit_rules = spec.get("exchange_rules")
     venue = str(spec.get("venue") or "").strip().lower()
@@ -79,12 +85,15 @@ def _effective_execution_configuration(spec: dict[str, Any]) -> dict[str, Any]:
         rules = exchange_rules_preset(venue, str(spec.get("symbol") or ""))
     else:
         rules = ExchangeRulesConfig()
+    exchange_rules = asdict(rules)
+    for key in ("tick_size", "step_size", "min_qty", "min_notional"):
+        exchange_rules[key] = float(exchange_rules[key])
 
     return {
         "fees": fees,
         "slippage": slippage,
         "fill": fill,
-        "exchange_rules": asdict(rules),
+        "exchange_rules": exchange_rules,
     }
 
 
