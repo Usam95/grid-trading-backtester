@@ -8,6 +8,7 @@ import pytest
 from gridlab.accounting.ledger import Ledger, SpotInventoryViolation
 from gridlab.config.config import BacktestConfig
 from gridlab.config.models import (
+    BootstrapConfig,
     ExchangeRulesConfig,
     FeeConfig,
     FillConfig,
@@ -382,6 +383,60 @@ def test_participation_capped_reduce_only_fill_stays_step_aligned_and_order_rema
     assert compiled.fills == reference.fills
     assert compiled.events == reference.events
     assert compiled.economic_fingerprint == reference.economic_fingerprint
+
+
+def test_no_participation_reduce_only_fill_is_step_aligned_with_fractional_holdings() -> None:
+    class FractionalHoldingsStrategy(Strategy):
+        def on_start(self, ctx):  # type: ignore[no-untyped-def]
+            return [
+                EngineAction.place_limit(Side.SELL, 100.0, 0.01, client_tag="regular:trim"),
+                EngineAction.place_limit(
+                    Side.SELL,
+                    105.0,
+                    0.02,
+                    reduce_only=True,
+                    client_tag="grid:take",
+                ),
+            ]
+
+        def on_bar(self, ctx):  # type: ignore[no-untyped-def]
+            return []
+
+    result = BacktestEngine(
+        _config(
+            base_asset="BTC",
+            initial_cash=4.0,
+            bootstrap=BootstrapConfig(base_fraction=1.0),
+            fees=FeeConfig(maker=0.375, taker=0.375, buy_fee_asset="base"),
+            exchange_rules=ExchangeRulesConfig(
+                enabled=True,
+                tick_size=0.01,
+                step_size=0.01,
+                min_qty=0.01,
+                min_notional=0.0,
+            ),
+        )
+    ).run(
+        _data(
+            [
+                (100.0, 100.0, 100.0, 100.0, 1.0),
+                (100.0, 100.0, 100.0, 100.0, 1.0),
+                (100.0, 106.0, 100.0, 100.0, 1.0),
+            ]
+        ),
+        FractionalHoldingsStrategy(),
+    )
+
+    bootstrap_fill = next(fill for fill in result.fills if fill.reason == "bootstrap")
+    assert bootstrap_fill.qty == pytest.approx(0.04)
+    assert bootstrap_fill.fee == pytest.approx(0.015)
+    sell_fill = next(fill for fill in result.fills if fill.side is Side.SELL)
+    reduce_only_fill = next(fill for fill in result.fills if fill.client_tag == "grid:take")
+    assert sell_fill.client_tag == "regular:trim"
+    assert sell_fill.qty == pytest.approx(0.01)
+    assert reduce_only_fill.qty == pytest.approx(0.01)
+    assert reduce_only_fill.qty / 0.01 == pytest.approx(round(reduce_only_fill.qty / 0.01))
+    assert float(result.final_base_holdings) > 0.0
 
 
 @pytest.mark.skipif(find_spec("numba") is None, reason="compiled kernel requires optional numba")

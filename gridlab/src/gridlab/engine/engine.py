@@ -669,16 +669,22 @@ class BacktestEngine:
             if part is not None and candle.volume > 0 and order.type is not OrderType.MARKET:
                 cap = part * candle.volume
                 qty = min(qty, cap)
-                if (
-                    cfg.market_type is MarketType.SPOT
-                    and order.reduce_only
-                    and order.side is Side.SELL
-                    and cfg.exchange_rules.enabled
-                    and cfg.exchange_rules.step_size > 0
-                ):
-                    qty = self.quantizer.quantize_qty(qty)
+            if (
+                cfg.market_type is MarketType.SPOT
+                and order.reduce_only
+                and order.side is Side.SELL
+                and cfg.exchange_rules.enabled
+                and cfg.exchange_rules.step_size > 0
+            ):
+                # The actual fill must remain venue-aligned even when no
+                # participation cap is configured. Quantize after both the
+                # holdings cap and optional participation cap.
+                qty = self.quantizer.quantize_qty(qty)
                 if qty <= 0:
+                    record_rejection(RejectReason.MIN_QTY)
                     return 0.0
+            if qty <= 0:
+                return 0.0
             fee, fee_asset = self.fee_model.native_fee(
                 side=order.side,
                 quantity=qty,
