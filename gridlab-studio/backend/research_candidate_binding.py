@@ -340,6 +340,8 @@ def bind_candidate_panel_job(
     archive: dict[str, Any],
     search_job: ResearchSearchJob | None = None,
     selected_trial: Any | None = None,
+    qualification_track: str = "symbol_specific",
+    qualification_policy_id: str = "candidate-qualification-policy/v1",
 ) -> CandidatePanelBinding:
     """Derive the exact Ticket 17 request and identity for one Search candidate."""
     if (
@@ -372,6 +374,8 @@ def bind_candidate_panel_job(
     )
 
     window_request = PanelRobustnessJobRequest(
+        qualification_track=qualification_track,
+        qualification_policy_id=qualification_policy_id,
         base=base,
         dataset_id=selection.dataset_id,
         start=selection.requested_start,
@@ -420,6 +424,8 @@ def bind_candidate_panel_job(
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
         producer_identity=PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+        qualification_track=qualification_track,
+        qualification_policy_id=qualification_policy_id,
         fold_selection=PanelRobustnessFoldSelectionContract.model_validate(
             fold_selection
         ),

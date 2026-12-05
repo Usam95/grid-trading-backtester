@@ -655,6 +655,8 @@ def _ticket16_independent(
 
 def independent_fold_local_evidence(
     artifact: dict[str, Any] | None,
+    *,
+    qualification_track: str | None = None,
 ) -> tuple[bool, str]:
     """Validate Ticket 16 or Ticket 17 evidence and its immutable identities."""
     evidence = artifact if isinstance(artifact, dict) else {}
@@ -663,6 +665,13 @@ def independent_fold_local_evidence(
         return _ticket16_independent(evidence)
     if schema != "panel-regime-adverse-evidence/v3":
         return False, "unsupported evidence schema for independent fold-local qualification"
+    if qualification_track is not None:
+        if qualification_track not in {"symbol_specific", "cross_symbol_generalization"}:
+            return False, "unsupported qualification track"
+        if evidence.get("qualification_track") != qualification_track:
+            return False, "Ticket 17 qualification track is missing or mismatched"
+        if evidence.get("qualification_policy_id") != "candidate-qualification-policy/v1":
+            return False, "Ticket 17 qualification policy identity is missing or mismatched"
 
     identity_ok, identity_reason = _artifact_identity_valid(evidence)
     if not identity_ok:
@@ -746,6 +755,12 @@ def independent_fold_local_evidence(
     if list(methodology_by_symbol) != expected_symbols:
         return False, "Ticket 17 methodology symbol identities do not match the panel"
 
+    symbols_to_validate = (
+        [proposed]
+        if qualification_track == "symbol_specific"
+        else expected_symbols
+    )
+
     attribution = evidence.get("rolling_test_attribution")
     if not isinstance(attribution, dict):
         return False, "Ticket 17 rolling-test attribution contract is missing"
@@ -795,7 +810,7 @@ def independent_fold_local_evidence(
         source_ids.add(source_id)
         source_by_key[(symbol, fold_number)] = source
     expected_source_keys: set[tuple[str, int]] = set()
-    for symbol in expected_symbols:
+    for symbol in symbols_to_validate:
         walk_forward = by_symbol[symbol].get("walk_forward")
         folds = (
             (walk_forward.get("rolling_primary") or {}).get("folds")
@@ -809,10 +824,13 @@ def independent_fold_local_evidence(
         expected_source_keys.update(
             (symbol, fold_number) for fold_number in range(1, ROLLING_FOLDS + 1)
         )
-    if set(source_by_key) != expected_source_keys:
+    scoped_source_keys = {
+        key for key in source_by_key if key[0] in symbols_to_validate
+    }
+    if scoped_source_keys != expected_source_keys:
         return False, "Ticket 17 rolling-test source index does not match panel symbols and folds"
 
-    for symbol in expected_symbols:
+    for symbol in symbols_to_validate:
         walk_forward = by_symbol[symbol].get("walk_forward")
         folds = (
             (walk_forward.get("rolling_primary") or {}).get("folds")
@@ -881,7 +899,7 @@ def independent_fold_local_evidence(
 
     eligible_symbols: list[str] = []
     details: dict[str, str] = {}
-    for symbol in (*PANEL_SYMBOLS, proposed):
+    for symbol in symbols_to_validate:
         row = by_symbol[symbol]
         walk_forward = row.get("walk_forward")
         nested_method = walk_forward.get("methodology") if isinstance(walk_forward, dict) else None
@@ -950,15 +968,37 @@ def independent_fold_local_evidence(
 
     eligible_canonical = [symbol for symbol in PANEL_SYMBOLS if symbol in eligible_symbols]
     proposed_eligible = proposed in eligible_symbols
-    qualifies = len(eligible_canonical) >= REQUIRED_PANEL_SYMBOLS and proposed_eligible
     economic_symbols = {
         symbol
-        for symbol in expected_symbols
+        for symbol in symbols_to_validate
         if by_symbol[symbol].get("rolling_passed") is True
         and by_symbol[symbol].get("expanding_passed") is True
     }
-    economic_canonical = [symbol for symbol in PANEL_SYMBOLS if symbol in economic_symbols]
     economic_proposed = proposed in economic_symbols
+    if qualification_track == "symbol_specific":
+        qualification = methodology.get("qualification_claims")
+        qualification = qualification if isinstance(qualification, dict) else {}
+        symbol_claim = qualification.get("symbol_specific")
+        symbol_claim = symbol_claim if isinstance(symbol_claim, dict) else {}
+        claim_identity_matches = (
+            qualification.get("policy_id") == "candidate-qualification-policy/v1"
+            and qualification.get("selected_track") == qualification_track
+            and symbol_claim.get("proposed_symbol") == proposed
+            and symbol_claim.get("independent_fold_local") is proposed_eligible
+            and symbol_claim.get("rolling_and_expanding_economics") is economic_proposed
+            and symbol_claim.get("eligible") is (proposed_eligible and economic_proposed)
+        )
+        if not claim_identity_matches:
+            return False, "Ticket 17 symbol-specific qualification summary is missing or inconsistent"
+        if not proposed_eligible:
+            return False, str(
+                details.get(proposed)
+                or "Ticket 17 proposed symbol lacks independent rolling-fold selection"
+            )
+        return True, "Ticket 17 proposed symbol has independent rolling folds"
+
+    qualifies = len(eligible_canonical) >= REQUIRED_PANEL_SYMBOLS and proposed_eligible
+    economic_canonical = [symbol for symbol in PANEL_SYMBOLS if symbol in economic_symbols]
     if (
         breadth.get("symbols_passing") != len(economic_canonical)
         or breadth.get("proposed_symbol_passing") is not economic_proposed

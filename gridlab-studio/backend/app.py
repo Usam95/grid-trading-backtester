@@ -195,6 +195,7 @@ from backend.experiments_jobs import (
 )
 from backend.panel_robustness_jobs import (
     PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+    QUALIFICATION_POLICY_ID,
     build_panel_robustness_base,
     identity_for as panel_robustness_identity_for,
     resolve_panel_robustness_request,
@@ -1633,6 +1634,8 @@ def _execute_panel_robustness_job(
             base["panel_fold_selection_contract"] = fold_selection.model_dump(
                 mode="json"
             )
+        base["qualification_track"] = request.qualification_track
+        base["qualification_policy_id"] = request.qualification_policy_id
         artifact = service.run_panel_robustness_evidence(
             base,
             progress=lambda stage, fraction: _update_panel_robustness_progress(
@@ -3388,6 +3391,7 @@ def _resolve_candidate_panel_binding(
     result_id: str | None,
     store: SqliteStudioRunStore,
     archives: StudioProductionPanelRepository,
+    qualification_track: str = "symbol_specific",
 ) -> tuple[ResearchSelectedResult, CandidatePanelBinding | None, str | None]:
     """Bind one exact Search trial to its Ticket 17 request, or explain why not."""
     selected = build_search_trial_result(
@@ -3428,6 +3432,8 @@ def _resolve_candidate_panel_binding(
             archive=cast(dict[str, Any], archives.get(refresh=False)),
             search_job=job,
             selected_trial=trial,
+            qualification_track=qualification_track,
+            qualification_policy_id=QUALIFICATION_POLICY_ID,
         )
     except (CandidateBindingError, ValueError) as exc:
         return selected, None, str(exc)
@@ -3467,6 +3473,15 @@ def _ticket17_candidate_decision_envelope(
     development = development if isinstance(development, Mapping) else {}
     request = panel_job.request
     errors: list[str] = []
+    if (
+        request.qualification_track != binding.qualification_track
+        or request.qualification_policy_id != binding.qualification_policy_id
+        or artifact.get("qualification_track") != request.qualification_track
+        or artifact.get("qualification_policy_id") != request.qualification_policy_id
+    ):
+        errors.append(
+            "Ticket 17 artifact, request, and candidate binding qualification identities differ"
+        )
     if (
         request.dataset_id != selection.dataset_id
         or request.start != selection.requested_start
@@ -3516,6 +3531,8 @@ def _ticket17_candidate_decision_envelope(
                 "symbol": symbol,
                 "calendar_identity": binding.calendar_identity,
                 "producer_identity": binding.producer_identity,
+                "qualification_track": request.qualification_track,
+                "qualification_policy_id": request.qualification_policy_id,
                 "request_start": request.start.isoformat(),
                 "request_end_exclusive": request.end.isoformat(),
                 "analysis_interval": request.analysis_interval,
@@ -3544,10 +3561,19 @@ def get_research_candidate_evidence(
     archives: StudioProductionPanelRepository = Depends(
         studio_production_panel_repository
     ),
+    qualification_track: Literal[
+        "symbol_specific", "cross_symbol_generalization"
+    ] = "symbol_specific",
 ) -> ResearchCandidateEvidence:
     try:
         selected, bound, error = _resolve_candidate_panel_binding(
-            project_id, job_id, ordinal, result_id, store, archives
+            project_id,
+            job_id,
+            ordinal,
+            result_id,
+            store,
+            archives,
+            qualification_track,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -3569,6 +3595,11 @@ def get_research_candidate_evidence(
             candidate_ordinal=ordinal,
             result_id=selected.result_id,
         )
+        if (
+            existing is not None
+            and existing.request.qualification_track != qualification_track
+        ):
+            existing = None
     job = _materialize_panel_robustness_job(existing) if existing else None
     return compose_candidate_evidence(
         result_id=selected.result_id,
@@ -3759,9 +3790,35 @@ def get_research_candidate_decision_view(
     holdout_store: SQLiteHoldoutPackageStore | None = Depends(
         candidate_holdout_package_store
     ),
+    qualification_track: Literal[
+        "symbol_specific", "cross_symbol_generalization"
+    ] = "symbol_specific",
 ) -> ResearchCandidateDecisionView:
     """Review the complete backend Search ledger with fail-closed evidence gates."""
+    if qualification_track not in {
+        "symbol_specific",
+        "cross_symbol_generalization",
+    }:
+        raise HTTPException(status_code=409, detail="Qualification track is missing or unsupported.")
     project = _project_or_404(project_id, store)
+    if project.references.candidate is not None:
+        stored_decision = _read_ticket60_immutable(
+            lambda: store.get_candidate_decision(
+                project_id, project.references.candidate
+            )
+        )
+        stored_payload = (
+            stored_decision.get("payload")
+            if isinstance(stored_decision, Mapping)
+            else None
+        )
+        if (
+            isinstance(stored_payload, Mapping)
+            and stored_payload.get("qualification_track")
+            in {"symbol_specific", "cross_symbol_generalization"}
+            and stored_payload.get("qualification_policy_id") == QUALIFICATION_POLICY_ID
+        ):
+            qualification_track = str(stored_payload["qualification_track"])
     job = (
         store.get_research_search_job(project.references.search)
         if project.references.search
@@ -3812,6 +3869,8 @@ def get_research_candidate_decision_view(
             project_id=project_id,
             project_revision=project.revision,
             search_family_identity="",
+            qualification_track=qualification_track,
+            qualification_policy_id=QUALIFICATION_POLICY_ID,
             ranking_policy={
                 "identity": RANKING_POLICY_IDENTITY,
                 "description": "Hard gates first, then best-return anchored 0.25 percentage-point equivalence groups with deterministic risk tie breakers; groups do not chain.",
@@ -3890,7 +3949,13 @@ def get_research_candidate_decision_view(
             derived_range = derived_range or ticket16.get("development_range_identity")
             try:
                 _, bound, error = _resolve_candidate_panel_binding(
-                    project_id, job.id, trial.ordinal, trial.result_id, store, archives
+                    project_id,
+                    job.id,
+                    trial.ordinal,
+                    trial.result_id,
+                    store,
+                    archives,
+                    qualification_track,
                 )
             except (
                 KeyError,
@@ -4001,6 +4066,7 @@ def get_research_candidate_decision_view(
                     "request_boundaries": request_boundaries,
                 },
                 exposure_ledger=exposure_ledger,
+                qualification_track=qualification_track,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -4207,11 +4273,15 @@ def get_research_candidate_decision_view(
         project_id=project_id,
         project_revision=project.revision,
         search_family_identity=job.identity.family,
+        qualification_track=qualification_track,
+        qualification_policy_id=QUALIFICATION_POLICY_ID,
         ranking_policy={
             "identity": RANKING_POLICY_IDENTITY,
             "description": "Hard gates first, then best-return anchored 0.25 percentage-point equivalence groups with deterministic risk tie breakers; groups do not chain.",
         },
         evidence_identities={
+            "qualification_track": qualification_track,
+            "qualification_policy_id": QUALIFICATION_POLICY_ID,
             "search_family": job.identity.family,
             "inspection_inventory_identity": (
                 exposure_ledger.snapshot_identity if exposure_ledger is not None else ""
@@ -4335,7 +4405,11 @@ def _revalidate_candidate_selection_snapshot(
 ) -> None:
     """Re-read all evidence inside the Studio writer transaction before selection."""
     view = get_research_candidate_decision_view(
-        project_id, store=store, archives=archives, holdout_store=None
+        project_id,
+        store=store,
+        archives=archives,
+        holdout_store=None,
+        qualification_track=str(payload.get("qualification_track") or ""),
     )
     selected = next(
         (
@@ -4379,13 +4453,18 @@ def _revalidate_candidate_handoff_snapshot(
     selected_candidate: Any,
     evidence_identities: dict[str, str],
     source: dict[str, str],
+    qualification_track: str,
     store: SqliteStudioRunStore,
     archives: StudioProductionPanelRepository,
     holdout_store: SQLiteHoldoutPackageStore | None,
 ) -> None:
     """Re-read source and evidence inside Studio CAS while Ticket103 remains locked."""
     view = get_research_candidate_decision_view(
-        project_id, store=store, archives=archives, holdout_store=holdout_store
+        project_id,
+        store=store,
+        archives=archives,
+        holdout_store=holdout_store,
+        qualification_track=qualification_track,
     )
     candidate_ref = selected_candidate.candidate.model_dump(mode="json")
     selected = next(
@@ -4409,6 +4488,7 @@ def _revalidate_candidate_handoff_snapshot(
         or selected.eligibility != "eligible"
         or view.selection is None
         or view.selection.id != selection_id
+        or view.qualification_track != qualification_track
         or resolved_ids != evidence_identities
         or current_source != source
         or not store._connection.in_transaction
@@ -4608,6 +4688,9 @@ def record_research_candidate_decision(
                 if (
                     payload.get("candidate") == body.candidate.model_dump(mode="json")
                     and payload.get("rationale") == body.rationale.strip()
+                    and payload.get("qualification_track") == body.qualification_track
+                    and payload.get("qualification_policy_id")
+                    == body.qualification_policy_id
                 ):
                     return ResearchCandidateSelectionRecord.model_validate(
                         {
@@ -4622,7 +4705,11 @@ def record_research_candidate_decision(
         if body.expected_revision != project.revision:
             raise HTTPException(status_code=409, detail="Stale project revision.")
         view = get_research_candidate_decision_view(
-            project_id, store=store, archives=archives, holdout_store=None
+            project_id,
+            store=store,
+            archives=archives,
+            holdout_store=None,
+            qualification_track=body.qualification_track,
         )
         requested = body.candidate.model_dump(mode="json")
         selected = next(
@@ -4645,6 +4732,8 @@ def record_research_candidate_decision(
             )
         payload = {
             "candidate": requested,
+            "qualification_track": body.qualification_track,
+            "qualification_policy_id": body.qualification_policy_id,
             "rationale": rationale,
             "ranking_policy_identity": view.ranking_policy["identity"],
             "evidence_identities": {
@@ -4667,7 +4756,7 @@ def record_research_candidate_decision(
             ],
         }
         decision_id = content_identity(
-            "research-candidate-decision/v1", {"project_id": project_id, **payload}
+            "research-candidate-decision/v2", {"project_id": project_id, **payload}
         )
         try:
             updated = apply_project_update(
@@ -4760,9 +4849,25 @@ def prepare_research_candidate_handoff(
         raise HTTPException(
             status_code=409, detail="The bound candidate decision record is missing."
         )
+    qualification_track = decision["payload"].get("qualification_track")
+    if (
+        qualification_track not in {"symbol_specific", "cross_symbol_generalization"}
+        or decision["payload"].get("qualification_policy_id")
+        != QUALIFICATION_POLICY_ID
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The candidate decision has no current qualification policy identity.",
+        )
     # Re-resolve the complete backend evidence immediately before preparation.
     view = get_research_candidate_decision_view(
-        project_id, store=store, archives=archives, holdout_store=holdout_store
+        project_id,
+        store=store,
+        archives=archives,
+        holdout_store=holdout_store,
+        qualification_track=str(
+            decision["payload"].get("qualification_track") or ""
+        ),
     )
     selection = decision["payload"]
     selected_ref = selection.get("candidate")
@@ -4909,6 +5014,9 @@ def prepare_research_candidate_handoff(
                     selected_candidate=selected,
                     evidence_identities=resolved_ids,
                     source=source,
+                    qualification_track=str(
+                        selection.get("qualification_track") or ""
+                    ),
                     store=store,
                     archives=archives,
                     holdout_store=holdout_store,
@@ -5062,10 +5170,19 @@ def submit_research_candidate_robustness_job(
     archives: StudioProductionPanelRepository = Depends(
         studio_production_panel_repository
     ),
+    qualification_track: Literal[
+        "symbol_specific", "cross_symbol_generalization"
+    ] = "symbol_specific",
 ) -> ResearchCandidateEvidence:
     try:
         selected, bound, error = _resolve_candidate_panel_binding(
-            project_id, job_id, ordinal, result_id, store, archives
+            project_id,
+            job_id,
+            ordinal,
+            result_id,
+            store,
+            archives,
+            qualification_track,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -5999,7 +6116,10 @@ def research_walk_forward_evidence(body: WalkForwardEvidenceBody) -> dict:
 @app.post("/api/research/panel-robustness-evidence")
 def research_panel_robustness_evidence(body: PanelRobustnessEvidenceBody) -> dict:
     """Return stable Ticket 17 panel/regime/adverse-execution evidence."""
-    return _guard(service.run_panel_robustness_evidence, body.base.to_spec())
+    base = body.base.to_spec()
+    base["qualification_track"] = body.qualification_track
+    base["qualification_policy_id"] = body.qualification_policy_id
+    return _guard(service.run_panel_robustness_evidence, base)
 
 
 @app.post(
@@ -6019,6 +6139,8 @@ def research_candidate_selection(
         ticket17_artifact=body.ticket17_artifact,
         dataset_identities=body.dataset_identities,
         fixed_assumptions=body.fixed_assumptions,
+        qualification_track=body.qualification_track,
+        qualification_policy_id=body.qualification_policy_id,
     )
 
 

@@ -14,6 +14,10 @@ from gridlab.research.candidate_selection import (
 )
 from gridlab.research.execution_identity import execution_configuration_identity
 from gridlab.research.methodology import development_search_binding_identity
+from gridlab.research.panel_robustness import (
+    QUALIFICATION_POLICY_ID,
+    required_hard_gate_manifest_for,
+)
 from gridlab.research.walk_forward import REQUIRED_HARD_GATE_MANIFEST
 from gridlab.research.development_holdout import (
     ROLLING_FOLDS,
@@ -107,6 +111,66 @@ def test_trial_enumeration_enforces_budget_and_marks_invalid_values() -> None:
     )
     assert "is not numeric" in " ".join(trials[1]["failure_reasons"])
     assert "is outside" in " ".join(trials[3]["failure_reasons"])
+
+
+def test_ticket135_symbol_specific_manifest_keeps_claim_and_own_symbol_gates() -> None:
+    symbol_specific = {
+        gate["name"]: gate
+        for gate in required_hard_gate_manifest_for("symbol_specific")
+    }
+    cross_symbol = {
+        gate["name"]: gate
+        for gate in required_hard_gate_manifest_for("cross_symbol_generalization")
+    }
+
+    optional_panel = {
+        "panel_breadth",
+        "independent_fold_local_panel_breadth",
+        "panel_regime_day_coverage",
+    }
+    assert optional_panel.isdisjoint(symbol_specific)
+    assert optional_panel.issubset(cross_symbol)
+    assert "selected_qualification_claim" in symbol_specific
+    assert "selected_qualification_claim" in cross_symbol
+    assert {
+        "positive_regime_cells",
+        "adverse_stress_settings",
+        "independent_fold_local_selection",
+        "computed_provenance",
+    }.issubset(symbol_specific)
+
+
+@pytest.mark.parametrize("claim_eligible", [True, False])
+def test_ticket135_selected_claim_gate_blocks_failed_rolling_expanding_claim(
+    claim_eligible: bool,
+) -> None:
+    descriptor = {
+        "name": "selected_qualification_claim",
+        "path": "methodology.qualification_claims",
+        "check": "selected_qualification_claim",
+    }
+    artifact = {
+        "qualification_track": "symbol_specific",
+        "qualification_policy_id": QUALIFICATION_POLICY_ID,
+        "provenance": {"required_gate_manifest": [descriptor]},
+        "methodology": {
+            "qualification_claims": {
+                "policy_id": QUALIFICATION_POLICY_ID,
+                "selected_track": "symbol_specific",
+                "symbol_specific": {"eligible": claim_eligible},
+            }
+        },
+    }
+
+    gates = _required_manifest_gates(
+        artifact,
+        source="ticket17",
+        manifest=(descriptor,),
+        qualification_track="symbol_specific",
+    )
+
+    assert gates[0]["passed"] is True
+    assert gates[1]["passed"] is claim_eligible
 
 
 def test_duplicate_and_failed_trials_are_retained() -> None:

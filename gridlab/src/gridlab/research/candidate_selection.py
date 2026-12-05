@@ -16,8 +16,10 @@ from typing import Any, Callable
 
 from gridlab.research.panel_robustness import (
     PANEL_SYMBOLS,
-    REQUIRED_HARD_GATE_MANIFEST as TICKET17_REQUIRED_HARD_GATES,
+    QUALIFICATION_POLICY_ID,
+    QUALIFICATION_TRACKS,
     REQUIRED_SECTIONS as TICKET17_REQUIRED_SECTIONS,
+    required_hard_gate_manifest_for,
 )
 from gridlab.research.execution_policy import (
     conservative_execution_policy,
@@ -348,6 +350,7 @@ def _required_manifest_gates(
     *,
     source: str,
     manifest: tuple[dict[str, Any], ...],
+    qualification_track: str | None = None,
 ) -> list[dict[str, Any]]:
     artifact = evidence if isinstance(evidence, dict) else {}
     provenance = artifact.get("provenance")
@@ -371,6 +374,28 @@ def _required_manifest_gates(
             passed = isinstance(value, dict) and value.get("passed") is True
         elif mode == "true":
             passed = value is True
+        elif mode == "qualification_policy_identity":
+            passed = (
+                artifact.get("qualification_track") in QUALIFICATION_TRACKS
+                and (
+                    qualification_track is None
+                    or artifact.get("qualification_track") == qualification_track
+                )
+                and artifact.get("qualification_policy_id") == QUALIFICATION_POLICY_ID
+            )
+        elif mode == "selected_qualification_claim":
+            claims = value if isinstance(value, dict) else {}
+            selected_track = qualification_track or artifact.get("qualification_track")
+            selected_claim = claims.get(selected_track)
+            passed = (
+                selected_track in QUALIFICATION_TRACKS
+                and artifact.get("qualification_track") == selected_track
+                and artifact.get("qualification_policy_id") == QUALIFICATION_POLICY_ID
+                and claims.get("policy_id") == QUALIFICATION_POLICY_ID
+                and claims.get("selected_track") == selected_track
+                and isinstance(selected_claim, dict)
+                and selected_claim.get("eligible") is True
+            )
         elif mode == "fields":
             expected_fields = descriptor.get("fields", {})
             passed = (
@@ -483,7 +508,9 @@ def _required_manifest_gates(
                 _fold_cycle_provenance_is_valid(fold) for fold in folds
             )
         elif mode == "independent_fold_local":
-            passed, detail = independent_fold_local_evidence(artifact)
+            passed, detail = independent_fold_local_evidence(
+                artifact, qualification_track=qualification_track
+            )
             gate_detail = f"{source} independent fold-local evidence: {detail}"
         gates.append(
             _gate(
@@ -637,10 +664,16 @@ def select_candidates(
     ticket17: dict[str, Any],
     dataset_identities: list[str],
     fixed_assumptions: dict[str, Any],
+    qualification_track: str = "symbol_specific",
+    qualification_policy_id: str = QUALIFICATION_POLICY_ID,
     evaluator: Callable[[dict[str, Any], int], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build the one stable candidate-selection artifact for development evidence."""
     execution_policy = conservative_execution_policy()
+    if qualification_track not in QUALIFICATION_TRACKS:
+        raise ValueError(f"unsupported qualification track: {qualification_track!r}")
+    if qualification_policy_id != QUALIFICATION_POLICY_ID:
+        raise ValueError(f"unsupported qualification policy: {qualification_policy_id!r}")
     ticket16 = ticket16 if isinstance(ticket16, dict) else {}
     ticket17 = ticket17 if isinstance(ticket17, dict) else {}
     development_base, data_window_contract = _development_input(base)
@@ -731,7 +764,8 @@ def select_candidates(
                 ticket16_evidence
             )
             ticket17_independent, ticket17_method_reason = independent_fold_local_evidence(
-                ticket17_evidence
+                ticket17_evidence,
+                qualification_track=qualification_track,
             )
             ticket17_search = _ticket17_development_search_binding(ticket17_evidence)
             ticket17_search_bound = source_search is not None and ticket17_search == source_search
@@ -848,7 +882,8 @@ def select_candidates(
                 _required_manifest_gates(
                     ticket17_evidence,
                     source="ticket17",
-                    manifest=TICKET17_REQUIRED_HARD_GATES,
+                    manifest=required_hard_gate_manifest_for(qualification_track),
+                    qualification_track=qualification_track,
                 )
             )
             ticket16_policy = (ticket16_evidence or {}).get("execution_policy")
@@ -934,6 +969,8 @@ def select_candidates(
             failed = [g["name"] for g in gates if not g["passed"]]
             trial.update(
                 {
+                    "qualification_track": qualification_track,
+                    "qualification_policy_id": qualification_policy_id,
                     "outcome": "GATE_FAILED" if failed else "ELIGIBLE",
                     "metrics": metrics,
                     "dsr": dsr,
@@ -1061,6 +1098,8 @@ def select_candidates(
         )
     artifact = {
         "schema": "candidate-selection-artifact/v1",
+        "qualification_track": qualification_track,
+        "qualification_policy_id": qualification_policy_id,
         "status": status,
         "development_only": bool(data_window_contract.get("development_only")),
         "holdout_exposed": bool(data_window_contract.get("holdout_exposed", True)),
@@ -1074,6 +1113,8 @@ def select_candidates(
                 else "not_independent_out_of_sample_evidence",
                 "eligible": upstream_independent,
                 "evidence_path": "ticket16_and_ticket17_rolling_primary",
+                "qualification_track": qualification_track,
+                "qualification_policy_id": qualification_policy_id,
                 "selection_exposed": False if upstream_independent else None,
                 "source_search": source_search,
                 "ticket16_artifact_id": independent_methodology.get("ticket16", {}).get(
@@ -1093,7 +1134,13 @@ def select_candidates(
         },
         "execution_policy": execution_policy,
         "selection_profile_identity": _identity(
-            {"approved": APPROVED_SEARCH_PARAMETERS, "bounds": DEFAULT_BOUNDS}, "search-profile/v1"
+            {
+                "approved": APPROVED_SEARCH_PARAMETERS,
+                "bounds": DEFAULT_BOUNDS,
+                "qualification_track": qualification_track,
+                "qualification_policy_id": qualification_policy_id,
+            },
+            "search-profile/v2",
         ),
         "trial_family_identity": family_id,
         "seed": seed,

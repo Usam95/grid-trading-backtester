@@ -105,6 +105,43 @@ def _review(draft, *, manual=()):
     }
 
 
+def _panel_job(
+    job_id="panel-job",
+    *,
+    symbols=("BTCEUR", "ETHEUR"),
+    track="symbol_specific",
+    policy_id="candidate-qualification-policy/v1",
+    binding=True,
+):
+    request = {
+        "qualification_track": track,
+        "qualification_policy_id": policy_id,
+        "candidate_binding": (
+            {
+                "candidate_configuration_identity": "config-a",
+                "result_id": "search-result-a",
+                "dataset_identity": "dataset-a",
+                "range_identity": "range-a",
+                "panel_execution_identity": "execution-a",
+            }
+            if binding
+            else None
+        ),
+    }
+    return {
+        "id": job_id,
+        "status": "COMPLETED",
+        "request": request,
+        "result_id": f"artifact-{job_id}",
+        "result": {
+            "identity": {"artifact_id": f"sealed-artifact-{job_id}"},
+            "panel": {
+                "symbol_results": [{"symbol": symbol} for symbol in symbols]
+            }
+        },
+    }
+
+
 def test_reviewed_manual_inventory_is_registerable_and_has_all_sources() -> None:
     store = _InventoryStore()
     initial = enumerate_performance_exposure_inventory(
@@ -139,6 +176,68 @@ def test_reviewed_manual_inventory_is_registerable_and_has_all_sources() -> None
     }
     assert reviewed.coverage.reviewer_identity == "operator@example.test"
     assert reviewed.records[0].inspection_id == "manual:archive-2023"
+
+
+def test_panel_inventory_projects_each_symbol_with_track_and_policy_identity() -> None:
+    store = _InventoryStore()
+    store.list_panel_robustness_jobs = lambda: [
+        _panel_job("panel-a", symbols=("ETHEUR", "BTCEUR")),
+        _panel_job(
+            "panel-b",
+            symbols=("BTCEUR", "ETHEUR"),
+            track="cross_symbol_generalization",
+        ),
+    ]
+
+    draft = enumerate_performance_exposure_inventory(
+        store, project_id="project-a", family_identity="family-a"
+    )
+    panel_records = [row for row in draft.records if row.inspection_id.startswith("panel:")]
+
+    assert len(panel_records) == 4
+    assert {row.inspection_id.split(":")[2] for row in panel_records} == {
+        "BTCEUR",
+        "ETHEUR",
+    }
+    assert len({row.result_identity for row in panel_records}) == 4
+    assert any(
+        "artifact:sealed-artifact-panel-a" in row.source_identities
+        for row in panel_records
+    )
+    assert any("qualification_track:symbol_specific" in row.source_identities for row in panel_records)
+    assert any(
+        "qualification_track:cross_symbol_generalization" in row.source_identities
+        for row in panel_records
+    )
+    assert all(
+        "qualification_policy_id:candidate-qualification-policy/v1"
+        in row.source_identities
+        for row in panel_records
+    )
+
+
+def test_panel_inventory_missing_track_or_binding_blocks_complete_review() -> None:
+    store = _InventoryStore()
+    store.list_panel_robustness_jobs = lambda: [
+        _panel_job("panel-missing-track", track=None),
+        _panel_job("panel-unbound", binding=False),
+    ]
+
+    draft = enumerate_performance_exposure_inventory(
+        store, project_id="project-a", family_identity="family-a"
+    )
+    panel_records = [row for row in draft.records if row.inspection_id.startswith("panel:")]
+    reviewed = enumerate_performance_exposure_inventory(
+        store,
+        project_id="project-a",
+        family_identity="family-a",
+        reviewed_manifest=_review(draft),
+    )
+
+    assert len(panel_records) == 2
+    assert all(row.state == "unknown" for row in panel_records)
+    assert not reviewed.complete
+    assert reviewed.coverage.unresolved_source_count > 0
 
 
 def test_reviewed_inventory_rejects_subset_stale_identity_and_manual_deletion() -> None:

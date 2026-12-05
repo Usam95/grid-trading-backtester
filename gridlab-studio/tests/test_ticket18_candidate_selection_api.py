@@ -33,6 +33,8 @@ def test_ticket18_route_is_typed_and_backend_owned() -> None:
     assert operation["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/CandidateSelectionBody")
     payload = TestClient(app).post("/api/research/candidate-selection", json={"search_space": {"grid.levels": [8]}, "trial_budget": 1}).json()
     assert payload["schema"] == "candidate-selection-artifact/v1"
+    assert payload["qualification_track"] == "symbol_specific"
+    assert payload["qualification_policy_id"] == "candidate-qualification-policy/v1"
     assert payload["development_only"] is False
     assert payload["holdout_exposed"] is True
     assert payload["data_window_contract"]["status"] == "UNVERIFIED"

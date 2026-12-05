@@ -1930,6 +1930,16 @@ export interface components {
              * @constant
              */
             promotion_allowed: false;
+            /**
+             * Qualification Policy Id
+             * @constant
+             */
+            qualification_policy_id: "candidate-qualification-policy/v1";
+            /**
+             * Qualification Track
+             * @enum {string}
+             */
+            qualification_track: "symbol_specific" | "cross_symbol_generalization";
             /** Recommended Candidate */
             recommended_candidate: {
                 [key: string]: unknown;
@@ -1981,6 +1991,18 @@ export interface components {
             fixed_assumptions?: {
                 [key: string]: unknown;
             };
+            /**
+             * Qualification Policy Id
+             * @default candidate-qualification-policy/v1
+             * @constant
+             */
+            qualification_policy_id: "candidate-qualification-policy/v1";
+            /**
+             * Qualification Track
+             * @default symbol_specific
+             * @enum {string}
+             */
+            qualification_track: "symbol_specific" | "cross_symbol_generalization";
             /** Search Space */
             search_space?: {
                 [key: string]: unknown[];
@@ -5202,6 +5224,18 @@ export interface components {
             producer_identity: string;
             /** Project Id */
             project_id: string;
+            /**
+             * Qualification Policy Id
+             * @default candidate-qualification-policy/v1
+             * @constant
+             */
+            qualification_policy_id: "candidate-qualification-policy/v1";
+            /**
+             * Qualification Track
+             * @default symbol_specific
+             * @enum {string}
+             */
+            qualification_track: "symbol_specific" | "cross_symbol_generalization";
             /** Range Identity */
             range_identity: string;
             /** Result Id */
@@ -5213,6 +5247,18 @@ export interface components {
          */
         PanelRobustnessEvidenceBody: {
             base?: components["schemas"]["BacktestRequest"];
+            /**
+             * Qualification Policy Id
+             * @default candidate-qualification-policy/v1
+             * @constant
+             */
+            qualification_policy_id: "candidate-qualification-policy/v1";
+            /**
+             * Qualification Track
+             * @default symbol_specific
+             * @enum {string}
+             */
+            qualification_track: "symbol_specific" | "cross_symbol_generalization";
         };
         /**
          * PanelRobustnessFoldSelectionContract
@@ -5375,6 +5421,18 @@ export interface components {
              * Format: date-time
              */
             end: string;
+            /**
+             * Qualification Policy Id
+             * @default candidate-qualification-policy/v1
+             * @constant
+             */
+            qualification_policy_id: "candidate-qualification-policy/v1";
+            /**
+             * Qualification Track
+             * @default symbol_specific
+             * @enum {string}
+             */
+            qualification_track: "symbol_specific" | "cross_symbol_generalization";
             /**
              * Start
              * Format: date-time
@@ -6720,6 +6778,18 @@ export interface components {
             candidate: components["schemas"]["ResearchCandidateDecisionReference"];
             /** Expected Revision */
             expected_revision: number;
+            /**
+             * Qualification Policy Id
+             * @default candidate-qualification-policy/v1
+             * @constant
+             */
+            qualification_policy_id: "candidate-qualification-policy/v1";
+            /**
+             * Qualification Track
+             * @default symbol_specific
+             * @enum {string}
+             */
+            qualification_track: "symbol_specific" | "cross_symbol_generalization";
             /** Rationale */
             rationale: string;
         };
@@ -6736,6 +6806,17 @@ export interface components {
             project_id: string;
             /** Project Revision */
             project_revision: number;
+            /**
+             * Qualification Policy Id
+             * @default candidate-qualification-policy/v1
+             */
+            qualification_policy_id: string;
+            /**
+             * Qualification Track
+             * @default symbol_specific
+             * @enum {string}
+             */
+            qualification_track: "symbol_specific" | "cross_symbol_generalization";
             /** Ranking Policy */
             ranking_policy: {
                 [key: string]: string;
@@ -6940,6 +7021,10 @@ export interface components {
             progress?: number | null;
             /** Provenance Kind */
             provenance_kind?: string | null;
+            /** Qualification Policy Id */
+            qualification_policy_id?: string | null;
+            /** Qualification Track */
+            qualification_track?: ("symbol_specific" | "cross_symbol_generalization") | null;
             /** Reason */
             reason: string;
             /** Regime Cells */
@@ -6985,6 +7070,10 @@ export interface components {
             };
             /** Id */
             id: string;
+            /** Qualification Policy Id */
+            qualification_policy_id?: string | null;
+            /** Qualification Track */
+            qualification_track?: ("symbol_specific" | "cross_symbol_generalization") | null;
             /** Ranking Policy Identity */
             ranking_policy_identity: string;
             /** Rationale */
@@ -11984,7 +12073,9 @@ export interface operations {
     };
     get_research_candidate_decision_view_api_studio_research_projects__project_id__candidates_get: {
         parameters: {
-            query?: never;
+            query?: {
+                qualification_track?: "symbol_specific" | "cross_symbol_generalization";
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -12547,6 +12638,7 @@ export interface operations {
         parameters: {
             query?: {
                 result_id?: string | null;
+                qualification_track?: "symbol_specific" | "cross_symbol_generalization";
             };
             header?: {
                 authorization?: string | null;
@@ -12584,6 +12676,7 @@ export interface operations {
         parameters: {
             query?: {
                 result_id?: string | null;
+                qualification_track?: "symbol_specific" | "cross_symbol_generalization";
             };
             header?: {
                 authorization?: string | null;

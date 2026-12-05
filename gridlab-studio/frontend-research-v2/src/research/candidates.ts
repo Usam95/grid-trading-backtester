@@ -9,6 +9,10 @@ export type CandidateReference = {
   result_id: string;
 };
 
+export type QualificationTrack =
+  | "symbol_specific"
+  | "cross_symbol_generalization";
+
 export type CandidateDecisionGate = {
   id: string;
   label: string;
@@ -51,6 +55,8 @@ export type CandidateSelectionRecord = {
   candidate: CandidateReference;
   rationale: string;
   recorded_at: string;
+  qualification_track?: QualificationTrack | null;
+  qualification_policy_id?: string | null;
   ranking_policy_identity: string;
   evidence_identities: Record<string, string>;
   alternatives: CandidateDecisionAlternative[];
@@ -68,6 +74,8 @@ export type ResearchCandidateDecisionView = {
   project_id: string;
   project_revision: number;
   search_family_identity: string;
+  qualification_track: QualificationTrack;
+  qualification_policy_id: string;
   ranking_policy: { identity: string; description: string };
   evidence_identities: Record<string, string>;
   candidates: CandidateDecisionCandidate[];
@@ -82,6 +90,8 @@ export type ResearchCandidateDecisionView = {
 export type RecordCandidateDecisionRequest = {
   expected_revision: number;
   candidate: CandidateReference;
+  qualification_track: QualificationTrack;
+  qualification_policy_id: string;
   rationale: string;
 };
 
@@ -91,7 +101,10 @@ export type PrepareCandidateHandoffRequest = {
 };
 
 export interface ResearchCandidatesPort {
-  getCandidateDecisionView(projectId: string): Promise<ResearchCandidateDecisionView>;
+  getCandidateDecisionView(
+    projectId: string,
+    qualificationTrack?: QualificationTrack,
+  ): Promise<ResearchCandidateDecisionView>;
   recordCandidateDecision(
     projectId: string,
     request: RecordCandidateDecisionRequest,

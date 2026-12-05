@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type {
   CandidateDecisionCandidate,
   CandidateReference,
+  QualificationTrack,
   ResearchCandidateDecisionView,
   ResearchCandidatesPort,
 } from "../research/candidates";
@@ -40,16 +41,20 @@ export function CandidatesWorkspace({
   const [rationale, setRationale] = useState("");
   const [candidateKey, setCandidateKey] = useState("");
   const [busy, setBusy] = useState(false);
+  const [qualificationTrack, setQualificationTrack] = useState<QualificationTrack>("symbol_specific");
 
   const load = useCallback(async () => {
     setState("loading");
     setLoadError(undefined);
     try {
-      const current = await port.getCandidateDecisionView(projectId);
+      const current = await port.getCandidateDecisionView(projectId, qualificationTrack);
       if (current.project_id !== projectId) {
         throw new Error("The backend returned a candidate decision for a different project.");
       }
       setView(current);
+      if (current.qualification_track !== qualificationTrack) {
+        setQualificationTrack(current.qualification_track);
+      }
       setState("ready");
       setCandidateKey("");
       setRationale("");
@@ -57,14 +62,20 @@ export function CandidatesWorkspace({
       setLoadError(errorText(reason));
       setState("error");
     }
-  }, [port, projectId]);
+  }, [port, projectId, qualificationTrack]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   const submitDecision = async () => {
-    if (!view || !candidateKey || !rationale.trim() || view.selection) return;
+    if (
+      !view ||
+      !candidateKey ||
+      !rationale.trim() ||
+      view.selection ||
+      view.qualification_track !== qualificationTrack
+    ) return;
     const candidate = view.candidates.find(
       (item) => referenceKey(item.candidate) === candidateKey && item.eligibility === "eligible",
     );
@@ -76,6 +87,8 @@ export function CandidatesWorkspace({
       await port.recordCandidateDecision(projectId, {
         expected_revision: view.project_revision,
         candidate: candidate.candidate,
+        qualification_track: qualificationTrack,
+        qualification_policy_id: view.qualification_policy_id,
         rationale: rationale.trim(),
       });
       await load();
@@ -136,6 +149,8 @@ export function CandidatesWorkspace({
         <h2 id="candidate-family-heading">Search family and decision policy</h2>
         <dl className="kv">
           <div><dt>Search family identity</dt><dd className="tnum">{view.search_family_identity}</dd></div>
+          <div><dt>Qualification claim</dt><dd>{view.qualification_track.replaceAll("_", " ")}</dd></div>
+          <div><dt>Qualification policy</dt><dd className="tnum">{view.qualification_policy_id}</dd></div>
           <div><dt>Ranking policy identity</dt><dd className="tnum">{view.ranking_policy.identity}</dd></div>
           <div><dt>Policy</dt><dd>{view.ranking_policy.description}</dd></div>
         </dl>
@@ -191,6 +206,20 @@ export function CandidatesWorkspace({
         <form className="card candidate-decision-form" onSubmit={(event) => { event.preventDefault(); void submitDecision(); }}>
           <h2>Record your decision</h2>
           <p>Choose an eligible candidate above and explain why it is selected. This creates a durable decision record; it does not qualify or activate a strategy.</p>
+          <label htmlFor="qualification-track">Qualification claim</label>
+          <select
+            id="qualification-track"
+            value={qualificationTrack}
+            onChange={(event) => setQualificationTrack(event.target.value as QualificationTrack)}
+            disabled={busy}
+            aria-describedby="qualification-track-help"
+          >
+            <option value="symbol_specific">Symbol-specific qualification</option>
+            <option value="cross_symbol_generalization">Cross-symbol generalization</option>
+          </select>
+          <p id="qualification-track-help" className="muted">
+            Symbol-specific requires this symbol's own evidence. Cross-symbol generalization also requires the declared panel breadth. Both retain correctness, provenance, execution safety, sensitivity, and family-exposure gates.
+          </p>
           <label htmlFor="candidate-rationale">Decision rationale</label>
           <textarea
             id="candidate-rationale"
@@ -202,7 +231,7 @@ export function CandidatesWorkspace({
             aria-describedby="candidate-rationale-help"
           />
           <p id="candidate-rationale-help" className="muted">Explain the decision using the evidence shown above.</p>
-          <button type="submit" className="button button--primary" disabled={busy || !candidateKey || !rationale.trim()}>
+          <button type="submit" className="button button--primary" disabled={busy || view.qualification_track !== qualificationTrack || !candidateKey || !rationale.trim()}>
             {busy ? "Saving decision…" : "Record candidate decision"}
           </button>
         </form>

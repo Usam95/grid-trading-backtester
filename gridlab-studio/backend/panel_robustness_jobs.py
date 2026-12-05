@@ -52,6 +52,7 @@ RESAMPLING_CONTRACT_KIND = "production-panel-resampling/v3"
 RESAMPLING_ALGORITHM = "ohlcv_utc_bucket_aggregation"
 RESAMPLING_ALGORITHM_VERSION = "v2"
 CANDIDATE_CALENDAR_POLICY = "latest-maximum-canonical-breadth-analysis-calendar/v3"
+QUALIFICATION_POLICY_ID = "candidate-qualification-policy/v1"
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,8 @@ class ResolvedPanelRobustnessExecution:
     window_end: datetime
     resampling_contract: dict[str, Any]
     symbols: tuple[ResolvedPanelSymbol, ...]
+    qualification_track: str = "symbol_specific"
+    qualification_policy_id: str = QUALIFICATION_POLICY_ID
 
     @property
     def development_end(self) -> datetime:
@@ -437,6 +440,8 @@ def _resolve_candidate_calendar(
         window_end=window_end,
         resampling_contract=contract,
         symbols=tuple(resolved_symbols),
+        qualification_track=request.qualification_track,
+        qualification_policy_id=request.qualification_policy_id,
     )
 
 
@@ -621,6 +626,8 @@ def resolve_panel_robustness_request(
         window_end=window_end,
         resampling_contract=contract,
         symbols=tuple(resolved_symbols),
+        qualification_track=request.qualification_track,
+        qualification_policy_id=request.qualification_policy_id,
     )
 
 
@@ -673,6 +680,8 @@ def identity_for(
         "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
         "evaluation_symbols": list(resolved.evaluation_symbols),
         "producer": PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+        "qualification_track": resolved.qualification_track,
+        "qualification_policy_id": resolved.qualification_policy_id,
         "evidence_policy": {
             "ticket17_schema": TICKET17_EVIDENCE_SCHEMA,
             "concentration_schema": TICKET17_CONCENTRATION_EVIDENCE_SCHEMA,
@@ -703,8 +712,8 @@ def identity_for(
         # Unbound requests keep their pre-existing identity; a bound request is
         # reusable only for this exact candidate, engine, dataset, and producer.
         request_payload["candidate_binding"] = candidate_binding.model_dump(mode="json")
-    request = content_identity("panel-robustness-request/v3", request_payload)
-    cache_key = content_identity("panel-robustness-cache/v3", {"request": request})
+    request = content_identity("panel-robustness-request/v4", request_payload)
+    cache_key = content_identity("panel-robustness-cache/v4", {"request": request})
     proposed_dataset = next(
         (
             item.dataset_id

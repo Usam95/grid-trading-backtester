@@ -12,6 +12,7 @@ import type {
   ResearchResultsPort,
   ResearchSelectedResult,
   Ticket16CandidateEvidenceJob,
+  QualificationTrack,
 } from "../research/port";
 import { ProjectError } from "../research/port";
 import { AuditRecordLink, EvidenceAuditRecords as ProjectedEvidenceAuditRecords } from "./CandidateEvidenceAudit";
@@ -102,6 +103,7 @@ export function ResultsWorkspace({
   const [evidenceErrorIdentity, setEvidenceErrorIdentity] = useState<string>();
   const [evidenceBusy, setEvidenceBusy] = useState(false);
   const [evidenceReload, setEvidenceReload] = useState(0);
+  const [qualificationTrack, setQualificationTrack] = useState<QualificationTrack>("symbol_specific");
   const [ticket16Job, setTicket16Job] = useState<Ticket16CandidateEvidenceJob>();
   const [ticket16Error, setTicket16Error] = useState<string>();
   const [ticket16Busy, setTicket16Busy] = useState(false);
@@ -352,7 +354,7 @@ export function ResultsWorkspace({
 
   const searchSelection = selection?.kind === "search_candidate" ? selection : undefined;
   const evidenceIdentityKey = searchSelection
-    ? JSON.stringify([project.id, searchSelection.jobId, searchSelection.ordinal, searchSelection.resultId])
+    ? JSON.stringify([project.id, searchSelection.jobId, searchSelection.ordinal, searchSelection.resultId, qualificationTrack])
     : undefined;
   const displayedEvidenceError = evidenceErrorIdentity === evidenceIdentityKey ? evidenceError : undefined;
   const ticket16JobMatchesSelection = useCallback((value: Ticket16CandidateEvidenceJob | undefined) => Boolean(
@@ -373,7 +375,8 @@ export function ResultsWorkspace({
     evidence.project_id === project.id &&
     evidence.job_id === searchSelection.jobId &&
     evidence.candidate_ordinal === searchSelection.ordinal &&
-    evidence.result_id === searchSelection.resultId
+    evidence.result_id === searchSelection.resultId &&
+    evidence.robustness.qualification_track === qualificationTrack
     ? evidence
     : undefined;
   useEffect(() => {
@@ -395,6 +398,7 @@ export function ResultsWorkspace({
       searchSelection.jobId,
       searchSelection.ordinal,
       searchSelection.resultId,
+      qualificationTrack,
     ).then((value) => {
       if (cancelled || generation !== evidenceRequestGeneration.current) return;
       if (
@@ -419,7 +423,7 @@ export function ResultsWorkspace({
       cancelled = true;
       if (generation === evidenceRequestGeneration.current) evidenceRequestGeneration.current += 1;
     };
-  }, [needsEvidence, port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, evidenceIdentityKey, evidenceReload]);
+  }, [needsEvidence, port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, qualificationTrack, evidenceIdentityKey, evidenceReload]);
 
   useEffect(() => {
     ticket16RequestGeneration.current += 1;
@@ -557,6 +561,7 @@ export function ResultsWorkspace({
         searchSelection.jobId,
         searchSelection.ordinal,
         searchSelection.resultId,
+        qualificationTrack,
       );
       if (generation !== evidenceRequestGeneration.current) return;
       if (
@@ -576,7 +581,7 @@ export function ResultsWorkspace({
     } finally {
       if (generation === evidenceRequestGeneration.current) setEvidenceBusy(false);
     }
-  }, [port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, evidenceIdentityKey]);
+  }, [port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, qualificationTrack, evidenceIdentityKey]);
 
   if (state === "loading") {
     return (
@@ -631,6 +636,8 @@ export function ResultsWorkspace({
         evidence={displayedEvidence}
         evidenceError={displayedEvidenceError}
         evidenceBusy={evidenceBusy}
+        qualificationTrack={qualificationTrack}
+        onQualificationTrackChange={setQualificationTrack}
         onSubmitRobustness={submitRobustness}
         onRefreshEvidence={() => setEvidenceReload((value) => value + 1)}
         ticket16Available={Boolean(searchSelection)}
@@ -883,6 +890,8 @@ function SelectedResultView({
   evidence,
   evidenceError,
   evidenceBusy,
+  qualificationTrack,
+  onQualificationTrackChange,
   onSubmitRobustness,
   onRefreshEvidence,
   ticket16Available,
@@ -909,6 +918,8 @@ function SelectedResultView({
   evidence?: ResearchCandidateEvidence;
   evidenceError?: string;
   evidenceBusy: boolean;
+  qualificationTrack: QualificationTrack;
+  onQualificationTrackChange: (track: QualificationTrack) => void;
   onSubmitRobustness: () => void;
   onRefreshEvidence: () => void;
   ticket16Available: boolean;
@@ -1028,6 +1039,8 @@ function SelectedResultView({
           evidence={evidence}
           error={evidenceError}
           busy={evidenceBusy}
+          qualificationTrack={qualificationTrack}
+          onQualificationTrackChange={onQualificationTrackChange}
           onSubmit={onSubmitRobustness}
           onRefresh={onRefreshEvidence}
           auditHref={auditHref}
@@ -1454,6 +1467,8 @@ function RobustnessEvidence({
   evidence,
   error,
   busy,
+  qualificationTrack,
+  onQualificationTrackChange,
   onSubmit,
   onRefresh,
   auditHref,
@@ -1461,14 +1476,35 @@ function RobustnessEvidence({
   evidence?: ResearchCandidateEvidence;
   error?: string;
   busy: boolean;
+  qualificationTrack: QualificationTrack;
+  onQualificationTrackChange: (track: QualificationTrack) => void;
   onSubmit: () => void;
   onRefresh: () => void;
   auditHref: (key: string) => string;
 }) {
+  const qualificationSelector = (
+    <div className="field-group">
+      <label htmlFor="ticket17-qualification-track">Qualification claim</label>
+      <select
+        id="ticket17-qualification-track"
+        value={qualificationTrack}
+        onChange={(event) => onQualificationTrackChange(event.target.value as QualificationTrack)}
+        disabled={busy}
+        aria-describedby="ticket17-qualification-track-help"
+      >
+        <option value="symbol_specific">Symbol-specific qualification</option>
+        <option value="cross_symbol_generalization">Cross-symbol generalization</option>
+      </select>
+      <p id="ticket17-qualification-track-help" className="muted">
+        Symbol-specific uses this symbol's own evidence. Cross-symbol generalization also requires panel breadth and describes the selection procedure, not one unchanged configuration.
+      </p>
+    </div>
+  );
   if (!evidence) {
     return (
       <section id="result-section-robustness" className="result-section card" aria-labelledby="result-robustness-heading">
         <h3 id="result-robustness-heading">Robustness</h3>
+        {qualificationSelector}
         {error ? <EvidenceNotice error={error} /> : <p role="status" className="muted">Loading the Ticket 17 evidence bound to this candidate…</p>}
       </section>
     );
@@ -1492,6 +1528,7 @@ function RobustnessEvidence({
   return (
     <section id="result-section-robustness" className={`result-section card result-section--${robustness.status}`} aria-labelledby="result-robustness-heading">
       <h3 id="result-robustness-heading">Robustness</h3>
+      {qualificationSelector}
       <p className="result-section__status">{ROBUSTNESS_STATUS_LABEL[robustness.status] ?? robustness.status}</p>
       <p>{robustness.reason}</p>
       <EvidenceNotice error={error} />

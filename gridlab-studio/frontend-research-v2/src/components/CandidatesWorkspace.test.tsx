@@ -13,6 +13,8 @@ const initialView: ResearchCandidateDecisionView = {
   project_id: "project-60",
   project_revision: 9,
   search_family_identity: "family-60-exact",
+  qualification_track: "symbol_specific",
+  qualification_policy_id: "candidate-qualification-policy/v1",
   ranking_policy: { identity: "ranking-policy-v1", description: "Backend hard gates followed by deterministic lexicographic criteria." },
   evidence_identities: { benchmark: "benchmark-60", walk_forward: "walk-forward-60", panel: "panel-60", adverse_execution: "adverse-60", invariants: "invariants-60" },
   // Deliberately use a non-ordinal order to prove that the UI preserves the
@@ -139,6 +141,8 @@ describe("CandidatesWorkspace", () => {
     expect(port.calls.decision).toHaveBeenCalledWith("project-60", {
       expected_revision: 9,
       candidate: { job_id: "search-60", candidate_ordinal: 2, result_id: "result-2" },
+      qualification_track: "symbol_specific",
+      qualification_policy_id: "candidate-qualification-policy/v1",
       rationale: "Stable neighborhood and complete evidence for the intended review.",
     });
     expect(screen.getByText("selection-60")).toBeTruthy();
@@ -166,7 +170,10 @@ describe("CandidatesWorkspace", () => {
     expect(await screen.findByRole("heading", { name: "Recorded candidate decision" })).toBeTruthy();
     expect(screen.getByText("Stable neighborhood and complete evidence for the intended review.")).toBeTruthy();
     expect(screen.getByText("selection-60")).toBeTruthy();
-    expect(port.getCandidateDecisionView).toHaveBeenCalledWith("project-60");
+    expect(port.getCandidateDecisionView).toHaveBeenCalledWith(
+      "project-60",
+      "symbol_specific",
+    );
   });
 
   it("prepares an eligible immutable manifest without implying qualification or runtime authority", async () => {

@@ -673,6 +673,24 @@ def _candidate_handoff_artifacts(
         source_start=development_start,
         search_request_identity=search_request_identity,
     )
+    ticket17["qualification_track"] = "symbol_specific"
+    ticket17["qualification_policy_id"] = "candidate-qualification-policy/v1"
+    ticket17["methodology"]["qualification_claims"] = {
+        "policy_id": "candidate-qualification-policy/v1",
+        "selected_track": "symbol_specific",
+        "symbol_specific": {
+            "proposed_symbol": "BTCEUR",
+            "independent_fold_local": True,
+            "rolling_and_expanding_economics": True,
+            "eligible": True,
+        },
+        "cross_symbol_generalization": {
+            "eligible": ticket17["methodology"]["panel_candidate_eligibility"][
+                "passed"
+            ]
+        },
+    }
+    _reseal_ticket17(ticket17)
     ticket17_id = ticket17["identity"]["artifact_id"]
     source_search = ticket17["methodology"]["development_search"]
     source_search_identity = development_search_binding_identity(source_search)
@@ -680,6 +698,8 @@ def _candidate_handoff_artifacts(
     finalist = {
         "outcome": "ELIGIBLE",
         "failure_reasons": [],
+        "qualification_track": "symbol_specific",
+        "qualification_policy_id": "candidate-qualification-policy/v1",
         "execution_configuration_identity": configuration_id,
         "methodology": {
             "independent_oos_evidence": {
@@ -702,6 +722,8 @@ def _candidate_handoff_artifacts(
     }
     selection = {
         "schema": "candidate-selection-artifact/v1",
+        "qualification_track": "symbol_specific",
+        "qualification_policy_id": "candidate-qualification-policy/v1",
         "status": "ELIGIBLE_FOR_TICKET_20_HANDOFF",
         "ticket20_handoff_eligible": True,
         "development_only": True,
@@ -768,6 +790,24 @@ def _rebind_selection_to_ticket17(selection: dict, ticket17_artifact_id: str) ->
     payload = {key: value for key, value in selection.items() if key != "identity"}
     selection["identity"]["artifact_id"] = _content_identity(
         "candidate-selection/v1:sha256", payload
+    )
+
+
+def _set_handoff_qualification_track(
+    ticket17: dict, selection: dict, qualification_track: str
+) -> None:
+    ticket17["qualification_track"] = qualification_track
+    ticket17["methodology"]["qualification_claims"][
+        "selected_track"
+    ] = qualification_track
+    selection["qualification_track"] = qualification_track
+    selection["recommended_candidate"]["qualification_track"] = qualification_track
+    selection["recommended_candidate"]["qualification_policy_id"] = (
+        "candidate-qualification-policy/v1"
+    )
+    _reseal_ticket17(ticket17)
+    _rebind_selection_to_ticket17(
+        selection, ticket17["identity"]["artifact_id"]
     )
 
 
@@ -997,6 +1037,104 @@ def test_ticket20_rejects_misclassified_ticket18_finalist_methodology() -> None:
             ticket17_artifact=ticket17,
             candidate_selection_artifact=selection,
             execution_identities=execution_identities,
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("qualification_track", None),
+        ("qualification_track", "unsupported"),
+        ("qualification_policy_id", None),
+        ("qualification_policy_id", "candidate-qualification-policy/v2"),
+    ],
+)
+def test_ticket20_rejects_missing_or_mismatched_finalist_qualification_identity(
+    field: str, value: str | None
+) -> None:
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts()
+    finalist = selection["recommended_candidate"]
+    if value is None:
+        finalist.pop(field)
+    else:
+        finalist[field] = value
+    payload = {key: value for key, value in selection.items() if key != "identity"}
+    selection["identity"]["artifact_id"] = _content_identity(
+        "candidate-selection/v1:sha256", payload
+    )
+
+    with pytest.raises(ValueError, match="finalist qualification"):
+        HoldoutFreeze.from_candidate_handoff(
+            ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
+            candidate_selection_artifact=selection,
+            execution_identities=execution_identities,
+        )
+
+
+@pytest.mark.parametrize("track", ["symbol_specific", "cross_symbol_generalization"])
+def test_ticket20_freeze_identity_binds_selected_qualification_track(track: str) -> None:
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts(
+        holdout_start="2030-01-01T00:00:00Z",
+        holdout_end="2030-11-01T00:00:00Z",
+    )
+    _set_handoff_qualification_track(ticket17, selection, track)
+
+    frozen = HoldoutFreeze.from_candidate_handoff(
+        ticket16_artifact=ticket16,
+        ticket17_artifact=ticket17,
+        candidate_selection_artifact=selection,
+        execution_identities=execution_identities,
+        exposure_snapshot=synthetic_reviewed_exposure_snapshot(),
+    )
+
+    assert frozen.identities["qualification_track"] == track
+    assert frozen.identities["qualification_policy_id"] == "candidate-qualification-policy/v1"
+
+
+def test_ticket20_symbol_specific_handoff_does_not_require_optional_panel_breadth() -> None:
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts(
+        holdout_start="2030-01-01T00:00:00Z",
+        holdout_end="2030-11-01T00:00:00Z",
+    )
+    ticket17["methodology"]["panel_candidate_eligibility"]["passed"] = False
+    ticket17["methodology"]["qualification_claims"][
+        "cross_symbol_generalization"
+    ]["eligible"] = False
+    _reseal_ticket17(ticket17)
+    _rebind_selection_to_ticket17(
+        selection, ticket17["identity"]["artifact_id"]
+    )
+
+    frozen = HoldoutFreeze.from_candidate_handoff(
+        ticket16_artifact=ticket16,
+        ticket17_artifact=ticket17,
+        candidate_selection_artifact=selection,
+        execution_identities=execution_identities,
+        exposure_snapshot=synthetic_reviewed_exposure_snapshot(),
+    )
+
+    assert frozen.identities["qualification_track"] == "symbol_specific"
+
+
+def test_ticket20_cross_symbol_handoff_requires_panel_breadth() -> None:
+    ticket16, ticket17, selection, execution_identities = _candidate_handoff_artifacts(
+        holdout_start="2030-01-01T00:00:00Z",
+        holdout_end="2030-11-01T00:00:00Z",
+    )
+    ticket17["methodology"]["panel_candidate_eligibility"]["passed"] = False
+    ticket17["methodology"]["qualification_claims"][
+        "cross_symbol_generalization"
+    ]["eligible"] = False
+    _set_handoff_qualification_track(ticket17, selection, "cross_symbol_generalization")
+
+    with pytest.raises(ValueError, match="Ticket 17 handoff evidence is not independent"):
+        HoldoutFreeze.from_candidate_handoff(
+            ticket16_artifact=ticket16,
+            ticket17_artifact=ticket17,
+            candidate_selection_artifact=selection,
+            execution_identities=execution_identities,
+            exposure_snapshot=synthetic_reviewed_exposure_snapshot(),
         )
 
 

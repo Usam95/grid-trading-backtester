@@ -840,6 +840,19 @@
             "title": "Promotion Allowed",
             "type": "boolean"
           },
+          "qualification_policy_id": {
+            "const": "candidate-qualification-policy/v1",
+            "title": "Qualification Policy Id",
+            "type": "string"
+          },
+          "qualification_track": {
+            "enum": [
+              "symbol_specific",
+              "cross_symbol_generalization"
+            ],
+            "title": "Qualification Track",
+            "type": "string"
+          },
           "recommended_candidate": {
             "anyOf": [
               {
@@ -925,6 +938,8 @@
         },
         "required": [
           "schema",
+          "qualification_track",
+          "qualification_policy_id",
           "status",
           "development_only",
           "holdout_exposed",
@@ -967,6 +982,21 @@
             "additionalProperties": true,
             "title": "Fixed Assumptions",
             "type": "object"
+          },
+          "qualification_policy_id": {
+            "const": "candidate-qualification-policy/v1",
+            "default": "candidate-qualification-policy/v1",
+            "title": "Qualification Policy Id",
+            "type": "string"
+          },
+          "qualification_track": {
+            "default": "symbol_specific",
+            "enum": [
+              "symbol_specific",
+              "cross_symbol_generalization"
+            ],
+            "title": "Qualification Track",
+            "type": "string"
           },
           "search_space": {
             "additionalProperties": {
@@ -10658,6 +10688,21 @@
             "title": "Project Id",
             "type": "string"
           },
+          "qualification_policy_id": {
+            "const": "candidate-qualification-policy/v1",
+            "default": "candidate-qualification-policy/v1",
+            "title": "Qualification Policy Id",
+            "type": "string"
+          },
+          "qualification_track": {
+            "default": "symbol_specific",
+            "enum": [
+              "symbol_specific",
+              "cross_symbol_generalization"
+            ],
+            "title": "Qualification Track",
+            "type": "string"
+          },
           "range_identity": {
             "minLength": 1,
             "title": "Range Identity",
@@ -10690,6 +10735,21 @@
         "properties": {
           "base": {
             "$ref": "#/components/schemas/BacktestRequest"
+          },
+          "qualification_policy_id": {
+            "const": "candidate-qualification-policy/v1",
+            "default": "candidate-qualification-policy/v1",
+            "title": "Qualification Policy Id",
+            "type": "string"
+          },
+          "qualification_track": {
+            "default": "symbol_specific",
+            "enum": [
+              "symbol_specific",
+              "cross_symbol_generalization"
+            ],
+            "title": "Qualification Track",
+            "type": "string"
           }
         },
         "title": "PanelRobustnessEvidenceBody",
@@ -11044,6 +11104,21 @@
           "end": {
             "format": "date-time",
             "title": "End",
+            "type": "string"
+          },
+          "qualification_policy_id": {
+            "const": "candidate-qualification-policy/v1",
+            "default": "candidate-qualification-policy/v1",
+            "title": "Qualification Policy Id",
+            "type": "string"
+          },
+          "qualification_track": {
+            "default": "symbol_specific",
+            "enum": [
+              "symbol_specific",
+              "cross_symbol_generalization"
+            ],
+            "title": "Qualification Track",
             "type": "string"
           },
           "start": {
@@ -14846,6 +14921,21 @@
             "title": "Expected Revision",
             "type": "integer"
           },
+          "qualification_policy_id": {
+            "const": "candidate-qualification-policy/v1",
+            "default": "candidate-qualification-policy/v1",
+            "title": "Qualification Policy Id",
+            "type": "string"
+          },
+          "qualification_track": {
+            "default": "symbol_specific",
+            "enum": [
+              "symbol_specific",
+              "cross_symbol_generalization"
+            ],
+            "title": "Qualification Track",
+            "type": "string"
+          },
           "rationale": {
             "maxLength": 4000,
             "minLength": 1,
@@ -14888,6 +14978,20 @@
             "minimum": 1.0,
             "title": "Project Revision",
             "type": "integer"
+          },
+          "qualification_policy_id": {
+            "default": "candidate-qualification-policy/v1",
+            "title": "Qualification Policy Id",
+            "type": "string"
+          },
+          "qualification_track": {
+            "default": "symbol_specific",
+            "enum": [
+              "symbol_specific",
+              "cross_symbol_generalization"
+            ],
+            "title": "Qualification Track",
+            "type": "string"
           },
           "ranking_policy": {
             "additionalProperties": {
@@ -15451,6 +15555,32 @@
             ],
             "title": "Provenance Kind"
           },
+          "qualification_policy_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qualification Policy Id"
+          },
+          "qualification_track": {
+            "anyOf": [
+              {
+                "enum": [
+                  "symbol_specific",
+                  "cross_symbol_generalization"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qualification Track"
+          },
           "reason": {
             "title": "Reason",
             "type": "string"
@@ -15580,6 +15710,32 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "qualification_policy_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qualification Policy Id"
+          },
+          "qualification_track": {
+            "anyOf": [
+              {
+                "enum": [
+                  "symbol_specific",
+                  "cross_symbol_generalization"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qualification Track"
           },
           "ranking_policy_identity": {
             "title": "Ranking Policy Identity",
@@ -26650,6 +26806,20 @@
             }
           },
           {
+            "in": "query",
+            "name": "qualification_track",
+            "required": false,
+            "schema": {
+              "default": "symbol_specific",
+              "enum": [
+                "symbol_specific",
+                "cross_symbol_generalization"
+              ],
+              "title": "Qualification Track",
+              "type": "string"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,
@@ -27708,6 +27878,20 @@
             }
           },
           {
+            "in": "query",
+            "name": "qualification_track",
+            "required": false,
+            "schema": {
+              "default": "symbol_specific",
+              "enum": [
+                "symbol_specific",
+                "cross_symbol_generalization"
+              ],
+              "title": "Qualification Track",
+              "type": "string"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,
@@ -27794,6 +27978,20 @@
                 }
               ],
               "title": "Result Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "qualification_track",
+            "required": false,
+            "schema": {
+              "default": "symbol_specific",
+              "enum": [
+                "symbol_specific",
+                "cross_symbol_generalization"
+              ],
+              "title": "Qualification Track",
+              "type": "string"
             }
           },
           {

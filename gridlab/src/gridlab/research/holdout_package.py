@@ -65,6 +65,8 @@ REQUIRED_FREEZE_IDENTITIES = frozenset(
         "seeds",
         "candidate_configuration",
         "candidate_selection_artifact",
+        "qualification_track",
+        "qualification_policy_id",
         "ticket16_evidence",
         "ticket17_evidence",
         "ticket18_trial_family",
@@ -79,6 +81,8 @@ _HANDOFF_DERIVED_IDENTITIES = frozenset(
     {
         "candidate_configuration",
         "candidate_selection_artifact",
+        "qualification_track",
+        "qualification_policy_id",
         "ticket16_evidence",
         "ticket17_evidence",
         "ticket18_trial_family",
@@ -91,6 +95,8 @@ _HANDOFF_DERIVED_IDENTITIES = frozenset(
 _EXECUTION_IDENTITIES = REQUIRED_FREEZE_IDENTITIES - _HANDOFF_DERIVED_IDENTITIES
 TICKET113_HANDOFF_VERIFICATION_VERSION = "ticket113-independent-fold-local/v1"
 TICKET118_HANDOFF_VERIFICATION_VERSION = "ticket118-independent-fold-local/v2"
+QUALIFICATION_TRACKS = frozenset({"symbol_specific", "cross_symbol_generalization"})
+QUALIFICATION_POLICY_ID = "candidate-qualification-policy/v1"
 
 
 def _identity(schema: str, value: object) -> str:
@@ -391,8 +397,11 @@ class HoldoutFreeze:
                 "Ticket 16 handoff evidence is not independent fold-local evidence: "
                 + methodology_reason
             )
+        ticket17_track = ticket17_artifact.get("qualification_track")
+        if ticket17_track not in QUALIFICATION_TRACKS:
+            raise ValueError("Ticket 17 qualification track is missing or unsupported")
         ticket17_independent, ticket17_reason = independent_fold_local_evidence(
-            dict(ticket17_artifact)
+            dict(ticket17_artifact), qualification_track=str(ticket17_track)
         )
         if not ticket17_independent:
             raise ValueError(
@@ -513,6 +522,19 @@ class HoldoutFreeze:
             or finalist not in trials
         ):
             raise ValueError("Ticket 18 recommended candidate is not an eligible family finalist")
+        qualification_track = finalist.get("qualification_track")
+        qualification_policy_id = finalist.get("qualification_policy_id")
+        if not isinstance(qualification_track, str) or qualification_track not in QUALIFICATION_TRACKS:
+            raise ValueError("Ticket 18 finalist qualification track is missing or unsupported")
+        if not isinstance(qualification_policy_id, str) or qualification_policy_id != QUALIFICATION_POLICY_ID:
+            raise ValueError("Ticket 18 finalist qualification policy is missing or unsupported")
+        if (
+            selection.get("qualification_track") != qualification_track
+            or selection.get("qualification_policy_id") != qualification_policy_id
+            or ticket17_artifact.get("qualification_track") != qualification_track
+            or ticket17_artifact.get("qualification_policy_id") != qualification_policy_id
+        ):
+            raise ValueError("Ticket 17 and Ticket 18 qualification identities do not match")
         configuration_id = finalist.get("execution_configuration_identity")
         ticket16_identity = _as_mapping(ticket16.get("identity"), "Ticket 16 identity")
         ticket16_methodology = _as_mapping(ticket16.get("methodology"), "Ticket 16 methodology")
@@ -544,6 +566,14 @@ class HoldoutFreeze:
             ticket17_methodology.get("panel_candidate_eligibility"),
             "Ticket 17 joint candidate eligibility",
         )
+        qualification_claims = _as_mapping(
+            ticket17_methodology.get("qualification_claims"),
+            "Ticket 17 qualification claims",
+        )
+        selected_claim = _as_mapping(
+            qualification_claims.get(qualification_track),
+            f"Ticket 17 {qualification_track} claim",
+        )
         if (
             ticket17_binding.get("execution_configuration_identity") != configuration_id
             or ticket17_binding.get("development_dataset_identity") != development_dataset
@@ -551,7 +581,16 @@ class HoldoutFreeze:
             raise ValueError(
                 "Ticket 17 evidence is not bound to the exact Ticket 18 finalist and development data"
             )
-        if joint_candidate_gate.get("passed") is not True:
+        if (
+            qualification_claims.get("policy_id") != qualification_policy_id
+            or qualification_claims.get("selected_track") != qualification_track
+            or selected_claim.get("eligible") is not True
+        ):
+            raise ValueError("Ticket 17 selected qualification claim did not pass")
+        if (
+            qualification_track == "cross_symbol_generalization"
+            and joint_candidate_gate.get("passed") is not True
+        ):
             raise ValueError("Ticket 17 joint methodology and economic candidate gate did not pass")
         if independent_handoff.get("ticket17_artifact_id") != ticket17_id:
             raise ValueError(
@@ -621,6 +660,8 @@ class HoldoutFreeze:
         identities.update(
             {
                 "candidate_configuration": configuration_id,
+                "qualification_track": qualification_track,
+                "qualification_policy_id": qualification_policy_id,
                 "candidate_selection_artifact": selection_id,
                 "ticket16_evidence": ticket16_id,
                 "ticket17_evidence": ticket17_id,
@@ -638,7 +679,7 @@ class HoldoutFreeze:
         holdout_start = _time(raw_holdout_start, "holdout_start").isoformat()
         holdout_end = _time(raw_holdout_end, "holdout_end_exclusive").isoformat()
         handoff_id = _identity(
-            "ticket20-candidate-handoff/v3",
+            "ticket20-candidate-handoff/v4",
             {
                 "candidate_id": candidate_id,
                 "selection_artifact_id": selection_id,

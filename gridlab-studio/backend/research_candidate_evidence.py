@@ -21,9 +21,11 @@ from backend.schemas import (
     ResearchEvidenceAuditRecord,
 )
 from gridlab.research.panel_robustness import (
-    REQUIRED_HARD_GATE_MANIFEST,
+    QUALIFICATION_POLICY_ID,
+    QUALIFICATION_TRACKS,
     REQUIRED_SECTIONS,
     TICKET17_EVIDENCE_SCHEMA,
+    required_hard_gate_manifest_for,
 )
 from gridlab.research.methodology import independent_fold_local_evidence
 
@@ -68,6 +70,43 @@ def _evaluate_gate(
             path=path,
             reason=reason,
             gate_id=gate.get("gate_id"),
+        )
+
+    if check == "qualification_policy_identity":
+        expected_track = gate.get("expected_track")
+        valid = (
+            artifact.get("qualification_track") in QUALIFICATION_TRACKS
+            and (
+                expected_track is None
+                or artifact.get("qualification_track") == expected_track
+            )
+            and artifact.get("qualification_policy_id") == QUALIFICATION_POLICY_ID
+        )
+        return result(
+            "PASSED" if valid else "FAILED",
+            "qualification track and policy match the requested candidate claim"
+            if valid
+            else "qualification track or policy identity is missing or mismatched",
+        )
+
+    if check == "selected_qualification_claim":
+        expected_track = gate.get("qualification_track")
+        claims = value if isinstance(value, dict) else {}
+        selected_claim = claims.get(expected_track)
+        valid = (
+            expected_track in QUALIFICATION_TRACKS
+            and artifact.get("qualification_track") == expected_track
+            and artifact.get("qualification_policy_id") == QUALIFICATION_POLICY_ID
+            and claims.get("policy_id") == QUALIFICATION_POLICY_ID
+            and claims.get("selected_track") == expected_track
+            and isinstance(selected_claim, dict)
+            and selected_claim.get("eligible") is True
+        )
+        return result(
+            "PASSED" if valid else "FAILED",
+            "the selected qualification claim passes"
+            if valid
+            else "the selected qualification claim is missing, mismatched, or ineligible",
         )
 
     if check == "positive_regime_cell_concentration":
@@ -305,7 +344,10 @@ def _evaluate_gate(
         )
 
     if check == "independent_fold_local":
-        passed, reason = independent_fold_local_evidence(artifact)
+        passed, reason = independent_fold_local_evidence(
+            artifact,
+            qualification_track=gate.get("qualification_track"),
+        )
         return result(
             "PASSED" if passed else "FAILED",
             reason,
@@ -314,10 +356,28 @@ def _evaluate_gate(
     return result("MISSING", f"unsupported gate check '{check}' fails closed")
 
 
-def evaluate_gate_matrix(artifact: dict[str, Any]) -> list[ResearchCandidateGate]:
+def evaluate_gate_matrix(
+    artifact: dict[str, Any], *, qualification_track: str | None = None
+) -> list[ResearchCandidateGate]:
     """Evaluate every canonical gate independently, in manifest order."""
+    selected_track = qualification_track or artifact.get("qualification_track")
+    if selected_track not in QUALIFICATION_TRACKS:
+        selected_track = "symbol_specific"
+    manifest = required_hard_gate_manifest_for(selected_track)
+    track_manifest = tuple(
+        {
+            **gate,
+            "qualification_track": selected_track,
+            **(
+                {"expected_track": selected_track}
+                if gate["check"] == "qualification_policy_identity"
+                else {}
+            ),
+        }
+        for gate in manifest
+    )
     return [
-        _evaluate_gate(artifact, dict(gate)) for gate in REQUIRED_HARD_GATE_MANIFEST
+        _evaluate_gate(artifact, dict(gate)) for gate in track_manifest
     ]
 
 
@@ -991,6 +1051,8 @@ def _robustness_from_job(
     base: dict[str, Any] = {
         "status": status,
         "freshness": freshness,
+        "qualification_track": job.request.qualification_track,
+        "qualification_policy_id": job.request.qualification_policy_id,
         "failure_reasons": stale_reasons,
         "job_id": job.id,
         "job_status": job.status,
@@ -1055,6 +1117,22 @@ def _robustness_from_job(
             reason=reason,
             gate_outcome="NOT_EVALUATED",
         )
+    if (
+        artifact.get("qualification_track") != job.request.qualification_track
+        or artifact.get("qualification_policy_id")
+        != job.request.qualification_policy_id
+    ):
+        stale_reasons.append(
+            "sealed artifact qualification identity differs from its durable request"
+        )
+        base["failure_reasons"] = stale_reasons
+        base["status"] = "stale"
+        base["freshness"] = "stale"
+        return ResearchCandidateRobustnessEvidence(
+            **base,
+            reason=stale_reasons[-1],
+            gate_outcome="NOT_EVALUATED",
+        )
 
     provenance = artifact.get("provenance") or {}
     regimes = artifact.get("regimes") or {}
@@ -1101,7 +1179,13 @@ def _robustness_from_job(
         )
         if key in economics
     }
-    gates = [] if stale_reasons else evaluate_gate_matrix(artifact)
+    gates = (
+        []
+        if stale_reasons
+        else evaluate_gate_matrix(
+            artifact, qualification_track=job.request.qualification_track
+        )
+    )
     computed = provenance.get("computed") is True
     return ResearchCandidateRobustnessEvidence(
         **{
@@ -1136,6 +1220,8 @@ def _robustness_from_job(
                 "producer": artifact_binding.producer_identity
                 if artifact_binding is not None
                 else None,
+                "qualification_track": job.request.qualification_track,
+                "qualification_policy_id": job.request.qualification_policy_id,
             },
         },
         reason=(

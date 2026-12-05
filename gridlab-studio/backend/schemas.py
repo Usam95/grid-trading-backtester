@@ -2166,6 +2166,10 @@ class ResearchCandidateRobustnessEvidence(_Block):
     status: ResearchCandidateRobustnessStatus
     reason: str
     freshness: Literal["current", "stale", "unknown"] = "unknown"
+    qualification_track: Optional[
+        Literal["symbol_specific", "cross_symbol_generalization"]
+    ] = None
+    qualification_policy_id: Optional[str] = None
     failure_reasons: list[str] = Field(default_factory=list)
     job_id: Optional[str] = None
     job_status: Optional[str] = None
@@ -2264,6 +2268,10 @@ class ResearchCandidateSelectionRecord(_Block):
     candidate: ResearchCandidateDecisionReference
     rationale: str
     recorded_at: AwareDatetime
+    qualification_track: Optional[
+        Literal["symbol_specific", "cross_symbol_generalization"]
+    ] = None
+    qualification_policy_id: Optional[str] = None
     ranking_policy_identity: str
     evidence_identities: dict[str, str]
     alternatives: list[ResearchCandidateDecisionAlternative]
@@ -2287,6 +2295,10 @@ class ResearchCandidateDecisionView(_Block):
     project_id: str
     project_revision: int = Field(ge=1)
     search_family_identity: str
+    qualification_track: Literal[
+        "symbol_specific", "cross_symbol_generalization"
+    ] = "symbol_specific"
+    qualification_policy_id: str = "candidate-qualification-policy/v1"
     ranking_policy: dict[str, str]
     evidence_identities: dict[str, str]
     candidates: list[ResearchCandidateDecisionCandidate]
@@ -2297,6 +2309,12 @@ class ResearchCandidateDecisionView(_Block):
 class ResearchCandidateDecisionRequest(_Block):
     expected_revision: int = Field(ge=1)
     candidate: ResearchCandidateDecisionReference
+    qualification_track: Literal[
+        "symbol_specific", "cross_symbol_generalization"
+    ] = "symbol_specific"
+    qualification_policy_id: Literal[
+        "candidate-qualification-policy/v1"
+    ] = "candidate-qualification-policy/v1"
     rationale: str = Field(min_length=1, max_length=4000)
 
 
@@ -2449,6 +2467,12 @@ class PanelRobustnessCandidateBinding(_Block):
     dataset_identity: str = Field(min_length=1)
     range_identity: str = Field(min_length=1)
     producer_identity: str = Field(min_length=1)
+    qualification_track: Literal[
+        "symbol_specific", "cross_symbol_generalization"
+    ] = "symbol_specific"
+    qualification_policy_id: Literal[
+        "candidate-qualification-policy/v1"
+    ] = "candidate-qualification-policy/v1"
     # Optional only for old durable requests. New candidate-bound jobs require
     # this block before they can qualify as independent fold-local evidence.
     fold_selection: Optional[PanelRobustnessFoldSelectionContract] = None
@@ -2457,6 +2481,12 @@ class PanelRobustnessCandidateBinding(_Block):
 class PanelRobustnessJobRequest(_Block):
     """Backend-owned durable Ticket 17 production evidence command."""
 
+    qualification_track: Literal[
+        "symbol_specific", "cross_symbol_generalization"
+    ] = "symbol_specific"
+    qualification_policy_id: Literal[
+        "candidate-qualification-policy/v1"
+    ] = "candidate-qualification-policy/v1"
     base: BacktestRequest = Field(default_factory=BacktestRequest)
     dataset_id: str = Field(min_length=1)
     start: datetime
@@ -5091,12 +5121,24 @@ class PanelRobustnessEvidenceBody(_Block):
     """Typed Ticket 17 panel/regime/adverse-execution evidence request."""
 
     base: BacktestRequest = Field(default_factory=BacktestRequest)
+    qualification_track: Literal[
+        "symbol_specific", "cross_symbol_generalization"
+    ] = "symbol_specific"
+    qualification_policy_id: Literal[
+        "candidate-qualification-policy/v1"
+    ] = "candidate-qualification-policy/v1"
 
 
 class CandidateSelectionBody(_Block):
     """Typed, development-only Ticket 18 candidate-selection request."""
 
     base: BacktestRequest = Field(default_factory=BacktestRequest)
+    qualification_track: Literal[
+        "symbol_specific", "cross_symbol_generalization"
+    ] = "symbol_specific"
+    qualification_policy_id: Literal[
+        "candidate-qualification-policy/v1"
+    ] = "candidate-qualification-policy/v1"
     search_space: dict[str, list[Any]] = Field(default_factory=dict)
     seed: int = 18018
     trial_budget: int = Field(default=32, ge=1, le=512)
@@ -5110,6 +5152,12 @@ class CandidateSelectionArtifact(_Block):
     """Stable serialized Ticket 18 report; nested trial details stay backend-owned."""
 
     schema: Literal["candidate-selection-artifact/v1"]  # type: ignore[assignment]
+    qualification_track: Literal[
+        "symbol_specific", "cross_symbol_generalization"
+    ]
+    qualification_policy_id: Literal[
+        "candidate-qualification-policy/v1"
+    ]
     status: Literal["ELIGIBLE_FOR_TICKET_20_HANDOFF", "NO_ELIGIBLE_CANDIDATE"]
     development_only: bool
     holdout_exposed: bool

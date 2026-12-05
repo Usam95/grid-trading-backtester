@@ -26,8 +26,8 @@ from backend.research_performance_exposure import (
 from backend.research_performance_exposure_registry import PerformanceExposureRegistry
 
 
-REVIEW_SCHEMA = "ticket60-performance-inventory-review/v1"
-SOURCE_POLICY = "ticket60-durable-performance-inventory/v1"
+REVIEW_SCHEMA = "ticket60-performance-inventory-review/v2"
+SOURCE_POLICY = "ticket60-durable-performance-inventory/v2"
 MAX_INVENTORY_ROWS = 100_000
 
 
@@ -298,6 +298,12 @@ def enumerate_performance_exposure_inventory(
     source_tokens["manual_performance_selections"] = (
         manual_identity or "unreviewed-manual-history"
     )
+    source_tokens = {
+        name: identity
+        if name == "search_jobs"
+        else _source_policy_token(identity)
+        for name, identity in source_tokens.items()
+    }
     source_identities = tuple(sorted(source_tokens.items()))
     coverage = PerformanceInventoryCoverage(
         policy_version=SOURCE_POLICY,
@@ -395,7 +401,17 @@ def current_durable_source_identities(
     # Manual history is a reviewed frozen attestation and is compared by the
     # caller through its stored coverage; the machine has no external source.
     tokens["manual_performance_selections"] = "reviewed-manifest-bound"
+    tokens = {
+        name: identity
+        if name == "search_jobs"
+        else _source_policy_token(identity)
+        for name, identity in tokens.items()
+    }
     return tuple(sorted(tokens.items()))
+
+
+def _source_policy_token(identity: str) -> str:
+    return _digest({"policy": SOURCE_POLICY, "identity": identity})
 
 
 _DURABLE_SOURCE_SQL = {
@@ -768,6 +784,22 @@ def _apply_review(manifest, *, machine_inventory_identity, discovered_ids, recor
             )
             resolved.append(row)
             continue
+        if row.inspection_id.startswith("panel:"):
+            required_panel_scope = (
+                "panel_symbol:",
+                "qualification_track:",
+                "qualification_policy_id:",
+            )
+            mapped_sources = set(row.source_identities).union(sources)
+            if any(
+                not any(value.startswith(prefix) for value in mapped_sources)
+                for prefix in required_panel_scope
+            ):
+                issues.append(
+                    f"review mapping for {row.inspection_id} lacks symbol, qualification track, or policy scope"
+                )
+                resolved.append(row)
+                continue
         sources = sorted(set(row.source_identities).union(sources))
         resolved.append(
             PerformanceInspection(
@@ -906,27 +938,115 @@ def _completed_result_records(prefix, jobs):
 
 def _panel_records(jobs):
     output = []
-    for job in jobs:
-        if _field(job, "status") != "COMPLETED":
-            continue
+    for index, job in enumerate(jobs):
+        job_id = _field(job, "id")
+        status = _field(job, "status")
         request = _field(job, "request")
         binding = _field(request, "candidate_binding")
-        if binding is None:
-            continue
-        output.append(
-            _record_from_fields(
-                "panel",
-                _field(job, "id"),
-                _field(binding, "candidate_configuration_identity"),
-                _field(binding, "result_id"),
-                {
-                    "dataset": _field(binding, "dataset_identity"),
-                    "range": _field(binding, "range_identity"),
-                    "execution": _field(binding, "panel_execution_identity"),
-                    "job": _field(job, "id"),
-                },
-            )
+        result = _field(job, "result")
+        panel = _field(result, "panel")
+        symbol_results = _field(panel, "symbol_results")
+        track = _field(request, "qualification_track")
+        policy_id = _field(request, "qualification_policy_id")
+        candidate_configuration = _field(
+            binding, "candidate_configuration_identity"
         )
+        result_id = _first(
+            _field(_field(result, "identity"), "artifact_id"),
+            _field(job, "result_id"),
+            _field(job, "artifact_id"),
+        )
+        common_sources = {
+            "dataset": _field(binding, "dataset_identity"),
+            "range": _field(binding, "range_identity"),
+            "execution": _field(binding, "panel_execution_identity"),
+            "job": job_id,
+            "artifact": result_id,
+            "qualification_track": track,
+            "qualification_policy_id": policy_id,
+        }
+        symbols = []
+        malformed = (
+            status != "COMPLETED"
+            or binding is None
+            or not isinstance(candidate_configuration, str)
+            or not candidate_configuration.strip()
+            or not isinstance(result_id, str)
+            or not result_id.strip()
+            or not isinstance(track, str)
+            or not track.strip()
+            or not isinstance(policy_id, str)
+            or not policy_id.strip()
+            or not isinstance(symbol_results, (list, tuple))
+            or not symbol_results
+        )
+        if isinstance(symbol_results, (list, tuple)):
+            for item in symbol_results:
+                symbol = _field(item, "symbol")
+                if not isinstance(symbol, str) or not symbol.strip():
+                    malformed = True
+                    continue
+                symbols.append(symbol.strip().upper())
+        if len(set(symbols)) != len(symbols):
+            malformed = True
+
+        if malformed:
+            # Keep even unbound, failed, or malformed panel jobs visible. A
+            # reviewer may resolve their lineage, but the machine must not
+            # silently treat a potentially inspected job as absent.
+            output.append(
+                PerformanceInspection(
+                    inspection_id=f"panel:{job_id or f'row-{index}'}:unknown",
+                    configuration_identity=(
+                        candidate_configuration
+                        if isinstance(candidate_configuration, str)
+                        and candidate_configuration.strip()
+                        else None
+                    ),
+                    research_job_id=str(job_id) if job_id else None,
+                    result_identity=(
+                        str(result_id)
+                        if isinstance(result_id, str) and result_id.strip()
+                        else None
+                    ),
+                    state="unknown",
+                    lineage_state="unknown",
+                    source_identities=tuple(
+                        sorted(
+                            f"{name}:{value}"
+                            for name, value in common_sources.items()
+                            if isinstance(value, str) and value.strip()
+                        )
+                    ),
+                    unknown_reason=(
+                        "panel job is incomplete or lacks a complete candidate, "
+                        "symbol, qualification track, or policy identity"
+                    ),
+                )
+            )
+            continue
+
+        for symbol in sorted(symbols):
+            sources = {**common_sources, "panel_symbol": symbol}
+            # Result identity is observation-scoped, so two symbols from the
+            # same Ticket 17 artifact remain distinct in persisted snapshots.
+            scoped_result_id = _digest(
+                {
+                    "artifact": result_id,
+                    "symbol": symbol,
+                    "qualification_track": track,
+                    "qualification_policy_id": policy_id,
+                }
+            )
+            output.append(
+                _record_from_fields(
+                    "panel",
+                    f"{job_id}:{symbol}:{track}:{policy_id}",
+                    candidate_configuration,
+                    scoped_result_id,
+                    sources,
+                )
+            )
     return output
 
 

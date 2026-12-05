@@ -1922,6 +1922,43 @@ def test_ticket134_concentration_policy_identity_invalidates_panel_cache(
     assert current_identity.cache_key != superseded_policy_identity.cache_key
 
 
+def test_ticket135_qualification_track_and_policy_are_durable_cache_identity(
+    tmp_path: Path,
+) -> None:
+    archive = _write_fixture_archive_index_only(tmp_path)
+    default_request = app_module.PanelRobustnessJobRequest.model_validate(
+        _job_request(tmp_path)
+    )
+    assert default_request.qualification_track == "symbol_specific"
+    assert default_request.qualification_policy_id == "candidate-qualification-policy/v1"
+
+    default_resolved = resolve_panel_robustness_request(default_request, archive)
+    generalization_request = default_request.model_copy(
+        update={"qualification_track": "cross_symbol_generalization"}
+    )
+    generalization_resolved = resolve_panel_robustness_request(
+        generalization_request, archive
+    )
+
+    default_identity = identity_for(default_resolved)
+    generalization_identity = identity_for(generalization_resolved)
+    next_policy_identity = identity_for(
+        replace(default_resolved, qualification_policy_id="candidate-qualification-policy/v2")
+    )
+
+    assert default_identity.request != generalization_identity.request
+    assert default_identity.cache_key != generalization_identity.cache_key
+    assert default_identity.request != next_policy_identity.request
+    assert default_identity.cache_key != next_policy_identity.cache_key
+    with pytest.raises(ValueError):
+        app_module.PanelRobustnessJobRequest.model_validate(
+            {
+                **_job_request(tmp_path),
+                "qualification_policy_id": "candidate-qualification-policy/v2",
+            }
+        )
+
+
 def test_ticket102_reduced_scale_panel_route_binds_different_real_configurations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

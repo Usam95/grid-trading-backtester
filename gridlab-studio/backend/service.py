@@ -2144,6 +2144,8 @@ def run_candidate_selection(
     ticket17_artifact: dict,
     dataset_identities: list[str],
     fixed_assumptions: dict,
+    qualification_track: str = "symbol_specific",
+    qualification_policy_id: str = "candidate-qualification-policy/v1",
 ) -> dict:
     """Run Ticket 18 with canonical backtest evaluation and stable accounting."""
     if not ticket16_artifact:
@@ -2172,6 +2174,8 @@ def run_candidate_selection(
         ticket17=ticket17_artifact,
         dataset_identities=dataset_identities,
         fixed_assumptions=fixed_assumptions,
+        qualification_track=qualification_track,
+        qualification_policy_id=qualification_policy_id,
         evaluator=evaluate,
     )
 

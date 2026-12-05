@@ -30,6 +30,8 @@ from gridlab.canonical._identity import content_identity
 from gridlab.research.candidate_selection import _fold_cycle_provenance_is_valid
 from gridlab.research.methodology import independent_fold_local_evidence
 from gridlab.research.panel_robustness import (
+    QUALIFICATION_POLICY_ID,
+    QUALIFICATION_TRACKS,
     TICKET17_CONCENTRATION_GATE_ID,
     TICKET17_EVIDENCE_SCHEMA,
     TICKET17_ROLLING_ATTRIBUTION_SCHEMA,
@@ -377,6 +379,7 @@ def _ticket17_reasons(
     ticket16: Any,
     symbol: str | None = None,
     calendar_identity: str | None = None,
+    qualification_track: str = "symbol_specific",
 ) -> list[str]:
     if not isinstance(evidence, Mapping):
         return ["sealed Ticket 17 evidence is unavailable"]
@@ -391,10 +394,16 @@ def _ticket17_reasons(
                 "Ticket 17 evidence v2 uses the superseded 35% symbol/month concentration policy and must be recomputed"
             ]
         return ["Ticket 17 evidence is not a sealed panel-regime-adverse artifact"]
+    if qualification_track not in QUALIFICATION_TRACKS:
+        return ["requested qualification track is unsupported"]
     if evidence.get("job_status") != "COMPLETED" or evidence.get("sealed") is not True:
         reasons = ["Ticket 17 job is not completed with a sealed artifact"]
     else:
         reasons = []
+    if artifact.get("qualification_track") != qualification_track:
+        reasons.append("Ticket 17 qualification track is missing or mismatched")
+    if artifact.get("qualification_policy_id") != QUALIFICATION_POLICY_ID:
+        reasons.append("Ticket 17 qualification policy identity is missing or mismatched")
 
     concentration = artifact.get("concentration")
     if (
@@ -682,7 +691,9 @@ def _ticket17_reasons(
         or provenance.get("unverified_sections")
     ):
         reasons.append("Ticket 17 provenance is incomplete or unverified")
-    gates = evaluate_gate_matrix(dict(artifact))
+    gates = evaluate_gate_matrix(
+        dict(artifact), qualification_track=qualification_track
+    )
     reasons.extend(
         f"Ticket 17 gate {gate.name} is {gate.status}: {gate.reason}"
         for gate in gates
@@ -697,6 +708,7 @@ def decide_search_candidates(
     development_identity: Mapping[str, Any],
     *,
     exposure_ledger: PerformanceExposureLedger | None = None,
+    qualification_track: str = "symbol_specific",
 ) -> dict[str, Any]:
     """Apply identity and hard gates, full-family DSR, then canonical ranking.
 
@@ -735,6 +747,8 @@ def decide_search_candidates(
     ordinals = [trial.ordinal for trial in search_job.trials]
     if len(set(ordinals)) != len(ordinals):
         raise ValueError("Search family contains duplicate trial ordinals")
+    if qualification_track not in QUALIFICATION_TRACKS:
+        raise ValueError(f"unsupported qualification track: {qualification_track!r}")
 
     family_count = len(search_job.trials)
     unique_trial_count = evaluate_search_family_dsr(
@@ -796,6 +810,7 @@ def decide_search_candidates(
                     ticket16=evidence.get("ticket16"),
                     symbol=development_identity.get("symbol"),
                     calendar_identity=development_identity.get("calendar_identity"),
+                    qualification_track=qualification_track,
                 )
             )
         reasons = list(dict.fromkeys(reasons))
@@ -854,6 +869,8 @@ def decide_search_candidates(
         key=lambda item: (item["rank"] is None, item["rank"] or 0, item["ordinal"])
     )
     return {
+        "qualification_track": qualification_track,
+        "qualification_policy_id": QUALIFICATION_POLICY_ID,
         "search_job_id": search_job.id,
         "search_family_identity": search_job.preview.family_identity,
         "development_dataset_identity": development_identity.get(

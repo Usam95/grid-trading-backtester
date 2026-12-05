@@ -216,6 +216,8 @@ describe("FastApiResearchProjectClient candidate decision workspace", () => {
     const decisionRequest = {
       expected_revision: 9,
       candidate: { job_id: "search-60", candidate_ordinal: 2, result_id: "result-2" },
+      qualification_track: "symbol_specific" as const,
+      qualification_policy_id: "candidate-qualification-policy/v1",
       rationale: "Stable neighborhood and complete evidence.",
     };
     const handoffRequest = { expected_revision: 10, selection_id: "selection-60" };

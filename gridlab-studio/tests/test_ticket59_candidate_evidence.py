@@ -49,8 +49,10 @@ from backend.schemas import (
 from backend.research_configurations import build_review
 from gridlab.research.panel_robustness import (
     PANEL_SYMBOLS,
+    QUALIFICATION_POLICY_ID,
     REQUIRED_HARD_GATE_MANIFEST,
     REQUIRED_SECTIONS,
+    required_hard_gate_manifest_for,
 )
 from gridlab.research.development_holdout import (
     CONTRACT_SCHEMA,
@@ -1030,6 +1032,8 @@ def _valid_walk_forward(symbol: str) -> dict[str, Any]:
 
 
 def _passing_artifact() -> dict[str, Any]:
+    qualification_track = "symbol_specific"
+    qualification_manifest = required_hard_gate_manifest_for(qualification_track)
     symbols = list(PANEL_SYMBOLS)
     proposed_execution_identity = "synthetic-ticket17-execution:BTCEUR"
     proposed_development_identity = "BTCEUR-development-data"
@@ -1122,10 +1126,27 @@ def _passing_artifact() -> dict[str, Any]:
             "development_dataset_identity": proposed_development_identity,
         },
         "independent_oos_evidence": nested_independent,
+        "qualification_claims": {
+            "policy_id": QUALIFICATION_POLICY_ID,
+            "selected_track": qualification_track,
+            "symbol_specific": {
+                "proposed_symbol": "BTCEUR",
+                "independent_fold_local": True,
+                "rolling_and_expanding_economics": True,
+                "eligible": True,
+            },
+            "cross_symbol_generalization": {
+                "eligible": True,
+                "claim_scope": "selection_procedure_not_frozen_configuration_transfer",
+            },
+            "reserved_dates_support_unseen_holdout_claim": False,
+        },
     }
     methodology["identity"] = stable_identity("ticket118-panel-methodology/v3", methodology)
     artifact: dict[str, Any] = {
         "schema": "panel-regime-adverse-evidence/v3",
+        "qualification_track": qualification_track,
+        "qualification_policy_id": QUALIFICATION_POLICY_ID,
         "data_window_contracts": {
             symbol: _synthetic_walk_forward_contract(symbol) for symbol in symbols
         },
@@ -1135,6 +1156,7 @@ def _passing_artifact() -> dict[str, Any]:
             "unverified_sections": [],
             "required_sections": list(REQUIRED_SECTIONS),
             "computed_sections": list(REQUIRED_SECTIONS),
+            "required_gate_manifest": [dict(gate) for gate in qualification_manifest],
         },
         "identity": {},
         "panel": {
@@ -1195,8 +1217,15 @@ def _passing_artifact() -> dict[str, Any]:
             ],
         },
     }
-    for gate in REQUIRED_HARD_GATE_MANIFEST:
-        if gate["path"] in {"provenance", "methodology.independent_oos_evidence"}:
+    for gate in qualification_manifest:
+        if gate["check"] in {
+            "qualification_policy_identity",
+            "selected_qualification_claim",
+        } or gate["path"] in {
+            "provenance",
+            "methodology.independent_oos_evidence",
+            "methodology.qualification_claims",
+        }:
             continue
         _put(artifact, gate["path"], _artifact_value(gate))
     concentration_gate = next(
@@ -1441,7 +1470,9 @@ def test_all_canonical_gates_pass_on_a_complete_artifact() -> None:
     assert evidence.computed is True
     assert evidence.gate_outcome == "PASSED"
     assert all(gate.status == "PASSED" for gate in evidence.gates)
-    assert len(evidence.gates) == len(REQUIRED_HARD_GATE_MANIFEST)
+    assert len(evidence.gates) == len(
+        required_hard_gate_manifest_for("symbol_specific")
+    )
 
 
 def test_legacy_ticket17_artifact_is_projected_as_stale() -> None:

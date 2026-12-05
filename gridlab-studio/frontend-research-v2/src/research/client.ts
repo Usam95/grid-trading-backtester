@@ -46,6 +46,7 @@ import {
   type PrepareCandidateHandoffRequest,
   type ResearchResultsCatalogue,
   type ResearchSelectedResult,
+  type QualificationTrack,
 } from "./port";
 
 const PROJECTS_PATH = "/api/studio/research/projects";
@@ -413,9 +414,14 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
     jobId: string,
     ordinal: number,
     resultId: string,
+    qualificationTrack: QualificationTrack = "symbol_specific",
   ): Promise<ResearchCandidateEvidence> {
+    const query = `?result_id=${encodeURIComponent(resultId)}` +
+      (qualificationTrack === "symbol_specific"
+        ? ""
+        : `&qualification_track=${encodeURIComponent(qualificationTrack)}`);
     return requestJson<ResearchCandidateEvidence>(
-      `${candidateEvidencePath(projectId, jobId, ordinal)}?result_id=${encodeURIComponent(resultId)}`,
+      `${candidateEvidencePath(projectId, jobId, ordinal)}${query}`,
     );
   }
 
@@ -433,9 +439,15 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
     );
   }
 
-  getCandidateDecisionView(projectId: string): Promise<ResearchCandidateDecisionView> {
+  getCandidateDecisionView(
+    projectId: string,
+    qualificationTrack: QualificationTrack = "symbol_specific",
+  ): Promise<ResearchCandidateDecisionView> {
+    const query = qualificationTrack === "symbol_specific"
+      ? ""
+      : `?qualification_track=${encodeURIComponent(qualificationTrack)}`;
     return requestJson<ResearchCandidateDecisionView>(
-      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/candidates`,
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/candidates${query}`,
     );
   }
 
@@ -464,9 +476,14 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
     jobId: string,
     ordinal: number,
     resultId: string,
+    qualificationTrack: QualificationTrack = "symbol_specific",
   ): Promise<ResearchCandidateEvidence> {
+    const query = `?result_id=${encodeURIComponent(resultId)}` +
+      (qualificationTrack === "symbol_specific"
+        ? ""
+        : `&qualification_track=${encodeURIComponent(qualificationTrack)}`);
     return requestJson<ResearchCandidateEvidence>(
-      `${candidateRobustnessJobPath(projectId, jobId, ordinal)}?result_id=${encodeURIComponent(resultId)}`,
+      `${candidateRobustnessJobPath(projectId, jobId, ordinal)}${query}`,
       { method: "POST" },
     );
   }

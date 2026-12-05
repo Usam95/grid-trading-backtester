@@ -82,6 +82,8 @@ TICKET17_CONCENTRATION_GATE_ID = "ticket17-positive-regime-cell-net-result-share
 TICKET17_METHODOLOGY_SCHEMA = "ticket118-panel-methodology/v3"
 TICKET17_ROLLING_ATTRIBUTION_SCHEMA = "ticket17-rolling-test-attribution/v1"
 TICKET17_REGIME_DAY_COVERAGE_SCHEMA = "ticket17-regime-day-coverage/v1"
+QUALIFICATION_POLICY_ID = "candidate-qualification-policy/v1"
+QUALIFICATION_TRACKS = ("symbol_specific", "cross_symbol_generalization")
 MIN_PROPOSED_TREND_DAYS = 60
 MIN_PROPOSED_VOLATILITY_DAYS = 60
 MIN_PROPOSED_CELL_DAYS = 20
@@ -133,11 +135,27 @@ REQUIRED_INVARIANTS = (
     "safety",
 )
 REQUIRED_HARD_GATE_MANIFEST = (
-    {"name": "panel_breadth", "path": "panel.breadth_rule.passed", "check": "true"},
+    {
+        "name": "qualification_policy_identity",
+        "path": "",
+        "check": "qualification_policy_identity",
+    },
+    {
+        "name": "selected_qualification_claim",
+        "path": "methodology.qualification_claims",
+        "check": "selected_qualification_claim",
+    },
+    {
+        "name": "panel_breadth",
+        "path": "panel.breadth_rule.passed",
+        "check": "true",
+        "claim_scope": "cross_symbol_generalization",
+    },
     {
         "name": "independent_fold_local_panel_breadth",
         "path": "methodology.panel_candidate_eligibility.passed",
         "check": "true",
+        "claim_scope": "cross_symbol_generalization",
     },
     {
         "name": "positive_regime_cells",
@@ -160,6 +178,7 @@ REQUIRED_HARD_GATE_MANIFEST = (
         "name": "panel_regime_day_coverage",
         "path": "gates.panel_regime_day_coverage.passed",
         "check": "true",
+        "claim_scope": "cross_symbol_generalization",
     },
     {
         "name": "calendar_coverage_complete",
@@ -224,6 +243,18 @@ REQUIRED_HARD_GATE_MANIFEST = (
     },
     {"name": "computed_provenance", "path": "provenance", "check": "computed_provenance"},
 )
+
+
+def required_hard_gate_manifest_for(qualification_track: str) -> tuple[dict[str, Any], ...]:
+    """Return the non-compensating Ticket 17 gates for one declared claim."""
+    if qualification_track not in QUALIFICATION_TRACKS:
+        raise ValueError(f"unsupported qualification track: {qualification_track!r}")
+    return tuple(
+        copy.deepcopy(gate)
+        for gate in REQUIRED_HARD_GATE_MANIFEST
+        if qualification_track == "cross_symbol_generalization"
+        or gate.get("claim_scope") != "cross_symbol_generalization"
+    )
 
 Records = list[dict[str, Any]]
 Month = tuple[int, int]
@@ -1125,6 +1156,8 @@ def _panel_methodology(
     canonical_panel_symbols: tuple[str, ...],
     proposed_symbol: str,
     data_window_contracts: dict[str, dict[str, Any]],
+    qualification_track: str,
+    qualification_policy_id: str,
 ) -> dict[str, Any]:
     """Aggregate per-symbol methodology without reclassifying backend evidence."""
     fold_contract = base.get("panel_fold_selection_contract")
@@ -1226,6 +1259,7 @@ def _panel_methodology(
     proposed_contract = data_window_contracts.get(proposed_symbol) or {}
     locked_holdout = proposed_contract.get("locked_holdout") or {}
     proposed_development = proposed_contract.get("development") or {}
+    symbol_specific_eligible = proposed_eligible and proposed_symbol in economic_symbols
     proposed_spec = _spec_for(base, proposed_symbol, _records(base, proposed_symbol))
     bound_execution_configuration_identity = execution_configuration_identity(
         proposed_spec,
@@ -1278,6 +1312,41 @@ def _panel_methodology(
             "proposed_symbol": proposed_symbol,
             "proposed_symbol_eligible": joint_proposed,
             "reason": candidate_reason,
+        },
+        "qualification_claims": {
+            "policy_id": qualification_policy_id,
+            "selected_track": qualification_track,
+            "symbol_specific": {
+                "classification": (
+                    "symbol_specific_qualification"
+                    if symbol_specific_eligible
+                    else "not_symbol_specific_qualified"
+                ),
+                "proposed_symbol": proposed_symbol,
+                "independent_fold_local": proposed_eligible,
+                "rolling_and_expanding_economics": proposed_symbol in economic_symbols,
+                "eligible": symbol_specific_eligible,
+                "reason": (
+                    "The proposed symbol passes its own rolling-fold selection and economic gates."
+                    if symbol_specific_eligible
+                    else "The proposed symbol must pass its own rolling-fold selection and rolling/expanding economic gates."
+                ),
+            },
+            "cross_symbol_generalization": {
+                "classification": (
+                    "selection_procedure_cross_symbol_generalization"
+                    if candidate_eligible
+                    else "cross_symbol_generalization_not_qualified"
+                ),
+                "claim_scope": "selection_procedure_not_frozen_configuration_transfer",
+                "required_symbol_count": REQUIRED_PANEL_SYMBOLS,
+                "eligible_symbol_count": len(joint_panel_symbols),
+                "eligible_symbols": joint_panel_symbols,
+                "proposed_symbol": proposed_symbol,
+                "eligible": candidate_eligible,
+                "reason": candidate_reason,
+            },
+            "reserved_dates_support_unseen_holdout_claim": False,
         },
         "candidate_configuration_identity": (
             fold_contract.get("candidate_configuration_identity") if fold_contract else None
@@ -1979,13 +2048,27 @@ def panel_regime_adverse_evidence(
     """
     started = time.monotonic()
     raw_base = dict(base or {})
+    qualification_track = raw_base.get("qualification_track", "symbol_specific")
+    qualification_policy_id = raw_base.get(
+        "qualification_policy_id", QUALIFICATION_POLICY_ID
+    )
+    if qualification_track not in QUALIFICATION_TRACKS:
+        raise ValueError(f"unsupported qualification track: {qualification_track!r}")
+    if qualification_policy_id != QUALIFICATION_POLICY_ID:
+        raise ValueError(
+            f"unsupported qualification policy: {qualification_policy_id!r}"
+        )
     raw_panel_data = raw_base.pop("panel_data", None)
     raw_data_value = raw_base.get("data")
     raw_data: dict[str, Any] = raw_data_value if isinstance(raw_data_value, dict) else {}
     raw_records = raw_data.get("records")
     normalization_base = dict(raw_base)
+    normalization_base.pop("qualification_track", None)
+    normalization_base.pop("qualification_policy_id", None)
     normalization_base["data"] = {key: value for key, value in raw_data.items() if key != "records"}
     base = normalize_research_spec(normalization_base)
+    base["qualification_track"] = qualification_track
+    base["qualification_policy_id"] = qualification_policy_id
     base["data"] = {**base.get("data", {}), "records": raw_records}
     base["panel_data"] = raw_panel_data or {}
     raw_space = base.get("panel_space")
@@ -2096,6 +2179,8 @@ def panel_regime_adverse_evidence(
         canonical_panel_symbols,
         proposed,
         data_window_contracts,
+        qualification_track,
+        qualification_policy_id,
     )
 
     dataset_identities = {
@@ -2175,6 +2260,8 @@ def panel_regime_adverse_evidence(
         rolling_test_attribution["validation_errors"] = list(attribution_errors)
         incomplete_artifact: dict[str, Any] = {
             "schema": TICKET17_EVIDENCE_SCHEMA,
+            "qualification_track": qualification_track,
+            "qualification_policy_id": qualification_policy_id,
             "data_window_contracts": data_window_contracts,
             "execution_policy": conservative_execution_policy(),
             "evidence_scope": evidence_scope,
@@ -2209,7 +2296,8 @@ def panel_regime_adverse_evidence(
                     ),
                 },
                 "required_gate_manifest": [
-                    copy.deepcopy(gate) for gate in REQUIRED_HARD_GATE_MANIFEST
+                    copy.deepcopy(gate)
+                    for gate in required_hard_gate_manifest_for(qualification_track)
                 ],
             },
             "method": {
@@ -2679,6 +2767,8 @@ def panel_regime_adverse_evidence(
 
     artifact: dict[str, Any] = {
         "schema": TICKET17_EVIDENCE_SCHEMA,
+        "qualification_track": qualification_track,
+        "qualification_policy_id": qualification_policy_id,
         "data_window_contracts": data_window_contracts,
         "execution_policy": conservative_execution_policy(),
         "evidence_scope": evidence_scope,
@@ -2724,7 +2814,10 @@ def panel_regime_adverse_evidence(
                     else "durable_job_required"
                 ),
             },
-            "required_gate_manifest": [copy.deepcopy(gate) for gate in REQUIRED_HARD_GATE_MANIFEST],
+            "required_gate_manifest": [
+                copy.deepcopy(gate)
+                for gate in required_hard_gate_manifest_for(qualification_track)
+            ],
         },
         "method": {
             "selection": "frozen-before-outcomes",

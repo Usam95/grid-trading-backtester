@@ -1,5 +1,5 @@
 import type { components } from "../api/schema";
-import type { ResearchCandidatesPort } from "./candidates";
+import type { QualificationTrack, ResearchCandidatesPort } from "./candidates";
 
 export type {
   CandidateDecisionAlternative,
@@ -8,6 +8,7 @@ export type {
   CandidateHandoffManifest,
   CandidateReference,
   CandidateSelectionRecord,
+  QualificationTrack,
   PrepareCandidateHandoffRequest,
   RecordCandidateDecisionRequest,
   ResearchCandidateDecisionView,
@@ -231,6 +232,7 @@ export interface ResearchResultsPort {
     jobId: string,
     ordinal: number,
     resultId: string,
+    qualificationTrack?: QualificationTrack,
   ): Promise<ResearchCandidateEvidence>;
   /** Submits or reuses the exact durable Ticket 17 job; the backend derives every identity. */
   submitCandidateRobustnessJob(
@@ -238,6 +240,7 @@ export interface ResearchResultsPort {
     jobId: string,
     ordinal: number,
     resultId: string,
+    qualificationTrack?: QualificationTrack,
   ): Promise<ResearchCandidateEvidence>;
   /** Loads Ticket 16 lifecycle state for the exact selected Search result. */
   getTicket16CandidateEvidenceJob(
