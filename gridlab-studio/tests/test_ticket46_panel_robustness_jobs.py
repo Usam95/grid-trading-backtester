@@ -576,6 +576,16 @@ def test_ticket130_transient_failure_resubmission_reuses_and_dispatches_job(
         }
 
     _install_fake_panel_job_execution(monkeypatch, fail_once)
+    original_dispatch = app_module._dispatch_heavy_job
+    dispatch_count = 0
+
+    def defer_retry_dispatch(family: str, job_id: str, database: Path) -> None:
+        nonlocal dispatch_count
+        dispatch_count += 1
+        if dispatch_count == 1:
+            original_dispatch(family, job_id, database)
+
+    monkeypatch.setattr(app_module, "_dispatch_heavy_job", defer_retry_dispatch)
     with _client(tmp_path) as client:
         first = client.post(
             "/api/studio/panel-robustness/jobs", json=_job_request(tmp_path)
@@ -590,6 +600,19 @@ def test_ticket130_transient_failure_resubmission_reuses_and_dispatches_job(
             "/api/studio/panel-robustness/jobs", json=_job_request(tmp_path)
         ).json()
         assert retried["id"] == first["id"]
+        assert retried["status"] == "QUEUED"
+        assert retried["phase"] == "QUEUED"
+        assert retried["error"] is None
+        assert any(
+            item.get("attempt") == 1
+            and item.get("error") == "OSError: temporary archive read failure"
+            for item in retried["worker_history"]
+        )
+
+        monkeypatch.setattr(app_module, "_dispatch_heavy_job", original_dispatch)
+        original_dispatch(
+            "panel_robustness", first["id"], tmp_path / "studio.sqlite3"
+        )
         completed = _wait_for_panel_job_state(
             client, first["id"], status="COMPLETED", attempt_count=2
         )

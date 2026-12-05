@@ -1,7 +1,7 @@
 # 130 — Bound panel job failure recovery
 
 **Type:** correctness / research integrity
-**Status:** claimed
+**Status:** resolved
 **Blocked by:** None
 **Source:** analysis-reports/copilot-findings/2026-12-05-panel-evidence-review-e62362c.md (reviewed e62362c; later AGENTS.md changes do not fix these paths).
 
@@ -23,13 +23,25 @@ Classify deterministic validation/identity failures as terminal FAILED and reser
 
 ## Acceptance
 
-- [ ] Deterministic failure becomes terminal; identical resubmission creates a new job, and restart does not retry the old failure.
-- [ ] Transient failure can resume by resubmission and recovery, respecting a durable finite attempt limit.
-- [ ] Repeated restarts cannot reset the retry budget; exhaustion is terminal.
-- [ ] Concurrent resubmissions dispatch at most one active worker through shared leases; cancellation and stale workers cannot publish completion.
-- [ ] Existing cancel/recovery behavior remains covered, including old record compatibility.
-- [ ] Focused temporary-store tests reproduce deterministic failure, retry exhaustion, resubmission, restart and cancellation races. Start with test_ticket46_panel_robustness_jobs.py; run only affected lifecycle modules if store contracts change.
+- [x] Deterministic failure becomes terminal; identical resubmission creates a new job, and restart does not retry the old failure.
+- [x] Transient failure can resume by resubmission and recovery, respecting a durable finite attempt limit.
+- [x] Repeated restarts cannot reset the retry budget; exhaustion is terminal.
+- [x] Concurrent resubmissions dispatch at most one active worker through shared leases; cancellation and stale workers cannot publish completion.
+- [x] Existing cancel/recovery behavior remains covered, including old record compatibility.
+- [x] Focused temporary-store tests reproduce deterministic failure, retry exhaustion, resubmission, restart and cancellation races. Start with test_ticket46_panel_robustness_jobs.py; run only affected lifecycle modules if store contracts change.
 
 ## Ownership and exclusions
 
 Worker may own lifecycle/store changes and regression tests in an isolated worktree. Main reviews schema compatibility, concurrency and recovery transitions. No other job-family redesign. Coordinate app.py edits with Ticket 129; implementation can be scheduled serially without a domain blocking edge.
+
+## Answer (2026-12-05)
+
+Implemented bounded durable panel-job recovery using the existing shared heavy-job lease store. Deterministic failures become terminal; retryable I/O and network failures remain resumable up to a persisted three-attempt limit. Exhausted jobs fail visibly, terminal failure permits a new job, and legacy resumable records receive a backward-compatible attempt default. Lease and attempt fencing prevent stale workers from publishing progress or completion, and cancellation remains terminal. A retry clears the active error while retaining the previous failure in `worker_history`, keeping queued status and phase consistent. Typed API contracts include the attempt fields; no second job store was added.
+
+Verification:
+
+- `C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\python.exe -m pytest gridlab-studio/tests/test_ticket46_panel_robustness_jobs.py -k "ticket130 or ticket46_panel_job_cancellation_and_resume_are_durable" -q` — 7 passed. These tests use temporary SQLite databases and synthetic/archive-index fixtures.
+- `C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.venv\Scripts\ruff.exe check gridlab-studio/backend/studio_runs.py gridlab-studio/tests/test_ticket46_panel_robustness_jobs.py` — passed.
+- `git diff --check` — passed.
+
+The focused run emitted existing Starlette/httpx, Pydantic `schema` shadowing, and FastAPI `on_event` deprecation warnings. Full baseline, browser, capacity qualification, production archive, and locked holdout checks were not run.

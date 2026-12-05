@@ -2253,6 +2253,7 @@ class SqliteStudioRunStore:
                     "progress": 0,
                     "phase": "QUEUED",
                     "checkpoint": "retry-requested",
+                    "error": None,
                     "worker_history": [
                         *current.worker_history,
                         {

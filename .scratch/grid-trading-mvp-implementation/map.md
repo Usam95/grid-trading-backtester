@@ -782,7 +782,7 @@ Numbering correction: 129, 130, and 131 supersede the erroneous provisional allo
 | Ticket | Status | Blocked by | Deliverable |
 | --- | --- | --- | --- |
 | [129](issues/129-bind-real-panel-evidence-to-candidate-decisions.md) | resolved | None | Satisfiable real-artifact candidate binding (F1) |
-| [130](issues/130-bound-panel-job-failure-recovery.md) | claimed | None | Bounded durable failure/retry behavior (F2) |
+| [130](issues/130-bound-panel-job-failure-recovery.md) | resolved | None | Bounded durable failure/retry behavior (F2) |
 | [131](issues/131-disclose-final-development-day-gaps.md) | ready-for-agent | None | Consistent final-day gap facts (F3) |
 
 Implement 129 first; serialize overlapping app.py changes with 130. These are scheduling constraints, not domain dependencies. Main agent owns identity decisions and final validation; Luna workers receive bounded ownership.
