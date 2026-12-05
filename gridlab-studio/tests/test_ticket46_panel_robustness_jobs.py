@@ -7,6 +7,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event, Lock
@@ -896,9 +897,10 @@ def test_ticket46_resampling_is_deterministic_and_has_its_own_identity() -> None
         end=datetime(2025, 1, 2, 12, tzinfo=timezone.utc),
         candles=minutes,
         contract={
-            "kind": "production-panel-resampling/v1",
+            "kind": "production-panel-resampling/v3",
             "source_interval": "1m",
             "target_interval": "1d",
+            "algorithm_version": "v2",
             "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
             "calendar_gap_policy": "preserve_missing_buckets",
             "final_partial_bucket_policy": "drop",
@@ -913,9 +915,10 @@ def test_ticket46_resampling_is_deterministic_and_has_its_own_identity() -> None
         end=datetime(2025, 1, 2, 12, tzinfo=timezone.utc),
         candles=minutes,
         contract={
-            "kind": "production-panel-resampling/v1",
+            "kind": "production-panel-resampling/v3",
             "source_interval": "1m",
             "target_interval": "1d",
+            "algorithm_version": "v2",
             "aggregation": "open:first, high:max, low:min, close:last, volume:sum",
             "calendar_gap_policy": "preserve_missing_buckets",
             "final_partial_bucket_policy": "drop",
@@ -926,11 +929,170 @@ def test_ticket46_resampling_is_deterministic_and_has_its_own_identity() -> None
     assert first["dataset_identity"] != "source-manifest"
     assert first["range_identity"] == second["range_identity"]
     assert first["range_identity"] != "source-range"
+    assert first["resampling"]["algorithm_version"] == "v2"
     assert first["resampling"]["source_range_identity"]
     assert len(first["records"]) == 1
+    assert first["calendar"]["expected_bucket_count"] == 2
+    assert first["calendar"]["observed_bucket_count"] == 1
+    assert first["calendar"]["missing_bucket_starts"] == []
     assert (
         first["calendar"]["dropped_partial_bucket_start"] == "2025-01-02T00:00:00+00:00"
     )
+
+
+@pytest.mark.parametrize(
+    ("final_minutes", "expected_missing_minutes"),
+    [(1439, 1), (1, 1439)],
+)
+def test_ticket131_aligned_final_day_with_minutes_is_emitted_and_gap_counted(
+    final_minutes: int, expected_missing_minutes: int
+) -> None:
+    candles = [
+        Candle(
+            timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc)
+            + timedelta(minutes=minute),
+            open=100.0 + minute,
+            high=101.0 + minute,
+            low=99.0 + minute,
+            close=100.5 + minute,
+            volume=1.0,
+            index=minute,
+        )
+        for minute in range(1440)
+    ]
+    candles.extend(
+        Candle(
+            timestamp=datetime(2025, 1, 2, tzinfo=timezone.utc)
+            + timedelta(minutes=minute),
+            open=200.0 + minute,
+            high=201.0 + minute,
+            low=199.0 + minute,
+            close=200.5 + minute,
+            volume=1.0,
+            index=1440 + minute,
+        )
+        for minute in range(final_minutes)
+    )
+
+    result = resample_panel_minutes(
+        symbol="BTCEUR",
+        source_dataset_id="ticket131-source",
+        source_manifest_identity="ticket131-manifest",
+        partition_identities=["ticket131-partition"],
+        start=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        end=datetime(2025, 1, 3, tzinfo=timezone.utc),
+        candles=candles,
+        contract={
+            "kind": "production-panel-resampling/v3",
+            "source_interval": "1m",
+            "target_interval": "1d",
+            "algorithm_version": "v2",
+            "calendar_gap_policy": "preserve_missing_buckets",
+            "final_partial_bucket_policy": "drop",
+        },
+    )
+
+    assert [row["timestamp"] for row in result["records"]] == [
+        "2025-01-01T00:00:00+00:00",
+        "2025-01-02T00:00:00+00:00",
+    ]
+    assert result["calendar"]["expected_bucket_count"] == 2
+    assert result["calendar"]["observed_bucket_count"] == 2
+    assert result["calendar"]["window_start"] == "2025-01-01T00:00:00+00:00"
+    assert result["calendar"]["window_end_exclusive"] == "2025-01-03T00:00:00+00:00"
+    assert result["calendar"]["missing_bucket_starts"] == []
+    assert result["calendar"]["dropped_partial_bucket_start"] is None
+    assert result["calendar"]["coverage_complete"] is True
+    assert result["calendar"]["sub_daily_gap_days"] == 1
+    assert result["calendar"]["sub_daily_gap_minutes"] == expected_missing_minutes
+
+
+def test_ticket131_aligned_zero_minute_final_day_remains_a_daily_gap() -> None:
+    candles = [
+        Candle(
+            timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc)
+            + timedelta(minutes=minute),
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=1.0,
+            index=minute,
+        )
+        for minute in range(1440)
+    ]
+
+    result = resample_panel_minutes(
+        symbol="BTCEUR",
+        source_dataset_id="ticket131-source",
+        source_manifest_identity="ticket131-manifest",
+        partition_identities=["ticket131-partition"],
+        start=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        end=datetime(2025, 1, 3, tzinfo=timezone.utc),
+        candles=candles,
+        contract={
+            "kind": "production-panel-resampling/v3",
+            "source_interval": "1m",
+            "target_interval": "1d",
+            "algorithm_version": "v2",
+            "calendar_gap_policy": "preserve_missing_buckets",
+            "final_partial_bucket_policy": "drop",
+        },
+    )
+
+    assert result["calendar"]["expected_bucket_count"] == 2
+    assert result["calendar"]["observed_bucket_count"] == 1
+    assert result["calendar"]["missing_bucket_starts"] == [
+        "2025-01-02T00:00:00+00:00"
+    ]
+    assert result["calendar"]["dropped_partial_bucket_start"] is None
+    assert result["calendar"]["coverage_complete"] is False
+    assert result["calendar"]["sub_daily_gap_days"] == 0
+    assert result["calendar"]["sub_daily_gap_minutes"] == 0
+
+
+def test_ticket131_unaligned_empty_final_bucket_is_disclosed_as_dropped() -> None:
+    candles = [
+        Candle(
+            timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc)
+            + timedelta(minutes=minute),
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=1.0,
+            index=minute,
+        )
+        for minute in range(1440)
+    ]
+
+    result = resample_panel_minutes(
+        symbol="BTCEUR",
+        source_dataset_id="ticket131-source",
+        source_manifest_identity="ticket131-manifest",
+        partition_identities=["ticket131-partition"],
+        start=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        end=datetime(2025, 1, 2, 12, tzinfo=timezone.utc),
+        candles=candles,
+        contract={
+            "kind": "production-panel-resampling/v3",
+            "source_interval": "1m",
+            "target_interval": "1d",
+            "algorithm_version": "v2",
+            "calendar_gap_policy": "preserve_missing_buckets",
+            "final_partial_bucket_policy": "drop",
+        },
+    )
+
+    assert result["calendar"]["expected_bucket_count"] == 2
+    assert result["calendar"]["observed_bucket_count"] == 1
+    assert result["calendar"]["missing_bucket_starts"] == []
+    assert result["calendar"]["dropped_partial_bucket_start"] == (
+        "2025-01-02T00:00:00+00:00"
+    )
+    assert result["calendar"]["coverage_complete"] is True
+    assert result["calendar"]["sub_daily_gap_days"] == 0
+    assert result["calendar"]["sub_daily_gap_minutes"] == 0
 
 
 def test_ticket46_gap_metadata_propagates_into_ticket17_regime_coverage() -> None:
@@ -939,6 +1101,15 @@ def test_ticket46_gap_metadata_propagates_into_ticket17_regime_coverage() -> Non
     base["panel_data"][proposed]["calendar"] = {
         "coverage_complete": False,
         "coverage_note": "resampled 1d calendar contains missing bucket(s): 2020-01-15T00:00:00+00:00",
+        "window_start": "2020-01-01T00:00:00+00:00",
+        "window_end_exclusive": "2022-11-01T00:00:00+00:00",
+        "expected_bucket_count": 60,
+        "observed_bucket_count": 59,
+        "missing_bucket_starts": ["2020-01-15T00:00:00+00:00"],
+        "dropped_partial_bucket_start": None,
+        "sub_daily_gap_days": 1,
+        "sub_daily_gap_minutes": 1,
+        "window_admission": "analysis-interval-coverage/v1",
     }
     base["data"]["calendar"] = dict(base["panel_data"][proposed]["calendar"])
 
@@ -948,6 +1119,22 @@ def test_ticket46_gap_metadata_propagates_into_ticket17_regime_coverage() -> Non
         "symbol_results"
     ]
     assert artifact["regimes"]["coverage_complete"] is False
+    assert artifact["regimes"]["calendar_gap_facts"] == {
+        "window_start": "2020-01-01T00:00:00+00:00",
+        "window_end_exclusive": "2022-11-01T00:00:00+00:00",
+        "calendar_scope_verified": True,
+        "expected_bucket_count": 60,
+        "observed_bucket_count": 59,
+        "missing_bucket_starts": ["2020-01-15T00:00:00+00:00"],
+        "dropped_partial_bucket_start": None,
+        "coverage_complete": False,
+        "sub_daily_gap_days": 1,
+        "sub_daily_gap_minutes": 1,
+        "window_admission": "analysis-interval-coverage/v1",
+    }
+    assert artifact["data_window_contracts"][proposed]["development"][
+        "calendar_facts"
+    ]["sub_daily_gap_minutes"] == 1
     assert "missing bucket" in artifact["regimes"]["coverage_note"]
     assert artifact["gates"]["regime_coverage_complete"]["passed"] is False
 
@@ -1670,9 +1857,44 @@ def test_ticket59_panel_identity_cannot_reuse_ticket46_full_window_cache(
     ticket46_identity = identity_for(resolved)
 
     assert development_only_identity.code == (
-        "gridlab/ticket-59/development-only-panel-robustness-job/v9"
+        "gridlab/ticket-59/development-only-panel-robustness-job/v10"
     )
     assert development_only_identity.cache_key != ticket46_identity.cache_key
+
+
+def test_ticket131_resampling_identity_invalidates_legacy_panel_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import backend.panel_robustness_jobs as pr_jobs
+
+    archive = _write_fixture_archive_index_only(tmp_path)
+    resolved = resolve_panel_robustness_request(
+        app_module.PanelRobustnessJobRequest.model_validate(_job_request(tmp_path)),
+        archive,
+    )
+
+    current_identity = identity_for(resolved)
+    legacy_resolved = replace(
+        resolved,
+        resampling_contract={
+            **resolved.resampling_contract,
+            "kind": "production-panel-resampling/v2",
+            "algorithm_version": "v1",
+        },
+    )
+    monkeypatch.setattr(
+        pr_jobs,
+        "PANEL_ROBUSTNESS_JOB_CODE_IDENTITY",
+        "gridlab/ticket-59/development-only-panel-robustness-job/v9",
+    )
+    legacy_identity = identity_for(legacy_resolved)
+
+    assert resolved.resampling_contract["kind"] == "production-panel-resampling/v3"
+    assert resolved.resampling_contract["algorithm_version"] == "v2"
+    assert current_identity.code == (
+        "gridlab/ticket-59/development-only-panel-robustness-job/v10"
+    )
+    assert current_identity.cache_key != legacy_identity.cache_key
 
 
 def test_ticket102_reduced_scale_panel_route_binds_different_real_configurations(

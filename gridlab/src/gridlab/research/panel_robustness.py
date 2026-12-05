@@ -1566,6 +1566,9 @@ def panel_regime_adverse_evidence(
                 "coverage_complete": False,
                 "coverage_note": reason,
                 "calendar_coverage_complete": False,
+                "calendar_gap_facts": copy.deepcopy(
+                    primary_development.get("calendar_facts") or {}
+                ),
                 "analytical_cells_separate_from_adaptation_states": True,
                 "coverage_is_non_duplicated": True,
             },
@@ -1909,6 +1912,9 @@ def panel_regime_adverse_evidence(
                 )
             ),
             "calendar_coverage_complete": calendar_coverage_complete,
+            "calendar_gap_facts": copy.deepcopy(
+                primary_development.get("calendar_facts") or {}
+            ),
             "analytical_cells_separate_from_adaptation_states": True,
             "coverage_is_non_duplicated": True,
         },

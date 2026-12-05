@@ -283,6 +283,90 @@ def test_ticket101_fold_geometry_derives_exact_half_open_boundary_and_distinct_i
     assert len(identities) == 3
 
 
+def test_ticket131_development_contract_preserves_calendar_gap_facts() -> None:
+    calendar = {
+        "expected_bucket_count": 34,
+        "observed_bucket_count": 34,
+        "window_start": START.isoformat(),
+        "window_end_exclusive": DEVELOPMENT_END.isoformat(),
+        "missing_bucket_starts": [],
+        "dropped_partial_bucket_start": None,
+        "coverage_complete": True,
+        "sub_daily_gap_days": 1,
+        "sub_daily_gap_minutes": 1439,
+        "window_admission": "analysis-interval-coverage/v1",
+    }
+
+    split = split_records(
+        _records(),
+        training_months=TRAIN_MONTHS,
+        rolling_folds=ROLLING_FOLDS,
+        test_months=TEST_MONTHS,
+        source_start=START,
+        source_end=SOURCE_END,
+        source_dataset_identity="ticket131-source-dataset",
+        symbol="BTCEUR",
+        interval="1d",
+        calendar=calendar,
+    )
+
+    development = split.contract["development"]
+    assert development["calendar_complete"] is True
+    assert development["missing_buckets"] == []
+    assert development["calendar_facts"] == {
+        **calendar,
+        "calendar_scope_verified": True,
+        "window_start": START.isoformat(),
+        "window_end_exclusive": DEVELOPMENT_END.isoformat(),
+    }
+
+
+def test_ticket131_development_facts_do_not_inherit_holdout_calendar_quality() -> None:
+    holdout_gap = DEVELOPMENT_END.isoformat()
+    calendar = {
+        "expected_bucket_count": 44,
+        "observed_bucket_count": 43,
+        "window_start": START.isoformat(),
+        "window_end_exclusive": SOURCE_END.isoformat(),
+        "missing_bucket_starts": [holdout_gap],
+        "dropped_partial_bucket_start": holdout_gap,
+        "coverage_complete": False,
+        "sub_daily_gap_days": 2,
+        "sub_daily_gap_minutes": 17,
+        "window_admission": "analysis-interval-coverage/v1",
+    }
+
+    split = split_records(
+        _records(),
+        training_months=TRAIN_MONTHS,
+        rolling_folds=ROLLING_FOLDS,
+        test_months=TEST_MONTHS,
+        source_start=START,
+        source_end=SOURCE_END,
+        source_dataset_identity="ticket131-source-dataset",
+        symbol="BTCEUR",
+        interval="1d",
+        calendar=calendar,
+    )
+
+    development = split.contract["development"]
+    assert development["calendar_complete"] is True
+    assert development["calendar_facts"] == {
+        "window_start": START.isoformat(),
+        "window_end_exclusive": DEVELOPMENT_END.isoformat(),
+        "calendar_scope_verified": False,
+        "expected_bucket_count": None,
+        "observed_bucket_count": None,
+        "missing_bucket_starts": [],
+        "dropped_partial_bucket_start": None,
+        "coverage_complete": True,
+        "sub_daily_gap_days": None,
+        "sub_daily_gap_minutes": None,
+        "window_admission": "analysis-interval-coverage/v1",
+    }
+    assert split.contract["locked_holdout"]["missing_buckets"] == [holdout_gap]
+
+
 def test_ticket113_split_does_not_read_or_return_locked_holdout_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

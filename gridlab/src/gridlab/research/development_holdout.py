@@ -319,6 +319,46 @@ def split_records(
     calendar_unknown_gap = calendar_facts.get("coverage_complete") is False and not has_gap_list
     development_calendar_complete = not development_gaps and not calendar_unknown_gap
     holdout_calendar_complete = not holdout_gaps and not calendar_unknown_gap
+    calendar_scope_verified = False
+    calendar_window_start = calendar_facts.get("window_start")
+    calendar_window_end = calendar_facts.get("window_end_exclusive")
+    if calendar_window_start is not None and calendar_window_end is not None:
+        try:
+            calendar_scope_verified = (
+                _utc(calendar_window_start) == development_start_at
+                and _utc(calendar_window_end) == development_end_at
+            )
+        except (TypeError, ValueError):
+            calendar_scope_verified = False
+
+    # Aggregate counts and sub-daily gap totals are safe to expose as
+    # development facts only when the calendar declares the exact development
+    # window. Per-bucket gaps are filtered by timestamp above.
+    development_calendar_facts = {
+        "window_start": development_start_at.isoformat(),
+        "window_end_exclusive": development_end_at.isoformat(),
+        "calendar_scope_verified": calendar_scope_verified,
+        "expected_bucket_count": (
+            calendar_facts.get("expected_bucket_count") if calendar_scope_verified else None
+        ),
+        "observed_bucket_count": (
+            calendar_facts.get("observed_bucket_count") if calendar_scope_verified else None
+        ),
+        "missing_bucket_starts": list(development_gaps),
+        "dropped_partial_bucket_start": (
+            calendar_facts.get("dropped_partial_bucket_start")
+            if calendar_scope_verified
+            else None
+        ),
+        "coverage_complete": development_calendar_complete,
+        "sub_daily_gap_days": (
+            calendar_facts.get("sub_daily_gap_days") if calendar_scope_verified else None
+        ),
+        "sub_daily_gap_minutes": (
+            calendar_facts.get("sub_daily_gap_minutes") if calendar_scope_verified else None
+        ),
+        "window_admission": calendar_facts.get("window_admission"),
+    }
     # Calendar gaps remain visible to the downstream coverage gate. A complete
     # calendar month sequence is the readiness boundary for fold evidence; a
     # missing intramonth bucket keeps descriptive evidence computable while the
@@ -420,6 +460,7 @@ def split_records(
             "missing_months": missing_development_months,
             "calendar_complete": development_calendar_complete,
             "missing_buckets": development_gaps,
+            "calendar_facts": development_calendar_facts,
             "input_order_valid": development_order_valid,
             "engine_input_max_timestamp": (
                 max(development_times).isoformat() if development_times else None
