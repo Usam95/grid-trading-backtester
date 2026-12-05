@@ -6571,6 +6571,80 @@ export interface components {
             /** Ranking Eligible */
             ranking_eligible: boolean;
         };
+        /** ResearchCandidateConcentrationCell */
+        ResearchCandidateConcentrationCell: {
+            /** Cell */
+            cell: string;
+            /** Net Pnl */
+            net_pnl: number;
+            /** Source Execution Ids */
+            source_execution_ids?: string[];
+        };
+        /** ResearchCandidateConcentrationDiagnostics */
+        ResearchCandidateConcentrationDiagnostics: {
+            /** Contributing Intervals */
+            contributing_intervals?: number | null;
+            /** Contributing Symbols */
+            contributing_symbols?: number | null;
+            /** Max Interval Share */
+            max_interval_share?: number | null;
+            /** Max Symbol Share */
+            max_symbol_share?: number | null;
+        };
+        /**
+         * ResearchCandidateConcentrationEvidence
+         * @description Ticket 134 positive regime-cell net-result concentration gate.
+         */
+        ResearchCandidateConcentrationEvidence: {
+            /**
+             * Accepted Limit
+             * @constant
+             */
+            accepted_limit: 0.7;
+            /** Denominator */
+            denominator?: number | null;
+            diagnostics?: components["schemas"]["ResearchCandidateConcentrationDiagnostics"];
+            /** Gate Id */
+            gate_id: string;
+            /**
+             * Metric
+             * @constant
+             */
+            metric: "positive_regime_cell_net_pnl_share";
+            /** Numerator */
+            numerator?: number | null;
+            /** Passed */
+            passed: boolean;
+            /** Positive Cell Results */
+            positive_cell_results?: components["schemas"]["ResearchCandidateConcentrationCell"][];
+            /** Reason */
+            reason: string;
+            /**
+             * Scope
+             * @constant
+             */
+            scope: "development_rolling_primary_test_folds";
+            /** Share */
+            share?: number | null;
+            /** Source Execution Ids */
+            source_execution_ids?: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "PASSED" | "FAILED" | "INSUFFICIENT_POSITIVE_RESULT";
+            units: components["schemas"]["ResearchCandidateConcentrationUnits"];
+        };
+        /** ResearchCandidateConcentrationUnits */
+        ResearchCandidateConcentrationUnits: {
+            /** Net Result */
+            net_result: string;
+            /**
+             * Share
+             * @constant
+             */
+            share: "fraction";
+        };
         /** ResearchCandidateDecisionAlternative */
         ResearchCandidateDecisionAlternative: {
             candidate: components["schemas"]["ResearchCandidateDecisionReference"];
@@ -6738,6 +6812,8 @@ export interface components {
          * @description One backend-evaluated hard gate. Gates never offset each other.
          */
         ResearchCandidateGate: {
+            /** Gate Id */
+            gate_id?: string | null;
             /** Label */
             label: string;
             /** Name */
@@ -6811,10 +6887,7 @@ export interface components {
             calendar_coverage_complete?: boolean | null;
             /** Computed */
             computed?: boolean | null;
-            /** Concentration */
-            concentration?: {
-                [key: string]: unknown;
-            };
+            concentration?: components["schemas"]["ResearchCandidateConcentrationEvidence"] | null;
             /** Coverage Complete */
             coverage_complete?: boolean | null;
             /** Diagnostic Whole Development Replay */

@@ -371,15 +371,38 @@ export function RobustnessAuditEvidence({
   const settings = recordList(stress.settings);
   const invariantEntries = Object.entries(invariants);
   const combined = recordValue(stress.combined);
+  const concentrationDiagnostics = recordValue(concentration.diagnostics);
+  const positiveCellResults = recordList(concentration.positive_cell_results);
+  const concentrationStatus = textValue(concentration.status);
+  const concentrationStatusLabel = concentrationStatus === "PASSED"
+    ? "Passed"
+    : concentrationStatus === "FAILED"
+      ? "Failed"
+      : concentrationStatus === "INSUFFICIENT_POSITIVE_RESULT"
+        ? "Insufficient positive result"
+        : "Not evaluated";
+  const concentrationUnits = recordValue(concentration.units);
   return (
     <details>
       <summary>Concentration, adverse execution, combined stress, and invariants</summary>
-      <h4>Concentration</h4>
+      <h4>Positive regime-cell net-result concentration</h4>
+      <p>{textValue(concentration.reason)}</p>
       <dl className="result-card__facts">
-        <div><dt>Maximum symbol share</dt><dd><AuditedValue value={concentration.max_symbol_share} records={auditRecords} recordKey="concentration" hrefForKey={auditHref} label="maximum symbol share" /></dd></div>
-        <div><dt>Maximum interval share</dt><dd><AuditedValue value={concentration.max_interval_share} records={auditRecords} recordKey="concentration" hrefForKey={auditHref} label="maximum interval share" /></dd></div>
-        <div><dt>Accepted limit</dt><dd><AuditedValue value={concentration.accepted_limit} records={auditRecords} recordKey="concentration" hrefForKey={auditHref} label="concentration accepted limit" /></dd></div>
-        <div><dt>Concentration gate</dt><dd><AuditedValue value={concentration.passed === true ? "Passed" : concentration.passed === false ? "Failed" : "Not evaluated"} records={auditRecords} recordKey="concentration" hrefForKey={auditHref} label="concentration gate" /></dd></div>
+        <div><dt>Gate status</dt><dd>{concentrationStatusLabel}</dd></div>
+        <div><dt>Positive-cell net result</dt><dd><AuditedValue value={concentration.numerator} records={auditRecords} recordKey="concentration" hrefForKey={auditHref} label="positive-cell net result numerator" /> {textValue(concentrationUnits.net_result)}</dd></div>
+        <div><dt>Total positive-cell net result</dt><dd><AuditedValue value={concentration.denominator} records={auditRecords} recordKey="concentration" hrefForKey={auditHref} label="positive-cell net result denominator" /> {textValue(concentrationUnits.net_result)}</dd></div>
+        <div><dt>Positive-cell result share</dt><dd><AuditedValue value={concentration.share} records={auditRecords} recordKey="concentration" hrefForKey={auditHref} label="positive-cell result share" /> {textValue(concentrationUnits.share)}</dd></div>
+        <div><dt>Accepted limit</dt><dd>{textValue(concentration.accepted_limit)} {textValue(concentrationUnits.share)}</dd></div>
+      </dl>
+      {positiveCellResults.length > 0 && <ul aria-label="Positive regime-cell net results">
+        {positiveCellResults.map((cell, index) => <li key={`${textValue(cell.cell)}-${index}`}>{textValue(cell.cell)}: {textValue(cell.net_pnl)} {textValue(concentrationUnits.net_result)}</li>)}
+      </ul>}
+      <h5>Diagnostics (not admission gates)</h5>
+      <dl className="result-card__facts" aria-label="Non-gating concentration diagnostics">
+        <div><dt>Maximum symbol share</dt><dd><AuditedValue value={concentrationDiagnostics.max_symbol_share} records={auditRecords} recordKey="concentration" hrefForKey={auditHref} label="maximum symbol share diagnostic" /></dd></div>
+        <div><dt>Maximum month share</dt><dd><AuditedValue value={concentrationDiagnostics.max_interval_share} records={auditRecords} recordKey="concentration" hrefForKey={auditHref} label="maximum month share diagnostic" /></dd></div>
+        <div><dt>Contributing symbols</dt><dd>{textValue(concentrationDiagnostics.contributing_symbols)}</dd></div>
+        <div><dt>Contributing months</dt><dd>{textValue(concentrationDiagnostics.contributing_intervals)}</dd></div>
       </dl>
       <h4>Adverse execution settings</h4>
       <table className="regime-table">

@@ -2057,6 +2057,48 @@ class ResearchCandidateGate(_Block):
     status: Literal["PASSED", "FAILED", "MISSING"]
     path: str
     reason: str
+    gate_id: Optional[str] = None
+
+
+class ResearchCandidateConcentrationCell(_Block):
+    cell: str
+    net_pnl: float
+    source_execution_ids: list[str] = Field(default_factory=list)
+
+
+class ResearchCandidateConcentrationDiagnostics(_Block):
+    max_symbol_share: Optional[float] = None
+    max_interval_share: Optional[float] = None
+    contributing_symbols: Optional[int] = Field(default=None, ge=0)
+    contributing_intervals: Optional[int] = Field(default=None, ge=0)
+
+
+class ResearchCandidateConcentrationUnits(_Block):
+    net_result: str
+    share: Literal["fraction"]
+
+
+class ResearchCandidateConcentrationEvidence(_Block):
+    """Ticket 134 positive regime-cell net-result concentration gate."""
+
+    gate_id: str
+    scope: Literal["development_rolling_primary_test_folds"]
+    metric: Literal["positive_regime_cell_net_pnl_share"]
+    units: ResearchCandidateConcentrationUnits
+    numerator: Optional[float] = None
+    denominator: Optional[float] = None
+    share: Optional[float] = None
+    accepted_limit: Literal[0.7]
+    status: Literal["PASSED", "FAILED", "INSUFFICIENT_POSITIVE_RESULT"]
+    passed: bool
+    source_execution_ids: list[str] = Field(default_factory=list)
+    positive_cell_results: list[ResearchCandidateConcentrationCell] = Field(
+        default_factory=list
+    )
+    reason: str
+    diagnostics: ResearchCandidateConcentrationDiagnostics = Field(
+        default_factory=ResearchCandidateConcentrationDiagnostics
+    )
 
 
 class ResearchEvidenceAuditRecord(_Block):
@@ -2151,7 +2193,7 @@ class ResearchCandidateRobustnessEvidence(_Block):
     attribution: dict[str, Any] = Field(default_factory=dict)
     gates: list[ResearchCandidateGate] = Field(default_factory=list)
     gate_outcome: Optional[Literal["PASSED", "FAILED", "NOT_EVALUATED"]] = None
-    concentration: dict[str, Any] = Field(default_factory=dict)
+    concentration: Optional[ResearchCandidateConcentrationEvidence] = None
     stress: dict[str, Any] = Field(default_factory=dict)
     invariants: dict[str, Any] = Field(default_factory=dict)
     panel_symbols: list[dict[str, Any]] = Field(default_factory=list)

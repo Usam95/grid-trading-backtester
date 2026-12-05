@@ -306,9 +306,30 @@ function completedRobustness(): Partial<ResearchCandidateEvidence["robustness"]>
     gate_outcome: "FAILED",
     gates: [
       { name: "panel_breadth", label: "Panel breadth", status: "PASSED", path: "panel.breadth_rule.passed", reason: "ok" },
-      { name: "concentration", label: "Concentration", status: "FAILED", path: "concentration.passed", reason: "share too high" },
+      { name: "concentration", label: "Concentration", status: "FAILED", path: "concentration", reason: "share too high" },
       { name: "positive_regime_cells", label: "Positive regime cells", status: "MISSING", path: "gates.positive_regime_cells.passed", reason: "no evidence" },
     ],
+    concentration: {
+      gate_id: "ticket17-positive-regime-cell-net-result-share/v1",
+      scope: "development_rolling_primary_test_folds",
+      metric: "positive_regime_cell_net_pnl_share",
+      units: { net_result: "EUR", share: "fraction" },
+      numerator: 80,
+      denominator: 100,
+      share: 0.8,
+      accepted_limit: 0.7,
+      status: "FAILED",
+      passed: false,
+      positive_cell_results: [{ cell: "UPTREND:LOW", net_pnl: 60, source_execution_ids: ["exec-1"] }],
+      source_execution_ids: ["exec-1"],
+      reason: "specific positive-cell share reason",
+      diagnostics: {
+        max_symbol_share: 0.95,
+        max_interval_share: 0.99,
+        contributing_symbols: 3,
+        contributing_intervals: 4,
+      },
+    },
     regime_cells: [
       { cell: "UPTREND:HIGH", trend: "UPTREND", volatility: "HIGH", status: "INSUFFICIENT_COVERAGE", reason: "never classified", calendar_months: 0, flow_adjusted_return: null },
       { cell: "SIDEWAYS:LOW", trend: "SIDEWAYS", volatility: "LOW", status: "VERIFIED", reason: null, calendar_months: 4, flow_adjusted_return: 0.02 },
@@ -775,10 +796,33 @@ describe("ResultsWorkspace", () => {
     expect(screen.getByRole("link", { name: "Audit BTCEUR coverage" }).getAttribute("href"))
       .toContain("audit=panel_symbol_BTCEUR");
     fireEvent.click(screen.getByText("Concentration, adverse execution, combined stress, and invariants"));
-    expect(screen.getByRole("link", { name: "Audit maximum symbol share" }).getAttribute("href"))
+    expect(screen.getByRole("link", { name: "Audit maximum symbol share diagnostic" }).getAttribute("href"))
       .toContain("audit=concentration");
+    expect(screen.getByText("Positive regime-cell net-result concentration")).toBeTruthy();
+    expect(screen.getByText("Positive-cell net result").closest("div")?.textContent).toContain("80");
+    expect(screen.getByText("Total positive-cell net result").closest("div")?.textContent).toContain("100");
+    expect(screen.getByText("Maximum month share")).toBeTruthy();
+    expect(screen.getByText("Diagnostics (not admission gates)")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Audit combined stress result" }).getAttribute("href"))
       .toContain("audit=stress_combined");
+  });
+
+  it("labels missing concentration evidence as not evaluated", async () => {
+    const evidence = candidateEvidence(completedRobustness());
+    evidence.robustness.concentration = null;
+    const { container } = render(
+      <ResultsWorkspace
+        port={resultsPort({ getCandidateEvidence: vi.fn(async () => evidence) })}
+        project={PROJECT}
+        selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57" }}
+        section="robustness"
+      />,
+    );
+
+    fireEvent.click(await screen.findByText("Concentration, adverse execution, combined stress, and invariants"));
+
+    expect(within(container).getByText("Gate status").closest("div")?.textContent)
+      .toBe("Gate statusNot evaluated");
   });
 
   it("links each regime cell and adaptation state to its own audit record", async () => {

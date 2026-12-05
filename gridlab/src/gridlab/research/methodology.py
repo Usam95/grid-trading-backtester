@@ -153,7 +153,10 @@ def _artifact_identity_valid(evidence: dict[str, Any]) -> tuple[bool, str]:
     if schema == "walk-forward-return-activity-evidence/v1":
         prefix = "sha256"
         report_payload: Any = {"report": payload}
-    elif schema == "panel-regime-adverse-evidence/v2":
+    elif schema in {
+        "panel-regime-adverse-evidence/v2",
+        "panel-regime-adverse-evidence/v3",
+    }:
         prefix = "sha256:sha256"
         report_payload = payload
     else:
@@ -658,7 +661,7 @@ def independent_fold_local_evidence(
     schema = evidence.get("schema")
     if schema == "walk-forward-return-activity-evidence/v1":
         return _ticket16_independent(evidence)
-    if schema != "panel-regime-adverse-evidence/v2":
+    if schema != "panel-regime-adverse-evidence/v3":
         return False, "unsupported evidence schema for independent fold-local qualification"
 
     identity_ok, identity_reason = _artifact_identity_valid(evidence)

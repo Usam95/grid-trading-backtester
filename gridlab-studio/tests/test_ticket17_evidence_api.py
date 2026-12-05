@@ -48,7 +48,7 @@ def test_ticket17_evidence_route_exposes_stable_audit_dimensions() -> None:
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["schema"] == "panel-regime-adverse-evidence/v2"
+    assert payload["schema"] == "panel-regime-adverse-evidence/v3"
     assert payload["evidence_scope"]["final_promotion_status"] == "NOT_EVALUATED"
     assert payload["rolling_test_attribution"]["scope"] == (
         "development_rolling_primary_test_folds"

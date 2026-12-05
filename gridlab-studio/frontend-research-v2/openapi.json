@@ -14443,6 +14443,208 @@
         "title": "ResearchCandidateComparisonRow",
         "type": "object"
       },
+      "ResearchCandidateConcentrationCell": {
+        "properties": {
+          "cell": {
+            "title": "Cell",
+            "type": "string"
+          },
+          "net_pnl": {
+            "title": "Net Pnl",
+            "type": "number"
+          },
+          "source_execution_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Execution Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cell",
+          "net_pnl"
+        ],
+        "title": "ResearchCandidateConcentrationCell",
+        "type": "object"
+      },
+      "ResearchCandidateConcentrationDiagnostics": {
+        "properties": {
+          "contributing_intervals": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contributing Intervals"
+          },
+          "contributing_symbols": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contributing Symbols"
+          },
+          "max_interval_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Interval Share"
+          },
+          "max_symbol_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Symbol Share"
+          }
+        },
+        "title": "ResearchCandidateConcentrationDiagnostics",
+        "type": "object"
+      },
+      "ResearchCandidateConcentrationEvidence": {
+        "description": "Ticket 134 positive regime-cell net-result concentration gate.",
+        "properties": {
+          "accepted_limit": {
+            "const": 0.7,
+            "title": "Accepted Limit",
+            "type": "number"
+          },
+          "denominator": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Denominator"
+          },
+          "diagnostics": {
+            "$ref": "#/components/schemas/ResearchCandidateConcentrationDiagnostics"
+          },
+          "gate_id": {
+            "title": "Gate Id",
+            "type": "string"
+          },
+          "metric": {
+            "const": "positive_regime_cell_net_pnl_share",
+            "title": "Metric",
+            "type": "string"
+          },
+          "numerator": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numerator"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "boolean"
+          },
+          "positive_cell_results": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCandidateConcentrationCell"
+            },
+            "title": "Positive Cell Results",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "scope": {
+            "const": "development_rolling_primary_test_folds",
+            "title": "Scope",
+            "type": "string"
+          },
+          "share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share"
+          },
+          "source_execution_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Execution Ids",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "INSUFFICIENT_POSITIVE_RESULT"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "units": {
+            "$ref": "#/components/schemas/ResearchCandidateConcentrationUnits"
+          }
+        },
+        "required": [
+          "gate_id",
+          "scope",
+          "metric",
+          "units",
+          "accepted_limit",
+          "status",
+          "passed",
+          "reason"
+        ],
+        "title": "ResearchCandidateConcentrationEvidence",
+        "type": "object"
+      },
+      "ResearchCandidateConcentrationUnits": {
+        "properties": {
+          "net_result": {
+            "title": "Net Result",
+            "type": "string"
+          },
+          "share": {
+            "const": "fraction",
+            "title": "Share",
+            "type": "string"
+          }
+        },
+        "required": [
+          "net_result",
+          "share"
+        ],
+        "title": "ResearchCandidateConcentrationUnits",
+        "type": "object"
+      },
       "ResearchCandidateDecisionAlternative": {
         "properties": {
           "candidate": {
@@ -14884,6 +15086,17 @@
       "ResearchCandidateGate": {
         "description": "One backend-evaluated hard gate. Gates never offset each other.",
         "properties": {
+          "gate_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gate Id"
+          },
           "label": {
             "title": "Label",
             "type": "string"
@@ -15056,9 +15269,14 @@
             "title": "Computed"
           },
           "concentration": {
-            "additionalProperties": true,
-            "title": "Concentration",
-            "type": "object"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchCandidateConcentrationEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "coverage_complete": {
             "anyOf": [

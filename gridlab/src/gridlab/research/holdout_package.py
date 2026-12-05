@@ -38,6 +38,7 @@ from gridlab.research.methodology import (
     development_search_binding_identity,
     independent_fold_local_evidence,
 )
+from gridlab.research.panel_robustness import TICKET17_EVIDENCE_SCHEMA
 from gridlab.research.holdout_exposure import (
     ExposureSnapshot,
     assess_holdout_exposure,
@@ -373,7 +374,7 @@ class HoldoutFreeze:
         )
         ticket17_id = _verified_artifact_id(
             ticket17_artifact,
-            schema="panel-regime-adverse-evidence/v2",
+            schema=TICKET17_EVIDENCE_SCHEMA,
             prefix="sha256:sha256",
         )
         selection_id = _verified_artifact_id(

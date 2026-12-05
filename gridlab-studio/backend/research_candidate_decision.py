@@ -30,6 +30,7 @@ from gridlab.canonical._identity import content_identity
 from gridlab.research.candidate_selection import _fold_cycle_provenance_is_valid
 from gridlab.research.methodology import independent_fold_local_evidence
 from gridlab.research.panel_robustness import (
+    TICKET17_CONCENTRATION_GATE_ID,
     TICKET17_EVIDENCE_SCHEMA,
     TICKET17_ROLLING_ATTRIBUTION_SCHEMA,
 )
@@ -383,12 +384,26 @@ def _ticket17_reasons(
     binding = evidence.get("binding")
     if not isinstance(artifact, Mapping) or not isinstance(binding, Mapping):
         return ["sealed Ticket 17 artifact or backend binding envelope is unavailable"]
-    if artifact.get("schema") != TICKET17_EVIDENCE_SCHEMA:
+    artifact_schema = artifact.get("schema")
+    if artifact_schema != TICKET17_EVIDENCE_SCHEMA:
+        if artifact_schema == "panel-regime-adverse-evidence/v2":
+            return [
+                "Ticket 17 evidence v2 uses the superseded 35% symbol/month concentration policy and must be recomputed"
+            ]
         return ["Ticket 17 evidence is not a sealed panel-regime-adverse artifact"]
     if evidence.get("job_status") != "COMPLETED" or evidence.get("sealed") is not True:
         reasons = ["Ticket 17 job is not completed with a sealed artifact"]
     else:
         reasons = []
+
+    concentration = artifact.get("concentration")
+    if (
+        not isinstance(concentration, Mapping)
+        or concentration.get("gate_id") != TICKET17_CONCENTRATION_GATE_ID
+    ):
+        reasons.append(
+            "Ticket 17 concentration gate identity is missing or unsupported"
+        )
 
     contract = evidence.get("data_window_contract")
     analysis = binding.get("analysis_input_contract")

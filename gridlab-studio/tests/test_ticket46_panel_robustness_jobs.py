@@ -1857,7 +1857,7 @@ def test_ticket59_panel_identity_cannot_reuse_ticket46_full_window_cache(
     ticket46_identity = identity_for(resolved)
 
     assert development_only_identity.code == (
-        "gridlab/ticket-59/development-only-panel-robustness-job/v11"
+        "gridlab/ticket-59/development-only-panel-robustness-job/v12"
     )
     assert development_only_identity.cache_key != ticket46_identity.cache_key
 
@@ -1892,9 +1892,34 @@ def test_ticket131_resampling_identity_invalidates_legacy_panel_cache(
     assert resolved.resampling_contract["kind"] == "production-panel-resampling/v3"
     assert resolved.resampling_contract["algorithm_version"] == "v2"
     assert current_identity.code == (
-        "gridlab/ticket-59/development-only-panel-robustness-job/v11"
+        "gridlab/ticket-59/development-only-panel-robustness-job/v12"
     )
     assert current_identity.cache_key != legacy_identity.cache_key
+
+
+def test_ticket134_concentration_policy_identity_invalidates_panel_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import backend.panel_robustness_jobs as pr_jobs
+
+    archive = _write_fixture_archive_index_only(tmp_path)
+    resolved = resolve_panel_robustness_request(
+        app_module.PanelRobustnessJobRequest.model_validate(_job_request(tmp_path)),
+        archive,
+    )
+
+    current_identity = identity_for(resolved)
+    monkeypatch.setattr(
+        pr_jobs,
+        "TICKET17_CONCENTRATION_GATE_ID",
+        "ticket17-symbol-month-share-35/v1",
+    )
+    superseded_policy_identity = identity_for(resolved)
+
+    assert current_identity.code == (
+        "gridlab/ticket-59/development-only-panel-robustness-job/v12"
+    )
+    assert current_identity.cache_key != superseded_policy_identity.cache_key
 
 
 def test_ticket102_reduced_scale_panel_route_binds_different_real_configurations(

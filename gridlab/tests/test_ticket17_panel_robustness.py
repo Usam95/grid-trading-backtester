@@ -49,6 +49,18 @@ def _base(**spec: object) -> dict[str, object]:
     return panel_base(**spec)
 
 
+def _concentration_cells(results: dict[str, float]) -> list[dict[str, object]]:
+    return [
+        {
+            "cell": f"{trend}:{volatility}",
+            "net_pnl": results.get(f"{trend}:{volatility}", 0.0),
+            "source_execution_ids": ["test-fold-1"],
+        }
+        for trend in panel_robustness_module.REGIME_TRENDS
+        for volatility in panel_robustness_module.REGIME_VOLATILITIES
+    ]
+
+
 @pytest.fixture(scope="module")
 def evidence() -> dict:
     return panel_regime_adverse_evidence(_base())
@@ -373,10 +385,6 @@ def test_ticket17_regime_cells_trace_to_rolling_test_evidence(evidence: dict) ->
     proposed_execution_ids = {
         item["source_execution_id"] for item in proposed_executions
     }
-    all_execution_ids = {
-        item["source_execution_id"]
-        for item in evidence["rolling_test_attribution"]["source_executions"]
-    }
     coverage_by_cell = {
         item["cell"]: item
         for item in evidence["regimes"]["coverage"]["proposed_symbol"]["cells"]
@@ -385,7 +393,7 @@ def test_ticket17_regime_cells_trace_to_rolling_test_evidence(evidence: dict) ->
     assert len(proposed_execution_ids) == 4
     assert evidence["regimes"]["scope"] == "development_rolling_primary_test_folds"
     assert evidence["concentration"]["scope"] == "development_rolling_primary_test_folds"
-    assert set(evidence["concentration"]["source_execution_ids"]) == all_execution_ids
+    assert set(evidence["concentration"]["source_execution_ids"]) == proposed_execution_ids
     for cell in evidence["regimes"]["cells"]:
         coverage = coverage_by_cell[cell["cell"]]
         assert cell["scope"] == "development_rolling_primary_test_folds"
@@ -426,14 +434,125 @@ def test_ticket17_concentration_gate_reports_real_symbol_and_interval_shares(
     evidence: dict,
 ) -> None:
     concentration = evidence["concentration"]
+    diagnostics = concentration["diagnostics"]
     for key in ("max_symbol_share", "max_interval_share"):
-        share = concentration[key]
+        share = diagnostics[key]
         assert share is None or 0.0 <= share <= 1.0
     # The two shares are computed over different populations (panel symbols
     # versus calendar months), so reporting one as the other is the defect.
-    if concentration["contributing_intervals"] > 1 and concentration["contributing_symbols"] > 1:
-        assert concentration["max_symbol_share"] != concentration["max_interval_share"]
-    assert concentration["passed"] is not concentration["one_symbol_or_interval_dominates"]
+    if diagnostics["contributing_intervals"] > 1 and diagnostics["contributing_symbols"] > 1:
+        assert diagnostics["max_symbol_share"] != diagnostics["max_interval_share"]
+    assert isinstance(concentration["passed"], bool)
+    assert concentration["gate_id"] == (
+        panel_robustness_module.TICKET17_CONCENTRATION_GATE_ID
+    )
+
+
+@pytest.mark.parametrize(
+    ("results", "expected_status", "expected_share"),
+    [
+        (
+            {"DOWNTREND:LOW": 80.0, "SIDEWAYS:LOW": 10.0, "UPTREND:LOW": 10.0},
+            "FAILED",
+            0.8,
+        ),
+        (
+            {"DOWNTREND:LOW": 40.0, "SIDEWAYS:LOW": 30.0, "UPTREND:LOW": 30.0},
+            "PASSED",
+            0.4,
+        ),
+        (
+            {"DOWNTREND:LOW": 70.0, "SIDEWAYS:LOW": 20.0, "UPTREND:LOW": 10.0},
+            "PASSED",
+            0.7,
+        ),
+    ],
+)
+def test_ticket134_concentration_uses_positive_cell_net_results_and_exact_boundary(
+    results: dict[str, float], expected_status: str, expected_share: float
+) -> None:
+    evidence = panel_robustness_module._positive_regime_cell_concentration(
+        _concentration_cells(results),
+        quote_asset="EUR",
+        source_execution_ids=["test-fold-1"],
+        diagnostics={
+            "max_symbol_share": 0.99,
+            "max_interval_share": 0.98,
+            "contributing_symbols": 1,
+            "contributing_intervals": 1,
+        },
+    )
+
+    assert evidence["gate_id"] == (
+        "ticket17-positive-regime-cell-net-result-share/v1"
+    )
+    assert evidence["scope"] == "development_rolling_primary_test_folds"
+    assert evidence["units"] == {"net_result": "EUR", "share": "fraction"}
+    assert evidence["denominator"] == pytest.approx(100.0)
+    assert evidence["share"] == pytest.approx(expected_share)
+    assert evidence["status"] == expected_status
+    assert evidence["passed"] is (expected_status == "PASSED")
+
+
+def test_ticket134_negative_cells_do_not_reduce_positive_denominator() -> None:
+    evidence = panel_robustness_module._positive_regime_cell_concentration(
+        _concentration_cells(
+            {
+                "DOWNTREND:LOW": 70.0,
+                "SIDEWAYS:LOW": 20.0,
+                "UPTREND:LOW": 10.0,
+                "DOWNTREND:HIGH": -1_000.0,
+            }
+        ),
+        quote_asset="EUR",
+        source_execution_ids=["test-fold-1"],
+        diagnostics={},
+    )
+
+    assert evidence["denominator"] == pytest.approx(100.0)
+    assert evidence["numerator"] == pytest.approx(70.0)
+    assert evidence["share"] == pytest.approx(0.7)
+    assert evidence["passed"] is True
+
+
+def test_ticket134_symbol_and_month_shares_are_non_gating_diagnostics() -> None:
+    cells = _concentration_cells(
+        {"DOWNTREND:LOW": 40.0, "SIDEWAYS:LOW": 30.0, "UPTREND:LOW": 30.0}
+    )
+    first = panel_robustness_module._positive_regime_cell_concentration(
+        cells,
+        quote_asset="EUR",
+        source_execution_ids=["test-fold-1"],
+        diagnostics={"max_symbol_share": 0.99, "max_interval_share": 0.98},
+    )
+    second = panel_robustness_module._positive_regime_cell_concentration(
+        cells,
+        quote_asset="EUR",
+        source_execution_ids=["test-fold-1"],
+        diagnostics={"max_symbol_share": 0.01, "max_interval_share": 0.02},
+    )
+
+    assert first["diagnostics"] != second["diagnostics"]
+    assert (first["status"], first["share"], first["passed"]) == (
+        second["status"],
+        second["share"],
+        second["passed"],
+    )
+
+
+def test_ticket134_no_positive_cell_result_is_insufficient_and_nonpassing() -> None:
+    evidence = panel_robustness_module._positive_regime_cell_concentration(
+        _concentration_cells({"DOWNTREND:LOW": -1.0}),
+        quote_asset="EUR",
+        source_execution_ids=["test-fold-1"],
+        diagnostics={},
+    )
+
+    assert evidence["denominator"] == 0.0
+    assert evidence["numerator"] == 0.0
+    assert evidence["share"] is None
+    assert evidence["status"] == "INSUFFICIENT_POSITIVE_RESULT"
+    assert evidence["passed"] is False
 
 
 # --- Fail-closed coverage ------------------------------------------------

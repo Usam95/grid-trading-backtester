@@ -40,6 +40,7 @@ from backend.schemas import (
     PanelRobustnessJobIdentity,
     PanelRobustnessJobRequest,
     ResearchBuildProvenance,
+    ResearchCandidateConcentrationEvidence,
     ResearchConfigurationPreviewRequest,
     ResearchDataSelection,
     ResearchSearchDomain,
@@ -774,6 +775,35 @@ def _artifact_value(gate: dict[str, Any]) -> Any:
             "selection_exposed": False,
             "reason": "synthetic complete independent evidence",
         }
+    if check == "positive_regime_cell_concentration":
+        return {
+            "schema": "ticket17-concentration-evidence/v1",
+            "gate_id": gate["gate_id"],
+            "scope": "development_rolling_primary_test_folds",
+            "metric": "positive_regime_cell_net_pnl_share",
+            "units": {"net_result": "EUR", "share": "fraction"},
+            "numerator": 60.0,
+            "denominator": 100.0,
+            "share": 0.60,
+            "accepted_limit": 0.70,
+            "status": "PASSED",
+            "passed": True,
+            "positive_cell_results": [
+                {
+                    "cell": "UPTREND:LOW",
+                    "net_pnl": 60.0,
+                    "source_execution_ids": ["exec-1"],
+                }
+            ],
+            "source_execution_ids": ["exec-1"],
+            "reason": "positive regime-cell result share is within the accepted limit",
+            "diagnostics": {
+                "max_symbol_share": 0.95,
+                "max_interval_share": 0.99,
+                "contributing_symbols": 3,
+                "contributing_intervals": 4,
+            },
+        }
     raise AssertionError(f"unexpected check {check}")
 
 
@@ -1095,7 +1125,7 @@ def _passing_artifact() -> dict[str, Any]:
     }
     methodology["identity"] = stable_identity("ticket118-panel-methodology/v3", methodology)
     artifact: dict[str, Any] = {
-        "schema": "panel-regime-adverse-evidence/v2",
+        "schema": "panel-regime-adverse-evidence/v3",
         "data_window_contracts": {
             symbol: _synthetic_walk_forward_contract(symbol) for symbol in symbols
         },
@@ -1169,6 +1199,37 @@ def _passing_artifact() -> dict[str, Any]:
         if gate["path"] in {"provenance", "methodology.independent_oos_evidence"}:
             continue
         _put(artifact, gate["path"], _artifact_value(gate))
+    concentration_gate = next(
+        gate for gate in REQUIRED_HARD_GATE_MANIFEST if gate["name"] == "concentration"
+    )
+    artifact["concentration"] = {
+        "schema": "ticket17-concentration-evidence/v1",
+        "gate_id": concentration_gate["gate_id"],
+        "scope": "development_rolling_primary_test_folds",
+        "metric": "positive_regime_cell_net_pnl_share",
+        "units": {"net_result": "EUR", "share": "fraction"},
+        "numerator": 60.0,
+        "denominator": 100.0,
+        "share": 0.60,
+        "accepted_limit": 0.70,
+        "status": "PASSED",
+        "passed": True,
+        "positive_cell_results": [
+            {
+                "cell": "UPTREND:LOW",
+                "net_pnl": 60.0,
+                "source_execution_ids": ["exec-1"],
+            }
+        ],
+        "source_execution_ids": ["exec-1"],
+        "reason": "positive regime-cell result share is within the accepted limit",
+        "diagnostics": {
+            "max_symbol_share": 0.95,
+            "max_interval_share": 0.99,
+            "contributing_symbols": 3,
+            "contributing_intervals": 4,
+        },
+    }
     artifact["methodology"]["independent_oos_evidence"] = nested_independent
     artifact["methodology"]["identity"] = stable_identity(
         "ticket118-panel-methodology/v3",
@@ -1396,9 +1457,23 @@ def test_legacy_ticket17_artifact_is_projected_as_stale() -> None:
     assert any("legacy Ticket 17 artifact" in item for item in evidence.failure_reasons)
 
 
+def test_ticket17_schema_v2_artifact_is_stale_and_not_evaluated() -> None:
+    artifact = _passing_artifact()
+    artifact["schema"] = "panel-regime-adverse-evidence/v2"
+    _rehash_panel_artifact(artifact)
+
+    evidence = _compose(_job(artifact)).robustness
+
+    assert evidence.status == "stale"
+    assert evidence.freshness == "stale"
+    assert evidence.gate_outcome == "NOT_EVALUATED"
+
+
 def test_a_failed_gate_is_not_offset_by_passing_gates_or_superior_return() -> None:
     artifact = _passing_artifact()
-    artifact["concentration"] = {"passed": False, "max_symbol_share": 0.9}
+    artifact["concentration"].update(
+        {"numerator": 80.0, "share": 0.80, "status": "FAILED", "passed": False}
+    )
     artifact["economics"]["flow_adjusted_total_result"] = {"value": 9.9e9}
     _rehash_panel_artifact(artifact)
     evidence = _compose(_job(artifact)).robustness
@@ -1406,6 +1481,102 @@ def test_a_failed_gate_is_not_offset_by_passing_gates_or_superior_return() -> No
     assert failed == ["concentration"]
     assert evidence.gate_outcome == "FAILED"
     assert sum(gate.status == "PASSED" for gate in evidence.gates) == len(evidence.gates) - 1
+
+
+def test_passing_concentration_does_not_override_negative_cell_survival_failure() -> None:
+    artifact = _passing_artifact()
+    artifact["gates"]["adverse_cells_within_risk"]["passed"] = False
+    _rehash_panel_artifact(artifact)
+
+    evidence = _compose(_job(artifact)).robustness
+    gate_status = {gate.name: gate.status for gate in evidence.gates}
+
+    assert gate_status["concentration"] == "PASSED"
+    assert gate_status["adverse_cells_within_risk"] == "FAILED"
+    assert evidence.gate_outcome == "FAILED"
+
+
+@pytest.mark.parametrize(
+    ("share", "denominator", "expected_status", "expected_outcome"),
+    [
+        (0.70, 100.0, "PASSED", "PASSED"),
+        (0.71, 100.0, "FAILED", "FAILED"),
+        (None, 0.0, "MISSING", "NOT_EVALUATED"),
+    ],
+)
+def test_positive_regime_cell_concentration_gate_uses_only_positive_cell_share(
+    share: float | None,
+    denominator: float,
+    expected_status: str,
+    expected_outcome: str,
+) -> None:
+    artifact = _passing_artifact()
+    concentration = artifact["concentration"]
+    concentration.update(
+        {
+            "numerator": None if share is None else share * denominator,
+            "denominator": denominator,
+            "share": share,
+            "status": (
+                "INSUFFICIENT_POSITIVE_RESULT"
+                if denominator == 0
+                else expected_status
+            ),
+            "passed": expected_status == "PASSED",
+            "reason": "specific concentration result",
+        }
+    )
+    _rehash_panel_artifact(artifact)
+
+    gate = next(
+        item for item in evaluate_gate_matrix(artifact) if item.name == "concentration"
+    )
+    projected = ResearchCandidateConcentrationEvidence.model_validate(concentration)
+
+    assert gate.status == expected_status
+    assert gate.gate_id == concentration["gate_id"]
+    assert (
+        "NOT_EVALUATED" if gate.status == "MISSING" else gate.status
+    ) == expected_outcome
+    assert projected.units.model_dump() == {
+        "net_result": "EUR",
+        "share": "fraction",
+    }
+    assert projected.diagnostics.max_symbol_share == 0.95
+    assert projected.diagnostics.max_interval_share == 0.99
+
+
+def test_concentration_diagnostic_shares_do_not_change_gate_status() -> None:
+    artifact = _passing_artifact()
+    artifact["concentration"]["diagnostics"].update(
+        {"max_symbol_share": 1.0, "max_interval_share": 1.0}
+    )
+    _rehash_panel_artifact(artifact)
+
+    gate = next(
+        item for item in evaluate_gate_matrix(artifact) if item.name == "concentration"
+    )
+
+    assert gate.status == "PASSED"
+
+
+def test_concentration_gate_uses_exact_amounts_when_reported_share_rounds_to_limit() -> None:
+    artifact = _passing_artifact()
+    artifact["concentration"].update(
+        {
+            "numerator": 7004.0,
+            "denominator": 10000.0,
+            "share": 0.70,
+            "status": "FAILED",
+            "passed": False,
+        }
+    )
+
+    gate = next(
+        item for item in evaluate_gate_matrix(artifact) if item.name == "concentration"
+    )
+
+    assert gate.status == "FAILED"
 
 
 def test_a_missing_gate_path_stays_visible_and_is_not_a_pass() -> None:

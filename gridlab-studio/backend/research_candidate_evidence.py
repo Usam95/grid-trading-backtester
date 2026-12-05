@@ -8,6 +8,7 @@ one another, there is no composite score, and a missing or unsupported check is
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from backend.schemas import (
@@ -61,8 +62,83 @@ def _evaluate_gate(
         status: Literal["PASSED", "FAILED", "MISSING"], reason: str
     ) -> ResearchCandidateGate:
         return ResearchCandidateGate(
-            name=name, label=_label(name), status=status, path=path, reason=reason
+            name=name,
+            label=_label(name),
+            status=status,
+            path=path,
+            reason=reason,
+            gate_id=gate.get("gate_id"),
         )
+
+    if check == "positive_regime_cell_concentration":
+        if not isinstance(value, dict):
+            return result("MISSING", f"{path} is absent from the sealed artifact")
+        expected_gate_id = gate.get("gate_id")
+        if not expected_gate_id or value.get("gate_id") != expected_gate_id:
+            return result(
+                "MISSING", "concentration gate identity is missing or unsupported"
+            )
+        denominator = value.get("denominator")
+        numerator = value.get("numerator")
+        share = value.get("share")
+        if (
+            not isinstance(denominator, (int, float))
+            or not isinstance(numerator, (int, float))
+            or not isinstance(share, (int, float))
+        ):
+            return result(
+                "MISSING",
+                str(
+                    value.get("reason")
+                    or "positive regime-cell result is insufficient to evaluate concentration"
+                ),
+            )
+        try:
+            exact_numerator = Decimal(str(numerator))
+            exact_denominator = Decimal(str(denominator))
+            display_share = Decimal(str(share))
+        except InvalidOperation:
+            return result("MISSING", "concentration amounts or share are invalid")
+        if (
+            not exact_numerator.is_finite()
+            or not exact_denominator.is_finite()
+            or not display_share.is_finite()
+            or exact_numerator <= 0
+            or exact_denominator <= 0
+        ):
+            return result(
+                "MISSING",
+                str(
+                    value.get("reason")
+                    or "positive regime-cell result is insufficient to evaluate concentration"
+                ),
+            )
+        if value.get("accepted_limit") != 0.70:
+            return result(
+                "MISSING",
+                "concentration accepted limit does not match the canonical 70% threshold",
+            )
+        within_limit = exact_numerator * 100 <= exact_denominator * 70
+        expected_status = "PASSED" if within_limit else "FAILED"
+        if value.get("status") != expected_status or value.get("passed") is not within_limit:
+            return result("MISSING", "concentration status conflicts with exact numerator and denominator")
+        if within_limit:
+            return result(
+                "PASSED",
+                str(
+                    value.get("reason")
+                    or "positive regime-cell net-result share is within the accepted limit"
+                ),
+            )
+        if not within_limit:
+            return result(
+                "FAILED",
+                str(
+                    value.get("reason")
+                    or "positive regime-cell net-result share exceeds the accepted limit"
+                ),
+            )
+        return result("MISSING", "concentration share is invalid")
 
     if check == "true":
         if value is None:
@@ -1095,7 +1171,11 @@ def _robustness_from_job(
         gate_outcome=(
             "NOT_EVALUATED" if stale_reasons or not computed else _gate_outcome(gates)
         ),
-        concentration=dict(artifact.get("concentration") or {}),
+        concentration=(
+            artifact.get("concentration")
+            if isinstance(artifact.get("concentration"), dict)
+            else None
+        ),
         stress=dict(artifact.get("stress") or {}),
         invariants=dict(artifact.get("invariants") or {}),
         panel_symbols=_panel_symbols(artifact),

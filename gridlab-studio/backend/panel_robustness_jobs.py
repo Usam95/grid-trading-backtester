@@ -25,6 +25,9 @@ from gridlab.research.panel_robustness import (
     ROLLING_FOLDS,
     REQUIRED_MONTHS,
     TEST_MONTHS,
+    TICKET17_CONCENTRATION_EVIDENCE_SCHEMA,
+    TICKET17_CONCENTRATION_GATE_ID,
+    TICKET17_EVIDENCE_SCHEMA,
     TRAIN_MONTHS,
 )
 from gridlab.research.development_holdout import (
@@ -36,7 +39,7 @@ from gridlab.research.development_holdout import (
 
 
 PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = (
-    "gridlab/ticket-59/development-only-panel-robustness-job/v11"
+    "gridlab/ticket-59/development-only-panel-robustness-job/v12"
 )
 TICKET17_DEVELOPMENT_DERIVATION_POLICY = (
     "ticket17-production-analysis-calendar-slice/v2"
@@ -670,6 +673,11 @@ def identity_for(
         "canonical_panel_symbols": list(resolved.canonical_panel_symbols),
         "evaluation_symbols": list(resolved.evaluation_symbols),
         "producer": PANEL_ROBUSTNESS_JOB_CODE_IDENTITY,
+        "evidence_policy": {
+            "ticket17_schema": TICKET17_EVIDENCE_SCHEMA,
+            "concentration_schema": TICKET17_CONCENTRATION_EVIDENCE_SCHEMA,
+            "concentration_gate_id": TICKET17_CONCENTRATION_GATE_ID,
+        },
         "input_scope": "development-only/v1",
         "development_window": {
             "start": resolved.window_start.isoformat(),
@@ -695,8 +703,8 @@ def identity_for(
         # Unbound requests keep their pre-existing identity; a bound request is
         # reusable only for this exact candidate, engine, dataset, and producer.
         request_payload["candidate_binding"] = candidate_binding.model_dump(mode="json")
-    request = content_identity("panel-robustness-request/v2", request_payload)
-    cache_key = content_identity("panel-robustness-cache/v2", {"request": request})
+    request = content_identity("panel-robustness-request/v3", request_payload)
+    cache_key = content_identity("panel-robustness-cache/v3", {"request": request})
     proposed_dataset = next(
         (
             item.dataset_id

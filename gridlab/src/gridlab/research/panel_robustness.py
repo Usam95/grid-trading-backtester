@@ -35,6 +35,7 @@ import json
 import math
 import time
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
 from gridlab.api.facade import run_backtest
@@ -75,7 +76,9 @@ PANEL_SIZE = 5
 REGIME_TRENDS = ("DOWNTREND", "SIDEWAYS", "UPTREND")
 REGIME_VOLATILITIES = ("LOW", "NORMAL", "HIGH")
 ADAPTATION_STATES = ("RANGE_NORMAL", "RANGE_HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "UNCERTAIN")
-TICKET17_EVIDENCE_SCHEMA = "panel-regime-adverse-evidence/v2"
+TICKET17_EVIDENCE_SCHEMA = "panel-regime-adverse-evidence/v3"
+TICKET17_CONCENTRATION_EVIDENCE_SCHEMA = "ticket17-concentration-evidence/v1"
+TICKET17_CONCENTRATION_GATE_ID = "ticket17-positive-regime-cell-net-result-share/v1"
 TICKET17_METHODOLOGY_SCHEMA = "ticket118-panel-methodology/v3"
 TICKET17_ROLLING_ATTRIBUTION_SCHEMA = "ticket17-rolling-test-attribution/v1"
 TICKET17_REGIME_DAY_COVERAGE_SCHEMA = "ticket17-regime-day-coverage/v1"
@@ -96,7 +99,7 @@ def _development_month_count() -> int:
 
 
 COMMON_ALLOCATION_USDT = 250.0
-CONCENTRATION_LIMIT = 0.35
+CONCENTRATION_LIMIT = 0.70
 MAX_DRAWDOWN_LIMIT = -0.35
 REQUIRED_POSITIVE_CELLS = 5
 
@@ -163,7 +166,12 @@ REQUIRED_HARD_GATE_MANIFEST = (
         "path": "regimes.calendar_coverage_complete",
         "check": "true",
     },
-    {"name": "concentration", "path": "concentration.passed", "check": "true"},
+    {
+        "name": "concentration",
+        "gate_id": TICKET17_CONCENTRATION_GATE_ID,
+        "path": "concentration",
+        "check": "positive_regime_cell_concentration",
+    },
     {
         "name": "adaptation_state_coverage",
         "path": "adaptation.states",
@@ -1475,6 +1483,121 @@ def _regime_cells(
     return cells
 
 
+def _positive_regime_cell_concentration(
+    cells: list[dict[str, Any]],
+    *,
+    quote_asset: str | None,
+    source_execution_ids: list[str],
+    diagnostics: dict[str, Any],
+) -> dict[str, Any]:
+    """Measure positive net-result concentration across the nine regime cells.
+
+    The historical symbol/month shares are carried as diagnostics only. The
+    gate's numerator and denominator use each rolling-test cell's ``net_pnl``
+    in the proposed symbol's quote asset; realized-only attribution is a
+    separate measure and must not be substituted here.
+    """
+    result: dict[str, Any] = {
+        "schema": TICKET17_CONCENTRATION_EVIDENCE_SCHEMA,
+        "gate_id": TICKET17_CONCENTRATION_GATE_ID,
+        "scope": "development_rolling_primary_test_folds",
+        "metric": "positive_regime_cell_net_pnl_share",
+        "units": {
+            "net_result": quote_asset,
+            "share": "fraction",
+        },
+        "numerator": 0.0,
+        "denominator": 0.0,
+        "share": None,
+        "accepted_limit": CONCENTRATION_LIMIT,
+        "positive_cell_results": [],
+        "source_execution_ids": sorted(set(source_execution_ids)),
+        "status": "INSUFFICIENT_POSITIVE_RESULT",
+        "passed": False,
+        "reason": None,
+        "diagnostics": copy.deepcopy(diagnostics),
+    }
+
+    expected_cells = {
+        f"{trend}:{volatility}"
+        for trend in REGIME_TRENDS
+        for volatility in REGIME_VOLATILITIES
+    }
+    by_name: dict[str, Decimal] = {}
+    for cell in cells:
+        name = cell.get("cell") if isinstance(cell, dict) else None
+        raw_result = cell.get("net_pnl") if isinstance(cell, dict) else None
+        if (
+            not isinstance(name, str)
+            or name not in expected_cells
+            or name in by_name
+            or isinstance(raw_result, bool)
+            or not isinstance(raw_result, (int, float, Decimal))
+        ):
+            result["reason"] = "one or more regime cells have missing or invalid net-result evidence"
+            return result
+        try:
+            net_result = Decimal(str(raw_result))
+        except (InvalidOperation, ValueError):
+            result["reason"] = "one or more regime cells have missing or invalid net-result evidence"
+            return result
+        if not net_result.is_finite():
+            result["reason"] = "one or more regime cells have non-finite net-result evidence"
+            return result
+        by_name[name] = net_result
+
+    if set(by_name) != expected_cells:
+        result["reason"] = "all nine regime cells are required to evaluate concentration"
+        return result
+    if not isinstance(quote_asset, str) or not quote_asset.strip():
+        result["reason"] = "the proposed symbol quote asset is unavailable, so result units cannot be verified"
+        return result
+
+    positive = [
+        (name, value)
+        for name, value in by_name.items()
+        if value > Decimal(0)
+    ]
+    denominator = sum((value for _, value in positive), Decimal(0))
+    result["denominator"] = float(denominator)
+    result["positive_cell_results"] = [
+        {
+            "cell": name,
+            "net_pnl": float(value),
+            "source_execution_ids": sorted(
+                set(
+                    next(
+                        item.get("source_execution_ids", [])
+                        for item in cells
+                        if item.get("cell") == name
+                    )
+                )
+            ),
+        }
+        for name, value in positive
+    ]
+    if denominator <= Decimal(0):
+        result["reason"] = "no regime cell has a strictly positive net result"
+        return result
+
+    numerator = max(value for _, value in positive)
+    share = numerator / denominator
+    result.update(
+        {
+            "numerator": float(numerator),
+            "share": float(share),
+            "status": "PASSED"
+            if numerator * Decimal(100) <= denominator * Decimal(70)
+            else "FAILED",
+            "passed": numerator * Decimal(100) <= denominator * Decimal(70),
+            "reason": None
+            if numerator * Decimal(100) <= denominator * Decimal(70)
+            else "one regime cell exceeds 70% of the sum of strictly positive regime-cell net results",
+        }
+    )
+    return result
+
+
 def _adaptation(
     labels: dict[Month, tuple[str | None, str | None]],
     monthly_pnl: dict[Month, float],
@@ -2031,6 +2154,22 @@ def panel_regime_adverse_evidence(
             and item["expanding_passed"]
         ]
         cells = _insufficient_regime_cells(reason)
+        concentration = _positive_regime_cell_concentration(
+            cells,
+            quote_asset=base.get("quote_asset"),
+            source_execution_ids=[
+                item["source_execution_id"]
+                for item in rolling_test_attribution["source_executions"]
+                if item.get("symbol") == proposed and item.get("source_execution_id")
+            ],
+            diagnostics={
+                "max_symbol_share": None,
+                "max_interval_share": None,
+                "contributing_symbols": 0,
+                "contributing_intervals": 0,
+            },
+        )
+        concentration["reason"] = reason
         adaptation = _insufficient_adaptation(reason)
         stress_items = _insufficient_stress(base, reason)
         rolling_test_attribution["validation_errors"] = list(attribution_errors)
@@ -2190,24 +2329,7 @@ def panel_regime_adverse_evidence(
                     "passed": False,
                 },
             },
-            "concentration": {
-                "scope": "development_rolling_primary_test_folds",
-                "source_execution_ids": sorted(
-                    {
-                        item["source_execution_id"]
-                        for item in rolling_test_attribution["source_executions"]
-                        if item.get("source_execution_id")
-                    }
-                ),
-                "one_symbol_or_interval_dominates": None,
-                "max_symbol_share": None,
-                "max_interval_share": None,
-                "contributing_symbols": 0,
-                "contributing_intervals": 0,
-                "accepted_limit": CONCENTRATION_LIMIT,
-                "passed": False,
-                "reason": reason,
-            },
+            "concentration": concentration,
             "stress": {
                 "scope": "development_rolling_primary_test_folds",
                 "source_execution_ids": [],
@@ -2430,8 +2552,17 @@ def panel_regime_adverse_evidence(
     max_interval_share = (
         max(positive_months.values()) / interval_total if interval_total > 0 else None
     )
-    shares = [share for share in (max_symbol_share, max_interval_share) if share is not None]
-    dominated = any(share > CONCENTRATION_LIMIT for share in shares)
+    concentration = _positive_regime_cell_concentration(
+        cells,
+        quote_asset=primary_spec.get("quote_asset"),
+        source_execution_ids=proposed_source_execution_ids,
+        diagnostics={
+            "max_symbol_share": max_symbol_share,
+            "max_interval_share": max_interval_share,
+            "contributing_symbols": len(positive_symbols),
+            "contributing_intervals": len(positive_months),
+        },
+    )
 
     realized_total = sum(float(t.get("pnl", 0.0) or 0.0) for t in trades)
     paired_cycles: list[dict[str, Any]] = []
@@ -2773,23 +2904,7 @@ def panel_regime_adverse_evidence(
                 "passed": panel_day_coverage_passed,
             },
         },
-        "concentration": {
-            "scope": "development_rolling_primary_test_folds",
-            "source_execution_ids": sorted(
-                {
-                    item["source_execution_id"]
-                    for item in rolling_test_attribution["source_executions"]
-                    if item.get("source_execution_id")
-                }
-            ),
-            "one_symbol_or_interval_dominates": dominated,
-            "max_symbol_share": max_symbol_share,
-            "max_interval_share": max_interval_share,
-            "contributing_symbols": len(positive_symbols),
-            "contributing_intervals": len(positive_months),
-            "accepted_limit": CONCENTRATION_LIMIT,
-            "passed": not dominated,
-        },
+        "concentration": concentration,
         "stress": stress_summary,
         "invariants": invariants,
         "studio_seam": {

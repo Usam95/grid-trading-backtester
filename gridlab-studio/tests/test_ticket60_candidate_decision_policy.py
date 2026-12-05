@@ -23,6 +23,35 @@ from backend.research_performance_exposure import (
 )
 from backend.schemas import ResearchSearchJob
 from gridlab.canonical._identity import content_identity
+from gridlab.research.panel_robustness import TICKET17_CONCENTRATION_GATE_ID
+
+
+def _concentration_summary(source_execution_ids: list[str]) -> dict[str, object]:
+    return {
+        "schema": "ticket17-concentration-evidence/v1",
+        "gate_id": TICKET17_CONCENTRATION_GATE_ID,
+        "scope": "development_rolling_primary_test_folds",
+        "metric": "positive_regime_cell_net_pnl_share",
+        "units": {"net_result": "EUR", "share": "fraction"},
+        "numerator": 1.0,
+        "denominator": 2.0,
+        "share": 0.5,
+        "accepted_limit": 0.70,
+        "positive_cell_results": [
+            {"cell": "SIDEWAYS:LOW", "net_pnl": 1.0, "source_execution_ids": source_execution_ids},
+            {"cell": "UPTREND:LOW", "net_pnl": 1.0, "source_execution_ids": source_execution_ids},
+        ],
+        "source_execution_ids": source_execution_ids,
+        "status": "PASSED",
+        "passed": True,
+        "reason": None,
+        "diagnostics": {
+            "max_symbol_share": 0.99,
+            "max_interval_share": 0.99,
+            "contributing_symbols": 1,
+            "contributing_intervals": 1,
+        },
+    }
 
 
 def _job() -> ResearchSearchJob:
@@ -175,7 +204,7 @@ def _evidence(job: ResearchSearchJob, ordinal: int):
         "sealed": True,
         "binding": {**common},
         "artifact": {
-            "schema": "panel-regime-adverse-evidence/v2",
+            "schema": "panel-regime-adverse-evidence/v3",
             "identity": {
                 "execution_configuration_identity": trial.engine_configuration_identity,
                 "development_dataset_identity": "derived-dataset-a",
@@ -221,6 +250,9 @@ def _evidence(job: ResearchSearchJob, ordinal: int):
                     for fold in range(1, 5)
                 ],
             },
+            "concentration": _concentration_summary(
+                [f"source-execution-{ordinal}-{fold}" for fold in range(1, 5)]
+            ),
         },
     }
     return {"ticket16": ticket16, "ticket17": ticket17}
@@ -358,7 +390,7 @@ def _bound_ticket17(job: ResearchSearchJob, ordinal: int):
             "development_range_identity": "daily-development-range-a",
         },
         "artifact": {
-            "schema": "panel-regime-adverse-evidence/v2",
+            "schema": "panel-regime-adverse-evidence/v3",
             "identity": {
                 "artifact_id": "sealed-panel-artifact-a",
                 "execution_configuration_identity": "ticket17-execution-a",
@@ -404,6 +436,9 @@ def _bound_ticket17(job: ResearchSearchJob, ordinal: int):
                     for fold in range(1, 5)
                 ],
             },
+            "concentration": _concentration_summary(
+                [f"source-execution:{ordinal}:{fold}" for fold in range(1, 5)]
+            ),
             "methodology": {
                 "candidate_configuration_identity": trial.configuration_identity,
                 "development_search": {
@@ -541,6 +576,11 @@ def test_distinct_strict_and_daily_identities_can_pass_candidate_binding_policy(
         ("stale_schema", "contract version is stale"),
         ("stale_producer", "producer"),
         ("legacy_artifact_schema", "sealed panel-regime-adverse artifact"),
+        (
+            "legacy_35_concentration_schema",
+            "superseded 35% symbol/month concentration policy",
+        ),
+        ("wrong_concentration_identity", "concentration gate identity"),
         ("missing_rolling_attribution", "rolling-test attribution"),
         ("missing_rolling_scope", "rolling-test attribution"),
         ("wrong_rolling_scope", "rolling-test attribution"),
@@ -581,6 +621,12 @@ def test_ticket17_binding_negative_controls_fail_closed(
             ticket17["binding"]["producer_identity"] = "gridlab/ticket-59/development-only-panel-robustness-job/v8"
         elif mutation == "legacy_artifact_schema":
             ticket17["artifact"]["schema"] = "panel-regime-adverse-evidence/v1"
+        elif mutation == "legacy_35_concentration_schema":
+            ticket17["artifact"]["schema"] = "panel-regime-adverse-evidence/v2"
+        elif mutation == "wrong_concentration_identity":
+            ticket17["artifact"]["concentration"]["gate_id"] = (
+                "ticket17-symbol-month-share-35/v1"
+            )
         elif mutation == "missing_rolling_attribution":
             ticket17["artifact"].pop("rolling_test_attribution")
         elif mutation == "missing_rolling_scope":

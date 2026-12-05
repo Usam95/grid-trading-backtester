@@ -39,7 +39,12 @@ from gridlab.research.methodology import (
     independent_fold_local_evidence,
     stable_identity,
 )
-from gridlab.research.panel_robustness import PANEL_SYMBOLS, REQUIRED_PANEL_SYMBOLS
+from gridlab.research.panel_robustness import (
+    PANEL_SYMBOLS,
+    REQUIRED_PANEL_SYMBOLS,
+    TICKET17_CONCENTRATION_GATE_ID,
+    TICKET17_EVIDENCE_SCHEMA,
+)
 from gridlab.research.holdout_exposure import (
     ExposureCoverage,
     ExposureSnapshot,
@@ -506,7 +511,7 @@ def _independent_ticket17_artifact(
     }
     methodology["identity"] = stable_identity("ticket118-panel-methodology/v3", methodology)
     artifact = {
-        "schema": "panel-regime-adverse-evidence/v2",
+        "schema": TICKET17_EVIDENCE_SCHEMA,
         "development_search": source_search,
         "data_window_contracts": {
             symbol: _walk_forward_window_contract(
@@ -549,6 +554,45 @@ def _independent_ticket17_artifact(
             "coverage_schema": "ticket17-regime-day-coverage/v1",
             "source_execution_count": len(source_executions),
             "source_executions": source_executions,
+        },
+        "concentration": {
+            "schema": "ticket17-concentration-evidence/v1",
+            "gate_id": TICKET17_CONCENTRATION_GATE_ID,
+            "scope": "development_rolling_primary_test_folds",
+            "metric": "positive_regime_cell_net_pnl_share",
+            "units": {"net_result": "EUR", "share": "fraction"},
+            "numerator": 50.0,
+            "denominator": 100.0,
+            "share": 0.5,
+            "accepted_limit": 0.70,
+            "positive_cell_results": [
+                {
+                    "cell": "SIDEWAYS:LOW",
+                    "net_pnl": 50.0,
+                    "source_execution_ids": [
+                        item["source_execution_id"] for item in source_executions
+                    ],
+                },
+                {
+                    "cell": "UPTREND:LOW",
+                    "net_pnl": 50.0,
+                    "source_execution_ids": [
+                        item["source_execution_id"] for item in source_executions
+                    ],
+                },
+            ],
+            "source_execution_ids": [
+                item["source_execution_id"] for item in source_executions
+            ],
+            "status": "PASSED",
+            "passed": True,
+            "reason": None,
+            "diagnostics": {
+                "max_symbol_share": 0.99,
+                "max_interval_share": 0.98,
+                "contributing_symbols": 1,
+                "contributing_intervals": 1,
+            },
         },
         "diagnostics": {
             "whole_development_replay": {
