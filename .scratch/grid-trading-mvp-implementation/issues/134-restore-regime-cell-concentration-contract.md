@@ -2,7 +2,7 @@
 
 **What to build:** Apply the approved 70% positive-regime-cell concentration rule to correctly scoped Ticket 17 evidence and present symbol/month concentration as diagnostics unless separately authorized.
 **Blocked by:** 133 — Bind Ticket 17 gates to rolling test evidence.
-**Status:** ready-for-human
+**Status:** resolved
 **Source:** audit S2; validation-and-promotion specification regime breadth and survival.
 
 ## Decision
@@ -46,8 +46,6 @@ behavior, and the failure was not baseline-compared. The UI Vitest runner could
 not collect tests in this worktree because Vite failed to resolve
 `@testing-library/react`; the API tests and frontend typecheck passed.
 
-The ticket is not resolved. Its implementation and issue Answer remain on the
-feature branch pending safe integration. `main` contains a user-owned change to
-`.scratch/grid-trading-mvp-implementation/map.md` adding Ticket 136, along with
-untracked reports and support files; integration is stopped to preserve those
-changes and await guidance.
+Integration note: merged into `main` at `f382606` on 2026-12-05. The unchanged
+producer test failure and UI Vitest collection issue above remain verification
+caveats; no complete gate is claimed.
