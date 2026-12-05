@@ -37,12 +37,14 @@ Important paths:
   research evidence, metrics, and result models.
 - `gridlab-studio/backend/` — FastAPI application, typed schemas, dataset/archive
   contracts, durable jobs, research services, and Studio orchestration.
-- `gridlab-studio/frontend-typed/` — typed React/Vite Studio UI, API port,
-  generated contracts, Vitest tests, and Playwright browser tests.
+- `gridlab-studio/frontend-research-v2/` — current Research Studio frontend
+  (Data, Research, Results, Candidates), served at `/research-v2/`.
+- `gridlab-studio/frontend-typed/` — typed Operations Studio, served at
+  `/studio/`, with its API port, generated contracts, and frontend tests.
 - `gridlab-studio/tests/` — backend and API contract tests.
 - `gridlab/tests/` — canonical engine and research tests.
-- `gridlab-studio/frontend-typed/tests/browser/` — browser contracts and real
-  backend workflow tests.
+- Each frontend's `tests/browser/` — browser contracts and backend workflow
+  tests; use the configuration belonging to the affected frontend.
 - `tools/` — baseline, version, architecture, quality, frontend, and Studio
   verification helpers.
 - `.scratch/grid-trading-mvp-implementation/` — local ticket map and numbered
@@ -89,54 +91,57 @@ Research evidence must be computed from real declared inputs. Shape-only tests
 are insufficient: a test should prove that materially different configurations
 produce materially different evidence where the domain requires it.
 
-## Current project state (2026-08-02)
+## Current project state (2026-12-05)
 
-The current `main` history includes merged Tickets 15, 18, 19, 20, 40, 41, 42,
-43, 44, and Ticket 45 Stages 1–5. Ticket 44 fixed the Ticket 16
-allocation-denominator defect and the remaining Experiments
-symbol-desynchronization paths.
+This is an onboarding snapshot, not an assertion that the current source has
+passed complete verification. Check the current issue map, ticket status and
+latest Answer, Git history, and source before recommending or claiming work.
+Historical audits, including `analysis-reports/research-workflow-audit.md`,
+preserve findings at their recorded revision; later fixes can supersede them.
 
-The important audit conclusion is recorded in
-`analysis-reports/research-workflow-audit.md`:
+- Tickets 46 and 21 are resolved. Backend-owned panel resolution and durable
+  panel jobs exist; the isolated fake online runtime also exists. Neither is
+  pending initial implementation.
+- Ticket 17 is recorded as resolved after Ticket 49 supplied computed panel
+  evidence. Computed evidence does not mean that robustness gates passed: the
+  recorded default-strategy evaluation included failing economic gates. Read
+  subsequent accounting, selection, and calendar corrections before reusing
+  historical conclusions. Preserve the Ticket 16/44 allocation-denominator
+  contract rather than treating an old result as current qualification.
+- Main includes later research work through Tickets 112–118, including venue
+  quantization, fold-local selection integrity, holdout exposure protection,
+  archive readiness, exact canonical order decisions, and calendar versioning.
+  Ticket 118 supersedes the historical 60-month calendar for new production
+  evidence: 44 source months comprise 34 development months (22 initial training
+  months plus four 3-month tests) and a 10-month reserved interval. Historical
+  artifacts retain their original identities and calendars.
+- Ticket 61 is closed and merged. Research Studio V2 is the current Research
+  frontend; Operations remains in the typed Studio. Classic Research, vanilla
+  Studio, and `/api/studio/legacy/*` lookup routes were removed. The closure
+  records a user waiver of Classic parity and incomplete complete-gate and
+  capacity verification; do not describe it as a fully qualified migration.
+- Fresh Search remains blocked by the fail-closed capacity guard because its
+  qualification report predates engine changes. Do not reuse the old 512-trial
+  envelope as current qualification or bypass the guard. Ticket 61 records the
+  user's workload restriction; restoring Search needs a separately approved,
+  truthful qualification approach.
+- Correctness remediation Tickets 119–126 are now recorded. In particular,
+  Ticket 119 (Spot exit overselling) is `ready-for-human` and blocked by 123;
+  Tickets 120 (short Spot bootstrap rejection) and 121 (optimistic resting-fill
+  delivery) are `ready-for-agent`. Recheck statuses and dependencies before
+  selecting work; ticket creation is not evidence that a defect is fixed.
 
-- Ticket 15/40/41/42/43/44 workflows are largely implemented and verified.
-- Ticket 16 now fails closed unless the declared common `250 USDT` allocation
-  is actually used.
-- Ticket 17's panel/regime/adverse-execution artifact is **no longer a
-  fixture**. `gridlab/src/gridlab/research/panel_robustness.py` was rewritten in
-  Ticket 45 Stages 2–5 and contains no literal economic constant: every number
-  comes from a canonical engine execution, from attribution over the real trade
-  ledger, or from a past-only classifier
-  (`research/regime_classifiers.py`, `research/adverse_execution.py`).
-- **Ticket 17 is nevertheless still unresolved.** `panel_regime_adverse_evidence`
-  takes `panel_data` from its caller and the Studio sends a single symbol, so the
-  route returns `provenance.computed = false` with `panel.symbol_results` in
-  `unverified_sections`, and Ticket 18 candidate selection correctly refuses
-  Ticket 20 eligibility. That fail-closed posture is intended; do not weaken it
-  to make a workflow appear complete.
-- Ticket 46, `46-resolve-production-panel-dataset-backend-side.md`, closes that
-  gap: backend-owned panel resolution, a declared 1-minute→analysis-interval
-  resampling contract with its own dataset identity, and durable-job wiring for a
-  computation measured at ~139 s. It is the critical research-integrity work item
-  and is unblocked.
-- Ticket 21, `21-run-mode-isolated-fake-runtime.md`, is architecturally
-  independent and can proceed in parallel. It creates the durable online
-  runtime boundary and deterministic fake venue; it does not repair Ticket 17.
+Important distinctions:
 
-When recommending work, distinguish “safe to begin Ticket 21” from “safe to use
-all research evidence for candidate/promotion decisions”. Ticket 17 remains
-blocked for the second claim until Ticket 46 is complete.
-
-Two naming traps, both of which have already caused errors:
-
-- `panel_robustness.PANEL_SYMBOLS` is the **five**-symbol EUR research panel
-  (`REQUIRED_PANEL_SYMBOLS = 4` must qualify).
-  `binance_panel.FROZEN_EUR_SYMBOLS` is the **ten**-symbol production archive.
-  The five are the first five of the ten; they are not the same set.
-- `provenance.computed` means *every required section was derived from real
-  execution*, not *every regime cell is populated*. A market may genuinely never
-  enter a cell, and establishing that honestly is itself a computed result.
-  Calendar completeness is a separate gate (`gates.regime_coverage_complete`).
+- `research/panel_constants.py` owns the **five**-symbol EUR research panel,
+  with **four** required qualifiers. The production archive universe and the
+  calendar-specific source-eligibility set are separate concepts; Ticket 118's
+  nine-symbol archive coverage set does not redefine the research panel.
+- `provenance.computed` means every required section was derived from real
+  execution, not that every regime cell is populated or every economic gate
+  passed. Calendar coverage and candidate eligibility are separate gates.
+- Research completion, candidate preparation, and fake-runtime verification do
+  not grant Paper, Testnet, or live trading authority.
 
 ## Ticket workflow
 
@@ -162,6 +167,11 @@ When implementing a ticket:
 Use the default triage labels from `docs/agents/triage-labels.md`:
 `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and
 `wontfix`.
+
+Ticket numbers are globally allocated across this repository and
+`backtester-azure-infra`. Follow the inventory and reservation procedure in
+`docs/agents/issue-tracker.md` before allocating a number; do not choose one from
+this checkout alone.
 
 ## Branch and worktree policy
 
@@ -236,11 +246,18 @@ cannot find Node/pnpm on PATH, use the vendored toolchain:
 
 ```powershell
 $env:Path='C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.tools\node-v24.14.0-win-x64;'+$env:Path
+# Select the affected frontend; use frontend-typed for Operations changes.
+Push-Location 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\gridlab-studio\frontend-research-v2'
 & 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.tools\pnpm-portable.cmd' run typecheck
 & 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.tools\pnpm-portable.cmd' run test
 & 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.tools\pnpm-portable.cmd' run build
 & 'C:\Users\W4TV5V8\PROJECTS\Codex\backtester\.tools\pnpm-portable.cmd' run test:browser
+Pop-Location
 ```
+
+Choose only the checks required by the change; the command list is not a
+requirement to run all four. `tools/verify_frontend.py` covers both frontend
+surfaces when shared frontend verification is required.
 
 Run focused tests during development, for example:
 
