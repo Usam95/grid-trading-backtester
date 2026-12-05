@@ -762,7 +762,7 @@ comparison remains pending owner approval for the CR-08 campaign.
 - [Ticket 124 — Reject invalid OHLC at the engine input boundary](issues/124-reject-invalid-ohlc-engine-input.md) — resolved; invalid candle ordering is rejected before preparation/bootstrap.
 - [Ticket 125 — Describe `take_profit_frac` as a global exit](issues/125-correct-global-take-profit-description.md) — resolved; catalogue declaration and focused assertion corrected.
 - [Ticket 126 — Correct market-order reference-price documentation](issues/126-correct-market-order-reference-docstring.md) — resolved; immediate market actions are documented at decision-candle close plus slippage.
-- [Ticket 127 — Price gap-through STOP fills from open](issues/127-price-gap-through-stop-fills-from-open.md) — resolved under owner-selected D1; directional gap-open reference, adverse slippage, exact reference/compiled parity, kernel v4.
+- [Ticket 127 — Price gap-through STOP fills from open](issues/127-price-gap-through-stop-fills-from-open.md) — resolved under the owner-selected gap-open reference policy; D1 semantics versioning is recorded under Ticket 100, alongside directional gap pricing, adverse slippage, exact reference/compiled parity, and kernel v4.
 - [Ticket 128 — Quantize Spot reduce-only quantities to venue steps](issues/128-quantize-spot-reduce-only-quantities-to-venue-steps.md) — resolved under floor-and-visible-residual policy; Ticket 119 unblocked this work.
 
 Tickets 119–128 are implemented and have focused verification recorded in

@@ -10,7 +10,8 @@ from a candle and fills that order using information from the same candle, and
 ensure every adverse-execution candle remains a valid OHLC observation whose
 fill behavior is genuinely no more favorable than the declared baseline.
 
-**Blocked by:** None — can start immediately.
+**Blocked by:** Owner approval for the CR-08 controlled economic-impact
+comparison (AC7).
 
 **Status:** ready-for-human
 
