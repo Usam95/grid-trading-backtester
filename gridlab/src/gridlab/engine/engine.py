@@ -439,7 +439,6 @@ class BacktestEngine:
                     if (
                         cfg.market_type is MarketType.SPOT
                         and action.side is Side.SELL
-                        and cfg.exchange_rules.step_size > 0
                     ):
                         closeable_qty = min(q_qty, ledger.long_qty)
                         res = self.quantizer.apply(
@@ -628,9 +627,12 @@ class BacktestEngine:
                         "no_reducible_base_holdings",
                     )
                     return 0.0
-                if cfg.exchange_rules.enabled and cfg.exchange_rules.step_size > 0:
-                    venue_available = self.quantizer.quantize_qty(
-                        min(order.remaining_qty, ledger.long_qty)
+                if cfg.exchange_rules.enabled:
+                    closeable_qty = min(order.remaining_qty, ledger.long_qty)
+                    venue_available = (
+                        self.quantizer.quantize_qty(closeable_qty)
+                        if cfg.exchange_rules.step_size > 0
+                        else closeable_qty
                     )
                     if venue_available <= 0:
                         record_rejection(RejectReason.MIN_QTY)
@@ -674,14 +676,23 @@ class BacktestEngine:
                 and order.reduce_only
                 and order.side is Side.SELL
                 and cfg.exchange_rules.enabled
-                and cfg.exchange_rules.step_size > 0
             ):
-                # The actual fill must remain venue-aligned even when no
-                # participation cap is configured. Quantize after both the
-                # holdings cap and optional participation cap.
-                qty = self.quantizer.quantize_qty(qty)
+                # Check the actual matched portion against venue minima after
+                # holdings and participation caps; a zero step means exact
+                # quantities, not disabled minimum validation.
+                if cfg.exchange_rules.step_size > 0:
+                    qty = self.quantizer.quantize_qty(qty)
                 if qty <= 0:
                     record_rejection(RejectReason.MIN_QTY)
+                    return 0.0
+                if cfg.exchange_rules.min_qty > 0 and qty + 1e-12 < cfg.exchange_rules.min_qty:
+                    record_rejection(RejectReason.MIN_QTY)
+                    return 0.0
+                if (
+                    cfg.exchange_rules.min_notional > 0
+                    and qty * price + 1e-9 < cfg.exchange_rules.min_notional
+                ):
+                    record_rejection(RejectReason.MIN_NOTIONAL)
                     return 0.0
             if qty <= 0:
                 return 0.0

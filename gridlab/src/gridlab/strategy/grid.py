@@ -1674,6 +1674,14 @@ class GridStrategy(Strategy):
             ).quantize_qty(qty)
         self._untradeable_exit_base_qty = max(0.0, qty - desired_qty)
 
+        if desired_qty <= _EPS:
+            for order in ctx.open_orders:
+                if order.client_tag in {"grid:stop", "grid:take"}:
+                    actions.append(EngineAction.cancel(order.id))
+            self._stop_price = None
+            self._take_price = None
+            return actions
+
         def update_exit(
             *,
             tag: str,
@@ -1703,14 +1711,14 @@ class GridStrategy(Strategy):
             if stop_order:
                 actions.append(
                     EngineAction.place_stop(
-                        side, price, qty, reduce_only=True, client_tag=tag
+                        side, price, desired_qty, reduce_only=True, client_tag=tag
                     )
                 )
                 self._stop_price = price
             else:
                 actions.append(
                     EngineAction.place_limit(
-                        side, price, qty, reduce_only=True, client_tag=tag
+                        side, price, desired_qty, reduce_only=True, client_tag=tag
                     )
                 )
                 self._take_price = price

@@ -467,6 +467,101 @@ def test_fractional_spot_exit_without_declared_step_keeps_exact_close_quantity()
     assert result.final_base_holdings == 0
 
 
+@pytest.mark.parametrize(
+    ("quantity", "min_qty", "min_notional", "reason"),
+    [
+        (0.005, 0.01, 0.1, "min_qty"),
+        (0.01, 0.001, 2.0, "min_notional"),
+    ],
+)
+def test_zero_step_reduce_only_placement_still_enforces_venue_minimums(
+    quantity: float, min_qty: float, min_notional: float, reason: str
+) -> None:
+    class BelowMinimumExit(Strategy):
+        def on_start(self, ctx):  # type: ignore[no-untyped-def]
+            return [
+                EngineAction.place_limit(
+                    Side.SELL,
+                    105.0,
+                    quantity,
+                    reduce_only=True,
+                    client_tag="grid:take",
+                )
+            ]
+
+        def on_bar(self, ctx):  # type: ignore[no-untyped-def]
+            return []
+
+    config = _config(
+        initial_cash=4.0,
+        bootstrap=BootstrapConfig(base_fraction=1.0),
+        exchange_rules=ExchangeRulesConfig(
+            enabled=True,
+            tick_size=0.01,
+            step_size=0.0,
+            min_qty=min_qty,
+            min_notional=min_notional,
+        ),
+    )
+    result = BacktestEngine(config).run(
+        _data([(100.0, 100.0, 100.0, 100.0, 10.0), (100.0, 106.0, 99.0, 100.0, 10.0)]),
+        BelowMinimumExit(),
+    )
+
+    assert result.rejections.get(reason, 0) == 1
+    assert float(result.final_base_holdings) == pytest.approx(0.04)
+    assert not any(
+        getattr(event, "client_tag", None) == "grid:take"
+        and type(event).__name__ == "OrderPlacedEvent"
+        for event in result.events
+    )
+
+
+@pytest.mark.parametrize(
+    ("min_qty", "min_notional", "reason"),
+    [(0.01, 0.1, "min_qty"), (0.001, 1.0, "min_notional")],
+)
+def test_zero_step_reduce_only_fill_still_enforces_venue_minimums(
+    min_qty: float, min_notional: float, reason: str
+) -> None:
+    class PartialExit(Strategy):
+        def on_start(self, ctx):  # type: ignore[no-untyped-def]
+            return [
+                EngineAction.place_limit(
+                    Side.SELL, 105.0, 0.02, reduce_only=True, client_tag="grid:take"
+                )
+            ]
+
+        def on_bar(self, ctx):  # type: ignore[no-untyped-def]
+            return []
+
+    config = _config(
+        initial_cash=4.0,
+        bootstrap=BootstrapConfig(base_fraction=1.0),
+        fill=FillConfig(mode=FillMode.CONSERVATIVE, participation=0.5),
+        exchange_rules=ExchangeRulesConfig(
+            enabled=True,
+            tick_size=0.01,
+            step_size=0.0,
+            min_qty=min_qty,
+            min_notional=min_notional,
+        ),
+    )
+    result = BacktestEngine(config).run(
+        _data(
+            [
+                (100.0, 100.0, 100.0, 100.0, 10.0),
+                (100.0, 106.0, 99.0, 100.0, 0.01),
+            ]
+        ),
+        PartialExit(),
+    )
+
+    assert result.rejections.get(reason, 0) == 1
+    assert not [fill for fill in result.fills if fill.client_tag == "grid:take"]
+    assert float(result.final_base_holdings) == pytest.approx(0.04)
+
+
 def test_reduce_only_spot_close_below_step_is_rejected_with_residual_visible() -> None:
     class TinyClose(Strategy):
         def on_start(self, ctx):  # type: ignore[no-untyped-def]
@@ -505,12 +600,25 @@ def test_reduce_only_spot_close_below_step_is_rejected_with_residual_visible() -
 
 def test_grid_exit_size_tracks_venue_step_without_repeated_replacement() -> None:
     class ExitSizingGrid(GridStrategy):
+        def __init__(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            super().__init__(*args, **kwargs)
+            self.exit_action_quantities = []
+
         def on_start(self, ctx):  # type: ignore[no-untyped-def]
             return [
                 *super().on_start(ctx),
                 EngineAction.place_limit(Side.BUY, 1.0, 0.01, client_tag="kernel:one"),
                 EngineAction.place_limit(Side.BUY, 1.0, 0.01, client_tag="kernel:two"),
             ]
+
+        def _manage_exits(self, ctx):  # type: ignore[no-untyped-def]
+            actions = super()._manage_exits(ctx)
+            self.exit_action_quantities.extend(
+                action.qty
+                for action in actions
+                if action.client_tag in {"grid:stop", "grid:take"}
+            )
+            return actions
 
     grid = GridConfig(
         levels=5,
@@ -549,7 +657,11 @@ def test_grid_exit_size_tracks_venue_step_without_repeated_replacement() -> None
         and event.order_id == take_places[0].order_id
     ]
     assert [event.qty for event in take_places] == pytest.approx([0.02])
+    assert strategy.exit_action_quantities == pytest.approx([0.02])
+    assert all(
+        round(quantity / 0.01) * 0.01 == pytest.approx(quantity)
+        for quantity in strategy.exit_action_quantities
+    )
     assert len(take_cancels) == 1
-    assert result.rejections.get("min_qty", 0) == 1
     assert float(result.final_base_holdings) == pytest.approx(0.005)
     assert strategy.untradeable_exit_base_qty == pytest.approx(0.005)
