@@ -285,6 +285,7 @@ function candidateEvidence(
     robustness: {
       status: "not_submitted",
       reason: "No Ticket 17 evidence exists for this exact candidate yet.",
+      qualification_track: "symbol_specific",
       ...robustness,
     },
   } as ResearchCandidateEvidence;
@@ -1406,6 +1407,7 @@ describe("ResultsWorkspace", () => {
       "search-57",
       0,
       "research-result:57",
+      "symbol_specific",
     ));
     const matrix = await screen.findByRole("list", { name: "Robustness gate matrix" });
     expect(within(matrix).getByText("Concentration").closest("li")?.getAttribute("data-gate-status")).toBe("FAILED");
@@ -1413,6 +1415,149 @@ describe("ResultsWorkspace", () => {
     expect(screen.getByText("FAILED")).toBeTruthy();
     expect(screen.getByText(/non-compensating/)).toBeTruthy();
     expect(screen.getByText("6 of 9")).toBeTruthy();
+  });
+
+  it("resumes the exact durable Ticket 17 job from its resumable checkpoint", async () => {
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => candidateEvidence({
+        status: "resumable",
+        qualification_track: "symbol_specific",
+        job_id: "panel-resumable-57",
+        job_status: "RESUMABLE",
+        progress: 40,
+        phase: "CHECKPOINTED",
+      })),
+      submitCandidateRobustnessJob: vi.fn(async () => candidateEvidence({
+        status: "queued",
+        qualification_track: "symbol_specific",
+        job_id: "panel-resumable-57",
+        job_status: "QUEUED",
+        progress: 40,
+        phase: "RESUMING",
+      })),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Resume durable Ticket 17 evidence" }));
+
+    await waitFor(() => expect(port.submitCandidateRobustnessJob).toHaveBeenCalledWith(
+      PROJECT.id, "search-57", 0, "research-result:57", "symbol_specific",
+    ));
+    expect(await screen.findByText("40% · RESUMING · job panel-resumable-57")).toBeTruthy();
+  });
+
+  it("keeps identity-matched evidence visible and announces a refresh in progress", async () => {
+    const previous = candidateEvidence({
+      status: "running",
+      qualification_track: "symbol_specific",
+      job_id: "panel-running-57",
+      job_status: "RUNNING",
+      progress: 42,
+      phase: "EXECUTING",
+    });
+    let resolveRefresh!: (value: ResearchCandidateEvidence) => void;
+    const refresh = new Promise<ResearchCandidateEvidence>((resolve) => { resolveRefresh = resolve; });
+    const getCandidateEvidence = vi.fn()
+      .mockResolvedValueOnce(previous)
+      .mockImplementationOnce(() => refresh);
+    const port = resultsPort({ getCandidateEvidence });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+
+    const previousProgress = "42% · EXECUTING · job panel-running-57";
+    expect(await screen.findByText(previousProgress)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh job status" }));
+
+    await waitFor(() => expect(getCandidateEvidence).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(previousProgress)).toBeTruthy();
+    expect(screen.getByText("Refreshing Ticket 17 evidence…")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Robustness" }).getAttribute("aria-busy")).toBe("true");
+
+    await act(async () => resolveRefresh(candidateEvidence({
+      ...completedRobustness(),
+      qualification_track: "symbol_specific",
+    })));
+    expect(await screen.findByRole("list", { name: "Robustness gate matrix" })).toBeTruthy();
+    expect(screen.queryByText("Refreshing Ticket 17 evidence…")).toBeNull();
+  });
+
+  it("labels the initial Ticket 17 evidence request as loading", async () => {
+    let resolveInitialLoad!: (value: ResearchCandidateEvidence) => void;
+    const initialLoad = new Promise<ResearchCandidateEvidence>((resolve) => { resolveInitialLoad = resolve; });
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(() => initialLoad),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+
+    expect(await screen.findByText("Loading the Ticket 17 evidence bound to this candidate…")).toBeTruthy();
+    expect(screen.queryByText("Refreshing Ticket 17 evidence…")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("region", { name: "Robustness" }).getAttribute("aria-busy")).toBe("true"));
+
+    await act(async () => resolveInitialLoad(candidateEvidence()));
+    expect(await screen.findByText("Not submitted")).toBeTruthy();
+  });
+
+  it("keeps the previous evidence when a refresh returns a different qualification track", async () => {
+    const previous = candidateEvidence({
+      status: "running",
+      job_id: "panel-running-57",
+      job_status: "RUNNING",
+      progress: 42,
+      phase: "EXECUTING",
+    });
+    let resolveRefresh!: (value: ResearchCandidateEvidence) => void;
+    const refresh = new Promise<ResearchCandidateEvidence>((resolve) => { resolveRefresh = resolve; });
+    const getCandidateEvidence = vi.fn()
+      .mockResolvedValueOnce(previous)
+      .mockImplementationOnce(() => refresh);
+    const port = resultsPort({ getCandidateEvidence });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+
+    const previousProgress = "42% · EXECUTING · job panel-running-57";
+    expect(await screen.findByText(previousProgress)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh job status" }));
+    await waitFor(() => expect(getCandidateEvidence).toHaveBeenCalledTimes(2));
+
+    await act(async () => resolveRefresh(candidateEvidence({
+      ...completedRobustness(),
+      qualification_track: "cross_symbol_generalization",
+    })));
+    expect((await screen.findByRole("alert")).textContent).toContain("Evidence response identity");
+    expect(screen.getByText(previousProgress)).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Robustness gate matrix" })).toBeNull();
+  });
+
+  it("offers stale-evidence refresh and a Research route without showing stale gates", async () => {
+    const stale = candidateEvidence({
+      status: "stale",
+      qualification_track: "symbol_specific",
+      freshness: "stale",
+      computed: false,
+      job_id: "panel-stale-57",
+      job_status: "COMPLETED",
+      failure_reasons: ["panel_cache_key differs from the current candidate"],
+    });
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => stale),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+
+    const freshness = await screen.findByText("Evidence freshness");
+    expect(freshness.parentElement?.textContent).toContain("stale");
+    expect(screen.getByRole("link", { name: "Return to Research for current candidate inputs" }).getAttribute("href"))
+      .toBe("#/projects/project-57/research");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh stale Ticket 17 evidence" }));
+    await waitFor(() => expect(port.getCandidateEvidence).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("list", { name: "Robustness gate matrix" })).toBeNull();
   });
 
   it("submits and reattaches to the exact candidate's durable Ticket 16 job", async () => {
@@ -1515,6 +1660,24 @@ describe("ResultsWorkspace", () => {
     }} />);
     fireEvent.click(await screen.findByRole("button", { name: "Run Ticket 16 walk-forward evidence" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Project data selection changed.");
+  });
+
+  it("retries Ticket 16 status after a status read fails", async () => {
+    const job = ticket16CandidateJob({ status: "RUNNING", phase: "EXECUTING", progress: 35 });
+    const getTicket16CandidateEvidenceJob = vi.fn()
+      .mockRejectedValueOnce(new Error("Ticket 16 status is temporarily unavailable."))
+      .mockResolvedValueOnce(job);
+    const port = resultsPort({ getTicket16CandidateEvidenceJob });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
+      kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
+    }} />);
+
+    expect((await screen.findByRole("alert")).textContent).toContain("temporarily unavailable");
+    expect(screen.queryByText("No Ticket 16 job is recorded for this Search result.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry Ticket 16 status" }));
+
+    expect(await screen.findByText("Ticket 16 job status: RUNNING · EXECUTING · 35%")).toBeTruthy();
+    expect(getTicket16CandidateEvidenceJob).toHaveBeenCalledTimes(2);
   });
 
   it("keeps polling a slow Ticket 16 job while preserving each completed refresh", async () => {

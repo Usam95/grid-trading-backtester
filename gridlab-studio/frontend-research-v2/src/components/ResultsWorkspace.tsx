@@ -101,6 +101,7 @@ export function ResultsWorkspace({
   const [evidence, setEvidence] = useState<ResearchCandidateEvidence>();
   const [evidenceError, setEvidenceError] = useState<string>();
   const [evidenceErrorIdentity, setEvidenceErrorIdentity] = useState<string>();
+  const [evidenceRefreshing, setEvidenceRefreshing] = useState(false);
   const [evidenceBusy, setEvidenceBusy] = useState(false);
   const [evidenceReload, setEvidenceReload] = useState(0);
   const [qualificationTrack, setQualificationTrack] = useState<QualificationTrack>("symbol_specific");
@@ -368,30 +369,32 @@ export function ResultsWorkspace({
     value.identity.candidate_ordinal === searchSelection.ordinal &&
     value.identity.result_id === searchSelection.resultId,
   ), [project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId]);
+  const evidenceMatchesSelection = useCallback((value: ResearchCandidateEvidence | undefined) => Boolean(
+    value && searchSelection &&
+    value.project_id === project.id &&
+    value.job_id === searchSelection.jobId &&
+    value.candidate_ordinal === searchSelection.ordinal &&
+    value.result_id === searchSelection.resultId &&
+    value.robustness.qualification_track === qualificationTrack,
+  ), [project.id, qualificationTrack, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId]);
   const displayedTicket16Job = ticket16JobMatchesSelection(ticket16Job) ? ticket16Job : undefined;
   const EVIDENCE_SECTIONS = ["regimes_and_adaptation", "robustness", "evidence_and_audit", "compare"];
   const needsEvidence = Boolean(searchSelection && selected && EVIDENCE_SECTIONS.includes(activeSection));
-  const displayedEvidence = evidence && searchSelection &&
-    evidence.project_id === project.id &&
-    evidence.job_id === searchSelection.jobId &&
-    evidence.candidate_ordinal === searchSelection.ordinal &&
-    evidence.result_id === searchSelection.resultId &&
-    evidence.robustness.qualification_track === qualificationTrack
-    ? evidence
-    : undefined;
+  const displayedEvidence = evidenceMatchesSelection(evidence) ? evidence : undefined;
   useEffect(() => {
     const generation = ++evidenceRequestGeneration.current;
     if (!needsEvidence || !searchSelection) {
       setEvidence(undefined);
       setEvidenceError(undefined);
       setEvidenceErrorIdentity(undefined);
+      setEvidenceRefreshing(false);
       setEvidenceBusy(false);
       return;
     }
     let cancelled = false;
-    setEvidence(undefined);
     setEvidenceError(undefined);
     setEvidenceErrorIdentity(evidenceIdentityKey);
+    setEvidenceRefreshing(true);
     setEvidenceBusy(false);
     void port.getCandidateEvidence(
       project.id,
@@ -401,29 +404,26 @@ export function ResultsWorkspace({
       qualificationTrack,
     ).then((value) => {
       if (cancelled || generation !== evidenceRequestGeneration.current) return;
-      if (
-        value.project_id !== project.id ||
-        value.job_id !== searchSelection.jobId ||
-        value.candidate_ordinal !== searchSelection.ordinal ||
-        value.result_id !== searchSelection.resultId
-      ) {
-        setEvidence(undefined);
+      if (!evidenceMatchesSelection(value)) {
         setEvidenceErrorIdentity(evidenceIdentityKey);
         setEvidenceError("Evidence response identity does not match the selected Search result.");
+        setEvidenceRefreshing(false);
         return;
       }
       setEvidence(value);
+      setEvidenceRefreshing(false);
     }).catch((reason: unknown) => {
       if (!cancelled && generation === evidenceRequestGeneration.current) {
         setEvidenceErrorIdentity(evidenceIdentityKey);
         setEvidenceError(errorMessage(reason, "The Ticket 17 evidence is unavailable."));
+        setEvidenceRefreshing(false);
       }
     });
     return () => {
       cancelled = true;
       if (generation === evidenceRequestGeneration.current) evidenceRequestGeneration.current += 1;
     };
-  }, [needsEvidence, port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, qualificationTrack, evidenceIdentityKey, evidenceReload]);
+  }, [needsEvidence, port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, qualificationTrack, evidenceIdentityKey, evidenceReload, evidenceMatchesSelection]);
 
   useEffect(() => {
     ticket16RequestGeneration.current += 1;
@@ -551,8 +551,8 @@ export function ResultsWorkspace({
   const submitRobustness = useCallback(async () => {
     if (!searchSelection) return;
     const generation = ++evidenceRequestGeneration.current;
+    setEvidenceRefreshing(false);
     setEvidenceBusy(true);
-    setEvidence(undefined);
     setEvidenceError(undefined);
     setEvidenceErrorIdentity(evidenceIdentityKey);
     try {
@@ -564,12 +564,7 @@ export function ResultsWorkspace({
         qualificationTrack,
       );
       if (generation !== evidenceRequestGeneration.current) return;
-      if (
-        value.project_id !== project.id ||
-        value.job_id !== searchSelection.jobId ||
-        value.candidate_ordinal !== searchSelection.ordinal ||
-        value.result_id !== searchSelection.resultId
-      ) {
+      if (!evidenceMatchesSelection(value)) {
         throw new Error("Evidence response identity does not match the selected Search result.");
       }
       setEvidence(value);
@@ -581,7 +576,7 @@ export function ResultsWorkspace({
     } finally {
       if (generation === evidenceRequestGeneration.current) setEvidenceBusy(false);
     }
-  }, [port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, qualificationTrack, evidenceIdentityKey]);
+  }, [port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, qualificationTrack, evidenceIdentityKey, evidenceMatchesSelection]);
 
   if (state === "loading") {
     return (
@@ -635,6 +630,7 @@ export function ResultsWorkspace({
         onCollapse={onCollapseExpansion}
         evidence={displayedEvidence}
         evidenceError={displayedEvidenceError}
+        evidenceRefreshing={evidenceRefreshing}
         evidenceBusy={evidenceBusy}
         qualificationTrack={qualificationTrack}
         onQualificationTrackChange={setQualificationTrack}
@@ -889,6 +885,7 @@ function SelectedResultView({
   onCollapse,
   evidence,
   evidenceError,
+  evidenceRefreshing,
   evidenceBusy,
   qualificationTrack,
   onQualificationTrackChange,
@@ -917,6 +914,7 @@ function SelectedResultView({
   onCollapse: () => void;
   evidence?: ResearchCandidateEvidence;
   evidenceError?: string;
+  evidenceRefreshing: boolean;
   evidenceBusy: boolean;
   qualificationTrack: QualificationTrack;
   onQualificationTrackChange: (track: QualificationTrack) => void;
@@ -1038,12 +1036,14 @@ function SelectedResultView({
         <RobustnessEvidence
           evidence={evidence}
           error={evidenceError}
+          refreshing={evidenceRefreshing}
           busy={evidenceBusy}
           qualificationTrack={qualificationTrack}
           onQualificationTrackChange={onQualificationTrackChange}
           onSubmit={onSubmitRobustness}
           onRefresh={onRefreshEvidence}
           auditHref={auditHref}
+          researchHref={projectHref(project.id, "research")}
         />
       )}
 
@@ -1454,9 +1454,14 @@ function Ticket16EvidenceJob({
       {active && !job?.cancellation_requested && !blockActions && (
         <button type="button" className="button button--ghost" disabled={busy} onClick={onCancel}>Cancel Ticket 16 job</button>
       )}
-      {active && (
+      {active && !error && (
         <button type="button" className="button button--ghost" disabled={busy} onClick={onRefresh}>
           Refresh Ticket 16 status
+        </button>
+      )}
+      {error && !loading && (
+        <button type="button" className="button button--ghost" disabled={busy} onClick={onRefresh}>
+          Retry Ticket 16 status
         </button>
       )}
     </section>
@@ -1466,21 +1471,25 @@ function Ticket16EvidenceJob({
 function RobustnessEvidence({
   evidence,
   error,
+  refreshing,
   busy,
   qualificationTrack,
   onQualificationTrackChange,
   onSubmit,
   onRefresh,
   auditHref,
+  researchHref,
 }: {
   evidence?: ResearchCandidateEvidence;
   error?: string;
+  refreshing: boolean;
   busy: boolean;
   qualificationTrack: QualificationTrack;
   onQualificationTrackChange: (track: QualificationTrack) => void;
   onSubmit: () => void;
   onRefresh: () => void;
   auditHref: (key: string) => string;
+  researchHref: string;
 }) {
   const qualificationSelector = (
     <div className="field-group">
@@ -1489,7 +1498,7 @@ function RobustnessEvidence({
         id="ticket17-qualification-track"
         value={qualificationTrack}
         onChange={(event) => onQualificationTrackChange(event.target.value as QualificationTrack)}
-        disabled={busy}
+        disabled={busy || refreshing}
         aria-describedby="ticket17-qualification-track-help"
       >
         <option value="symbol_specific">Symbol-specific qualification</option>
@@ -1502,16 +1511,19 @@ function RobustnessEvidence({
   );
   if (!evidence) {
     return (
-      <section id="result-section-robustness" className="result-section card" aria-labelledby="result-robustness-heading">
+      <section id="result-section-robustness" className="result-section card" aria-labelledby="result-robustness-heading" aria-busy={refreshing}>
         <h3 id="result-robustness-heading">Robustness</h3>
         {qualificationSelector}
-        {error ? <EvidenceNotice error={error} /> : <p role="status" className="muted">Loading the Ticket 17 evidence bound to this candidate…</p>}
+        <p role="status" aria-live="polite" aria-atomic="true" className="muted">
+          {error ? "" : "Loading the Ticket 17 evidence bound to this candidate…"}
+        </p>
+        <EvidenceNotice error={error} />
       </section>
     );
   }
   const robustness = evidence.robustness;
   const canSubmit = evidence.binding_status === "bound"
-    && (robustness.status === "not_submitted" || robustness.status === "failed" || robustness.status === "cancelled");
+    && (robustness.status === "not_submitted" || robustness.status === "failed" || robustness.status === "cancelled" || robustness.status === "resumable");
   const inFlight = robustness.status === "queued" || robustness.status === "running" || robustness.status === "resumable";
   const failureReasons = stringList(robustness.failure_reasons);
   const freshness = robustness.freshness ?? "unknown";
@@ -1526,9 +1538,12 @@ function RobustnessEvidence({
   const proposedCoverage = recordValue(regimeCoverage.proposed_symbol);
   const panelCoverage = recordValue(regimeCoverage.panel);
   return (
-    <section id="result-section-robustness" className={`result-section card result-section--${robustness.status}`} aria-labelledby="result-robustness-heading">
+    <section id="result-section-robustness" className={`result-section card result-section--${robustness.status}`} aria-labelledby="result-robustness-heading" aria-busy={busy || refreshing}>
       <h3 id="result-robustness-heading">Robustness</h3>
       {qualificationSelector}
+      <p role="status" aria-live="polite" aria-atomic="true" className="muted">
+        {busy ? "Updating Ticket 17 evidence…" : refreshing ? "Refreshing Ticket 17 evidence…" : ""}
+      </p>
       <p className="result-section__status">{ROBUSTNESS_STATUS_LABEL[robustness.status] ?? robustness.status}</p>
       <p>{robustness.reason}</p>
       <EvidenceNotice error={error} />
@@ -1561,15 +1576,29 @@ function RobustnessEvidence({
         </section>
       )}
       {canSubmit && (
-        <button type="button" className="button button--primary" disabled={busy} onClick={onSubmit}>
-          {robustness.status === "not_submitted" ? "Submit durable Ticket 17 evidence" : "Resubmit durable Ticket 17 evidence"}
+        <button type="button" className="button button--primary" disabled={busy || refreshing} onClick={onSubmit}>
+          {robustness.status === "not_submitted"
+            ? "Submit durable Ticket 17 evidence"
+            : robustness.status === "resumable"
+              ? "Resume durable Ticket 17 evidence"
+              : "Resubmit durable Ticket 17 evidence"}
         </button>
       )}
       {inFlight && (
         <div role="status" aria-live="polite">
           <progress value={robustness.progress ?? 0} max={100} aria-label="Ticket 17 job progress" />
           <p>{robustness.progress ?? 0}% · {robustness.phase ?? "Waiting"} · job {robustness.job_id}</p>
-          <button type="button" className="button button--ghost" onClick={onRefresh}>Refresh job status</button>
+          <button type="button" className="button button--ghost" disabled={busy || refreshing} onClick={onRefresh}>Refresh job status</button>
+        </div>
+      )}
+      {robustness.status === "stale" && (
+        <div className="message-card__actions">
+          <button type="button" className="button button--ghost" disabled={busy || refreshing} onClick={onRefresh}>
+            Refresh stale Ticket 17 evidence
+          </button>
+          <a className="button button--primary" href={researchHref}>
+            Return to Research for current candidate inputs
+          </a>
         </div>
       )}
       {robustness.error && <p className="blocker">{robustness.error}</p>}
