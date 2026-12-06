@@ -784,6 +784,7 @@ class ResearchSearchApplicationService:
         workers: int | None,
         legacy_compatibility: bool,
         diagnostic_mode: bool = False,
+        pool: BoundedProcessPool | None = None,
     ) -> dict[str, Any]:
         """Coordinate bounded processes while retaining durable ownership here."""
         worker_count = conservative_worker_count(workers)
@@ -1406,12 +1407,13 @@ class ResearchSearchApplicationService:
                     )
                 )
 
-        pool_kwargs: dict[str, Any] = {}
-        if diagnostic_mode:
-            # Keep the default constructor call unchanged for compatibility
-            # injectors; tracing is an explicit opt-in diagnostic boundary.
-            pool_kwargs["diagnostic_mode"] = True
-        pool = BoundedProcessPool(worker_count, **pool_kwargs)
+        if pool is None:
+            pool_kwargs: dict[str, Any] = {}
+            if diagnostic_mode:
+                # Keep the default constructor call unchanged for compatibility
+                # injectors; tracing is an explicit opt-in diagnostic boundary.
+                pool_kwargs["diagnostic_mode"] = True
+            pool = BoundedProcessPool(worker_count, **pool_kwargs)
         try:
             pool_started = time.perf_counter() if record_wall_intervals else None
             try:
@@ -2190,6 +2192,52 @@ class ResearchSearchApplicationService:
         cache_scope: Any,
         diagnostic_mode: bool = False,
     ) -> None:
+        """Drive one staged job and close its process pool on every exit path."""
+        parallel_enabled = (
+            trial_executor is None
+            and compute_gridlab_run_evidence
+            is research_search_parallel.compute_gridlab_run_evidence
+        )
+        parallel_pool: BoundedProcessPool | None = None
+        if parallel_enabled:
+            pool_kwargs: dict[str, Any] = {}
+            if diagnostic_mode:
+                pool_kwargs["diagnostic_mode"] = True
+            parallel_pool = BoundedProcessPool(workers, **pool_kwargs)
+            if hasattr(parallel_pool, "reuse_workers"):
+                parallel_pool.reuse_workers = True
+        try:
+            self._execute_staged_with_job_pool(
+                job_id=job_id,
+                database=database,
+                repository_root=repository_root,
+                trial_executor=trial_executor,
+                workers=workers,
+                claimed=claimed,
+                worker_id=worker_id,
+                cache_scope=cache_scope,
+                diagnostic_mode=diagnostic_mode,
+                parallel_pool=parallel_pool,
+            )
+        finally:
+            close_pool = getattr(parallel_pool, "close", None)
+            if callable(close_pool):
+                close_pool()
+
+    def _execute_staged_with_job_pool(
+        self,
+        *,
+        job_id: str,
+        database: Path,
+        repository_root: Path | None,
+        trial_executor: TrialExecutor | None,
+        workers: int | None,
+        claimed: ResearchSearchJob,
+        worker_id: str,
+        cache_scope: Any,
+        diagnostic_mode: bool = False,
+        parallel_pool: BoundedProcessPool | None = None,
+    ) -> None:
         """Drive broad, refinement, and finalist stages under one durable lease."""
         with SqliteStudioRunStore(database) as store:
             project, selection, configuration, benchmark = _dependencies(
@@ -2263,11 +2311,7 @@ class ResearchSearchApplicationService:
                 return
             pending = [trial for trial in current.trials if trial.status == "PENDING"]
             if pending:
-                use_parallel = (
-                    trial_executor is None
-                    and compute_gridlab_run_evidence
-                    is research_search_parallel.compute_gridlab_run_evidence
-                )
+                use_parallel = parallel_pool is not None
                 if use_parallel:
                     if repository_root is None:
                         repository = studio_production_panel_repository()
@@ -2288,6 +2332,7 @@ class ResearchSearchApplicationService:
                         workers=workers,
                         legacy_compatibility=legacy_compatibility,
                         diagnostic_mode=diagnostic_mode,
+                        pool=parallel_pool,
                     )
                     _accumulate_staged_phase_diagnostics(
                         aggregate_parallel,

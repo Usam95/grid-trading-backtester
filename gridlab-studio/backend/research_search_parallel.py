@@ -718,12 +718,15 @@ class BoundedProcessPool:
         max_retries: int = 1,
         allocation_tracing: bool = False,
         diagnostic_mode: bool | None = None,
+        reuse_workers: bool = False,
     ) -> None:
         self.worker_count = conservative_worker_count(workers)
         if max_retries < 0:
             raise ValueError("max_retries must not be negative")
         self.worker_fn = worker_fn
         self.max_retries = max_retries
+        self.reuse_workers = bool(reuse_workers)
+        self._closed = False
         if diagnostic_mode is not None:
             if allocation_tracing and not diagnostic_mode:
                 raise ValueError("diagnostic_mode conflicts with allocation_tracing")
@@ -926,6 +929,8 @@ class BoundedProcessPool:
         on_progress: Callable[[int, int, int, PoolSnapshot], None] | None = None,
         on_result: Callable[[WorkerResult, PoolSnapshot], None] | None = None,
     ) -> ParallelRunReport:
+        if self._closed:
+            raise RuntimeError("research process pool is closed")
         if not tasks:
             return ParallelRunReport((), self._snapshot(0))
         self._results = []
@@ -938,9 +943,27 @@ class BoundedProcessPool:
         self._completed = 0
         self._cancel_requested = False
         self._started_at = time.perf_counter()
+        previous_slots = self._slots if self.reuse_workers else []
         self._slots = []
         try:
             for index in range(self.worker_count):
+                retained = (
+                    previous_slots[index]
+                    if index < len(previous_slots)
+                    else None
+                )
+                if (
+                    retained is not None
+                    and retained.process.is_alive()
+                    and retained.connection is not None
+                ):
+                    retained.task = None
+                    retained.ready = True
+                    self._slots.append(retained)
+                    continue
+                if retained is not None:
+                    retained.process.join(timeout=0)
+                    self._close_connection(retained)
                 self._slots.append(self._start_slot(index, 0))
         except BaseException:
             self.shutdown(cancel=True)
@@ -1056,7 +1079,8 @@ class BoundedProcessPool:
             self._signal_cancel()
             raise
         finally:
-            self.shutdown(cancel=cancelled or aborted)
+            if not self.reuse_workers or cancelled or aborted:
+                self.shutdown(cancel=cancelled or aborted)
 
     def _signal_cancel(self) -> None:
         self._cancel_requested = True
@@ -1084,6 +1108,17 @@ class BoundedProcessPool:
                 slot.process.terminate()
                 slot.process.join(timeout=1)
             self._close_connection(slot)
+        self._slots = []
+
+    def close(self, *, cancel: bool = False) -> None:
+        """Stop retained workers and make this pool unusable."""
+        if self._closed:
+            return
+        self.reuse_workers = False
+        try:
+            self.shutdown(cancel=cancel)
+        finally:
+            self._closed = True
 
 
 def read_staged_artifact(
