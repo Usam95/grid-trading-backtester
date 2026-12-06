@@ -647,6 +647,32 @@ class SqliteStudioRunStore:
         )
         self._connection.execute(
             """
+            CREATE INDEX IF NOT EXISTS studio_research_benchmark_artifacts_project_idx
+            ON studio_research_benchmark_artifacts (
+                json_extract(payload_json, '$.request.project_id'), created_at DESC
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_benchmark_artifacts_cache_project_idx
+            ON studio_research_benchmark_artifacts (
+                cache_key,
+                json_extract(payload_json, '$.request.project_id'),
+                created_at DESC
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS studio_research_benchmark_jobs_project_idx
+            ON studio_research_benchmark_jobs (
+                json_extract(payload_json, '$.request.project_id'), updated_at DESC
+            )
+            """
+        )
+        self._connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS studio_experiments_jobs (
                 job_id TEXT PRIMARY KEY,
                 updated_at TEXT NOT NULL,
@@ -3635,11 +3661,20 @@ class SqliteStudioRunStore:
     def latest_benchmark_artifact_by_cache_key(
         self, cache_key: str, project_id: str | None = None
     ) -> ResearchBenchmarkArtifact | None:
-        rows = self._connection.execute(
-            "SELECT payload_json FROM studio_research_benchmark_artifacts "
-            "WHERE cache_key = ? ORDER BY created_at DESC",
-            (cache_key,),
-        ).fetchall()
+        if project_id is None:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_benchmark_artifacts "
+                "WHERE cache_key = ? ORDER BY created_at DESC",
+                (cache_key,),
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_benchmark_artifacts "
+                "WHERE cache_key = ? "
+                "AND json_extract(payload_json, '$.request.project_id') = ? "
+                "ORDER BY created_at DESC",
+                (cache_key, project_id),
+            ).fetchall()
         for candidate in rows:
             artifact = ResearchBenchmarkArtifact.model_validate_json(candidate[0])
             if project_id is None or (
@@ -3649,11 +3684,21 @@ class SqliteStudioRunStore:
                 return artifact
         return None
 
-    def list_benchmark_artifacts(self) -> list[ResearchBenchmarkArtifact]:
-        rows = self._connection.execute(
-            "SELECT payload_json FROM studio_research_benchmark_artifacts "
-            "ORDER BY created_at DESC"
-        ).fetchall()
+    def list_benchmark_artifacts(
+        self, project_id: str | None = None
+    ) -> list[ResearchBenchmarkArtifact]:
+        if project_id is None:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_benchmark_artifacts "
+                "ORDER BY created_at DESC"
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_benchmark_artifacts "
+                "WHERE json_extract(payload_json, '$.request.project_id') = ? "
+                "ORDER BY created_at DESC",
+                (project_id,),
+            ).fetchall()
         return [ResearchBenchmarkArtifact.model_validate_json(row[0]) for row in rows]
 
     def save_benchmark_job(self, job: ResearchBenchmarkJob) -> None:
@@ -3680,10 +3725,21 @@ class SqliteStudioRunStore:
             None if job is None else self.attach_heavy_job_capacity(job, "benchmarks")
         )
 
-    def list_benchmark_jobs(self) -> list[ResearchBenchmarkJob]:
-        rows = self._connection.execute(
-            "SELECT payload_json FROM studio_research_benchmark_jobs ORDER BY updated_at DESC"
-        ).fetchall()
+    def list_benchmark_jobs(
+        self, project_id: str | None = None
+    ) -> list[ResearchBenchmarkJob]:
+        if project_id is None:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_benchmark_jobs "
+                "ORDER BY updated_at DESC"
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                "SELECT payload_json FROM studio_research_benchmark_jobs "
+                "WHERE json_extract(payload_json, '$.request.project_id') = ? "
+                "ORDER BY updated_at DESC",
+                (project_id,),
+            ).fetchall()
         return [
             self.attach_heavy_job_capacity(
                 ResearchBenchmarkJob.model_validate_json(row[0]), "benchmarks"
@@ -4501,19 +4557,70 @@ class SqliteStudioRunStore:
         return self.attach_heavy_job_capacity(result, "research_search")
 
     def list_research_search_job_operator_statuses(
-        self, project_id: str | None = None
+        self,
+        project_id: str | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[ResearchSearchJob]:
-        """List bounded status projections without opening summary JSON rows."""
-        if project_id is None:
-            rows = self._connection.execute(
-                f"SELECT job_id FROM {_SEARCH_LIFECYCLE_TABLE} ORDER BY updated_at DESC"
-            ).fetchall()
-        else:
+        """List priority ordered status projections for a project page."""
+        active_statuses = ("QUEUED", "RUNNING", "CANCELLING")
+        placeholders = ", ".join("?" for _ in active_statuses)
+        scope_sql = "" if project_id is None else "project_id = ? AND "
+        scope_parameters: tuple[object, ...] = (
+            () if project_id is None else (project_id,)
+        )
+        if limit is None:
             rows = self._connection.execute(
                 f"SELECT job_id FROM {_SEARCH_LIFECYCLE_TABLE} "
-                "WHERE project_id = ? ORDER BY updated_at DESC",
-                (project_id,),
+                f"WHERE {scope_sql}1 = 1 "
+                "ORDER BY CASE WHEN status IN "
+                f"({placeholders}) THEN 0 ELSE 1 END, updated_at DESC",
+                (*scope_parameters, *active_statuses),
             ).fetchall()
+        else:
+            active_total = int(
+                self._connection.execute(
+                    f"SELECT COUNT(*) FROM {_SEARCH_LIFECYCLE_TABLE} "
+                    f"WHERE {scope_sql}status IN ({placeholders})",
+                    (*scope_parameters, *active_statuses),
+                ).fetchone()[0]
+            )
+            active_offset = min(offset, active_total)
+            active_limit = min(limit, max(0, active_total - active_offset))
+            active_rows = (
+                self._connection.execute(
+                    f"SELECT job_id FROM {_SEARCH_LIFECYCLE_TABLE} "
+                    f"WHERE {scope_sql}status IN ({placeholders}) "
+                    "ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+                    (
+                        *scope_parameters,
+                        *active_statuses,
+                        active_limit,
+                        active_offset,
+                    ),
+                ).fetchall()
+                if active_limit
+                else []
+            )
+            recent_limit = limit - len(active_rows)
+            recent_offset = max(0, offset - active_total)
+            recent_rows = (
+                self._connection.execute(
+                    f"SELECT job_id FROM {_SEARCH_LIFECYCLE_TABLE} "
+                    f"WHERE {scope_sql}status NOT IN ({placeholders}) "
+                    "ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+                    (
+                        *scope_parameters,
+                        *active_statuses,
+                        recent_limit,
+                        recent_offset,
+                    ),
+                ).fetchall()
+                if recent_limit
+                else []
+            )
+            rows = [*active_rows, *recent_rows]
         return [
             self.attach_heavy_job_capacity(status, "research_search")
             for row in rows

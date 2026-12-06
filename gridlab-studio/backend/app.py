@@ -2534,10 +2534,8 @@ def get_research_benchmark_catalogue(
     artifact_ids = set(selection.artifact_ids) if selection else set()
     artifacts = [
         artifact
-        for artifact in store.list_benchmark_artifacts()
-        if artifact.request is not None
-        and artifact.request.project_id == project.id
-        and (
+        for artifact in store.list_benchmark_artifacts(project.id)
+        if (
             artifact.artifact_id in artifact_ids
             or artifact.identity.cache_key in artifact_ids
         )
@@ -2658,16 +2656,13 @@ def bind_research_benchmarks(
         }:
             existing_jobs = [
                 job
-                for job in store.list_benchmark_jobs()
-                if job.request.project_id == project.id
-                and job.identity.cache_key in selection.artifact_ids
+                for job in store.list_benchmark_jobs(project.id)
+                if job.identity.cache_key in selection.artifact_ids
             ]
             existing_artifacts = [
                 artifact
-                for artifact in store.list_benchmark_artifacts()
-                if artifact.request is not None
-                and artifact.request.project_id == project.id
-                and (
+                for artifact in store.list_benchmark_artifacts(project.id)
+                if (
                     artifact.artifact_id in selection.artifact_ids
                     or artifact.identity.cache_key in selection.artifact_ids
                 )
@@ -2839,11 +2834,7 @@ def list_research_benchmark_jobs(
         # supplies a project scope and receives only its own jobs.
         return store.list_benchmark_jobs()
     _project_or_404(project_id, store)
-    return [
-        job
-        for job in store.list_benchmark_jobs()
-        if job.request.project_id == project_id
-    ]
+    return store.list_benchmark_jobs(project_id)
 
 
 @app.get(
@@ -2895,7 +2886,7 @@ def compare_research_benchmarks(
         return compare_artifacts([], required_artifact_ids=[])
     jobs = [
         job
-        for job in store.list_benchmark_jobs()
+        for job in store.list_benchmark_jobs(project_id)
         if job.request.project_id == project_id
         and job.identity.cache_key in selection.artifact_ids
     ]
@@ -2920,8 +2911,8 @@ def compare_research_benchmarks(
                 admission_errors = (
                     benchmark_registry.benchmark_selection_admission_errors(
                         selection,
-                        artifacts=store.list_benchmark_artifacts(),
-                        jobs=store.list_benchmark_jobs(),
+                        artifacts=store.list_benchmark_artifacts(project.id),
+                        jobs=store.list_benchmark_jobs(project.id),
                         expected=expected,
                     )
                 )
@@ -3299,12 +3290,17 @@ def create_research_search_job(
     responses=research_api_error_responses(404),
 )
 def list_research_search_jobs(
-    project_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
+    project_id: str,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=100000),
+    store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> list[ResearchSearchJob]:
     _research_project_or_404(project_id, store)
     return [
         materialize_research_search_job(job)
-        for job in store.list_research_search_job_operator_statuses(project_id)
+        for job in store.list_research_search_job_operator_statuses(
+            project_id, limit=limit, offset=offset
+        )
     ]
 
 
@@ -4749,8 +4745,8 @@ def _ticket60_bound_benchmark(
         expected = project_benchmark_expectations(configuration.effective, selection)
         errors = benchmark_registry.benchmark_selection_admission_errors(
             benchmark_selection,
-            artifacts=store.list_benchmark_artifacts(),
-            jobs=store.list_benchmark_jobs(),
+            artifacts=store.list_benchmark_artifacts(project.id),
+            jobs=store.list_benchmark_jobs(project.id),
             expected=expected,
         )
     except ValueError:
@@ -4760,10 +4756,8 @@ def _ticket60_bound_benchmark(
     artifact_refs = set(benchmark_selection.artifact_ids)
     artifacts = [
         artifact
-        for artifact in store.list_benchmark_artifacts()
-        if artifact.request is not None
-        and artifact.request.project_id == project.id
-        and (
+        for artifact in store.list_benchmark_artifacts(project.id)
+        if (
             artifact.artifact_id in artifact_refs
             or artifact.identity.cache_key in artifact_refs
         )

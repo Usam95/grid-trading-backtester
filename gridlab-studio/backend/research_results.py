@@ -728,8 +728,7 @@ def build_results_catalogue(
     ]
     items.extend(
         _benchmark_catalogue_item(job)
-        for job in store.list_benchmark_jobs()
-        if job.request.project_id == project_id
+        for job in store.list_benchmark_jobs(project_id)
     )
     items.sort(
         key=lambda item: (
@@ -786,7 +785,7 @@ def _benchmark_comparison(
             mismatches={"availability": [selection_id]},
             reason="The exact benchmark selection sealed into this search is unavailable.",
         )
-    all_artifacts = store.list_benchmark_artifacts()
+    all_artifacts = store.list_benchmark_artifacts(job.project_id)
     artifact_by_reference = {
         reference: artifact
         for artifact in all_artifacts
@@ -801,7 +800,7 @@ def _benchmark_comparison(
     ]
     related_jobs = [
         item
-        for item in store.list_benchmark_jobs()
+        for item in store.list_benchmark_jobs(job.project_id)
         if item.request.project_id == job.project_id
         and item.identity.cache_key in selection.artifact_ids
     ]

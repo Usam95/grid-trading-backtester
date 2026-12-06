@@ -138,6 +138,19 @@ function catalogue(): ResearchResultsCatalogue {
   };
 }
 
+function activeCatalogue(projectId = PROJECT.id): ResearchResultsCatalogue {
+  const result = catalogue();
+  result.project_id = projectId;
+  const search = result.items?.find((item) => item.job_id === "search-57");
+  if (!search) throw new Error("active Search fixture is incomplete");
+  search.lifecycle = "running";
+  search.source_status = "RUNNING";
+  search.completed_at = null;
+  search.progress = 42;
+  search.phase = "EXECUTING";
+  return result;
+}
+
 function selectedResult(compatible = true): ResearchSelectedResult {
   return {
     result_id: "research-result:57",
@@ -519,6 +532,145 @@ describe("ResultsWorkspace", () => {
       "#/projects/project-57/research",
     );
     expect(screen.queryByRole("link", { name: "Open Classic research history" })).toBeNull();
+  });
+
+  it("keeps Results polling single-flight and stops after the active job becomes terminal", async () => {
+    vi.useFakeTimers();
+    try {
+      const active = activeCatalogue();
+      const terminal = catalogue();
+      let resolveRefresh!: (value: ResearchResultsCatalogue) => void;
+      const refresh = new Promise<ResearchResultsCatalogue>((resolve) => { resolveRefresh = resolve; });
+      const load = vi.fn()
+        .mockResolvedValueOnce(active)
+        .mockImplementationOnce(() => refresh);
+      const port = resultsPort({ loadResultsCatalogue: load });
+      render(<ResultsWorkspace port={port} project={PROJECT} />);
+
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByRole("heading", { name: "search-57" })).toBeTruthy();
+      expect(load).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(load).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole("button", { name: "Refresh Results" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(40_000); });
+      expect(load).toHaveBeenCalledTimes(2);
+
+      await act(async () => { resolveRefresh(terminal); await refresh; });
+      expect(screen.getAllByText("COMPLETED").length).toBeGreaterThan(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retains the last catalogue and backs off after a polling error", async () => {
+    vi.useFakeTimers();
+    try {
+      const active = activeCatalogue();
+      const terminal = catalogue();
+      const load = vi.fn()
+        .mockResolvedValueOnce(active)
+        .mockRejectedValueOnce(new Error("temporary catalogue failure"))
+        .mockResolvedValueOnce(terminal);
+      render(<ResultsWorkspace port={resultsPort({ loadResultsCatalogue: load })} project={PROJECT} />);
+
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByRole("heading", { name: "search-57" })).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("heading", { name: "search-57" })).toBeTruthy();
+      expect(screen.getByText(/Showing the last loaded Results/)).toBeTruthy();
+      expect(screen.queryByText("Loading project results…")).toBeNull();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(load).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(load).toHaveBeenCalledTimes(3);
+      expect(screen.getAllByText("COMPLETED").length).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pauses automatic Results polling while hidden and resumes when visible", async () => {
+    vi.useFakeTimers();
+    const descriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    let visibility: DocumentVisibilityState = "hidden";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+    try {
+      const load = vi.fn()
+        .mockResolvedValueOnce(activeCatalogue())
+        .mockResolvedValueOnce(catalogue());
+      render(<ResultsWorkspace port={resultsPort({ loadResultsCatalogue: load })} project={PROJECT} />);
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(load).toHaveBeenCalledTimes(1);
+
+      visibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      if (descriptor) Object.defineProperty(document, "visibilityState", descriptor);
+      else Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a prior project's late catalogue and loads the current project's data", async () => {
+    let resolveFirst!: (value: ResearchResultsCatalogue) => void;
+    let resolveSecond!: (value: ResearchResultsCatalogue) => void;
+    const first = new Promise<ResearchResultsCatalogue>((resolve) => { resolveFirst = resolve; });
+    const second = new Promise<ResearchResultsCatalogue>((resolve) => { resolveSecond = resolve; });
+    const load = vi.fn()
+      .mockImplementationOnce(() => first)
+      .mockImplementationOnce(() => second);
+    const port = resultsPort({ loadResultsCatalogue: load });
+    const otherProject = { ...PROJECT, id: "project-58", name: "Second Results project" };
+    const rendered = render(<ResultsWorkspace port={port} project={PROJECT} />);
+
+    await act(async () => { await Promise.resolve(); });
+    expect(load).toHaveBeenCalledTimes(1);
+    rendered.rerender(<ResultsWorkspace port={port} project={otherProject} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await act(async () => { resolveFirst(catalogue()); await first; });
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("heading", { name: "search-57" })).toBeNull();
+    const emptyCurrentProject = { ...catalogue(), project_id: otherProject.id, items: [] };
+    await act(async () => { resolveSecond(emptyCurrentProject); await second; });
+
+    expect(await screen.findByRole("heading", { name: "No project results yet" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "search-57" })).toBeNull();
+  });
+
+  it("hides a loaded prior project's catalogue while the new project loads", async () => {
+    let resolveCurrent!: (value: ResearchResultsCatalogue) => void;
+    const current = new Promise<ResearchResultsCatalogue>((resolve) => { resolveCurrent = resolve; });
+    const load = vi.fn()
+      .mockResolvedValueOnce(activeCatalogue())
+      .mockImplementationOnce(() => current);
+    const port = resultsPort({ loadResultsCatalogue: load });
+    const otherProject = { ...PROJECT, id: "project-59", name: "Third Results project" };
+    const rendered = render(<ResultsWorkspace port={port} project={PROJECT} />);
+
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole("heading", { name: "search-57" })).toBeTruthy();
+
+    rendered.rerender(<ResultsWorkspace port={port} project={otherProject} />);
+    expect(screen.queryByRole("heading", { name: "search-57" })).toBeNull();
+    expect(screen.getByText("Loading project results…")).toBeTruthy();
+
+    const emptyCurrentProject = { ...catalogue(), project_id: otherProject.id, items: [] };
+    await act(async () => { resolveCurrent(emptyCurrentProject); await current; });
+    expect(await screen.findByRole("heading", { name: "No project results yet" })).toBeTruthy();
   });
 
   it("shows the selection metric recorded in Search evidence", async () => {
