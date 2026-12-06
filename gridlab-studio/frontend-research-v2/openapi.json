@@ -3135,8 +3135,15 @@
             "type": "integer"
           },
           "out_of_order": {
-            "title": "Out Of Order",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Out Of Order"
           },
           "rows": {
             "title": "Rows",

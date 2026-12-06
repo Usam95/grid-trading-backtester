@@ -262,6 +262,27 @@ describe("Research Data destination", () => {
     expect(screen.queryByText("Analysis ready")).toBeNull();
   });
 
+  it("shows returned descriptive price statistics and labels unavailable source ordering", async () => {
+    const { port, current } = fakePort();
+    vi.mocked(port.analyzeRange).mockResolvedValue({
+      ...analysisResult(current.datasets[1], range),
+      analysis: {
+        series: [],
+        statistics: { observations: 20, mean_return: 0.001, return_std: 0.01, high: 1_650, low: 1_500, close: 1_625 },
+        buy_and_hold: { base_appreciation: 125, total_return: 0.0833 },
+      },
+      quality: { out_of_order: null },
+    } as unknown as DatasetAnalysisResponse);
+    render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /ETHEUR/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Analyze selected range" }));
+
+    expect(await screen.findByRole("heading", { name: "Descriptive price summary" })).toBeTruthy();
+    expect(screen.getAllByText(/EUR$/).some((item) => item.textContent?.replace(/\D/g, "") === "1625")).toBe(true);
+    expect(screen.getByText("Out-of-order source records: Not measured")).toBeTruthy();
+  });
+
   it("keeps last-good acquisition progress and cancel controls after refresh failure", async () => {
     const { port, current } = fakePort();
     current.acquisitions = [{
