@@ -98,6 +98,7 @@ ACTIVE_SEARCH_STATUSES = frozenset({"QUEUED", "RUNNING", "RESUMABLE"})
 TERMINAL_SEARCH_STATUSES = frozenset({"COMPLETED", "CANCELLED", "FAILED"})
 _CREATION_LOCK = threading.Lock()
 CANCEL_STATUS_POLL_INTERVAL_SECONDS = 0.25
+SEARCH_PROGRESS_FLUSH_INTERVAL_SECONDS = 0.5
 logger = logging.getLogger(__name__)
 
 
@@ -119,6 +120,46 @@ class ResearchSearchIdentityMismatch(ResearchSearchServiceError):
 
 class ResearchSearchProgressError(ResearchSearchTransientServiceError):
     """The worker could not persist progress while it owned a replay."""
+
+
+class _CoalescedSearchProgressWriter:
+    """Persist the latest progress on a bounded cadence and at phase changes."""
+
+    def __init__(
+        self,
+        persist: Callable[[str, Any], None],
+        *,
+        interval_seconds: float = SEARCH_PROGRESS_FLUSH_INTERVAL_SECONDS,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if interval_seconds <= 0:
+            raise ValueError("progress flush interval must be positive")
+        self._persist = persist
+        self._interval_seconds = interval_seconds
+        self._monotonic = monotonic
+        self._last_flushed_at: float | None = None
+        self._last_phase: str | None = None
+        self._pending: tuple[str, Any] | None = None
+
+    def update(self, phase: str, payload: Any) -> None:
+        self._pending = (phase, payload)
+        now = self._monotonic()
+        if (
+            self._last_flushed_at is None
+            or phase != self._last_phase
+            or now - self._last_flushed_at >= self._interval_seconds
+        ):
+            self.flush()
+
+    def flush(self) -> None:
+        pending = self._pending
+        if pending is None:
+            return
+        phase, payload = pending
+        self._persist(phase, payload)
+        self._last_flushed_at = self._monotonic()
+        self._last_phase = phase
+        self._pending = None
 
 
 def _search_failure_kind(exc: Exception) -> ResearchSearchFailureKind:
@@ -974,6 +1015,17 @@ class ResearchSearchApplicationService:
                         "worker lease lost while executing process-parallel search"
                     )
 
+        def persist_worker_progress(_phase: str, payload: Any) -> None:
+            snapshot, ordinal, completed, total = payload
+            heartbeat(
+                snapshot,
+                ordinal=ordinal,
+                completed=completed,
+                total=total,
+            )
+
+        progress_writer = _CoalescedSearchProgressWriter(persist_worker_progress)
+
         with SqliteStudioRunStore(database) as store:
             initial = store.heartbeat_research_search_job(
                 job_id,
@@ -1016,7 +1068,9 @@ class ResearchSearchApplicationService:
                 "coordinator_heartbeat",
                 enabled=record_wall_intervals,
             ):
-                heartbeat(snapshot, ordinal=ordinal, completed=completed, total=total)
+                progress_writer.update(
+                    "REPLAYING", (snapshot, ordinal, completed, total)
+                )
 
         def on_result(result: WorkerResult, snapshot: Any) -> None:
             nonlocal completed_results
@@ -1333,7 +1387,8 @@ class ResearchSearchApplicationService:
                 "coordinator_heartbeat",
                 enabled=record_wall_intervals,
             ):
-                heartbeat(snapshot)
+                progress_writer.update("REPLAYING", (snapshot, None, 0, 0))
+                progress_writer.flush()
 
         def on_result_timed(result: WorkerResult, snapshot: Any) -> None:
             if not record_wall_intervals:
@@ -1359,12 +1414,15 @@ class ResearchSearchApplicationService:
         pool = BoundedProcessPool(worker_count, **pool_kwargs)
         try:
             pool_started = time.perf_counter() if record_wall_intervals else None
-            report = pool.run(
-                tasks,
-                should_cancel=cancelled,
-                on_progress=on_worker_progress,
-                on_result=(on_result_timed if record_wall_intervals else on_result),
-            )
+            try:
+                report = pool.run(
+                    tasks,
+                    should_cancel=cancelled,
+                    on_progress=on_worker_progress,
+                    on_result=(on_result_timed if record_wall_intervals else on_result),
+                )
+            finally:
+                progress_writer.flush()
             pool_ended = time.perf_counter() if record_wall_intervals else None
         except ResearchSearchIdentityMismatch:
             # The pool admits all queued work as RUNNING before the first
@@ -2691,14 +2749,9 @@ class ResearchSearchApplicationService:
                             )
                             continue
 
-                    def report_progress(completed: int, total: int) -> None:
-                        """Persist replay progress without changing sealed evidence."""
+                    def persist_replay_progress(_phase: str, payload: Any) -> None:
+                        completed_work, planned_work, completed, total = payload
                         try:
-                            planned_work = len(replayable_trials) * max(total, 0)
-                            completed_work = min(
-                                planned_work,
-                                completed_before * max(total, 0) + max(completed, 0),
-                            )
                             with SqliteStudioRunStore(database) as progress_store:
                                 updated_progress = progress_store.heartbeat_research_search_job(
                                     job_id,
@@ -2721,35 +2774,54 @@ class ResearchSearchApplicationService:
                                 f"progress heartbeat failed: {exc}"
                             ) from exc
 
+                    progress_writer = _CoalescedSearchProgressWriter(
+                        persist_replay_progress
+                    )
+
+                    def report_progress(completed: int, total: int) -> None:
+                        """Coalesce replay progress without changing sealed evidence."""
+                        planned_work = len(replayable_trials) * max(total, 0)
+                        completed_work = min(
+                            planned_work,
+                            completed_before * max(total, 0) + max(completed, 0),
+                        )
+                        progress_writer.update(
+                            "REPLAYING",
+                            (completed_work, planned_work, completed, total),
+                        )
+
                     RESEARCH_CACHE.record("engine_executions")
-                    if use_canonical_executor:
-                        evidence = compute_gridlab_run_evidence(
-                            request,
-                            browser,
-                            panel,
-                            repository_root,
-                            defaults,
-                            progress_callback=report_progress,
-                            build_provenance=(
-                                verified_preview.build_provenance.model_dump(
-                                    mode="json"
-                                )
-                                if verified_preview.build_provenance is not None
-                                else None
-                            ),
-                            timing=timing,
-                        )
-                    else:
-                        assert trial_executor is not None
-                        evidence = _timed_trial_executor(
-                            timing,
-                            trial_executor,
-                            request,
-                            browser,
-                            panel,
-                            repository_root,
-                            defaults,
-                        )
+                    try:
+                        if use_canonical_executor:
+                            evidence = compute_gridlab_run_evidence(
+                                request,
+                                browser,
+                                panel,
+                                repository_root,
+                                defaults,
+                                progress_callback=report_progress,
+                                build_provenance=(
+                                    verified_preview.build_provenance.model_dump(
+                                        mode="json"
+                                    )
+                                    if verified_preview.build_provenance is not None
+                                    else None
+                                ),
+                                timing=timing,
+                            )
+                        else:
+                            assert trial_executor is not None
+                            evidence = _timed_trial_executor(
+                                timing,
+                                trial_executor,
+                                request,
+                                browser,
+                                panel,
+                                repository_root,
+                                defaults,
+                            )
+                    finally:
+                        progress_writer.flush()
                     with timing.phase("model_projection"):
                         evidence_payload = evidence.model_dump(mode="json")
                     evidence_provenance = evidence_payload.get("provenance")
