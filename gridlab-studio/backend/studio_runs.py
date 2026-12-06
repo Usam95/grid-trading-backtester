@@ -7936,35 +7936,77 @@ class SqliteStudioRunStore:
         self, job_id: str, *, now: datetime | None = None
     ) -> Ticket16CandidateEvidenceJob | None:
         now = now or datetime.now(timezone.utc)
-        job = self.get_ticket16_candidate_evidence_job(job_id)
-        if job is None or job.status in {"COMPLETED", "FAILED", "CANCELLED"}:
-            return job
-        if job.status == "QUEUED":
-            job = job.model_copy(
-                update={
-                    "status": "CANCELLED",
-                    "updated_at": now,
-                    "completed_at": now,
-                    "phase": "cancelled",
-                    "checkpoint": "cancelled-before-start",
-                    "cancellation_requested": True,
-                }
-            )
-            self._connection.execute(
-                "UPDATE studio_ticket16_candidate_evidence_jobs SET status = ?, "
-                "updated_at = ?, payload_json = ? WHERE job_id = ? AND status = 'QUEUED'",
-                (job.status, now.isoformat(), job.model_dump_json(), job_id),
-            )
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._connection.execute(
+                "SELECT payload_json, status "
+                "FROM studio_ticket16_candidate_evidence_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                self._connection.commit()
+                return None
+
+            job = Ticket16CandidateEvidenceJob.model_validate_json(row[0])
+            status = row[1]
+            if status in {"COMPLETED", "FAILED", "CANCELLED"}:
+                self._connection.commit()
+                return job
+
+            if status == "QUEUED":
+                job = job.model_copy(
+                    update={
+                        "status": "CANCELLED",
+                        "updated_at": now,
+                        "completed_at": now,
+                        "phase": "cancelled",
+                        "checkpoint": "cancelled-before-start",
+                        "cancellation_requested": True,
+                    }
+                )
+                changed = self._connection.execute(
+                    "UPDATE studio_ticket16_candidate_evidence_jobs SET status = ?, "
+                    "updated_at = ?, payload_json = ? "
+                    "WHERE job_id = ? AND status = ?",
+                    (
+                        job.status,
+                        now.isoformat(),
+                        job.model_dump_json(),
+                        job_id,
+                        status,
+                    ),
+                ).rowcount
+            elif status in {"RUNNING", "RESUMABLE"}:
+                job = job.model_copy(
+                    update={"updated_at": now, "cancellation_requested": True}
+                )
+                changed = self._connection.execute(
+                    "UPDATE studio_ticket16_candidate_evidence_jobs SET updated_at = ?, "
+                    "payload_json = ? WHERE job_id = ? AND status = ?",
+                    (now.isoformat(), job.model_dump_json(), job_id, status),
+                ).rowcount
+            else:
+                self._connection.commit()
+                return job
+
+            if changed != 1:
+                current = self._connection.execute(
+                    "SELECT payload_json FROM studio_ticket16_candidate_evidence_jobs "
+                    "WHERE job_id = ?",
+                    (job_id,),
+                ).fetchone()
+                self._connection.commit()
+                return (
+                    None
+                    if current is None
+                    else Ticket16CandidateEvidenceJob.model_validate_json(current[0])
+                )
+
             self._connection.commit()
-            return self.get_ticket16_candidate_evidence_job(job_id)
-        job = job.model_copy(update={"updated_at": now, "cancellation_requested": True})
-        self._connection.execute(
-            "UPDATE studio_ticket16_candidate_evidence_jobs SET updated_at = ?, "
-            "payload_json = ? WHERE job_id = ? AND status IN ('RUNNING', 'RESUMABLE')",
-            (now.isoformat(), job.model_dump_json(), job_id),
-        )
-        self._connection.commit()
-        return self.get_ticket16_candidate_evidence_job(job_id)
+            return job
+        except Exception:
+            self._connection.rollback()
+            raise
 
     def get_panel_robustness_job(self, job_id: str) -> PanelRobustnessJob | None:
         row = self._connection.execute(

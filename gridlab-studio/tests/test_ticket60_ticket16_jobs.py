@@ -179,3 +179,85 @@ def test_exact_ticket16_cancel_route_rejects_a_stale_id(monkeypatch, tmp_path):
         assert not store.get_ticket16_candidate_evidence_job(current.id).cancellation_requested
     finally:
         studio_app.app.dependency_overrides.pop(studio_app.studio_run_store, None)
+
+
+def test_ticket16_cancel_route_retains_worker_claim_race(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    import backend.app as studio_app
+
+    now = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    db = tmp_path / "studio.sqlite"
+    store = SqliteStudioRunStore(db)
+    worker_store = SqliteStudioRunStore(db)
+    queued = _job(now)
+    assert store.save_ticket16_candidate_evidence_job(queued)
+    worker_claims = []
+
+    class _BufferedRow:
+        def __init__(self, row):
+            self.row = row
+
+        def fetchone(self):
+            row, self.row = self.row, None
+            return row
+
+    class _ClaimInterleavingConnection:
+        def __init__(self, connection):
+            self.connection = connection
+            self.triggered = False
+            self.statements = []
+
+        def _claim(self):
+            self.triggered = True
+            worker_claim = worker_store.claim_ticket16_candidate_evidence_job(
+                queued.id, lease_token="worker-race", now=now + timedelta(seconds=1)
+            )
+            assert worker_claim is not None
+            worker_claims.append(worker_claim)
+
+        def execute(self, sql, parameters=()):
+            normalized = " ".join(sql.upper().split())
+            self.statements.append(normalized)
+            if not self.triggered and normalized == "BEGIN IMMEDIATE":
+                self._claim()
+            elif (
+                not self.triggered
+                and not self.connection.in_transaction
+                and normalized.startswith(
+                    "SELECT PAYLOAD_JSON FROM "
+                    "STUDIO_TICKET16_CANDIDATE_EVIDENCE_JOBS WHERE JOB_ID = ?"
+                )
+            ):
+                row = self.connection.execute(sql, parameters).fetchone()
+                self._claim()
+                return _BufferedRow(row)
+            return self.connection.execute(sql, parameters)
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+    interleaving = _ClaimInterleavingConnection(store._connection)
+    store._connection = interleaving
+    studio_app.app.dependency_overrides[studio_app.studio_run_store] = lambda: store
+    monkeypatch.setattr(
+        studio_app, "get_ticket16_candidate_evidence_job", lambda *args: queued
+    )
+    try:
+        response = TestClient(studio_app.app).post(
+            "/api/studio/research/projects/project-1/search/jobs/search-1/"
+            "trials/3/ticket16-job/cancel"
+        )
+    finally:
+        studio_app.app.dependency_overrides.pop(studio_app.studio_run_store, None)
+
+    assert worker_claims and worker_claims[0].status == "RUNNING", (
+        response.status_code,
+        response.text,
+        interleaving.statements,
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "RUNNING"
+    assert response.json()["cancellation_requested"] is True
+    persisted = worker_store.get_ticket16_candidate_evidence_job(queued.id)
+    assert persisted is not None and persisted.cancellation_requested

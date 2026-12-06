@@ -3759,12 +3759,26 @@ def cancel_ticket16_candidate_evidence_job(
     current = get_ticket16_candidate_evidence_job(project_id, job_id, ordinal, store)
     if expected_job_id is not None and current.id != expected_job_id:
         raise HTTPException(status_code=409, detail="Ticket 16 candidate job changed.")
-    store.cancel_ticket16_candidate_evidence_job(current.id)
+    cancellation = store.cancel_ticket16_candidate_evidence_job(current.id)
+    if cancellation is None:
+        raise HTTPException(
+            status_code=409, detail="Ticket 16 cancellation was not persisted."
+        )
+    terminal = cancellation.status in {"COMPLETED", "FAILED", "CANCELLED"}
+    if not terminal and not cancellation.cancellation_requested:
+        raise HTTPException(
+            status_code=409, detail="Ticket 16 cancellation was not accepted."
+        )
     store.cancel_heavy_job(current.id)
     updated = store.get_ticket16_candidate_evidence_job(current.id)
     if updated is None:
         raise HTTPException(
             status_code=409, detail="Ticket 16 cancellation was not persisted."
+        )
+    terminal = updated.status in {"COMPLETED", "FAILED", "CANCELLED"}
+    if not terminal and not updated.cancellation_requested:
+        raise HTTPException(
+            status_code=409, detail="Ticket 16 cancellation was not accepted."
         )
     return store.attach_heavy_job_capacity(updated, "ticket16_candidate")
 
