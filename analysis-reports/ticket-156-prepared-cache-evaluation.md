@@ -2,13 +2,16 @@
 
 ## Decision
 
-The repeated prepared-data workload is material when an LRU limit evicts the
-prepared entry between identical requests: the second 80,000-bar preparation
-took 18.489 seconds and repeated both archive-load and indicator work. The
-current lookup order also reloads raw data before checking for an otherwise
-resident prepared entry. Correct the lookup order and calibrate cache byte
-estimates from the bounded memory observation below. Keep the existing 32-entry
-and 64 MiB production bounds; do not pin job data or raise the cache budget.
+The checksum-verified admitted BTCEUR input prepared in 0.240 seconds on the
+first request and 0.002 seconds on the repeat, with one archive-load seam call,
+one normalization pass, one indicator calculation, and identical prepared
+output. That real input fit comfortably under the 64 MiB bound and did not
+exercise eviction. Separately, the bounded 80,000-bar synthetic stress case
+reproduced raw/prepared LRU churn: the second preparation took 18.489 seconds
+and repeated archive-load and indicator work. Correct the lookup order and
+calibrate cache byte estimates from both bounded memory observations below.
+Keep the existing 32-entry and 64 MiB production bounds; do not pin job data or
+raise the cache budget.
 
 The measured fixture used a scaled 24 MiB cache bound to reproduce the same
 raw-plus-prepared eviction relationship with 80,000 bars. This is not a direct
@@ -29,12 +32,14 @@ result.
   `3a24526ae121bdfeee27e6fe3b5d50fb543f13698b3d4736eaaf3175d691e9be`.
 - Environment: Python `3.12.10`, Windows 11 `10.0.26300`, AMD64 Family 25
   Model 116, AuthenticAMD.
-- One process requested the same 80,000-bar, one-minute synthetic input twice
-  through `_prepared_market_data`. Both requests used the same fixed
-  `dataset_identity` (`d` repeated 64 times), `range_identity` (`r` repeated 64
-  times), configuration, repository root, and prepared key. The source loader
-  returned an in-memory deterministic candle fixture; no production archive,
-  Search service admission, SQLite job store, or market data was used.
+- The pre-change source checkout was Ticket 155 commit
+  `762f54bc414596e8c3fa7c33d598fdfa7db3b077`; its tree matched main integration
+  commit `ef6583ba4946ee6515bd9a1abcb58e7a6a359fff`. Ticket 156 changes were not
+  present during either baseline measurement.
+- The synthetic stress measurement below requested the same 80,000-bar,
+  one-minute fixture twice through `_prepared_market_data`. Both requests used
+  fixed synthetic dataset/range IDs, the same configuration, repository root,
+  and prepared key. It is kept separate from the admitted-data measurement.
 - The cache used the production `max_entries=32` with a diagnostic-scaled
   `max_bytes=25,165,824` (24 MiB). The fixture was chosen so the raw estimate
   plus prepared estimate exceeded that bound while the prepared estimate alone
@@ -46,6 +51,64 @@ result.
   extra, and every indicator snapshot representation in deterministic order.
 
 ## Baseline repeated-request measurements
+
+### Checksum-verified admitted input
+
+The local admitted dataset
+`093cb74b8567f0530d782c5de791778ec8f2783fb8e2567402355e15eb98721d` was read
+with the canonical `load_manifested_candles` loader before the timed worker
+calls. The loader validated the manifest checksum and dataset identity, the
+official source archive and checksum evidence, the normalized Parquet checksum
+and schema, the 1,440-row count, and the ordered candle-sequence fingerprint.
+The manifest records BTCEUR Spot, 1-minute candles, the half-open UTC range
+`2026-07-22T00:00:00Z` to `2026-07-23T00:00:00Z`, official Binance public
+archive provenance, and zero gaps, duplicates, invalid rows, or out-of-order
+rows.
+
+The production-archive root had no `index.json` during this measurement. The
+verified candle sequence was therefore connected to the deterministic
+`_load_snapshot` worker seam from memory. This measures the real admitted
+market input through cache preparation; it does not claim that this dataset was
+selected from the synchronized production archive or that it is strict-replay
+ready. Parquet/source verification and file I/O happened before the timed
+calls, so the timings below are preparation timings rather than disk-load
+latencies.
+
+Identity evidence: manifest SHA-256
+`3452ec1f46df5a959e52de4ad83a54b3d3d4512ed66478420d424d97dad531bc`, normalized
+Parquet SHA-256
+`d0e661a320e0d550b6afb0b9c2ecde854429fe94361e00e2ff6ae61b60c91bae`, candle
+sequence SHA-256
+`ccbf2724eecf11d3e6992a06aa0bb83ff36bf42368696fb31ddbb5acb3ba96a9`, and
+range identity
+`0dae451062e9076774d740defda83953e602f8713df23198f03431b9eba51eb7`.
+
+| Observation | First request | Second request | After second request |
+|---|---:|---:|---:|
+| Preparation wall time | 0.239767 s | 0.002090 s | — |
+| Archive-load seam calls | 1 | — | 1 total |
+| Normalization passes | 1 | — | 1 total |
+| Indicator calculations | 1 | — | 1 total |
+| Raw misses / hits | 1 / 0 | 1 / 1 cumulative | — |
+| Prepared indicator misses / hits | 1 / 0 | 1 / 1 cumulative | — |
+| Estimated resident bytes | 507,710 | 507,710 | 507,710 |
+| Evictions | 0 | 0 | 0 |
+| Traced current allocation | 2,004,067 B | 2,004,779 B | — |
+| Traced preparation peak | 2,033,453 B | 2,033,453 B | — |
+
+Both requests used prepared key
+`sha256:6ad62b907bddcdd4a06759d8ad88ac8a4b0fcc0d11ea7405e738a4dad51140fc` and
+the same deterministic prepared-output SHA-256
+`d74420f3949db0e6a16dce2245d9311943adaa1cac9e3bffcc5875b74d0aadc8`. The
+second request returned the same prepared object. The first-request traced
+current allocation was about `3.95×` the cache estimate. `tracemalloc` started
+after the admitted manifest and candle list were loaded, so it describes Python
+preparation allocations and excludes source reads, native allocations, and
+process RSS. This input demonstrates a real repeat hit and a second-size memory
+observation, but it is too small to reproduce cache eviction under the default
+bound.
+
+### Bounded synthetic eviction-stress measurements
 
 | Observation | First request | Second request | After second request |
 |---|---:|---:|---:|
@@ -69,11 +132,13 @@ reloaded raw; inserting it evicted the prepared entry before its key was
 checked. The subsequent prepared lookup missed and recomputed indicators.
 
 The traced current delta for one retained prepared entry was about `4.00×` its
-cache estimate. The peak while raw and prepared construction overlapped was
-`110,278,336` bytes. This supports a conservative fourfold correction to the
-entry estimates for the measured fixture. It does not establish exact RSS or a
-universal object-size ratio; keep the cache hard-bounded and treat the factor as
-a measured safety estimate, not a memory guarantee.
+cache estimate. Together with the `3.95×` ratio measured on the distinct
+checksum-verified admitted input above, this supports a conservative fourfold
+correction to the entry estimates across the two observed sizes. The peak while
+raw and prepared construction overlapped was `110,278,336` bytes. These bounded
+observations do not establish exact RSS or a universal object-size ratio; keep
+the cache hard-bounded and treat the factor as a measured safety estimate, not
+a memory guarantee.
 
 Both requests used prepared key
 `sha256:1400e87e72cca83395f8b28aabde96e0700e24f81f92125a3a9f393aa57b815f`.
@@ -86,10 +151,13 @@ request; the outputs were exact matches despite duplicate work.
 A separate 200,000-bar attempt using the default cache limit did not finish
 within a 90-second bounded window and was stopped before any production change;
 it yielded no result and is excluded from the measurements above. The scaled
-24 MiB result isolates the LRU ordering defect but does not claim default-limit
-capacity or Search throughput. The report is synthetic cache evidence only; it
-does not establish profitability, economic qualification, Search capacity, or
-Paper/Testnet/live authority. Fresh production Search remains fail-closed.
+24 MiB result isolates the LRU ordering defect but does not claim that the
+verified admitted 1,440-bar input evicted entries at the default bound,
+default-limit capacity, or Search throughput. The report combines one
+checksum-verified admitted dataset measurement with synthetic cache-stress
+evidence; it does not establish profitability, economic qualification, Search
+capacity, or Paper/Testnet/live authority. Fresh production Search remains
+fail-closed.
 
 ## Post-implementation verification
 
