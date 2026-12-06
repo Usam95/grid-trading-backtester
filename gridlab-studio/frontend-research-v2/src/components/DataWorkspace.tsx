@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
   ArchiveSyncJob,
@@ -18,6 +18,16 @@ type BindReview = {
   project_id: string;
   project_revision: number;
   symbol: string;
+  start: string;
+  end: string;
+};
+
+type AnalysisRequestIdentity = {
+  generation: number;
+  projectId: string;
+  symbol: string;
+  datasetId: string;
+  rangeIdentity: string;
   start: string;
   end: string;
 };
@@ -105,22 +115,61 @@ export function DataWorkspace({
   const [reviewingBind, setReviewingBind] = useState(false);
   const [bindStatus, setBindStatus] = useState<string>();
   const [bindReview, setBindReview] = useState<BindReview>();
+  const loadGeneration = useRef(0);
+  const analysisGeneration = useRef(0);
+  const latestProjectId = useRef(project.id);
+  const latestSymbol = useRef(symbol);
+  const workspaceRef = useRef(workspace);
+  const roleProjectId = useRef<string | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    latestProjectId.current = project.id;
+    latestSymbol.current = "";
+    loadGeneration.current += 1;
+  }, [project.id]);
 
   const load = useCallback(async (requestedSymbol?: string) => {
+    const request = {
+      generation: ++loadGeneration.current,
+      projectId: project.id,
+      symbol: requestedSymbol,
+    };
+    const isCurrentRequest = () =>
+      request.generation === loadGeneration.current &&
+      request.projectId === latestProjectId.current &&
+      (!request.symbol || request.symbol === latestSymbol.current);
     setLoadError(undefined);
     try {
-      const result = await port.loadDataWorkspace(project.id, requestedSymbol);
+      const result = await port.loadDataWorkspace(request.projectId, request.symbol);
+      if (!isCurrentRequest()) return;
+      if (result.project.id !== request.projectId) {
+        setLoadState(workspaceRef.current?.project.id === request.projectId ? "ready" : "error");
+        setLoadError("The data workspace response does not match the selected project.");
+        return;
+      }
+      if (request.symbol && !result.symbols.some((item) => item.symbol === request.symbol)) {
+        setLoadState(workspaceRef.current?.project.id === request.projectId ? "ready" : "error");
+        setLoadError(`The data workspace response does not include ${request.symbol}.`);
+        return;
+      }
+      const hasCurrentProjectWorkspace = workspaceRef.current?.project.id === request.projectId;
+      const nextSymbol = request.symbol ??
+        (hasCurrentProjectWorkspace && latestSymbol.current && result.symbols.some((item) => item.symbol === latestSymbol.current)
+          ? latestSymbol.current
+          : result.selection?.symbol ?? result.symbols[0]?.symbol ?? "");
+      latestSymbol.current = nextSymbol;
+      workspaceRef.current = result;
       setWorkspace(result);
       setLoadState("ready");
       if (result.project.revision !== project.revision) onProjectChange(result.project);
-      if (result.selection?.role === "strict_replay") setRole("strict_replay");
-      setSymbol((current) => {
-        if (requestedSymbol && result.symbols.some((item) => item.symbol === requestedSymbol)) return requestedSymbol;
-        if (current && result.symbols.some((item) => item.symbol === current)) return current;
-        return result.selection?.symbol ?? result.symbols[0]?.symbol ?? "";
-      });
+      setSymbol(nextSymbol);
+      if (roleProjectId.current !== request.projectId) {
+        roleProjectId.current = request.projectId;
+        setRole(result.selection?.role === "strict_replay" ? "strict_replay" : "descriptive");
+      }
     } catch (reason) {
-      setLoadState("error");
+      if (!isCurrentRequest()) return;
+      setLoadState(workspaceRef.current?.project.id === request.projectId ? "ready" : "error");
       setLoadError(reason instanceof Error ? reason.message : "Could not load the data workspace.");
     }
   }, [onProjectChange, port, project.id, project.revision]);
@@ -129,14 +178,35 @@ export function DataWorkspace({
     void load();
   }, [load]);
 
-  const selectedDataset = workspace?.datasets.find((item) => item.symbol === symbol);
-  const selectedSymbol = workspace?.symbols.find((item) => item.symbol === symbol);
+  const currentWorkspace = workspace?.project.id === project.id ? workspace : undefined;
+  const selectedDataset = currentWorkspace?.datasets.find((item) => item.symbol === symbol);
+  const selectedSymbol = currentWorkspace?.symbols.find((item) => item.symbol === symbol);
   const ranges = useMemo(
     () => (role === "strict_replay" ? selectedDataset?.verified_ranges : selectedDataset?.analysis_ranges) ?? [],
     [role, selectedDataset],
   );
   const activeRange = ranges.find((item) => item.identity === rangeIdentity) ?? ranges[0];
   const selectionLocked = confirmBind || reviewingBind;
+  const analysisIdentity = useRef<Omit<AnalysisRequestIdentity, "generation"> | undefined>(undefined);
+  useLayoutEffect(() => {
+    analysisIdentity.current = selectedDataset && activeRange
+      ? {
+          projectId: project.id,
+          symbol,
+          datasetId: selectedDataset.dataset_id,
+          rangeIdentity: activeRange.identity,
+          start,
+          end,
+        }
+      : undefined;
+    analysisGeneration.current += 1;
+  }, [project.id, symbol, selectedDataset?.dataset_id, activeRange?.identity, start, end]);
+
+  useEffect(() => {
+    analysisGeneration.current += 1;
+    setAnalysis(undefined);
+    setAnalysisState("idle");
+  }, [project.id, symbol, selectedDataset?.dataset_id, activeRange?.identity, start, end]);
 
   useEffect(() => {
     if (!activeRange) {
@@ -180,10 +250,10 @@ export function DataWorkspace({
       activeRange &&
       validDates,
   );
-  const activeJob = workspace?.acquisitions.find(
+  const activeJob = currentWorkspace?.acquisitions.find(
     (job) => (job.symbol === symbol || (job.scope === "all" && !job.symbol)) && ACTIVE_JOB_STATUSES.has(job.status),
   );
-  const matchingJob = workspace?.acquisitions.find((job) => job.symbol === symbol || (job.scope === "all" && !job.symbol));
+  const matchingJob = currentWorkspace?.acquisitions.find((job) => job.symbol === symbol || (job.scope === "all" && !job.symbol));
   const partitionChecksums = selectedDataset?.partition_checksums ?? [];
 
   useEffect(() => {
@@ -193,6 +263,7 @@ export function DataWorkspace({
   }, [activeJob?.id, activeJob?.status, load, symbol]);
 
   const chooseSymbol = (next: string) => {
+    latestSymbol.current = next;
     setSymbol(next);
     setActionError(undefined);
     setAnalysis(undefined);
@@ -230,22 +301,44 @@ export function DataWorkspace({
   };
 
   const analyze = async () => {
-    if (!selectedDataset || !activeRange || !validDates) return;
+    const identity = analysisIdentity.current;
+    if (!selectedDataset || !activeRange || !validDates || !identity) return;
+    const request: AnalysisRequestIdentity = {
+      ...identity,
+      generation: ++analysisGeneration.current,
+    };
+    const isCurrentRequest = () => {
+      const current = analysisIdentity.current;
+      return request.generation === analysisGeneration.current &&
+        current?.projectId === request.projectId &&
+        current.symbol === request.symbol &&
+        current.datasetId === request.datasetId &&
+        current.rangeIdentity === request.rangeIdentity &&
+        current.start === request.start &&
+        current.end === request.end;
+    };
     setAnalysisState("busy");
+    setAnalysis(undefined);
     setActionError(undefined);
     try {
-      const result = await port.analyzeRange(selectedDataset.dataset_id, {
-        start: isoDate(start),
-        end: isoDate(end),
+      const result = await port.analyzeRange(request.datasetId, {
+        start: isoDate(request.start),
+        end: isoDate(request.end),
         max_points: 2000,
         profile: "descriptive.v1",
-        range_identity: activeRange.identity,
+        range_identity: request.rangeIdentity,
       });
+      if (!isCurrentRequest()) return;
+      if (result.dataset.dataset_id !== request.datasetId || result.range?.identity !== request.rangeIdentity) {
+        setActionError("The analysis response did not match the selected dataset and range.");
+        return;
+      }
       setAnalysis(result);
     } catch (reason) {
+      if (!isCurrentRequest()) return;
       setActionError(reason instanceof Error ? reason.message : "Could not analyze this range.");
     } finally {
-      setAnalysisState("idle");
+      if (isCurrentRequest()) setAnalysisState("idle");
     }
   };
 
@@ -347,10 +440,10 @@ export function DataWorkspace({
     }
   };
 
-  if (loadState === "loading") {
+  if (!currentWorkspace && loadState !== "error") {
     return <section className="card data-screen" aria-busy="true"><p className="muted" role="status">Loading backend data inventory…</p></section>;
   }
-  if (loadState === "error" || !workspace) {
+  if (!currentWorkspace) {
     return (
       <section className="card data-screen" aria-labelledby="data-heading">
         <h2 id="data-heading">Data</h2>
@@ -370,6 +463,7 @@ export function DataWorkspace({
         </div>
         <button type="button" className="button button--ghost" disabled={selectionLocked} onClick={() => void load()}>Refresh data</button>
       </div>
+      {loadError && <p className="inline-error" role="alert">Data refresh failed: {loadError}. Showing the last loaded data workspace.</p>}
 
       <div className="data-layout">
         <div className="data-main">
@@ -475,7 +569,7 @@ export function DataWorkspace({
           <p className="bound-note" role="status" aria-live="polite" aria-label="Data selection status">{bindStatus ?? ""}</p>
         </div>
 
-        <SelectionSummary workspace={workspace} dataset={selectedDataset} selectedSymbol={selectedSymbol} symbol={symbol} role={role} range={activeRange} strictReady={strictReady} blocker={role === "descriptive" ? analysisBlockedReason : strictBlockedReason} />
+        <SelectionSummary workspace={currentWorkspace} dataset={selectedDataset} selectedSymbol={selectedSymbol} symbol={symbol} role={role} range={activeRange} strictReady={strictReady} blocker={role === "descriptive" ? analysisBlockedReason : strictBlockedReason} />
       </div>
     </section>
   );

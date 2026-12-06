@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { DataWorkspace } from "./DataWorkspace";
@@ -72,7 +72,225 @@ function fakePort() {
   return { port, current };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+function analysisResult(
+  dataset: ResearchDataWorkspace["datasets"][number],
+  selectedRange: ResearchDataWorkspace["datasets"][number]["analysis_ranges"][number],
+): DatasetAnalysisResponse {
+  return {
+    status: "ready",
+    artifact_id: null,
+    report_id: null,
+    analysis: null,
+    coverage: { start: selectedRange.start, end: selectedRange.end },
+    dataset,
+    downsampled: false,
+    failure_reasons: [],
+    freshness: "2026-02-01T00:00:00Z",
+    profile: "descriptive.v1",
+    quality: null,
+    range: selectedRange,
+    returned_points: 20,
+    source_interval: "1m",
+    source_rows: 20,
+  } as unknown as DatasetAnalysisResponse;
+}
+
 describe("Research Data destination", () => {
+  it("ignores an older workspace response after the selected symbol changes", async () => {
+    const { port, current } = fakePort();
+    const olderSymbolResponse = deferred<ResearchDataWorkspace>();
+    const selectedSymbolResponse = deferred<ResearchDataWorkspace>();
+    vi.mocked(port.loadDataWorkspace).mockImplementation((_projectId, requestedSymbol) => {
+      if (requestedSymbol === "BTCEUR") return olderSymbolResponse.promise;
+      if (requestedSymbol === "ETHEUR") return selectedSymbolResponse.promise;
+      return Promise.resolve(current);
+    });
+    render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /BTCEUR/ }));
+    fireEvent.click(screen.getByRole("button", { name: /ETHEUR/ }));
+
+    selectedSymbolResponse.resolve(current);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /ETHEUR/ }).getAttribute("aria-pressed")).toBe("true"),
+    );
+    olderSymbolResponse.resolve(current);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /ETHEUR/ }).getAttribute("aria-pressed")).toBe("true"),
+    );
+    expect(screen.getByRole("button", { name: /BTCEUR/ }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("heading", { name: "ETHEUR coverage" })).toBeTruthy();
+  });
+
+  it("keeps the active descriptive role after refreshing a strict-bound project", async () => {
+    const { port, current } = fakePort();
+    current.selection = {
+      selection_id: "selection-1",
+      project_id: project.id,
+      project_revision: project.revision,
+      symbol: "ETHEUR",
+      role: "strict_replay",
+    } as unknown as ResearchDataWorkspace["selection"];
+    vi.mocked(port.loadDataWorkspace).mockImplementation(async () => current);
+    const { rerender } = render(
+      <DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />,
+    );
+
+    const analysisRole = await screen.findByLabelText("Analyze data") as HTMLInputElement;
+    const strictRole = screen.getByLabelText("Use for strict replay") as HTMLInputElement;
+    expect(strictRole.checked).toBe(true);
+    fireEvent.click(analysisRole);
+    expect(analysisRole.checked).toBe(true);
+
+    rerender(
+      <DataWorkspace
+        port={port}
+        project={{ ...project, revision: project.revision + 1 }}
+        onProjectChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(port.loadDataWorkspace).toHaveBeenCalledTimes(2));
+    expect((screen.getByLabelText("Analyze data") as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("ignores a workspace response from the previous project", async () => {
+    const { port, current } = fakePort();
+    const previousProjectResponse = deferred<ResearchDataWorkspace>();
+    const currentProjectResponse = deferred<ResearchDataWorkspace>();
+    const nextProject = { ...project, id: "project-next", revision: 4 };
+    const nextWorkspace = {
+      ...current,
+      project: nextProject,
+      selection: {
+        selection_id: "selection-next",
+        project_id: nextProject.id,
+        project_revision: nextProject.revision,
+        symbol: "ETHEUR",
+        role: "descriptive",
+      },
+    } as unknown as ResearchDataWorkspace;
+    const staleWorkspace = {
+      ...current,
+      project: { ...project, revision: 99 },
+      selection: {
+        selection_id: "selection-old",
+        project_id: project.id,
+        project_revision: 99,
+        symbol: "BTCEUR",
+        role: "strict_replay",
+      },
+    } as unknown as ResearchDataWorkspace;
+    vi.mocked(port.loadDataWorkspace).mockImplementation((projectId) =>
+      projectId === project.id ? previousProjectResponse.promise : currentProjectResponse.promise,
+    );
+    const onProjectChange = vi.fn();
+    const { rerender } = render(
+      <DataWorkspace port={port} project={project} onProjectChange={onProjectChange} />,
+    );
+    rerender(
+      <DataWorkspace port={port} project={nextProject} onProjectChange={onProjectChange} />,
+    );
+
+    currentProjectResponse.resolve(nextWorkspace);
+    expect(await screen.findByRole("button", { name: /ETHEUR/ })).toBeTruthy();
+    previousProjectResponse.resolve(staleWorkspace);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /ETHEUR/ }).getAttribute("aria-pressed")).toBe("true"),
+    );
+    expect(onProjectChange).not.toHaveBeenCalledWith(staleWorkspace.project);
+  });
+
+  it("ignores an analysis response for the range selected before the current one", async () => {
+    const { port, current } = fakePort();
+    const alternateRange = {
+      ...range,
+      identity: "range-before-current",
+      start: "2025-12-01T00:00:00Z",
+      end: "2025-12-31T00:00:00Z",
+    };
+    current.datasets[1].analysis_ranges = [range, alternateRange];
+    const pendingAnalysis = deferred<DatasetAnalysisResponse>();
+    vi.mocked(port.analyzeRange).mockReturnValue(pendingAnalysis.promise);
+    render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /ETHEUR/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Analyze selected range" }));
+    await waitFor(() => expect(port.analyzeRange).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText("Backend-reported range"), {
+      target: { value: alternateRange.identity },
+    });
+    await waitFor(() =>
+      expect((screen.getByLabelText("Backend-reported range") as HTMLSelectElement).value).toBe(alternateRange.identity),
+    );
+
+    await act(async () => {
+      pendingAnalysis.resolve(analysisResult(current.datasets[1], range));
+      await pendingAnalysis.promise;
+    });
+
+    expect(screen.queryByText("Analysis ready")).toBeNull();
+  });
+
+  it("rejects analysis evidence whose dataset or range identity differs from the request", async () => {
+    const { port, current } = fakePort();
+    const wrongDataset = { ...current.datasets[1], dataset_id: "dataset-other" };
+    const wrongRange = { ...range, identity: "range-other" };
+    vi.mocked(port.analyzeRange).mockResolvedValue(
+      analysisResult(wrongDataset, wrongRange as typeof range),
+    );
+    render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /ETHEUR/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Analyze selected range" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "The analysis response did not match the selected dataset and range.",
+    );
+    expect(screen.queryByText("Analysis ready")).toBeNull();
+  });
+
+  it("keeps last-good acquisition progress and cancel controls after refresh failure", async () => {
+    const { port, current } = fakePort();
+    current.acquisitions = [{
+      id: "job-1",
+      status: "RUNNING",
+      scope: "symbol",
+      symbol: "BTCEUR",
+      progress: 50,
+      phase: "DOWNLOADING",
+      completed_partitions: 1,
+      failed_partitions: 0,
+      total_partitions: 2,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    } as unknown as ArchiveSyncJob];
+    vi.mocked(port.loadDataWorkspace)
+      .mockResolvedValueOnce(current)
+      .mockRejectedValueOnce(new Error("Temporary network failure"));
+    render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: "Cancel download" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh data" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Temporary network failure");
+    expect(screen.getByRole("progressbar", { name: "Download progress 50%" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel download" }));
+    await waitFor(() => expect(port.cancelAcquisition).toHaveBeenCalledWith("job-1"));
+  });
+
   it("renders backend range labels in UTC like the datetime controls", async () => {
     const localToLocaleString = vi.spyOn(Date.prototype, "toLocaleString").mockImplementation(function (_locales, options) {
       return options?.timeZone === "UTC" ? "UTC 2026-01-01 00:00" : "LOCAL 2026-01-01 01:00";
@@ -215,7 +433,15 @@ describe("Research Data destination", () => {
   });
 
   it("rejects confirmation and refreshes if the project changes during review", async () => {
-    const { port } = fakePort();
+    const { port, current } = fakePort();
+    vi.mocked(port.loadDataWorkspace).mockImplementation(async (projectId) => ({
+      ...current,
+      project: {
+        ...project,
+        id: projectId,
+        revision: projectId === project.id ? project.revision : project.revision + 1,
+      },
+    }));
     const { rerender } = render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: /ETHEUR/ }));
     fireEvent.click(screen.getByLabelText("Use for strict replay"));
@@ -223,6 +449,7 @@ describe("Research Data destination", () => {
     expect(await screen.findByRole("heading", { name: "Review data selection" })).toBeTruthy();
 
     rerender(<DataWorkspace port={port} project={{ ...project, id: "project-updated", revision: 4 }} onProjectChange={vi.fn()} />);
+    await screen.findByRole("button", { name: "Confirm and bind" });
     fireEvent.click(screen.getByRole("button", { name: "Confirm and bind" }));
 
     expect((await screen.findByRole("alert")).textContent).toContain("The project changed while you reviewed this selection");
