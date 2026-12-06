@@ -8479,7 +8479,7 @@ export interface components {
              * @default trial_ordinal_no_ranking
              * @enum {string}
              */
-            candidate_ordering: "trial_ordinal_no_ranking" | "staged_hard_gated_ranking/v1";
+            candidate_ordering: "trial_ordinal_no_ranking" | "staged_hard_gated_ranking/v1" | "staged_hard_gated_ranking/v2";
             /** Completed Trials */
             completed_trials: number;
             /**
@@ -8537,6 +8537,11 @@ export interface components {
              * @default 0
              */
             reused_trials: number;
+            /**
+             * Selection Metric Identity
+             * @description Versioned metric used to rank parameter-search trials. Missing for legacy Search families and selected-configuration runs.
+             */
+            selection_metric_identity?: string | null;
             /** Stage Summary */
             stage_summary?: {
                 [key: string]: unknown;
@@ -8976,10 +8981,14 @@ export interface components {
             execution_mode: "selected_configuration" | "parameter_search";
             /** Family Identity */
             family_identity?: string | null;
-            /** Finalist Stage Reachability Reasons */
+            /**
+             * Finalist Stage Reachability Reasons
+             * @description Reasons the submitted plan cannot structurally reach finalist replay.
+             */
             finalist_stage_reachability_reasons?: string[];
             /**
              * Finalist Stage Reachable
+             * @description Whether the declared stages and planned neighborhoods make finalist replay structurally possible; this does not predict execution outcomes.
              * @default false
              */
             finalist_stage_reachable: boolean;

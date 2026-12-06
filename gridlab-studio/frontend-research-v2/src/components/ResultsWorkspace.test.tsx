@@ -62,7 +62,8 @@ function catalogue(): ResearchResultsCatalogue {
           execution_mode: "parameter_search",
           fixed_assumptions: { allocation: "250 EUR" },
           benchmark_identity: "benchmark-selection-57",
-          candidate_ordering: "trial_ordinal_no_ranking",
+          candidate_ordering: "staged_hard_gated_ranking/v2",
+          selection_metric_identity: "median_quarterly_return/v1",
           planned_trials: 2,
           evaluated_trials: 2,
           completed_trials: 2,
@@ -518,6 +519,25 @@ describe("ResultsWorkspace", () => {
       "#/projects/project-57/research",
     );
     expect(screen.queryByRole("link", { name: "Open Classic research history" })).toBeNull();
+  });
+
+  it("shows the selection metric recorded in Search evidence", async () => {
+    render(<ResultsWorkspace port={resultsPort()} project={PROJECT} />);
+
+    fireEvent.click(await screen.findByText("Search family inputs"));
+
+    expect(screen.getByText("Median quarterly return (development)")).toBeTruthy();
+  });
+
+  it("does not infer a selection metric for legacy Search evidence", async () => {
+    const legacy = catalogue();
+    const summary = legacy.items?.[0]?.search_summary;
+    if (summary) summary.selection_metric_identity = null;
+    render(<ResultsWorkspace port={resultsPort({ loadResultsCatalogue: async () => legacy })} project={PROJECT} />);
+
+    fireEvent.click(await screen.findByText("Search family inputs"));
+
+    expect(screen.getByText("Not recorded for this Search family")).toBeTruthy();
   });
 
   it("filters typed lifecycle fields and keeps failure and stale reasons actionable", async () => {

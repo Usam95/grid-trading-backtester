@@ -305,6 +305,44 @@ def test_catalogue_preserves_job_families_terminal_states_and_project_scope(tmp_
     assert "legacy_adaptive_research_job" in catalogue.unsupported_job_families
 
 
+def test_search_results_summary_records_selection_metric_identity(tmp_path: Path):
+    database = tmp_path / "studio.sqlite3"
+    project = _project()
+    job = _search_job(project.id, job_id="search-metric-evidence")
+    preview = job.preview.model_copy(
+        update={
+            "stage_policy": {
+                "version": "deterministic-staged-search/v2",
+                "selection_metric": "median_quarterly_return",
+                "selection_metric_identity": "median_quarterly_return/v1",
+            }
+        }
+    )
+    job = job.model_copy(update={"preview": preview})
+    legacy_job = _search_job(project.id, job_id="search-legacy-metric-evidence")
+    legacy_preview = legacy_job.preview.model_copy(
+        update={"stage_policy": {"version": "deterministic-staged-search/v1"}}
+    )
+    legacy_job = legacy_job.model_copy(update={"preview": legacy_preview})
+
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_research_search_job(job)
+        store.save_research_search_job(legacy_job)
+        catalogue = build_results_catalogue(project.id, store)
+
+    summary = next(item for item in catalogue.items if item.job_id == job.id).search_summary
+    assert summary is not None
+    assert summary.selection_metric_identity == "median_quarterly_return/v1"
+    assert summary.candidate_ordering == "staged_hard_gated_ranking/v2"
+    legacy_summary = next(
+        item for item in catalogue.items if item.job_id == legacy_job.id
+    ).search_summary
+    assert legacy_summary is not None
+    assert legacy_summary.selection_metric_identity is None
+    assert legacy_summary.candidate_ordering == "staged_hard_gated_ranking/v1"
+
+
 def test_results_catalogue_token_tracks_material_project_changes_only(tmp_path: Path):
     database = tmp_path / "studio.sqlite3"
     project = _project()

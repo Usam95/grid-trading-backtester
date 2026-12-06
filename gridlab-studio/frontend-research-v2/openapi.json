@@ -19489,7 +19489,8 @@
             "default": "trial_ordinal_no_ranking",
             "enum": [
               "trial_ordinal_no_ranking",
-              "staged_hard_gated_ranking/v1"
+              "staged_hard_gated_ranking/v1",
+              "staged_hard_gated_ranking/v2"
             ],
             "title": "Candidate Ordering",
             "type": "string"
@@ -19582,6 +19583,18 @@
             "minimum": 0.0,
             "title": "Reused Trials",
             "type": "integer"
+          },
+          "selection_metric_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Versioned metric used to rank parameter-search trials. Missing for legacy Search families and selected-configuration runs.",
+            "title": "Selection Metric Identity"
           },
           "stage_summary": {
             "additionalProperties": true,
@@ -20656,6 +20669,7 @@
             "title": "Family Identity"
           },
           "finalist_stage_reachability_reasons": {
+            "description": "Reasons the submitted plan cannot structurally reach finalist replay.",
             "items": {
               "type": "string"
             },
@@ -20664,6 +20678,7 @@
           },
           "finalist_stage_reachable": {
             "default": false,
+            "description": "Whether the declared stages and planned neighborhoods make finalist replay structurally possible; this does not predict execution outcomes.",
             "title": "Finalist Stage Reachable",
             "type": "boolean"
           },

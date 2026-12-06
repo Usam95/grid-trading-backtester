@@ -561,6 +561,27 @@ def _search_catalogue_item(
             "admissible completed evidence. Review each trial before using it."
         )
     detail = f"/api/studio/research/projects/{quote(job.project_id, safe='')}/search/jobs/{quote(job.id, safe='')}"
+    stage_policy = job.preview.stage_policy
+    is_staged_search = (
+        job.request.execution_mode == "parameter_search"
+        and job.preview.deterministic_policy == "deterministic_staged_search/v1"
+        and bool(stage_policy)
+    )
+    selection_metric_identity = (
+        stage_policy.get("selection_metric_identity")
+        if (
+            is_staged_search
+            and isinstance(stage_policy.get("selection_metric_identity"), str)
+        )
+        else None
+    )
+    candidate_ordering = "trial_ordinal_no_ranking"
+    if is_staged_search:
+        candidate_ordering = (
+            "staged_hard_gated_ranking/v2"
+            if stage_policy.get("version") == "deterministic-staged-search/v2"
+            else "staged_hard_gated_ranking/v1"
+        )
     return ResearchResultCatalogueItem(
         job_id=job.id,
         job_type=_job_type(job),
@@ -601,16 +622,8 @@ def _search_catalogue_item(
             execution_mode=job.request.execution_mode,
             fixed_assumptions=job.preview.fixed_parameters,
             benchmark_identity=job.preview.benchmark_identity,
-            candidate_ordering=(
-                "staged_hard_gated_ranking/v1"
-                if (
-                    job.request.execution_mode == "parameter_search"
-                    and job.preview.deterministic_policy
-                    == "deterministic_staged_search/v1"
-                    and job.preview.stage_policy
-                )
-                else "trial_ordinal_no_ranking"
-            ),
+            candidate_ordering=candidate_ordering,
+            selection_metric_identity=selection_metric_identity,
             planned_trials=job.planned_trials,
             evaluated_trials=job.completed_trials + job.failed_trials,
             completed_trials=job.completed_trials,
@@ -629,9 +642,7 @@ def _search_catalogue_item(
                 "neighborhood_decisions": job.neighborhood_decisions,
             }
             if (
-                job.request.execution_mode == "parameter_search"
-                and job.preview.deterministic_policy == "deterministic_staged_search/v1"
-                and job.preview.stage_policy
+                is_staged_search
             )
             else {},
             finalist_count=len(job.finalist_ordinals),

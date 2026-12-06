@@ -1825,8 +1825,17 @@ class ResearchResultSearchSummary(_Block):
     fixed_assumptions: dict[str, Any]
     benchmark_identity: Optional[str] = None
     candidate_ordering: Literal[
-        "trial_ordinal_no_ranking", "staged_hard_gated_ranking/v1"
+        "trial_ordinal_no_ranking",
+        "staged_hard_gated_ranking/v1",
+        "staged_hard_gated_ranking/v2",
     ] = "trial_ordinal_no_ranking"
+    selection_metric_identity: Optional[str] = Field(
+        default=None,
+        description=(
+            "Versioned metric used to rank parameter-search trials. Missing for "
+            "legacy Search families and selected-configuration runs."
+        ),
+    )
     planned_trials: int = Field(ge=0)
     evaluated_trials: int = Field(ge=0)
     completed_trials: int = Field(ge=0)

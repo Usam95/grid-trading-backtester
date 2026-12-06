@@ -76,6 +76,13 @@ function errorMessage(reason: unknown, fallback: string): string {
   return reason instanceof Error && reason.message ? reason.message : fallback;
 }
 
+function selectionMetricLabel(identity: string | null | undefined): string {
+  if (identity === "median_quarterly_return/v1") {
+    return "Median quarterly return (development)";
+  }
+  return identity ?? "Not recorded for this Search family";
+}
+
 export function ResultsWorkspace({
   port,
   project,
@@ -821,6 +828,9 @@ function ResultCatalogueCard({ item }: { item: ResearchResultCatalogueItem }) {
             <div><dt>Execution mode</dt><dd>{item.search_summary.execution_mode.replaceAll("_", " ")}</dd></div>
             <div><dt>Benchmark identity</dt><dd className="tnum">{item.search_summary.benchmark_identity ?? "None sealed"}</dd></div>
             <div><dt>Candidate ordering</dt><dd>{item.search_summary.candidate_ordering.replaceAll("_", " ")}</dd></div>
+            {item.search_summary.execution_mode === "parameter_search" && (
+              <div><dt>Selection metric</dt><dd>{selectionMetricLabel(item.search_summary.selection_metric_identity)}</dd></div>
+            )}
             <div><dt>Evidence boundary</dt><dd>{item.search_summary.holdout_exposed ? "Holdout exposed" : "Discovery/finalist evidence only; holdout sealed"}</dd></div>
             <div><dt>Evaluated trials</dt><dd>{item.search_summary.evaluated_trials} of {item.search_summary.planned_trials}</dd></div>
             <div><dt>Finalists</dt><dd>{item.search_summary.finalist_count}</dd></div>

@@ -374,6 +374,123 @@ def test_holdout_metrics_cannot_change_development_ranking():
     assert [trial.configuration_identity for trial in ranked] == ["rank-1", "rank-0"]
 
 
+def test_search_ranking_uses_only_declared_median_metric_and_excludes_missing_values():
+    def outcome(ordinal: int, median_return: str | None, total_return: str):
+        metrics = {"total_return": total_return, "max_drawdown": "-0.02"}
+        if median_return is not None:
+            metrics["median_quarterly_return"] = median_return
+        return ResearchSearchTrial(
+            ordinal=ordinal,
+            parameters={"grid.levels": 8 + ordinal},
+            configuration_identity=f"rank-metric-{ordinal}",
+            status="COMPLETED",
+            execution_state="executed",
+            hard_gate_state="PASSED",
+            result_summary={
+                "engine": {"metrics": metrics},
+                "provenance": {"computed": True},
+            },
+        )
+
+    ranked = rank_search_trials(
+        [
+            outcome(0, "0.10", "0.95"),
+            outcome(1, "0.20", "-0.95"),
+            outcome(2, None, "0.50"),
+        ]
+    )
+
+    assert [trial.configuration_identity for trial in ranked] == [
+        "rank-metric-1",
+        "rank-metric-0",
+    ]
+
+
+def test_plateau_does_not_fall_back_to_total_return_when_median_is_missing():
+    domains = [
+        ResearchSearchDomain(path=f"p{index}", values=[80, 90, 100, 110, 120])
+        for index in range(5)
+    ]
+    center_parameters = {domain.path: 100 for domain in domains}
+
+    def trial(
+        ordinal: int,
+        parameters: dict[str, int],
+        median_return: str | None,
+        total_return: str,
+    ) -> ResearchSearchTrial:
+        metrics = {"total_return": total_return, "max_drawdown": "-0.02"}
+        if median_return is not None:
+            metrics["median_quarterly_return"] = median_return
+        return ResearchSearchTrial(
+            ordinal=ordinal,
+            parameters=parameters,
+            configuration_identity=f"missing-metric-{ordinal}",
+            status="COMPLETED",
+            execution_state="executed",
+            hard_gate_state="PASSED",
+            result_summary={
+                "metrics": metrics,
+                "provenance": {"computed": True},
+            },
+        )
+
+    center = trial(0, center_parameters, "0.10", "0.10")
+    neighborhood = build_local_refinement_parameters(center, domains)
+    neighbors = [
+        trial(index + 1, parameters, None, "0.10")
+        for index, parameters in enumerate(neighborhood)
+    ]
+
+    plateau = evaluate_search_plateau(
+        center, [center, *neighbors], neighborhood, domains
+    )
+
+    assert plateau["qualified"] is False
+    assert plateau["successful_neighbors"] == 0
+
+    missing_metric_center = trial(0, center_parameters, None, "0.10")
+    center_without_metric = evaluate_search_plateau(
+        missing_metric_center,
+        [missing_metric_center, *neighbors],
+        neighborhood,
+        domains,
+    )
+
+    assert center_without_metric["qualified"] is False
+    assert center_without_metric["successful_neighbors"] == 0
+    assert (
+        "seed is missing the required selection metric"
+        in center_without_metric["reason"]
+    )
+
+
+def test_search_policy_records_the_versioned_selection_metric_identity():
+    project, selection, configuration, benchmark = _inputs()
+    preview, _ = build_search_plan(
+        project,
+        selection,
+        configuration,
+        benchmark,
+        ResearchSearchRequest(
+            expected_revision=1,
+            execution_mode="parameter_search",
+            domains=[
+                ResearchSearchDomain(path="grid.levels", values=[8, 10, 12, 14]),
+                ResearchSearchDomain(path="grid.spacing", values=["arithmetic", "geometric"]),
+            ],
+            trial_budget=4,
+        ),
+    )
+
+    assert preview.stage_policy["selection_metric"] == "median_quarterly_return"
+    assert (
+        preview.stage_policy["selection_metric_identity"]
+        == "median_quarterly_return/v1"
+    )
+    assert "median_quarterly_return" in preview.stage_policy["ranking_inputs"]
+
+
 def test_plateau_requires_and_retains_a_broad_successful_neighborhood():
     domains = [
         ResearchSearchDomain(path=f"p{index}", values=[80, 90, 100, 110, 120])

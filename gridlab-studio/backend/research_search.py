@@ -71,7 +71,9 @@ DEFAULT_SEED = 18_018
 SEARCH_ENGINE_IDENTITY = f"gridlab-engine/{GRIDLAB_VERSION}"
 SEARCH_BUILD_IDENTITY = f"gridlab-studio-backend/{STUDIO_VERSION}"
 SEARCH_DETERMINISTIC_POLICY = "deterministic_staged_search/v1"
-SEARCH_POLICY_VERSION = "deterministic-staged-search/v1"
+SEARCH_POLICY_VERSION = "deterministic-staged-search/v2"
+SEARCH_SELECTION_METRIC = "median_quarterly_return"
+SEARCH_SELECTION_METRIC_IDENTITY = "median_quarterly_return/v1"
 MAX_SEARCH_DIMENSIONS = 5
 MAX_PLATEAU_SEEDS = 4
 MAX_LOCAL_NEIGHBORHOOD_SIZE = 51
@@ -292,10 +294,15 @@ def rank_search_trials(trials: list[ResearchSearchTrial]) -> list[ResearchSearch
     The comparison deliberately uses a lexicographic policy after admission;
     no scalar objective or holdout metric is available to the planner.
     """
-    eligible = [trial for trial in trials if _hard_gate_passes(trial)]
+    eligible = [
+        trial
+        for trial in trials
+        if _hard_gate_passes(trial)
+        and _metric_value(trial, SEARCH_SELECTION_METRIC) is not None
+    ]
 
     def key(trial: ResearchSearchTrial) -> tuple[Any, ...]:
-        median_return = _metric_value(trial, "median_quarterly_return", "total_return")
+        median_return = _metric_value(trial, SEARCH_SELECTION_METRIC)
         drawdown = _metric_value(trial, "max_drawdown")
         worst_return = _metric_value(trial, "worst_quarterly_return")
         orders = _metric_value(trial, "max_concurrent_effective_orders")
@@ -588,11 +595,12 @@ def evaluate_search_plateau(
     domains: list[ResearchSearchDomain],
 ) -> dict[str, Any]:
     """Return an auditable, training-only plateau decision for one seed."""
-    center_return = _metric_value(center, "median_quarterly_return", "total_return")
+    center_return = _metric_value(center, SEARCH_SELECTION_METRIC)
     admitted = 0
     successful = 0
     evaluated = 0
     disqualified = 0
+    missing_selection_metric = 0
     dimension_support = {domain.path: 0 for domain in domains}
     parameter_keys = {
         json.dumps(parameters, sort_keys=True, default=str)
@@ -607,12 +615,12 @@ def evaluate_search_plateau(
             disqualified += 1
             continue
         admitted += 1
-        trial_return = _metric_value(trial, "median_quarterly_return", "total_return")
-        if (
-            center_return is not None
-            and trial_return is not None
-            and abs(trial_return - center_return) <= PLATEAU_RETURN_TOLERANCE
-        ):
+        trial_return = _metric_value(trial, SEARCH_SELECTION_METRIC)
+        if center_return is None or trial_return is None:
+            missing_selection_metric += 1
+            disqualified += 1
+            continue
+        if abs(trial_return - center_return) <= PLATEAU_RETURN_TOLERANCE:
             successful += 1
             changed = [
                 domain.path
@@ -631,13 +639,26 @@ def evaluate_search_plateau(
         and rate >= PLATEAU_SUCCESS_RATE
         and all(value > 0 for value in dimension_support.values())
     )
-    reason = (
-        "qualified hard-gated training plateau"
-        if qualified
-        else f"plateau requires {MIN_PLATEAU_SUCCESSFUL_NEIGHBORS} successful neighbors; got {successful} of {admitted}"
-    )
+    if center_return is None:
+        reason = (
+            "plateau seed is missing the required selection metric "
+            f"{SEARCH_SELECTION_METRIC}"
+        )
+    elif missing_selection_metric:
+        reason = (
+            f"{missing_selection_metric} plateau neighbors are missing the required "
+            f"selection metric {SEARCH_SELECTION_METRIC}"
+        )
+    elif qualified:
+        reason = "qualified hard-gated training plateau"
+    else:
+        reason = (
+            f"plateau requires {MIN_PLATEAU_SUCCESSFUL_NEIGHBORS} successful neighbors; "
+            f"got {successful} of {admitted}"
+        )
     return {
         "qualified": qualified,
+        "selection_metric_identity": SEARCH_SELECTION_METRIC_IDENTITY,
         "successful_neighbors": successful,
         "admitted_neighbors": admitted,
         "evaluated_neighbors": evaluated,
@@ -1458,7 +1479,11 @@ def build_search_plan(
         ),
     }
     stage_policy = {
-        "version": SEARCH_POLICY_VERSION,
+        "version": (
+            SEARCH_POLICY_VERSION
+            if request.execution_mode == "parameter_search"
+            else "deterministic-staged-search/v1"
+        ),
         "seed": seed,
         "stage_order": list(_STAGE_ORDER),
         "stage_boundaries": {
@@ -1479,7 +1504,7 @@ def build_search_plan(
         "mapping": "seeded_scrambled_sobol_digital_net/v1",
         "ranking_inputs": [
             "hard_gates",
-            "median_quarterly_return",
+            SEARCH_SELECTION_METRIC,
             "max_drawdown",
             "worst_quarterly_return",
             "max_concurrent_effective_orders",
@@ -1489,6 +1514,13 @@ def build_search_plan(
         "deduplication": "configuration_identity_once_with_immutable_duplicate_outcome",
         "holdout_exposed": False,
     }
+    if request.execution_mode == "parameter_search":
+        stage_policy.update(
+            {
+                "selection_metric": SEARCH_SELECTION_METRIC,
+                "selection_metric_identity": SEARCH_SELECTION_METRIC_IDENTITY,
+            }
+        )
     family_payload = {
         "engine_identity": SEARCH_ENGINE_IDENTITY,
         "build_identity": build_provenance.build_identity,
