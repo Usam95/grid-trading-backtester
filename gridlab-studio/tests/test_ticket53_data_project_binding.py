@@ -405,7 +405,10 @@ def test_atomic_bind_rolls_back_selection_when_project_write_fails(
         app.dependency_overrides.clear()
 
 
-def test_identity_mismatch_bind_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("identity_field", ["dataset_identity", "range_identity"])
+def test_identity_mismatch_bind_is_refused(
+    tmp_path: Path, identity_field: str
+) -> None:
     client = _client(tmp_path)
     try:
         dataset = _dataset("BTCEUR")
@@ -413,20 +416,32 @@ def test_identity_mismatch_bind_is_refused(tmp_path: Path) -> None:
         resolved = _resolve(client, "BTCEUR", verified["start"], verified["end"])
         project = _project(client)
         bogus = "0" * 64
+        bind_request = {
+            "expected_revision": project["revision"],
+            "symbol": "BTCEUR",
+            "start": _iso(verified["start"]),
+            "end": _iso(verified["end"]),
+            "role": "strict_replay",
+            "dataset_identity": resolved["dataset_identity"],
+            "range_identity": resolved["range_identity"],
+        }
+        bind_request[identity_field] = bogus
         response = client.post(
             f"/api/studio/research/projects/{project['id']}/data-selection",
-            json={
-                "expected_revision": project["revision"],
-                "symbol": "BTCEUR",
-                "start": _iso(verified["start"]),
-                "end": _iso(verified["end"]),
-                "role": "strict_replay",
-                "dataset_identity": bogus,
-                "range_identity": resolved["range_identity"],
-            },
+            json=bind_request,
         )
         assert response.status_code == 400, response.text
-        assert "identity mismatch" in response.json()["detail"]
+        assert f"{identity_field.replace('_', ' ')} mismatch" in response.json()[
+            "detail"
+        ]
+        current = client.get(
+            f"/api/studio/research/projects/{project['id']}"
+        ).json()
+        assert current["revision"] == project["revision"]
+        assert current["references"]["data"] is None
+        assert client.get(
+            f"/api/studio/research/projects/{project['id']}/data-selection"
+        ).status_code == 404
     finally:
         app.dependency_overrides.clear()
 
@@ -458,17 +473,24 @@ def test_rebind_stales_dependent_drafts_but_preserves_completed_results(
         revision = first["project"]["revision"]
 
         # Attach an in-flight draft and a completed, immutable result.
-        patched = client.patch(
-            f"/api/studio/research/projects/{project['id']}",
-            json={
-                "expected_revision": revision,
-                "references": {
-                    "configuration": "config:draft-1",
-                    "results": "results:immutable-1",
-                },
-            },
-        ).json()
-        revision = patched["revision"]
+        # Generic PATCH no longer binds project references; seed this focused
+        # pre-rebind state directly through the store boundary instead.
+        with SqliteStudioRunStore(tmp_path / "studio.sqlite3") as store:
+            current = store.get_project(project["id"])
+            assert current is not None
+            patched = current.model_copy(
+                update={
+                    "revision": current.revision + 1,
+                    "references": current.references.model_copy(
+                        update={
+                            "configuration": "config:draft-1",
+                            "results": "results:immutable-1",
+                        }
+                    ),
+                }
+            )
+            store.save_project(patched)
+        revision = patched.revision
 
         # Rebind to a different symbol/dataset entirely.
         sol = _dataset("SOLEUR")

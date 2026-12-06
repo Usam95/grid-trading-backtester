@@ -115,14 +115,119 @@ describe("Research Data destination", () => {
     render(<DataWorkspace port={port} project={project} onProjectChange={onProjectChange} />);
     fireEvent.click(await screen.findByRole("button", { name: /ETHEUR/ }));
     fireEvent.click(screen.getByLabelText("Use for strict replay"));
+    expect(screen.getByRole("status", { name: "Data selection status" }).textContent).toBe("");
     const action = await screen.findByRole("button", { name: "Use in Research" });
     await waitFor(() => expect((action as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(action);
+    expect(await screen.findByRole("heading", { name: "Review data selection" })).toBeTruthy();
+    expect(screen.getByText("resolved-dataset-ETHEUR")).toBeTruthy();
+    expect(screen.getByText("resolved-range-2026")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and bind" }));
     await waitFor(() => expect(port.bindDataSelection).toHaveBeenCalledTimes(1));
-    expect(port.resolveDataSelection).toHaveBeenCalledWith(expect.objectContaining({ symbol: "ETHEUR", strict_replay: true }));
+    expect(port.resolveDataSelection).toHaveBeenCalledTimes(1);
+    expect(port.resolveDataSelection).toHaveBeenCalledWith({ symbol: "ETHEUR", strict_replay: true, start: `${range.start.slice(0, -1)}.000Z`, end: `${range.end.slice(0, -1)}.000Z` });
     expect(port.bindDataSelection).toHaveBeenCalledWith(project.id, expect.objectContaining({ dataset_identity: "resolved-dataset-ETHEUR", range_identity: "resolved-range-2026" }));
     expect(onProjectChange).toHaveBeenCalledWith(expect.objectContaining({ revision: 4 }));
     expect(screen.getByText(/Bound selection: selection-1/)).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Data selection status" }).textContent).toBe("No references were detached. Existing immutable records remain available.");
+  });
+
+  it("confirms references before binding and reports only backend-detached immutable records", async () => {
+    const { port } = fakePort();
+    vi.mocked(port.bindDataSelection).mockImplementation(async () => ({
+      project: { ...project, revision: 4, references: { data: "selection-1" } },
+      selection: {} as ResearchDataSelectionBindResponse["selection"],
+      staled_dependencies: ["search"],
+    }));
+    const projectWithReferences = { ...project, references: { data: "data-old", configuration: "config-1", benchmark: "benchmark-1", search: "search-1" } };
+    render(<DataWorkspace port={port} project={projectWithReferences} onProjectChange={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /ETHEUR/ }));
+    fireEvent.click(screen.getByLabelText("Use for strict replay"));
+    fireEvent.click(await screen.findByRole("button", { name: "Use in Research" }));
+
+    expect(await screen.findByText("Binding this data will detach these references: Strategy configuration, Benchmark selection, and Search. Their immutable records remain available.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Use in Research" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Start") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("End") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: /BTCEUR/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(port.bindDataSelection).not.toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: "Confirm data change" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use in Research" }));
+    expect(await screen.findByRole("heading", { name: "Review data selection" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and bind" }));
+    expect((await screen.findByText("Detached references: Search. Their immutable records remain available.")).getAttribute("role")).toBe("status");
+    expect(screen.queryByText(/Detached references: Strategy configuration/)).toBeNull();
+  });
+
+  it("keeps review actions locked while binding is in flight", async () => {
+    const { port } = fakePort();
+    let finishBind!: (response: ResearchDataSelectionBindResponse) => void;
+    vi.mocked(port.bindDataSelection).mockReturnValue(new Promise((resolve) => { finishBind = resolve; }));
+    render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /ETHEUR/ }));
+    fireEvent.click(screen.getByLabelText("Use for strict replay"));
+    fireEvent.click(await screen.findByRole("button", { name: "Use in Research" }));
+    expect(await screen.findByRole("heading", { name: "Review data selection" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and bind" }));
+
+    expect((screen.getByRole("button", { name: "Attaching…" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Confirm and bind" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(true);
+
+    finishBind({
+      project: { ...project, revision: 4, references: { data: "selection-1" } },
+      selection: {} as ResearchDataSelectionBindResponse["selection"],
+      staled_dependencies: [],
+    });
+    expect(await screen.findByText("No references were detached. Existing immutable records remain available.")).toBeTruthy();
+  });
+
+  it("refreshes the workspace after a stale identity bind response", async () => {
+    const { port } = fakePort();
+    vi.mocked(port.bindDataSelection).mockRejectedValue(new Error("dataset identity mismatch; the selected range was not silently re-resolved (HTTP 400)"));
+    render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /ETHEUR/ }));
+    fireEvent.click(screen.getByLabelText("Use for strict replay"));
+    fireEvent.click(await screen.findByRole("button", { name: "Use in Research" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm and bind" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("identity mismatch");
+    await waitFor(() => expect(port.loadDataWorkspace).toHaveBeenCalledTimes(3));
+    expect(port.bindDataSelection).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects confirmation if the reviewed dataset changes", async () => {
+    const { port, current } = fakePort();
+    render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /ETHEUR/ }));
+    fireEvent.click(screen.getByLabelText("Use for strict replay"));
+    fireEvent.click(await screen.findByRole("button", { name: "Use in Research" }));
+    expect(await screen.findByRole("heading", { name: "Review data selection" })).toBeTruthy();
+
+    current.datasets[1].dataset_id = "dataset-ETHEUR-updated";
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and bind" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("The reviewed selection changed");
+    expect(port.bindDataSelection).not.toHaveBeenCalled();
+  });
+
+  it("rejects confirmation and refreshes if the project changes during review", async () => {
+    const { port } = fakePort();
+    const { rerender } = render(<DataWorkspace port={port} project={project} onProjectChange={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /ETHEUR/ }));
+    fireEvent.click(screen.getByLabelText("Use for strict replay"));
+    fireEvent.click(await screen.findByRole("button", { name: "Use in Research" }));
+    expect(await screen.findByRole("heading", { name: "Review data selection" })).toBeTruthy();
+
+    rerender(<DataWorkspace port={port} project={{ ...project, id: "project-updated", revision: 4 }} onProjectChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and bind" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("The project changed while you reviewed this selection");
+    expect(port.bindDataSelection).not.toHaveBeenCalled();
+    await waitFor(() => expect(port.loadDataWorkspace).toHaveBeenLastCalledWith("project-updated", undefined));
   });
 
   it("reveals a backend estimate before acquisition", async () => {

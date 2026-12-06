@@ -202,6 +202,20 @@ test("binds a backend-admitted data range explicitly and preserves it after refr
   const bind = page.getByRole("button", { name: "Use in Research" });
   await expect(bind).toBeEnabled();
   await bind.click();
+  const review = page.getByRole("group", { name: "Review data selection" });
+  await expect(review).toBeVisible();
+  const [datasetIdentity, rangeIdentity] = await review.locator("code").allTextContents();
+  expect(datasetIdentity).toBeTruthy();
+  expect(rangeIdentity).toBeTruthy();
+  const bindingPayloadRequest = page.waitForRequest((candidate) =>
+    candidate.method() === "POST" &&
+    candidate.url().includes(`/projects/${project.id}/data-selection`),
+  );
+  await review.getByRole("button", { name: "Confirm and bind" }).click();
+  const bindingRequest = await bindingPayloadRequest;
+  const binding = bindingRequest.postDataJSON() as { dataset_identity: string; range_identity: string };
+  expect(binding.dataset_identity).toBe(datasetIdentity);
+  expect(binding.range_identity).toBe(rangeIdentity);
   await expect(page.getByText(/Bound selection:/)).toBeVisible({ timeout: 30_000 });
 
   await page.reload();

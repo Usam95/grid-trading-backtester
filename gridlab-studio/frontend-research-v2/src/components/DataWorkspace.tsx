@@ -10,6 +10,17 @@ import type {
 
 type DataRole = "descriptive" | "strict_replay";
 type LoadState = "loading" | "ready" | "error";
+type BindReview = {
+  dataset_identity: string;
+  range_identity: string;
+  dataset_id: string;
+  selected_range_identity: string;
+  project_id: string;
+  project_revision: number;
+  symbol: string;
+  start: string;
+  end: string;
+};
 
 const ACTIVE_JOB_STATUSES = new Set(["QUEUED", "RUNNING", "CANCELLING"]);
 
@@ -45,6 +56,20 @@ function stateLabel(state: string): string {
   }[state] ?? state;
 }
 
+function dependencyLabel(dependency: string): string {
+  return {
+    configuration: "Strategy configuration",
+    benchmark: "Benchmark selection",
+    search: "Search",
+  }[dependency] ?? dependency;
+}
+
+function formatList(items: string[]): string {
+  if (items.length < 2) return items[0] ?? "";
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+}
+
 function jobLabel(job: ArchiveSyncJob): string {
   if (job.status === "CANCELLING") return "Cancelling at the next partition boundary";
   if (job.status === "CANCELLED") return "Download cancelled; completed partitions remain available";
@@ -76,6 +101,10 @@ export function DataWorkspace({
   const [acquisitionPreview, setAcquisitionPreview] = useState(false);
   const [analysis, setAnalysis] = useState<DatasetAnalysisResponse>();
   const [analysisState, setAnalysisState] = useState<"idle" | "busy">("idle");
+  const [confirmBind, setConfirmBind] = useState(false);
+  const [reviewingBind, setReviewingBind] = useState(false);
+  const [bindStatus, setBindStatus] = useState<string>();
+  const [bindReview, setBindReview] = useState<BindReview>();
 
   const load = useCallback(async (requestedSymbol?: string) => {
     setLoadError(undefined);
@@ -107,6 +136,7 @@ export function DataWorkspace({
     [role, selectedDataset],
   );
   const activeRange = ranges.find((item) => item.identity === rangeIdentity) ?? ranges[0];
+  const selectionLocked = confirmBind || reviewingBind;
 
   useEffect(() => {
     if (!activeRange) {
@@ -220,31 +250,99 @@ export function DataWorkspace({
   };
 
   const bind = async () => {
-    if (!selectedDataset || !activeRange || !strictReady) return;
+    if (!bindReview) return;
+    if (project.id !== bindReview.project_id || project.revision !== bindReview.project_revision) {
+      setActionError("The project changed while you reviewed this selection. Review the current data before binding.");
+      setConfirmBind(false);
+      setBindReview(undefined);
+      await load();
+      return;
+    }
+    const matchesReviewedSelection = Boolean(
+      selectedDataset && activeRange && strictReady && start && end &&
+      selectedDataset.dataset_id === bindReview.dataset_id &&
+      activeRange.identity === bindReview.selected_range_identity &&
+      symbol === bindReview.symbol &&
+      isoDate(start) === bindReview.start &&
+      isoDate(end) === bindReview.end,
+    );
+    if (!matchesReviewedSelection) {
+      setActionError("The reviewed selection changed. Review it again before binding.");
+      setConfirmBind(false);
+      setBindReview(undefined);
+      return;
+    }
     setBusy(true);
     setActionError(undefined);
+    setBindStatus(undefined);
     try {
-      const resolved = await port.resolveDataSelection({
-        symbol,
-        strict_replay: true,
-        start: isoDate(start),
-        end: isoDate(end),
-      });
-      const result = await port.bindDataSelection(project.id, {
-        expected_revision: project.revision,
-        symbol,
+      const result = await port.bindDataSelection(bindReview.project_id, {
+        expected_revision: bindReview.project_revision,
+        symbol: bindReview.symbol,
         role: "strict_replay",
-        dataset_identity: resolved.dataset_identity,
-        range_identity: resolved.range_identity,
-        start: isoDate(start),
-        end: isoDate(end),
+        dataset_identity: bindReview.dataset_identity,
+        range_identity: bindReview.range_identity,
+        start: bindReview.start,
+        end: bindReview.end,
       });
       onProjectChange(result.project);
       setWorkspace((current) => (current ? { ...current, project: result.project, selection: result.selection } : current));
+      setConfirmBind(false);
+      setBindReview(undefined);
+      setBindStatus(result.staled_dependencies.length
+        ? `Detached references: ${formatList(result.staled_dependencies.map(dependencyLabel))}. Their immutable records remain available.`
+        : "No references were detached. Existing immutable records remain available.");
     } catch (reason) {
       setActionError(reason instanceof Error ? reason.message : "The data selection was rejected.");
+      setConfirmBind(false);
+      setBindReview(undefined);
       await load();
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const projectReferences = project.references;
+  const referencesToDetach = projectReferences?.data
+    ? (["configuration", "benchmark", "search"] as const)
+      .filter((reference) => Boolean(projectReferences[reference]))
+    : [];
+  const requestBind = async () => {
+    if (!selectedDataset || !activeRange || !strictReady) return;
+    setBindStatus(undefined);
+    setBusy(true);
+    setReviewingBind(true);
+    setActionError(undefined);
+    const reviewedSymbol = symbol;
+    const reviewedStart = isoDate(start);
+    const reviewedEnd = isoDate(end);
+    const reviewedDatasetId = selectedDataset.dataset_id;
+    const selectedRangeIdentity = activeRange.identity;
+    const reviewedProjectId = project.id;
+    const reviewedProjectRevision = project.revision;
+    try {
+      const resolved = await port.resolveDataSelection({
+        symbol: reviewedSymbol,
+        strict_replay: true,
+        start: reviewedStart,
+        end: reviewedEnd,
+      });
+      setBindReview({
+        dataset_identity: resolved.dataset_identity,
+        range_identity: resolved.range_identity,
+        dataset_id: reviewedDatasetId,
+        selected_range_identity: selectedRangeIdentity,
+        project_id: reviewedProjectId,
+        project_revision: reviewedProjectRevision,
+        symbol: reviewedSymbol,
+        start: reviewedStart,
+        end: reviewedEnd,
+      });
+      setConfirmBind(true);
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : "Could not review this data selection.");
+    } finally {
+      setReviewingBind(false);
       setBusy(false);
     }
   };
@@ -270,7 +368,7 @@ export function DataWorkspace({
           <h2 id="data-heading">Choose symbol</h2>
           <p className="page-head__lede">Select backend-listed market data for this project. Browsing does not change project state.</p>
         </div>
-        <button type="button" className="button button--ghost" onClick={() => void load()}>Refresh data</button>
+        <button type="button" className="button button--ghost" disabled={selectionLocked} onClick={() => void load()}>Refresh data</button>
       </div>
 
       <div className="data-layout">
@@ -279,13 +377,14 @@ export function DataWorkspace({
             <h3 id="symbol-heading">Choose symbol</h3>
             <div className="field">
               <label htmlFor="symbol-filter">Filter symbols</label>
-              <input id="symbol-filter" value={filter} onChange={(event) => setFilter(event.currentTarget.value)} placeholder="Search symbol or quote asset" />
+              <input id="symbol-filter" value={filter} onChange={(event) => setFilter(event.currentTarget.value)} placeholder="Search symbol or quote asset" disabled={selectionLocked} />
             </div>
             <div className="symbol-list" aria-label="Backend-listed symbols">
               {filteredSymbols.length === 0 && <p className="muted">No symbols match this filter.</p>}
               {filteredSymbols.map((item) => (
                 <button
                   type="button"
+                  disabled={selectionLocked}
                   id={`symbol-${item.symbol}`}
                   aria-pressed={item.symbol === symbol}
                   className={`symbol-option${item.symbol === symbol ? " is-selected" : ""}`}
@@ -357,21 +456,23 @@ export function DataWorkspace({
           {selectedDataset && (
             <section className="card range-card" aria-labelledby="range-heading">
               <h3 id="range-heading">Choose intended use and range</h3>
-              <fieldset className="role-choice"><legend>Intended use</legend><label><input type="radio" name="data-role" checked={role === "descriptive"} onChange={() => setRole("descriptive")} /> Analyze data</label><label><input type="radio" name="data-role" checked={role === "strict_replay"} onChange={() => setRole("strict_replay")} /> Use for strict replay</label></fieldset>
-              <div className="field"><label htmlFor="range-identity">Backend-reported range</label><select id="range-identity" value={activeRange?.identity ?? ""} onChange={(event) => setRangeIdentity(event.currentTarget.value)} disabled={!ranges.length}><option value="">No admissible range reported</option>{ranges.map((range) => <option value={range.identity} key={range.identity}>{formatDate(range.start)} – {formatDate(range.end)}</option>)}</select></div>
-              <div className="control-row"><div className="field"><label htmlFor="range-start">Start</label><input id="range-start" type="datetime-local" value={start} min={activeRange ? inputDate(activeRange.start) : undefined} max={activeRange ? inputDate(activeRange.end) : undefined} onChange={(event) => setStart(event.currentTarget.value)} /></div><div className="field"><label htmlFor="range-end">End</label><input id="range-end" type="datetime-local" value={end} min={activeRange ? inputDate(activeRange.start) : undefined} max={activeRange ? inputDate(activeRange.end) : undefined} onChange={(event) => setEnd(event.currentTarget.value)} /></div></div>
+              <fieldset className="role-choice"><legend>Intended use</legend><label><input type="radio" name="data-role" checked={role === "descriptive"} onChange={() => setRole("descriptive")} disabled={selectionLocked} /> Analyze data</label><label><input type="radio" name="data-role" checked={role === "strict_replay"} onChange={() => setRole("strict_replay")} disabled={selectionLocked} /> Use for strict replay</label></fieldset>
+              <div className="field"><label htmlFor="range-identity">Backend-reported range</label><select id="range-identity" value={activeRange?.identity ?? ""} onChange={(event) => setRangeIdentity(event.currentTarget.value)} disabled={!ranges.length || selectionLocked}><option value="">No admissible range reported</option>{ranges.map((range) => <option value={range.identity} key={range.identity}>{formatDate(range.start)} – {formatDate(range.end)}</option>)}</select></div>
+              <div className="control-row"><div className="field"><label htmlFor="range-start">Start</label><input id="range-start" type="datetime-local" value={start} min={activeRange ? inputDate(activeRange.start) : undefined} max={activeRange ? inputDate(activeRange.end) : undefined} onChange={(event) => setStart(event.currentTarget.value)} disabled={selectionLocked} /></div><div className="field"><label htmlFor="range-end">End</label><input id="range-end" type="datetime-local" value={end} min={activeRange ? inputDate(activeRange.start) : undefined} max={activeRange ? inputDate(activeRange.end) : undefined} onChange={(event) => setEnd(event.currentTarget.value)} disabled={selectionLocked} /></div></div>
               <p className="muted range-time-note">Range times are shown and submitted in UTC.</p>
               {!validDates && activeRange && <p className="inline-error" role="alert">Start and end must stay inside the selected backend range.</p>}
               {role === "strict_replay" && !strictReady && <p className="blocker" role="note"><strong>Strict replay blocked:</strong> {strictBlockedReason}</p>}
               {role === "descriptive" && selectedSymbol?.analysis_readiness !== "ready" && <p className="blocker" role="note"><strong>Analysis blocked:</strong> {analysisBlockedReason}</p>}
               {role === "descriptive" && selectedSymbol?.analysis_readiness === "ready" && selectedSymbol.strict_replay_readiness !== "ready" && <p className="blocker" role="note">This range contains gaps and can be analyzed, but it cannot be used for strict replay. Choose a verified range or repair the missing data.</p>}
               <div className="range-actions">
-                {role === "descriptive" ? <button type="button" className="button button--primary" disabled={!validDates || analysisState === "busy"} onClick={() => void analyze()}>{analysisState === "busy" ? "Analyzing…" : "Analyze selected range"}</button> : <button type="button" className="button button--primary" disabled={!strictReady || busy} onClick={() => void bind()}>{busy ? "Attaching…" : "Use in Research"}</button>}
+                {role === "descriptive" ? <button type="button" className="button button--primary" disabled={!validDates || analysisState === "busy"} onClick={() => void analyze()}>{analysisState === "busy" ? "Analyzing…" : "Analyze selected range"}</button> : <button type="button" className="button button--primary" disabled={!strictReady || busy || confirmBind} onClick={requestBind}>{busy ? (confirmBind ? "Attaching…" : "Reviewing…") : "Use in Research"}</button>}
               </div>
+              {confirmBind && bindReview && <div className="estimate-panel" role="group" aria-labelledby="bind-confirm-heading"><h4 id="bind-confirm-heading">Review data selection</h4><p>Symbol: {bindReview.symbol}</p><p>Dataset identity: <code>{bindReview.dataset_identity}</code></p><p>Range: {formatDate(bindReview.start)} – {formatDate(bindReview.end)}</p><p>Range identity: <code>{bindReview.range_identity}</code></p>{referencesToDetach.length > 0 && <p>Binding this data will detach these references: {formatList(referencesToDetach.map(dependencyLabel))}. Their immutable records remain available.</p>}<div className="estimate-panel__actions"><button type="button" className="button button--primary" disabled={busy} onClick={() => void bind()}>Confirm and bind</button><button type="button" className="button button--ghost" disabled={busy} onClick={() => { setConfirmBind(false); setBindReview(undefined); }}>Cancel</button></div></div>}
               {analysis && <AnalysisResult result={analysis} />}
             </section>
           )}
           {actionError && <p className="inline-error" role="alert">{actionError}</p>}
+          <p className="bound-note" role="status" aria-live="polite" aria-label="Data selection status">{bindStatus ?? ""}</p>
         </div>
 
         <SelectionSummary workspace={workspace} dataset={selectedDataset} selectedSymbol={selectedSymbol} symbol={symbol} role={role} range={activeRange} strictReady={strictReady} blocker={role === "descriptive" ? analysisBlockedReason : strictBlockedReason} />
