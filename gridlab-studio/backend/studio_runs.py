@@ -49,6 +49,8 @@ from backend.research_artifacts import (
     LEGACY_RESULT_COMPATIBILITY_POLICY,
     LEGACY_RESULT_SCHEMA_IDENTITY,
     ResultArtifactIntegrityError,
+    RESULT_ARTIFACT_SCHEMA,
+    SHARED_MARKET_RESULT_ARTIFACT_SCHEMA,
     artifact_trial_fields,
     artifact_manifest_identity,
     build_artifact_record,
@@ -58,6 +60,12 @@ from backend.research_artifacts import (
     exact_bar_manifest_identity,
     result_identity,
     verify_artifact_record,
+)
+from backend.research_shared_market_bars import (
+    SHARED_MARKET_BARS_STORAGE_VERSION,
+    decode_shared_market_chunk,
+    expand_shared_exact_bar_chunk,
+    prepare_shared_market_artifact_record,
 )
 from backend.research_timing import ResearchTimingRecorder
 
@@ -918,6 +926,52 @@ class SqliteStudioRunStore:
         )
         self._connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS studio_research_shared_market_bar_chunks (
+                content_key TEXT PRIMARY KEY,
+                storage_version TEXT NOT NULL,
+                dataset_identity TEXT NOT NULL,
+                range_identity TEXT NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                start_bar_index INTEGER NOT NULL,
+                end_bar_index INTEGER NOT NULL,
+                bar_count INTEGER NOT NULL,
+                content_digest TEXT NOT NULL,
+                content_byte_length INTEGER NOT NULL,
+                payload_digest TEXT NOT NULL,
+                payload_byte_length INTEGER NOT NULL,
+                payload_blob BLOB NOT NULL
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS studio_research_trial_artifact_shared_chunks (
+                artifact_id TEXT NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                storage_version TEXT NOT NULL,
+                market_content_key TEXT NOT NULL,
+                start_bar_index INTEGER NOT NULL,
+                end_bar_index INTEGER NOT NULL,
+                bar_count INTEGER NOT NULL,
+                logical_content_digest TEXT NOT NULL,
+                logical_content_byte_length INTEGER NOT NULL,
+                logical_payload_digest TEXT NOT NULL,
+                logical_payload_byte_length INTEGER NOT NULL,
+                content_digest TEXT NOT NULL,
+                content_byte_length INTEGER NOT NULL,
+                payload_digest TEXT NOT NULL,
+                payload_byte_length INTEGER NOT NULL,
+                payload_blob BLOB NOT NULL,
+                PRIMARY KEY (artifact_id, chunk_index)
+            )
+            """
+        )
+        self._connection.execute(
+            "CREATE INDEX IF NOT EXISTS studio_research_trial_artifact_shared_chunks_key_idx "
+            "ON studio_research_trial_artifact_shared_chunks (market_content_key)"
+        )
+        self._connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS studio_research_trial_artifact_bindings (
                 job_id TEXT NOT NULL,
                 trial_ordinal INTEGER NOT NULL,
@@ -1026,6 +1080,14 @@ class SqliteStudioRunStore:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'studio_research_trial_artifact_exact_chunks'"
         ).fetchone()
+        artifact_shared_chunks = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_trial_artifact_shared_chunks'"
+        ).fetchone()
+        shared_market_chunks = self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'studio_research_shared_market_bar_chunks'"
+        ).fetchone()
         artifact_bindings = self._connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'studio_research_trial_artifact_bindings'"
@@ -1062,6 +1124,8 @@ class SqliteStudioRunStore:
             artifacts is None
             or artifact_sections is None
             or artifact_exact_chunks is None
+            or artifact_shared_chunks is None
+            or shared_market_chunks is None
             or artifact_bindings is None
             or legacy_payloads is None
             or result_migrations is None
@@ -5572,6 +5636,28 @@ class SqliteStudioRunStore:
             expected_trial=trial,
             sections_to_verify=ARTIFACT_IDENTITY_SECTIONS,
         )
+        existing_schema = self._connection.execute(
+            "SELECT schema_version FROM studio_research_trial_artifacts "
+            "WHERE artifact_id = ?",
+            (record["artifact_id"],),
+        ).fetchone()
+        if existing_schema is None or existing_schema[0] == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA:
+            record = prepare_shared_market_artifact_record(
+                record,
+                dataset_identity=str(job.identity.dataset or ""),
+                range_identity=str(job.identity.range or ""),
+            )
+            if record.get("schema_version") == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA:
+                verify_artifact_record(
+                    record,
+                    expected_job=job,
+                    expected_trial=trial,
+                    sections_to_verify=("overview", "grid_and_trades", "performance"),
+                )
+        elif existing_schema[0] != RESULT_ARTIFACT_SCHEMA:
+            raise ResultArtifactIntegrityError(
+                f"unsupported immutable artifact schema: {existing_schema[0]}"
+            )
         metadata = {
             "artifact_id": record["artifact_id"],
             "source_job_id": job.id,
@@ -5663,53 +5749,183 @@ class SqliteStudioRunStore:
                 )
 
         exact_chunks = record.get("exact_bar_chunks", [])
-        for chunk in exact_chunks:
-            expected_chunk = (
-                chunk["start_bar_index"],
-                chunk["end_bar_index"],
-                chunk["bar_count"],
-                chunk["content_digest"],
-                chunk["content_byte_length"],
-                chunk["payload_digest"],
-                chunk["payload_byte_length"],
-                chunk["payload_blob"],
-            )
-            existing_chunk = self._connection.execute(
-                "SELECT start_bar_index, end_bar_index, bar_count, content_digest, "
-                "content_byte_length, payload_digest, payload_byte_length, payload_blob "
-                "FROM studio_research_trial_artifact_exact_chunks "
-                "WHERE artifact_id = ? AND chunk_index = ?",
-                (record["artifact_id"], chunk["chunk_index"]),
-            ).fetchone()
-            if existing_chunk is None:
-                self._connection.execute(
-                    "INSERT INTO studio_research_trial_artifact_exact_chunks ("
-                    "artifact_id, chunk_index, start_bar_index, end_bar_index, "
-                    "bar_count, content_digest, content_byte_length, payload_digest, "
-                    "payload_byte_length, payload_blob) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        record["artifact_id"],
-                        chunk["chunk_index"],
-                        *expected_chunk,
-                    ),
-                )
-                if self._artifact_write_hook is not None:
-                    self._artifact_write_hook(f"exact-chunk:{chunk['chunk_index']}")
-            elif tuple(existing_chunk) != expected_chunk:
+        if record.get("schema_version") == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA:
+            market_chunks = record.get("shared_market_chunks")
+            trial_value_chunks = record.get("shared_trial_value_chunks")
+            if (
+                not isinstance(market_chunks, list)
+                or not isinstance(trial_value_chunks, list)
+                or len(trial_value_chunks) != len(exact_chunks)
+            ):
                 raise ResultArtifactIntegrityError(
-                    "immutable exact bar chunk changed: "
-                    f"{record['artifact_id']}:{chunk['chunk_index']}"
+                    "shared exact-bar chunks are incomplete for artifact"
                 )
-        exact_chunk_count = self._connection.execute(
-            "SELECT COUNT(*) FROM studio_research_trial_artifact_exact_chunks "
-            "WHERE artifact_id = ?",
-            (record["artifact_id"],),
-        ).fetchone()[0]
-        if int(exact_chunk_count) != len(exact_chunks):
-            raise ResultArtifactIntegrityError(
-                f"immutable exact bar chunk manifest changed: {record['artifact_id']}"
-            )
+            inline_count = self._connection.execute(
+                "SELECT COUNT(*) FROM studio_research_trial_artifact_exact_chunks "
+                "WHERE artifact_id = ?",
+                (record["artifact_id"],),
+            ).fetchone()[0]
+            if int(inline_count):
+                raise ResultArtifactIntegrityError(
+                    "shared and inline exact-bar chunks cannot coexist"
+                )
+            for chunk in market_chunks:
+                expected_market = tuple(
+                    chunk[key]
+                    for key in (
+                        "storage_version", "dataset_identity", "range_identity",
+                        "chunk_index", "start_bar_index", "end_bar_index", "bar_count",
+                        "content_digest", "content_byte_length", "payload_digest",
+                        "payload_byte_length", "payload_blob",
+                    )
+                )
+                existing_market = self._connection.execute(
+                    "SELECT storage_version, dataset_identity, range_identity, "
+                    "chunk_index, start_bar_index, end_bar_index, bar_count, "
+                    "content_digest, content_byte_length, payload_digest, "
+                    "payload_byte_length, payload_blob "
+                    "FROM studio_research_shared_market_bar_chunks "
+                    "WHERE content_key = ?",
+                    (chunk["content_key"],),
+                ).fetchone()
+                if existing_market is None:
+                    self._connection.execute(
+                        "INSERT INTO studio_research_shared_market_bar_chunks ("
+                        "content_key, storage_version, dataset_identity, range_identity, "
+                        "chunk_index, start_bar_index, end_bar_index, bar_count, "
+                        "content_digest, content_byte_length, payload_digest, "
+                        "payload_byte_length, payload_blob) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (chunk["content_key"], *expected_market),
+                    )
+                    if self._artifact_write_hook is not None:
+                        self._artifact_write_hook(
+                            f"shared-market-chunk:{chunk['chunk_index']}"
+                        )
+                elif tuple(existing_market) != expected_market:
+                    raise ResultArtifactIntegrityError(
+                        "immutable shared market chunk changed: "
+                        f"{chunk['content_key']}"
+                    )
+            chunks_by_index = {int(chunk["chunk_index"]): chunk for chunk in exact_chunks}
+            for chunk in trial_value_chunks:
+                logical_chunk = chunks_by_index.get(int(chunk["chunk_index"]))
+                if logical_chunk is None:
+                    raise ResultArtifactIntegrityError(
+                        "shared trial-value chunk has no logical exact-bar descriptor"
+                    )
+                expected_trial_values = tuple(
+                    chunk[key]
+                    for key in (
+                        "storage_version", "market_content_key", "start_bar_index",
+                        "end_bar_index", "bar_count", "logical_content_digest",
+                        "logical_content_byte_length", "logical_payload_digest",
+                        "logical_payload_byte_length", "content_digest",
+                        "content_byte_length", "payload_digest", "payload_byte_length",
+                        "payload_blob",
+                    )
+                )
+                existing_trial_values = self._connection.execute(
+                    "SELECT storage_version, market_content_key, start_bar_index, "
+                    "end_bar_index, bar_count, logical_content_digest, "
+                    "logical_content_byte_length, logical_payload_digest, "
+                    "logical_payload_byte_length, content_digest, content_byte_length, "
+                    "payload_digest, payload_byte_length, payload_blob "
+                    "FROM studio_research_trial_artifact_shared_chunks "
+                    "WHERE artifact_id = ? AND chunk_index = ?",
+                    (record["artifact_id"], chunk["chunk_index"]),
+                ).fetchone()
+                if existing_trial_values is None:
+                    self._connection.execute(
+                        "INSERT INTO studio_research_trial_artifact_shared_chunks ("
+                        "artifact_id, chunk_index, storage_version, market_content_key, "
+                        "start_bar_index, end_bar_index, bar_count, logical_content_digest, "
+                        "logical_content_byte_length, logical_payload_digest, "
+                        "logical_payload_byte_length, content_digest, content_byte_length, "
+                        "payload_digest, payload_byte_length, payload_blob) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            record["artifact_id"], chunk["chunk_index"],
+                            *expected_trial_values,
+                        ),
+                    )
+                    if self._artifact_write_hook is not None:
+                        self._artifact_write_hook(
+                            f"exact-chunk:{chunk['chunk_index']}"
+                        )
+                elif tuple(existing_trial_values) != expected_trial_values:
+                    raise ResultArtifactIntegrityError(
+                        "immutable shared trial-value chunk changed: "
+                        f"{record['artifact_id']}:{chunk['chunk_index']}"
+                    )
+                if (
+                    chunk["start_bar_index"] != logical_chunk["start_bar_index"]
+                    or chunk["end_bar_index"] != logical_chunk["end_bar_index"]
+                    or chunk["bar_count"] != logical_chunk["bar_count"]
+                    or chunk["logical_content_digest"] != logical_chunk["content_digest"]
+                    or chunk["logical_payload_digest"] != logical_chunk["payload_digest"]
+                ):
+                    raise ResultArtifactIntegrityError(
+                        "shared trial-value chunk disagrees with logical descriptor"
+                    )
+            shared_count = self._connection.execute(
+                "SELECT COUNT(*) FROM studio_research_trial_artifact_shared_chunks "
+                "WHERE artifact_id = ?",
+                (record["artifact_id"],),
+            ).fetchone()[0]
+            if int(shared_count) != len(exact_chunks):
+                raise ResultArtifactIntegrityError(
+                    f"immutable shared exact-bar manifest changed: {record['artifact_id']}"
+                )
+        else:
+            shared_count = self._connection.execute(
+                "SELECT COUNT(*) FROM studio_research_trial_artifact_shared_chunks "
+                "WHERE artifact_id = ?",
+                (record["artifact_id"],),
+            ).fetchone()[0]
+            if int(shared_count):
+                raise ResultArtifactIntegrityError(
+                    "inline and shared exact-bar chunks cannot coexist"
+                )
+            for chunk in exact_chunks:
+                expected_chunk = (
+                    chunk["start_bar_index"], chunk["end_bar_index"],
+                    chunk["bar_count"], chunk["content_digest"],
+                    chunk["content_byte_length"], chunk["payload_digest"],
+                    chunk["payload_byte_length"], chunk["payload_blob"],
+                )
+                existing_chunk = self._connection.execute(
+                    "SELECT start_bar_index, end_bar_index, bar_count, content_digest, "
+                    "content_byte_length, payload_digest, payload_byte_length, payload_blob "
+                    "FROM studio_research_trial_artifact_exact_chunks "
+                    "WHERE artifact_id = ? AND chunk_index = ?",
+                    (record["artifact_id"], chunk["chunk_index"]),
+                ).fetchone()
+                if existing_chunk is None:
+                    self._connection.execute(
+                        "INSERT INTO studio_research_trial_artifact_exact_chunks ("
+                        "artifact_id, chunk_index, start_bar_index, end_bar_index, "
+                        "bar_count, content_digest, content_byte_length, payload_digest, "
+                        "payload_byte_length, payload_blob) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (record["artifact_id"], chunk["chunk_index"], *expected_chunk),
+                    )
+                    if self._artifact_write_hook is not None:
+                        self._artifact_write_hook(f"exact-chunk:{chunk['chunk_index']}")
+                elif tuple(existing_chunk) != expected_chunk:
+                    raise ResultArtifactIntegrityError(
+                        "immutable exact bar chunk changed: "
+                        f"{record['artifact_id']}:{chunk['chunk_index']}"
+                    )
+            exact_chunk_count = self._connection.execute(
+                "SELECT COUNT(*) FROM studio_research_trial_artifact_exact_chunks "
+                "WHERE artifact_id = ?",
+                (record["artifact_id"],),
+            ).fetchone()[0]
+            if int(exact_chunk_count) != len(exact_chunks):
+                raise ResultArtifactIntegrityError(
+                    f"immutable exact bar chunk manifest changed: {record['artifact_id']}"
+                )
 
         binding = (
             job.id,
@@ -5954,6 +6170,140 @@ class SqliteStudioRunStore:
             changed = True
         return job.model_copy(update={"trials": trials}) if changed else job
 
+    def _read_shared_market_bar_chunk(
+        self,
+        content_key: str,
+        *,
+        dataset_identity: str,
+        range_identity: str,
+    ) -> dict[str, Any]:
+        row = self._connection.execute(
+            "SELECT content_key, storage_version, dataset_identity, range_identity, "
+            "chunk_index, start_bar_index, end_bar_index, bar_count, content_digest, "
+            "content_byte_length, payload_digest, payload_byte_length, payload_blob "
+            "FROM studio_research_shared_market_bar_chunks WHERE content_key = ?",
+            (content_key,),
+        ).fetchone()
+        if row is None:
+            raise ResultArtifactIntegrityError(
+                f"shared market bar chunk is missing: {content_key}"
+            )
+        chunk = {
+            "content_key": str(row[0]),
+            "storage_version": str(row[1]),
+            "dataset_identity": str(row[2]),
+            "range_identity": str(row[3]),
+            "chunk_index": int(row[4]),
+            "start_bar_index": int(row[5]),
+            "end_bar_index": int(row[6]),
+            "bar_count": int(row[7]),
+            "content_digest": str(row[8]),
+            "content_byte_length": int(row[9]),
+            "payload_digest": str(row[10]),
+            "payload_byte_length": int(row[11]),
+            "payload_blob": bytes(row[12]),
+        }
+        decode_shared_market_chunk(
+            chunk,
+            dataset_identity=dataset_identity,
+            range_identity=range_identity,
+        )
+        return chunk
+
+    def _expand_shared_market_price_curve(
+        self,
+        payload: dict[str, Any],
+        *,
+        dataset_identity: str,
+        range_identity: str,
+    ) -> dict[str, Any]:
+        engine = payload.get("engine")
+        reference = engine.get("price_curve_reference") if isinstance(engine, dict) else None
+        if reference is None:
+            return payload
+        descriptor_fields = {
+            "content_key",
+            "chunk_index",
+            "start_bar_index",
+            "end_bar_index",
+            "bar_count",
+            "content_digest",
+            "content_byte_length",
+            "payload_digest",
+            "payload_byte_length",
+        }
+        if (
+            not isinstance(reference, dict)
+            or set(reference)
+            != {
+                "storage_schema_version",
+                "dataset_identity",
+                "range_identity",
+                "bar_count",
+                "chunks",
+                "manifest_identity",
+            }
+            or reference.get("storage_schema_version")
+            != SHARED_MARKET_BARS_STORAGE_VERSION
+            or reference.get("dataset_identity") != dataset_identity
+            or reference.get("range_identity") != range_identity
+            or type(reference.get("bar_count")) is not int
+            or reference["bar_count"] < 0
+            or not isinstance(reference.get("chunks"), list)
+        ):
+            raise ResultArtifactIntegrityError(
+                "shared market price curve reference is invalid"
+            )
+        reference_payload = {
+            key: value for key, value in reference.items() if key != "manifest_identity"
+        }
+        if reference.get("manifest_identity") != hashlib.sha256(
+            canonical_json(reference_payload)
+        ).hexdigest():
+            raise ResultArtifactIntegrityError(
+                "shared market price curve reference identity is invalid"
+            )
+
+        price_curve: list[float] = []
+        expected_start = 0
+        for expected_index, descriptor in enumerate(reference["chunks"]):
+            if (
+                not isinstance(descriptor, dict)
+                or set(descriptor) != descriptor_fields
+                or descriptor.get("chunk_index") != expected_index
+                or descriptor.get("start_bar_index") != expected_start
+                or type(descriptor.get("bar_count")) is not int
+                or descriptor["bar_count"] < 1
+                or descriptor.get("end_bar_index")
+                != expected_start + descriptor["bar_count"] - 1
+            ):
+                raise ResultArtifactIntegrityError(
+                    "shared market price curve chunk manifest is invalid"
+                )
+            chunk = self._read_shared_market_bar_chunk(
+                str(descriptor["content_key"]),
+                dataset_identity=dataset_identity,
+                range_identity=range_identity,
+            )
+            if any(chunk.get(key) != descriptor.get(key) for key in descriptor_fields):
+                raise ResultArtifactIntegrityError(
+                    "shared market price curve chunk disagrees with its reference"
+                )
+            bars = decode_shared_market_chunk(
+                chunk,
+                dataset_identity=dataset_identity,
+                range_identity=range_identity,
+            )
+            price_curve.extend(float(bar["close"]) for bar in bars)
+            expected_start += len(bars)
+        if expected_start != reference["bar_count"]:
+            raise ResultArtifactIntegrityError(
+                "shared market price curve chunks do not cover the declared range"
+            )
+        engine["price_curve"] = price_curve
+        del engine["price_curve_reference"]
+        return payload
+
     def get_research_search_trial_artifact(
         self,
         project_id: str,
@@ -5980,7 +6330,10 @@ class SqliteStudioRunStore:
                    a.result_digest, a.result_byte_length, a.artifact_byte_length,
                    (SELECT COALESCE(SUM(payload_byte_length), 0)
                     FROM studio_research_trial_artifact_exact_chunks AS c
-                    WHERE c.artifact_id = a.artifact_id),
+                     WHERE c.artifact_id = a.artifact_id)
+                    + (SELECT COALESCE(SUM(logical_payload_byte_length), 0)
+                       FROM studio_research_trial_artifact_shared_chunks AS sc
+                       WHERE sc.artifact_id = a.artifact_id),
                    a.manifest_digest,
                    a.manifest_byte_length, a.manifest_identity_digest,
                    a.manifest_identity_byte_length, a.sections_json
@@ -6103,6 +6456,11 @@ class SqliteStudioRunStore:
             "artifact_id": artifact_id,
             "result_id": result_id,
             "schema_version": schema_version,
+            "storage_schema_version": (
+                SHARED_MARKET_BARS_STORAGE_VERSION
+                if schema_version == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA
+                else None
+            ),
             "result_schema_identity": result_schema_identity,
             "result_digest": result_digest,
             "result_byte_length": int(result_byte_length),
@@ -6281,6 +6639,15 @@ class SqliteStudioRunStore:
             raise ResultArtifactIntegrityError(
                 f"immutable result artifact section cannot be decoded: {artifact_id}:{section}"
             ) from exc
+        if (
+            schema_version == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA
+            and section == "performance"
+        ):
+            payload = self._expand_shared_market_price_curve(
+                payload,
+                dataset_identity=str(dataset_identity),
+                range_identity=str(range_identity),
+            )
         return {
             "artifact_id": artifact_id,
             "result_id": result_id,
@@ -6361,7 +6728,8 @@ class SqliteStudioRunStore:
 
         artifact_row = self._connection.execute(
             "SELECT b.artifact_id, b.result_id, a.manifest_digest, "
-            "a.manifest_byte_length, a.sections_json "
+            "a.manifest_byte_length, a.sections_json, a.schema_version, "
+            "b.dataset_identity, b.range_identity "
             "FROM studio_research_trial_artifact_bindings AS b "
             "JOIN studio_research_trial_artifacts AS a ON a.artifact_id = b.artifact_id "
             "WHERE b.project_id = ? AND b.job_id = ? AND b.trial_ordinal = ?",
@@ -6387,22 +6755,159 @@ class SqliteStudioRunStore:
                 "exact bar parent artifact manifest failed integrity check"
             )
         expected_chunk_count = len(descriptors)
-        actual_chunk_count = self._connection.execute(
-            "SELECT COUNT(*) FROM studio_research_trial_artifact_exact_chunks "
-            "WHERE artifact_id = ?",
-            (expected_artifact_id,),
-        ).fetchone()[0]
-        if int(actual_chunk_count) != expected_chunk_count:
-            raise ResultArtifactIntegrityError(
-                "exact bar chunk rows do not match the immutable source manifest"
-            )
-
         first_chunk = start_bar_index // chunk_size
         last_chunk = end_bar_index // chunk_size
         selected_descriptors = descriptors[first_chunk : last_chunk + 1]
         if len(selected_descriptors) != last_chunk - first_chunk + 1:
             raise ResultArtifactIntegrityError(
                 "exact bar source manifest does not cover the requested range"
+            )
+
+        schema_version = str(artifact_row[5])
+        if schema_version == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA:
+            dataset_identity = str(artifact_row[6])
+            range_identity = str(artifact_row[7])
+            if (
+                identity.get("dataset_identity") != dataset_identity
+                or identity.get("range_identity") != range_identity
+            ):
+                raise ResultArtifactIntegrityError(
+                    "shared exact bars are bound to a different source identity"
+                )
+            inline_count = self._connection.execute(
+                "SELECT COUNT(*) FROM studio_research_trial_artifact_exact_chunks "
+                "WHERE artifact_id = ?",
+                (expected_artifact_id,),
+            ).fetchone()[0]
+            shared_count = self._connection.execute(
+                "SELECT COUNT(*) FROM studio_research_trial_artifact_shared_chunks "
+                "WHERE artifact_id = ?",
+                (expected_artifact_id,),
+            ).fetchone()[0]
+            if int(inline_count) != 0 or int(shared_count) != expected_chunk_count:
+                raise ResultArtifactIntegrityError(
+                    "shared exact-bar rows do not match the immutable source manifest"
+                )
+            placeholders = ",".join("?" for _ in range(first_chunk, last_chunk + 1))
+            rows = self._connection.execute(
+                "SELECT chunk_index, storage_version, market_content_key, "
+                "start_bar_index, end_bar_index, bar_count, logical_content_digest, "
+                "logical_content_byte_length, logical_payload_digest, "
+                "logical_payload_byte_length, content_digest, content_byte_length, "
+                "payload_digest, payload_byte_length, payload_blob "
+                "FROM studio_research_trial_artifact_shared_chunks "
+                f"WHERE artifact_id = ? AND chunk_index IN ({placeholders}) "
+                "ORDER BY chunk_index",
+                (expected_artifact_id, *range(first_chunk, last_chunk + 1)),
+            ).fetchall()
+            if len(rows) != len(selected_descriptors):
+                raise ResultArtifactIntegrityError(
+                    "a shared exact-bar chunk is missing"
+                )
+            selected_bars: list[dict[str, Any]] = []
+            for row, descriptor in zip(rows, selected_descriptors, strict=True):
+                (
+                    chunk_index,
+                    storage_version,
+                    market_content_key,
+                    chunk_start,
+                    chunk_end,
+                    chunk_bar_count,
+                    logical_content_digest,
+                    logical_content_byte_length,
+                    logical_payload_digest,
+                    logical_payload_byte_length,
+                    content_digest,
+                    content_byte_length,
+                    payload_digest,
+                    payload_byte_length,
+                    payload_blob,
+                ) = row
+                trial_values = {
+                    "storage_version": str(storage_version),
+                    "chunk_index": int(chunk_index),
+                    "market_content_key": str(market_content_key),
+                    "start_bar_index": int(chunk_start),
+                    "end_bar_index": int(chunk_end),
+                    "bar_count": int(chunk_bar_count),
+                    "logical_content_digest": str(logical_content_digest),
+                    "logical_content_byte_length": int(logical_content_byte_length),
+                    "logical_payload_digest": str(logical_payload_digest),
+                    "logical_payload_byte_length": int(logical_payload_byte_length),
+                    "content_digest": str(content_digest),
+                    "content_byte_length": int(content_byte_length),
+                    "payload_digest": str(payload_digest),
+                    "payload_byte_length": int(payload_byte_length),
+                    "payload_blob": bytes(payload_blob),
+                }
+                expected_trial_metadata = {
+                    "chunk_index": descriptor["chunk_index"],
+                    "start_bar_index": descriptor["start_bar_index"],
+                    "end_bar_index": descriptor["end_bar_index"],
+                    "bar_count": descriptor["bar_count"],
+                    "logical_content_digest": descriptor["content_digest"],
+                    "logical_content_byte_length": descriptor["content_byte_length"],
+                    "logical_payload_digest": descriptor["payload_digest"],
+                    "logical_payload_byte_length": descriptor["payload_byte_length"],
+                }
+                if any(
+                    trial_values.get(key) != value
+                    for key, value in expected_trial_metadata.items()
+                ):
+                    raise ResultArtifactIntegrityError(
+                        "shared exact-bar chunk metadata disagrees with its manifest: "
+                        f"{chunk_index}"
+                    )
+                market_chunk = self._read_shared_market_bar_chunk(
+                    trial_values["market_content_key"],
+                    dataset_identity=dataset_identity,
+                    range_identity=range_identity,
+                )
+                selected_bars.extend(
+                    expand_shared_exact_bar_chunk(
+                        market_chunk,
+                        trial_values,
+                        descriptor,
+                        dataset_identity=dataset_identity,
+                        range_identity=range_identity,
+                    )
+                )
+            local_start = start_bar_index - int(
+                selected_descriptors[0]["start_bar_index"]
+            )
+            local_end = end_bar_index - int(
+                selected_descriptors[0]["start_bar_index"]
+            )
+            selected_bars = selected_bars[local_start : local_end + 1]
+            if len(selected_bars) != end_bar_index - start_bar_index + 1 or any(
+                bar.get("bar_index") != start_bar_index + offset
+                for offset, bar in enumerate(selected_bars)
+            ):
+                raise ResultArtifactIntegrityError(
+                    "shared exact bars are not contiguous at the requested range"
+                )
+            return selected_bars
+
+        if schema_version != RESULT_ARTIFACT_SCHEMA:
+            raise ResultArtifactIntegrityError(
+                f"unsupported immutable artifact schema: {schema_version}"
+            )
+        actual_chunk_count = self._connection.execute(
+            "SELECT COUNT(*) FROM studio_research_trial_artifact_exact_chunks "
+            "WHERE artifact_id = ?",
+            (expected_artifact_id,),
+        ).fetchone()[0]
+        shared_chunk_count = self._connection.execute(
+            "SELECT COUNT(*) FROM studio_research_trial_artifact_shared_chunks "
+            "WHERE artifact_id = ?",
+            (expected_artifact_id,),
+        ).fetchone()[0]
+        if (
+            int(actual_chunk_count) != expected_chunk_count
+            or int(shared_chunk_count) != 0
+        ):
+            raise ResultArtifactIntegrityError(
+                "exact bar chunk rows do not match the immutable source manifest"
             )
         placeholders = ",".join("?" for _ in range(first_chunk, last_chunk + 1))
         rows = self._connection.execute(
@@ -6725,7 +7230,7 @@ class SqliteStudioRunStore:
             ),
             params,
         ).fetchone()[0]
-        exact_bar_chunks = self._connection.execute(
+        inline_exact_bar_chunks = self._connection.execute(
             "SELECT COALESCE(SUM(length(payload_blob)), 0) "
             "FROM studio_research_trial_artifact_exact_chunks "
             + (
@@ -6734,6 +7239,29 @@ class SqliteStudioRunStore:
                 if job_id is not None
                 else ""
             ),
+            params,
+        ).fetchone()[0]
+        shared_trial_value_chunks = self._connection.execute(
+            "SELECT COALESCE(SUM(length(payload_blob)), 0) "
+            "FROM studio_research_trial_artifact_shared_chunks "
+            + (
+                " WHERE artifact_id IN (SELECT DISTINCT artifact_id "
+                "FROM studio_research_trial_artifact_bindings WHERE job_id = ?)"
+                if job_id is not None
+                else ""
+            ),
+            params,
+        ).fetchone()[0]
+        shared_market_bar_chunks = self._connection.execute(
+            "SELECT COALESCE(SUM(length(m.payload_blob)), 0) "
+            "FROM studio_research_shared_market_bar_chunks AS m "
+            "WHERE m.content_key IN ("
+            "SELECT DISTINCT c.market_content_key "
+            "FROM studio_research_trial_artifact_shared_chunks AS c "
+            "JOIN studio_research_trial_artifact_bindings AS b "
+            "ON b.artifact_id = c.artifact_id"
+            + (" WHERE b.job_id = ?" if job_id is not None else "")
+            + ")",
             params,
         ).fetchone()[0]
         legacy_source = self._connection.execute(
@@ -6789,12 +7317,21 @@ class SqliteStudioRunStore:
                         )
                         for row in values
                     )
+        exact_bar_chunk_bytes = (
+            int(inline_exact_bar_chunks or 0)
+            + int(shared_trial_value_chunks or 0)
+            + int(shared_market_bar_chunks or 0)
+        )
         return {
             "database": str(self.database),
             "job_row_bytes": int(job_row or 0),
             "summary_bytes": int(summary or 0),
             "trial_ledger_bytes": int(trial_ledger or 0),
-            "detailed_artifact_bytes": int(detailed or 0) + int(exact_bar_chunks or 0),
+            "detailed_artifact_bytes": int(detailed or 0) + exact_bar_chunk_bytes,
+            "exact_bar_chunk_bytes": exact_bar_chunk_bytes,
+            "inline_exact_bar_chunk_bytes": int(inline_exact_bar_chunks or 0),
+            "shared_trial_value_chunk_bytes": int(shared_trial_value_chunks or 0),
+            "shared_market_bar_chunk_bytes": int(shared_market_bar_chunks or 0),
             "preserved_legacy_source_bytes": int(legacy_source or 0),
             "index_bytes": int(index or 0),
         }

@@ -26,6 +26,7 @@ from backend.research_grid_trade_evidence import (
 )
 
 RESULT_ARTIFACT_SCHEMA = "research-trial-artifact/v1"
+SHARED_MARKET_RESULT_ARTIFACT_SCHEMA = "research-trial-artifact/shared-market-bars-v2"
 # A legacy embedded result can predate the typed evidence envelope entirely.
 # Migration may add this marker to the new immutable projection, but the exact
 # source JSON remains preserved in the legacy payload table and the marker
@@ -1158,7 +1159,10 @@ def verify_artifact_record(
                 f"{record.get('artifact_id')}"
             )
     if (
-        record.get("schema_version") != RESULT_ARTIFACT_SCHEMA
+        record.get("schema_version")
+        not in {RESULT_ARTIFACT_SCHEMA, SHARED_MARKET_RESULT_ARTIFACT_SCHEMA}
+        or record.get("schema_version") == SHARED_MARKET_RESULT_ARTIFACT_SCHEMA
+        and record.get("storage_schema_version") != "shared-market-bars/v1"
         or not isinstance(record.get("artifact_id"), str)
         or not isinstance(record.get("result_id"), str)
         or not isinstance(record.get("result_digest"), str)
