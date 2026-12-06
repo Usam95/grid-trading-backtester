@@ -58,8 +58,11 @@ const DURABLE_JOB_SUMMARY_PATH = "durable-jobs/summary";
 function detailMessage(detail: unknown, fallback: string): string {
   if (typeof detail === "string" && detail.trim()) return detail;
   if (detail && typeof detail === "object" && !Array.isArray(detail)) {
-    const value = detail as { message?: unknown; errors?: unknown };
+    const value = detail as { message?: unknown; errors?: unknown; guidance?: unknown };
     const heading = typeof value.message === "string" ? value.message : fallback;
+    const guidance = typeof value.guidance === "string" && value.guidance.trim()
+      ? value.guidance.trim()
+      : undefined;
     if (Array.isArray(value.errors)) {
       const errors = value.errors
         .map((item) => {
@@ -69,9 +72,10 @@ function detailMessage(detail: unknown, fallback: string): string {
           return `${typeof issue.field === "string" ? `${issue.field}: ` : ""}${issue.message}`;
         })
         .filter((item): item is string => Boolean(item));
-      return errors.length ? `${heading}: ${errors.join("; ")}` : heading;
+      const summary = errors.length ? `${heading}: ${errors.join("; ")}` : heading;
+      return guidance ? `${summary} ${guidance}` : summary;
     }
-    return heading;
+    return guidance ? `${heading} ${guidance}` : heading;
   }
   if (Array.isArray(detail)) {
     const parts = detail

@@ -9,6 +9,7 @@ parameter-search execution modes.
 from __future__ import annotations
 
 import copy
+import logging
 import time
 import threading
 from contextlib import contextmanager
@@ -97,6 +98,7 @@ ACTIVE_SEARCH_STATUSES = frozenset({"QUEUED", "RUNNING", "RESUMABLE"})
 TERMINAL_SEARCH_STATUSES = frozenset({"COMPLETED", "CANCELLED", "FAILED"})
 _CREATION_LOCK = threading.Lock()
 CANCEL_STATUS_POLL_INTERVAL_SECONDS = 0.25
+logger = logging.getLogger(__name__)
 
 
 class ResearchSearchServiceError(ValueError):
@@ -1235,6 +1237,12 @@ class ResearchSearchApplicationService:
                     )
                 completed_results += 1
             elif result.status == "FAILED":
+                logger.error(
+                    "Research Search trial failed (job=%s, ordinal=%s): %s",
+                    job_id,
+                    result.ordinal,
+                    result.error or "process worker failed",
+                )
                 timing = ResearchTimingRecorder(
                     elapsed_scope_id=("process_worker_plus_post_receipt_coordinator/v1")
                 )
@@ -1825,6 +1833,11 @@ class ResearchSearchApplicationService:
             except ResearchSearchIdentityMismatch:
                 raise
             except Exception as exc:  # preserve each failed trial outcome
+                logger.exception(
+                    "Research Search trial failed (job=%s, ordinal=%s)",
+                    job_id,
+                    planned.ordinal,
+                )
                 failure_diagnostics = timing.finalize(
                     status="FAILED",
                     worker_elapsed_seconds=time.perf_counter() - trial_started,
@@ -3036,6 +3049,7 @@ class ResearchSearchApplicationService:
                     )
                 store.finalize_research_search_job(job_id, worker_id=worker_id)
         except Exception as exc:  # noqa: BLE001
+            logger.exception("Research Search worker attempt failed (job=%s)", job_id)
             discard_staged_job_staging(
                 database.parent / ".research-search-staging", job_id=job_id
             )

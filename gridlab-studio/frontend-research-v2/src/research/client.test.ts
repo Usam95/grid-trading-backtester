@@ -87,6 +87,29 @@ describe("FastApiResearchProjectClient search capability errors", () => {
     expect(error).toBeInstanceOf(ProjectError);
     expect((error as ProjectError).kind).toBe("not_found");
   });
+
+  it("surfaces safe retry guidance from a typed Research API error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({
+        detail: {
+          code: "research_temporarily_unavailable",
+          message: "Research is temporarily unavailable.",
+          retryable: true,
+          guidance: "Retry shortly and refresh jobs before resubmitting.",
+        },
+      }), { status: 503 })),
+    );
+
+    const error = await new FastApiResearchProjectClient()
+      .getSearchJob("project-152", "search-152")
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(ProjectError);
+    expect((error as ProjectError).message).toContain("Research is temporarily unavailable.");
+    expect((error as ProjectError).message).toContain("refresh jobs before resubmitting");
+    expect((error as ProjectError).message).not.toContain("private database path");
+  });
 });
 
 describe("FastApiResearchProjectClient results workspace", () => {
