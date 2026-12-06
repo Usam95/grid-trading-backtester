@@ -20064,6 +20064,12 @@
             "title": "Activity State",
             "type": "string"
           },
+          "attempt_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Attempt Count",
+            "type": "integer"
+          },
           "attempted_trials": {
             "default": 0,
             "minimum": 0.0,
@@ -20248,6 +20254,21 @@
             "title": "Failed Trials",
             "type": "integer"
           },
+          "failure_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "permanent",
+                  "transient"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Kind"
+          },
           "finalist_identities": {
             "items": {
               "type": "string"
@@ -20299,6 +20320,12 @@
               }
             ],
             "title": "Last Activity At"
+          },
+          "max_attempts": {
+            "default": 3,
+            "minimum": 1.0,
+            "title": "Max Attempts",
+            "type": "integer"
           },
           "memory_high_water_bytes": {
             "default": 0,

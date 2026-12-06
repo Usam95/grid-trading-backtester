@@ -77,6 +77,7 @@ from backend.schemas import (
     ResearchConfigurationRecord,
     ResearchDataSelection,
     ResearchProject,
+    ResearchSearchFailureKind,
     ResearchSearchJob,
     ResearchSearchRequest,
     ResearchSearchTrial,
@@ -101,13 +102,28 @@ CANCEL_STATUS_POLL_INTERVAL_SECONDS = 0.25
 class ResearchSearchServiceError(ValueError):
     """A bounded plan/admission failure suitable for an HTTP 400 response."""
 
+    failure_kind: ResearchSearchFailureKind = "permanent"
+
+
+class ResearchSearchTransientServiceError(ResearchSearchServiceError):
+    """A worker-side failure that may succeed on a bounded retry."""
+
+    failure_kind: ResearchSearchFailureKind = "transient"
+
 
 class ResearchSearchIdentityMismatch(ResearchSearchServiceError):
     """The canonical engine did not execute the identity that was planned."""
 
 
-class ResearchSearchProgressError(ResearchSearchServiceError):
+class ResearchSearchProgressError(ResearchSearchTransientServiceError):
     """The worker could not persist progress while it owned a replay."""
+
+
+def _search_failure_kind(exc: Exception) -> ResearchSearchFailureKind:
+    """Classify retryability from error type; unknown worker errors are transient."""
+    if isinstance(exc, ResearchSearchServiceError):
+        return exc.failure_kind
+    return "transient"
 
 
 class _CancellationStatusPoller:
@@ -3032,11 +3048,13 @@ class ResearchSearchApplicationService:
                         job_id, worker_id=worker_id, cancelled=True
                     )
                     return
-                terminal_failure = any(
-                    marker in str(exc).lower()
-                    for marker in ("identity", "reviewed plan", "benchmark admission")
+                failure_kind = _search_failure_kind(exc)
+                status = (
+                    "FAILED"
+                    if failure_kind == "permanent"
+                    or current.attempt_count >= current.max_attempts
+                    else "RESUMABLE"
                 )
-                status = "FAILED" if terminal_failure else "RESUMABLE"
                 try:
                     store.transition_research_search_job(
                         job_id,
@@ -3046,6 +3064,7 @@ class ResearchSearchApplicationService:
                             "phase": "FAILED",
                             "checkpoint": "search-failure",
                             "error": f"{type(exc).__name__}: {exc}",
+                            "failure_kind": failure_kind,
                             "winner_eligible": False,
                             "worker_id": None,
                             "claimed_at": None,

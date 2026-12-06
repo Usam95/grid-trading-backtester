@@ -34,6 +34,8 @@ from backend.schemas import (
     ResearchDurableJobSummaryResponse,
     ResearchSearchJob,
     ResearchSearchJobLifecycle,
+    RESEARCH_SEARCH_MAX_ATTEMPTS,
+    ResearchSearchFailureKind,
     ResearchSearchTrial,
     ResearchSearchTerminalSummary,
     ResearchSearchWorkerHistoryEntry,
@@ -1634,6 +1636,12 @@ class SqliteStudioRunStore:
             "reused_trials": job.reused_trials,
             "cache_diagnostics": dict(job.cache_diagnostics),
             "diagnostics": dict(job.diagnostics),
+            "attempt_count": max(
+                job.attempt_count,
+                1 if job.status in {"RUNNING", "RESUMABLE"} else 0,
+            ),
+            "max_attempts": job.max_attempts,
+            "failure_kind": job.failure_kind,
         }
 
     @staticmethod
@@ -1700,6 +1708,12 @@ class SqliteStudioRunStore:
             winner_eligible=job.winner_eligible,
             worker_id=job.worker_id,
             claimed_at=job.claimed_at,
+            attempt_count=max(
+                job.attempt_count,
+                1 if job.status in {"RUNNING", "RESUMABLE"} else 0,
+            ),
+            max_attempts=job.max_attempts,
+            failure_kind=job.failure_kind,
             terminal_summary=(
                 ResearchSearchTerminalSummary.model_validate(terminal_summary)
                 if terminal_summary
@@ -1789,6 +1803,28 @@ class SqliteStudioRunStore:
             winner_eligible=bool(values["winner_eligible"]),
             worker_id=values["worker_id"],
             claimed_at=cls._lifecycle_datetime(values["claimed_at"]),
+            attempt_count=max(
+                0,
+                int(
+                    metadata.get(
+                        "attempt_count",
+                        1 if values["status"] in {"RUNNING", "RESUMABLE"} else 0,
+                    )
+                ),
+            ),
+            max_attempts=max(
+                1,
+                int(
+                    metadata.get(
+                        "max_attempts", RESEARCH_SEARCH_MAX_ATTEMPTS
+                    )
+                ),
+            ),
+            failure_kind=(
+                metadata.get("failure_kind")
+                if metadata.get("failure_kind") in {"permanent", "transient"}
+                else None
+            ),
             terminal_summary=terminal_summary,
             metadata=metadata,
         )
@@ -1883,7 +1919,12 @@ class SqliteStudioRunStore:
                 separators=(",", ":"),
             ),
             "metadata_json": json.dumps(
-                lifecycle.metadata,
+                {
+                    **lifecycle.metadata,
+                    "attempt_count": lifecycle.attempt_count,
+                    "max_attempts": lifecycle.max_attempts,
+                    "failure_kind": lifecycle.failure_kind,
+                },
                 default=_exact_json_default,
                 separators=(",", ":"),
             ),
@@ -1946,6 +1987,9 @@ class SqliteStudioRunStore:
                 "winner_eligible": lifecycle.winner_eligible,
                 "worker_id": lifecycle.worker_id,
                 "claimed_at": lifecycle.claimed_at,
+                "attempt_count": lifecycle.attempt_count,
+                "max_attempts": lifecycle.max_attempts,
+                "failure_kind": lifecycle.failure_kind,
             }
         )
 
@@ -6242,6 +6286,50 @@ class SqliteStudioRunStore:
             if summary is None:
                 self._connection.commit()
                 return None
+            if (
+                current.failure_kind == "permanent"
+                or current.attempt_count >= current.max_attempts
+            ):
+                failure_kind: ResearchSearchFailureKind = (
+                    current.failure_kind or "transient"
+                )
+                checkpoint = "search-attempt-limit-exhausted"
+                failed = current.model_copy(
+                    update={
+                        "status": "FAILED",
+                        "updated_at": now,
+                        "completed_at": now,
+                        "last_activity_at": now,
+                        "activity_state": "TERMINAL",
+                        "phase": "FAILED",
+                        "checkpoint": checkpoint,
+                        "error": current.error
+                        or "Search worker attempt budget exhausted before restart",
+                        "failure_kind": failure_kind,
+                        "worker_id": None,
+                        "claimed_at": None,
+                        "winner_eligible": False,
+                        "terminal_summary": ResearchSearchTerminalSummary(
+                            status="FAILED",
+                            phase="FAILED",
+                            checkpoint=checkpoint,
+                            attempted_trials=current.attempted_trials,
+                            completed_trials=current.completed_trials,
+                            failed_trials=current.failed_trials,
+                            planned_trials=current.planned_trials,
+                            invalid_trials=current.invalid_trials,
+                            duplicate_trials=current.duplicate_trials,
+                            rejected_trials=current.rejected_trials,
+                            winner_eligible=False,
+                        ),
+                    }
+                )
+                self._write_search_lifecycle_in_transaction(failed)
+                self._write_search_summary_in_transaction(
+                    self._merge_search_lifecycle(summary, failed)
+                )
+                self._connection.commit()
+                return None
             recovered_trials = [
                 trial.model_copy(
                     update={
@@ -6273,6 +6361,8 @@ class SqliteStudioRunStore:
                     "progress": max(current.progress, 5),
                     "error": None,
                     "checkpoint": "dependencies-verified",
+                    "attempt_count": current.attempt_count + 1,
+                    "failure_kind": None,
                 }
             )
             self._write_search_lifecycle_in_transaction(claimed)

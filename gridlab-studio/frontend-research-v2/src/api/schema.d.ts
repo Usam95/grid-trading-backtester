@@ -8702,6 +8702,11 @@ export interface components {
              */
             activity_state: "QUEUED" | "ACTIVE" | "SLOW" | "STALE" | "RESUMABLE" | "TERMINAL";
             /**
+             * Attempt Count
+             * @default 0
+             */
+            attempt_count: number;
+            /**
              * Attempted Trials
              * @default 0
              */
@@ -8782,6 +8787,8 @@ export interface components {
              * @default 0
              */
             failed_trials: number;
+            /** Failure Kind */
+            failure_kind?: ("permanent" | "transient") | null;
             /** Finalist Identities */
             finalist_identities?: string[];
             /** Finalist Ordinals */
@@ -8804,6 +8811,11 @@ export interface components {
             invalid_trials: number;
             /** Last Activity At */
             last_activity_at?: string | null;
+            /**
+             * Max Attempts
+             * @default 3
+             */
+            max_attempts: number;
             /**
              * Memory High Water Bytes
              * @default 0

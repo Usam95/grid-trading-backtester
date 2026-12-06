@@ -1171,6 +1171,10 @@ class ResearchSearchIdentity(_Block):
     cache_key: str
 
 
+ResearchSearchFailureKind = Literal["permanent", "transient"]
+RESEARCH_SEARCH_MAX_ATTEMPTS = 3
+
+
 class ResearchSearchJob(_Block):
     id: str
     status: Literal[
@@ -1249,6 +1253,9 @@ class ResearchSearchJob(_Block):
     # it.
     worker_id: Optional[str] = None
     claimed_at: Optional[datetime] = None
+    attempt_count: int = Field(default=0, ge=0)
+    max_attempts: int = Field(default=RESEARCH_SEARCH_MAX_ATTEMPTS, ge=1)
+    failure_kind: Optional[ResearchSearchFailureKind] = None
     capacity: Optional[StudioJobCapacity] = None
 
 
@@ -1339,6 +1346,9 @@ class ResearchSearchJobLifecycle(_Block):
     winner_eligible: bool = False
     worker_id: Optional[str] = None
     claimed_at: Optional[datetime] = None
+    attempt_count: int = Field(default=0, ge=0)
+    max_attempts: int = Field(default=RESEARCH_SEARCH_MAX_ATTEMPTS, ge=1)
+    failure_kind: Optional[ResearchSearchFailureKind] = None
     terminal_summary: Optional[ResearchSearchTerminalSummary] = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 

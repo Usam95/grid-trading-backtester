@@ -222,6 +222,96 @@ def test_stale_claim_can_resume_without_reviving_cancellation(tmp_path: Path) ->
         assert reclaimed.worker_id == "restart"
 
 
+def test_search_worker_uses_typed_failures_and_persisted_retry_limit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database, job = _job(tmp_path)
+    job = job.model_copy(update={"max_attempts": 2})
+    with SqliteStudioRunStore(database) as store:
+        store.save_research_search_job(job)
+
+    def transient_identity_failure(_project_id, _store):
+        raise OSError("identity service temporarily unavailable")
+
+    monkeypatch.setattr(service_module, "_dependencies", transient_identity_failure)
+    for attempt in range(1, 3):
+        service_module.execute_research_search_job(job.id, database)
+        # A new store instance simulates the worker's next process/restart.
+        with SqliteStudioRunStore(database) as store:
+            recovered = store.get_research_search_job(job.id)
+        assert recovered is not None
+        assert recovered.attempt_count == attempt
+        assert recovered.max_attempts == 2
+        assert recovered.failure_kind == "transient"
+        assert recovered.status == ("FAILED" if attempt == 2 else "RESUMABLE")
+
+    # Once the persisted budget is exhausted, another restart cannot dispatch.
+    service_module.execute_research_search_job(job.id, database)
+    with SqliteStudioRunStore(database) as store:
+        exhausted = store.get_research_search_job(job.id)
+        assert store.claim_research_search_job(job.id, worker_id="late-restart") is None
+    assert exhausted is not None and exhausted.attempt_count == 2
+    assert exhausted.max_attempts == 2
+    assert exhausted.status == "FAILED"
+
+
+def test_restart_seals_stale_search_job_after_last_allowed_attempt(
+    tmp_path: Path,
+) -> None:
+    database, job = _job(tmp_path)
+    stale = job.model_copy(
+        update={
+            "status": "RUNNING",
+            "attempt_count": 3,
+            "max_attempts": 3,
+            "failure_kind": "transient",
+            "worker_id": "last-worker",
+            "claimed_at": datetime.now(timezone.utc) - timedelta(hours=1),
+        }
+    )
+    with SqliteStudioRunStore(database) as store:
+        store.save_research_search_job(stale)
+
+    with SqliteStudioRunStore(database) as store:
+        assert store.claim_research_search_job(job.id, worker_id="restart") is None
+        failed = store.get_research_search_job(job.id)
+
+    assert failed is not None
+    assert failed.status == "FAILED"
+    assert failed.attempt_count == failed.max_attempts == 3
+    assert failed.failure_kind == "transient"
+
+
+def test_typed_permanent_search_failure_is_terminal_without_message_matching(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database, job = _job(tmp_path)
+
+    def permanent_failure(_project_id, _store):
+        raise service_module.ResearchSearchServiceError("plan is no longer valid")
+
+    monkeypatch.setattr(service_module, "_dependencies", permanent_failure)
+    service_module.execute_research_search_job(job.id, database)
+    with SqliteStudioRunStore(database) as store:
+        failed = store.get_research_search_job(job.id)
+
+    assert failed is not None
+    assert failed.status == "FAILED"
+    assert failed.failure_kind == "permanent"
+    assert failed.attempt_count == 1
+
+
+def test_search_retry_contract_exposes_bounded_typed_failure_fields() -> None:
+    fields = app.openapi()["components"]["schemas"]["ResearchSearchJob"][
+        "properties"
+    ]
+    assert fields["attempt_count"]["minimum"] == 0
+    assert fields["max_attempts"]["minimum"] == 1
+    failure_variants = fields["failure_kind"]["anyOf"]
+    assert {"enum": ["permanent", "transient"], "type": "string"} in failure_variants
+    assert {"type": "null"} in failure_variants
+
+
 def test_service_cancellation_during_engine_preserves_attempt_and_stops_next_trial(tmp_path: Path, monkeypatch) -> None:
     # Capacity is independently checked by the E2E profile; this test injects
     # an explicit bounded admission so it can focus on cancellation lifecycle.
