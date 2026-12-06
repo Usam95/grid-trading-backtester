@@ -206,6 +206,26 @@ describe("FastApiResearchProjectClient results workspace", () => {
   });
 });
 
+describe("FastApiResearchProjectClient project resume cursor", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("persists the workflow cursor without sending a project revision", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await new FastApiResearchProjectClient().updateProjectResumeStep("project 148", "results");
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/studio/research/projects/project%20148/resume-step",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resume_step: "results" }),
+      },
+    );
+  });
+});
+
 describe("FastApiResearchProjectClient candidate decision workspace", () => {
   afterEach(() => vi.unstubAllGlobals());
 

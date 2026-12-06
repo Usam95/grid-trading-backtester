@@ -7,18 +7,11 @@ import {
   type ResearchProjectPort,
 } from "../research/port";
 import { benchmarkResultHref, projectHref, researchJobHref } from "../routing";
+import { isDurableResearchJobActive } from "../research/jobLifecycle";
 
 export type ConnectionState = "connecting" | "online" | "offline";
 
 type SummaryLoadState = "idle" | "loading" | "ready" | "stale" | "error" | "unsupported";
-
-const ACTIVE_JOB_STATES = new Set([
-  "QUEUED",
-  "RUNNING",
-  "RESUMABLE",
-  "CANCELLING",
-  "INTERRUPTED",
-]);
 
 const STATE_LABELS: Record<ResearchDurableJobSummary["state"], string> = {
   QUEUED: "Queued",
@@ -51,20 +44,51 @@ export function ProductHeader({
   const [summary, setSummary] = useState<ResearchDurableJobSummaryResponse>();
   const [loadState, setLoadState] = useState<SummaryLoadState>("idle");
   const summaryRef = useRef<ResearchDurableJobSummaryResponse | undefined>(undefined);
+  const projectGeneration = useRef(0);
+  const inFlightRequest = useRef<{ projectId: string; generation: number } | undefined>(undefined);
+  const currentProjectId = useRef(projectId);
+  currentProjectId.current = projectId;
 
   const refresh = useCallback(async () => {
     if (!projectId || !jobPort) return;
+    const requestedProjectId = projectId;
+    const generation = projectGeneration.current;
+    if (
+      inFlightRequest.current?.projectId === requestedProjectId &&
+      inFlightRequest.current.generation === generation
+    ) return;
+    const request = { projectId: requestedProjectId, generation };
+    inFlightRequest.current = request;
     try {
-      const next = await jobPort.loadDurableJobSummary(projectId);
+      const next = await jobPort.loadDurableJobSummary(requestedProjectId);
+      if (
+        generation !== projectGeneration.current ||
+        currentProjectId.current !== requestedProjectId
+      ) return;
+      if (
+        next.project_id !== requestedProjectId ||
+        next.jobs?.some((job) => job.project_id !== requestedProjectId)
+      ) {
+        setLoadState((current) => current === "ready" || Boolean(summaryRef.current) ? "stale" : "error");
+        return;
+      }
       summaryRef.current = next;
       setSummary(next);
       setLoadState("ready");
     } catch {
+      if (
+        generation !== projectGeneration.current ||
+        currentProjectId.current !== requestedProjectId
+      ) return;
       setLoadState((current) => current === "ready" || Boolean(summaryRef.current) ? "stale" : "error");
+    } finally {
+      if (inFlightRequest.current === request) inFlightRequest.current = undefined;
     }
   }, [jobPort, projectId]);
 
   useEffect(() => {
+    projectGeneration.current += 1;
+    inFlightRequest.current = undefined;
     summaryRef.current = undefined;
     setSummary(undefined);
     if (!projectId) {
@@ -78,14 +102,18 @@ export function ProductHeader({
     setLoadState("loading");
     void refresh();
     const timer = window.setInterval(() => { void refresh(); }, 3000);
-    return () => window.clearInterval(timer);
+    return () => {
+      projectGeneration.current += 1;
+      inFlightRequest.current = undefined;
+      window.clearInterval(timer);
+    };
   }, [jobPort, projectId, refresh]);
 
   const effectiveState: SummaryLoadState = (connection === "offline" || connection === "connecting") && summary
     ? "stale"
     : loadState;
   const jobs = summary?.jobs ?? [];
-  const activeCount = jobs.filter((job) => ACTIVE_JOB_STATES.has(job.state)).length;
+  const activeCount = jobs.filter(isDurableResearchJobActive).length;
   const summaryLabel = !projectId
     ? "Durable jobs · select a project"
     : effectiveState === "loading" && !summary
@@ -182,7 +210,7 @@ function DurableJobRow({ projectId, job }: { projectId: string; job: ResearchDur
     ? "Open benchmark result"
     : job.state === "COMPLETED" && job.family === "search"
       ? "Open Results"
-      : ACTIVE_JOB_STATES.has(job.state)
+      : isDurableResearchJobActive(job)
         ? "Reattach in Research"
         : "Review in Research";
   const familyLabel = job.family === "benchmark"

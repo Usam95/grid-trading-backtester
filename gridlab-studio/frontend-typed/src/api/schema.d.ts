@@ -992,11 +992,12 @@ export interface paths {
         head?: never;
         /**
          * Update Research Project
-         * @description Rename, transition, resume-mark, or re-reference a project.
+         * @description Update revisioned project inputs with an atomic revision check.
          *
          *     Concurrency is optimistic: a mismatched ``expected_revision`` is rejected
          *     with 409 rather than overwriting newer state, and an invalid lifecycle
-         *     transition is rejected with 400. Neither rejection mutates the record.
+         *     transition is rejected with 400. Workflow navigation uses the separate
+         *     resume-step route so it cannot make a binding write stale.
          */
         patch: operations["update_research_project_api_studio_research_projects__project_id__patch"];
         trace?: never;
@@ -1087,7 +1088,11 @@ export interface paths {
         put?: never;
         /**
          * Record Research Candidate Decision
-         * @description Record one backend-eligible candidate from the complete Search family.
+         * @description Record one eligible candidate from the exact completed project Search.
+         *
+         *     The manually managed project lifecycle is not a substitute for completed,
+         *     identity-bound Search evidence. The candidate view and atomic revalidation
+         *     below establish that the exact requested candidate remains eligible.
          */
         post: operations["record_research_candidate_decision_api_studio_research_projects__project_id__candidates_decision_post"];
         delete?: never;
@@ -1402,6 +1407,26 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/studio/research/projects/{project_id}/resume-step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Research Project Resume Step
+         * @description Persist the last visited workflow destination outside project revision.
+         */
+        patch: operations["update_research_project_resume_step_api_studio_research_projects__project_id__resume_step_patch"];
         trace?: never;
     };
     "/api/studio/research/projects/{project_id}/search/jobs": {
@@ -8129,6 +8154,17 @@ export interface components {
             search?: string | null;
         };
         /**
+         * ResearchProjectResumeStepRequest
+         * @description Update the workflow resume cursor without revising project inputs.
+         */
+        ResearchProjectResumeStepRequest: {
+            /**
+             * Resume Step
+             * @enum {string}
+             */
+            resume_step: "data" | "research" | "results" | "candidates";
+        };
+        /**
          * ResearchProjectUpdateRequest
          * @description Explicit typed mutation guarded by an optimistic concurrency token.
          *
@@ -12774,6 +12810,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchGridTradeSectionResponse"] | components["schemas"]["ResearchResultSectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_research_project_resume_step_api_studio_research_projects__project_id__resume_step_patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchProjectResumeStepRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchProject"];
                 };
             };
             /** @description Validation Error */

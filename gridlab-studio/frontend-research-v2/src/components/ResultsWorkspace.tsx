@@ -15,6 +15,7 @@ import type {
   QualificationTrack,
 } from "../research/port";
 import { ProjectError } from "../research/port";
+import { isTicket16CandidateEvidenceJobActive } from "../research/jobLifecycle";
 import { AuditRecordLink, EvidenceAuditRecords as ProjectedEvidenceAuditRecords } from "./CandidateEvidenceAudit";
 import {
   AttributionEvidence,
@@ -88,7 +89,7 @@ export function ResultsWorkspace({
   selection?: ResultSelectionRoute;
   section?: ResultSectionKey;
   auditRecordKey?: string;
-  onResultsAvailable?: () => void;
+  onResultsAvailable?: (projectId: string) => void;
 }) {
   const [catalogue, setCatalogue] = useState<ResearchResultsCatalogue>();
   const [selected, setSelected] = useState<ResearchSelectedResult>();
@@ -139,7 +140,7 @@ export function ResultsWorkspace({
       if (generation !== requestGeneration.current) return;
       setCatalogue(value);
       setSelected(undefined);
-      if (value.items?.length) onResultsAvailable?.();
+      if (value.items?.length) onResultsAvailable?.(project.id);
       setState("ready");
     } catch (reason) {
       if (generation !== requestGeneration.current) return;
@@ -176,7 +177,7 @@ export function ResultsWorkspace({
       }
       if (generation !== requestGeneration.current) return;
       setSelected(value);
-      onResultsAvailable?.();
+      onResultsAvailable?.(project.id);
       setState("ready");
     } catch (reason) {
       if (generation !== requestGeneration.current) return;
@@ -485,7 +486,7 @@ export function ResultsWorkspace({
 
   useEffect(() => {
     if (ticket16Busy || ticket16Loading) return;
-    if (displayedTicket16Job?.status !== "QUEUED" && displayedTicket16Job?.status !== "RUNNING" && displayedTicket16Job?.status !== "RESUMABLE") return;
+    if (!displayedTicket16Job || !isTicket16CandidateEvidenceJobActive(displayedTicket16Job.status)) return;
     const timer = window.setTimeout(() => setTicket16Reload((value) => value + 1), 4000);
     return () => window.clearTimeout(timer);
   }, [displayedTicket16Job?.status, displayedTicket16Job?.id, ticket16Busy, ticket16Loading, ticket16Reload]);
@@ -1421,7 +1422,7 @@ function Ticket16EvidenceJob({
   onCancel: () => void;
   onRefresh: () => void;
 }) {
-  const active = job?.status === "QUEUED" || job?.status === "RUNNING" || job?.status === "RESUMABLE";
+  const active = job !== undefined && isTicket16CandidateEvidenceJobActive(job.status);
   const action = !job || job.status === "FAILED" || job.status === "CANCELLED"
     ? "Run Ticket 16 walk-forward evidence"
     : job.status === "RESUMABLE" ? "Resume Ticket 16 job" : undefined;

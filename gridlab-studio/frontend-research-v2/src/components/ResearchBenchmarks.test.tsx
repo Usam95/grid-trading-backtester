@@ -57,6 +57,20 @@ function makePort(): ResearchBenchmarkPort {
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function jobForProject(id: string, jobId: string): ResearchBenchmarkJob {
+  return {
+    ...job,
+    id: jobId,
+    request: { ...job.request, project_id: id },
+  };
+}
+
 describe("ResearchBenchmarks", () => {
   it("renders backend definitions without unrelated historical evidence", async () => {
     const port = makePort();
@@ -93,5 +107,73 @@ describe("ResearchBenchmarks", () => {
       expect(port.getBenchmarkJob).toHaveBeenCalledWith("job-1", project.id);
       expect(port.cancelBenchmarkJob).toHaveBeenCalledWith("job-1", project.id);
     });
+  });
+
+  it("ignores benchmark catalogue and job results from a prior project", async () => {
+    const secondProject = { ...project, id: "project-2", name: "Second project" };
+    const firstCatalogue = deferred<ResearchBenchmarkCatalogue>();
+    const secondCatalogue = deferred<ResearchBenchmarkCatalogue>();
+    const port = makePort();
+    vi.mocked(port.loadBenchmarkCatalogue).mockImplementation((id) =>
+      id === project.id ? firstCatalogue.promise : secondCatalogue.promise,
+    );
+    vi.mocked(port.listBenchmarkJobs).mockResolvedValue([]);
+    const rendered = render(
+      <ResearchBenchmarks port={port} project={project} onProjectChange={vi.fn()} onContinue={vi.fn()} />,
+    );
+    rendered.rerender(
+      <ResearchBenchmarks port={port} project={secondProject} onProjectChange={vi.fn()} onContinue={vi.fn()} />,
+    );
+
+    secondCatalogue.resolve({
+      ...catalogue,
+      project: secondProject,
+      definitions: catalogue.definitions.map((item, index) => index === 0
+        ? { ...item, label: "Second project baseline" }
+        : item),
+    });
+    expect(await screen.findByLabelText("Second project baseline")).toBeTruthy();
+    firstCatalogue.resolve({
+      ...catalogue,
+      definitions: catalogue.definitions.map((item, index) => index === 0
+        ? { ...item, label: "First project baseline" }
+        : item),
+    });
+
+    await waitFor(() => expect(screen.getByLabelText("Second project baseline")).toBeTruthy());
+    expect(screen.queryByLabelText("First project baseline")).toBeNull();
+  });
+
+  it("keeps current-project jobs when an earlier project's refresh finishes late", async () => {
+    const secondProject = { ...project, id: "project-2", name: "Second project" };
+    const oldRefresh = deferred<ResearchBenchmarkJob[]>();
+    const port = makePort();
+    let firstProjectListCalls = 0;
+    vi.mocked(port.loadBenchmarkCatalogue).mockImplementation(async (id) => ({
+      ...catalogue,
+      project: id === project.id ? project : secondProject,
+    }));
+    vi.mocked(port.listBenchmarkJobs).mockImplementation(async (id) => {
+      if (id === project.id) {
+        firstProjectListCalls += 1;
+        return firstProjectListCalls === 1
+          ? [jobForProject(project.id, "job-first")]
+          : oldRefresh.promise;
+      }
+      return [jobForProject(secondProject.id, "job-second")];
+    });
+    const rendered = render(
+      <ResearchBenchmarks port={port} project={project} onProjectChange={vi.fn()} onContinue={vi.fn()} />,
+    );
+    expect(await screen.findByText(/job-first/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh jobs" }));
+    rendered.rerender(
+      <ResearchBenchmarks port={port} project={secondProject} onProjectChange={vi.fn()} onContinue={vi.fn()} />,
+    );
+    expect(await screen.findByText(/job-second/)).toBeTruthy();
+    oldRefresh.resolve([jobForProject(project.id, "job-first")]);
+
+    await waitFor(() => expect(screen.getByText(/job-second/)).toBeTruthy());
+    expect(screen.queryByText(/job-first/)).toBeNull();
   });
 });

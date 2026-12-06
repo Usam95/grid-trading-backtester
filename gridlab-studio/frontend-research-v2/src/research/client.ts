@@ -4,6 +4,7 @@ import {
   type ResearchProjectCreateRequest,
   type ResearchProjectPort,
   type ResearchProjectUpdateRequest,
+  type ResumeStep,
   type ResearchDataPort,
   type ResearchDataWorkspace,
   type ArchiveSyncJob,
@@ -201,6 +202,17 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
     });
+  }
+
+  updateProjectResumeStep(projectId: string, resumeStep: ResumeStep): Promise<ResearchProject> {
+    return requestJson<ResearchProject>(
+      `${PROJECTS_PATH}/${encodeURIComponent(projectId)}/resume-step`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resume_step: resumeStep }),
+      },
+    );
   }
 
   loadDataWorkspace(projectId: string, symbol?: string): Promise<ResearchDataWorkspace> {

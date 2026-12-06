@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { DestinationPanel } from "./DestinationPanel";
 import { CandidatesWorkspace } from "./CandidatesWorkspace";
@@ -19,6 +19,7 @@ import {
   isResearchConfigurationPort,
   isResearchResultsPort,
   isResearchCandidatesPort,
+  isResearchResultsCataloguePort,
 } from "../research/port";
 import { rememberLastProject } from "../research/storage";
 import { workflowState } from "../research/workflow";
@@ -32,6 +33,7 @@ import {
 } from "../routing";
 
 type LoadStatus = "loading" | "ready" | "not_found" | "offline" | "error";
+type ResultsAvailabilityStatus = "checking" | "available" | "empty" | "unknown";
 
 /**
  * The single-project workspace. It renders a backend-owned project across the
@@ -65,8 +67,46 @@ export function ProjectWorkspace({
   const [pendingState, setPendingState] = useState<LifecycleState | "">("");
   const [busy, setBusy] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
-  const [resultsAvailable, setResultsAvailable] = useState(false);
-  const markResultsAvailable = useCallback(() => setResultsAvailable(true), []);
+  const [resultsAvailability, setResultsAvailability] = useState<{
+    projectId: string;
+    status: ResultsAvailabilityStatus;
+  }>();
+  const currentProject = useRef(project);
+  currentProject.current = project;
+  const currentProjectId = useRef(projectId);
+  currentProjectId.current = projectId;
+  const resumeStepGeneration = useRef(0);
+  const resultsCataloguePort = isResearchResultsCataloguePort(port) ? port : undefined;
+
+  const markResultsAvailable = useCallback((projectId: string) => {
+    setResultsAvailability({ projectId, status: "available" });
+  }, []);
+
+  useEffect(() => {
+    let current = true;
+    setResultsAvailability({
+      projectId,
+      status: resultsCataloguePort ? "checking" : "unknown",
+    });
+    if (!resultsCataloguePort) return () => { current = false; };
+
+    void resultsCataloguePort.loadResultsCatalogue(projectId)
+      .then((catalogue) => {
+        if (!current) return;
+        if (catalogue.project_id !== projectId) {
+          setResultsAvailability({ projectId, status: "unknown" });
+          return;
+        }
+        setResultsAvailability({
+          projectId,
+          status: (catalogue.items ?? []).length > 0 ? "available" : "empty",
+        });
+      })
+      .catch(() => {
+        if (current) setResultsAvailability({ projectId, status: "unknown" });
+      });
+    return () => { current = false; };
+  }, [projectId, resultsCataloguePort]);
 
   const applyLoaded = useCallback((value: ResearchProject) => {
     setProject(value);
@@ -78,7 +118,6 @@ export function ProjectWorkspace({
   const load = useCallback(() => {
     setStatus("loading");
     setLoadError(undefined);
-    setResultsAvailable(false);
     port
       .getProject(projectId)
       .then(applyLoaded)
@@ -146,10 +185,35 @@ export function ProjectWorkspace({
   const goTo = useCallback(
     (next: WorkflowDestination) => {
       if (!project) return;
-      if (next !== project.resume_step) void mutate({ resume_step: next }, next);
-      else navigate(projectHref(project.id, next));
+      const projectId = project.id;
+      navigate(projectHref(projectId, next));
+      if (next === project.resume_step) return;
+
+      const generation = ++resumeStepGeneration.current;
+      setActionError(undefined);
+      void port.updateProjectResumeStep(projectId, next)
+        .then((updated) => {
+          if (
+            generation !== resumeStepGeneration.current ||
+            currentProjectId.current !== projectId ||
+            currentProject.current?.id !== projectId ||
+            updated.id !== projectId
+          ) return;
+          setProject((current) => current?.id === projectId && updated.revision >= current.revision
+            ? updated
+            : current);
+        })
+        .catch((reason: unknown) => {
+          if (
+            generation !== resumeStepGeneration.current ||
+            currentProjectId.current !== projectId ||
+            currentProject.current?.id !== projectId
+          ) return;
+          const message = reason instanceof Error ? reason.message : "The backend rejected the resume update.";
+          setActionError(`Could not save your last visited step. ${message}`);
+        });
     },
-    [project, mutate],
+    [port, project],
   );
 
   const openManage = useCallback(() => {
@@ -199,19 +263,40 @@ export function ProjectWorkspace({
   }
 
   const baseStates = workflowState(project);
-  const states = resultsAvailable
+  const availabilityStatus = resultsAvailability?.projectId === project.id
+    ? resultsAvailability.status
+    : "checking";
+  const resultsState = availabilityStatus === "available"
     ? {
-        ...baseStates,
-        results: {
-          ...baseStates.results,
-          label: "Results available",
-          detail: "Backend result records are available for this project.",
-          tone: "done" as const,
-          action: "Review results",
-          prerequisite: undefined,
-        },
+        ...baseStates.results,
+        label: "Results available",
+        detail: "Backend result records are available for this project.",
+        tone: "done" as const,
+        action: "Review results",
+        prerequisite: undefined,
       }
-    : baseStates;
+    : availabilityStatus === "empty"
+      ? {
+          ...baseStates.results,
+          label: "No experiments",
+          detail: "The backend Results catalogue contains no result records for this project.",
+          tone: "waiting" as const,
+          available: false,
+          action: "Go to Research",
+          prerequisite: "research" as const,
+        }
+      : {
+          ...baseStates.results,
+          label: availabilityStatus === "checking" ? "Checking Results" : "Results status unavailable",
+          detail: availabilityStatus === "checking"
+            ? "Checking the backend Results catalogue for this project."
+            : "The backend Results catalogue could not be checked; availability is unknown.",
+          tone: "waiting" as const,
+          available: false,
+          action: "Open Results",
+          prerequisite: undefined,
+        };
+  const states = { ...baseStates, results: resultsState };
   const activeDestination: WorkflowDestination = destination ?? project.resume_step;
 
   return (

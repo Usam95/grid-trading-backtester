@@ -10,6 +10,7 @@ import {
   type ResearchSearchPort,
   type ResearchSearchPreview,
 } from "../research/port";
+import { isResearchSearchJobActive } from "../research/jobLifecycle";
 
 type Mode = "selected_configuration" | "parameter_search";
 
@@ -125,7 +126,7 @@ export function ResearchExecution({
     };
     void poll();
     const interval = window.setInterval(() => {
-      if (jobsRef.current.some((job) => ["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"].includes(job.status))) void poll();
+      if (jobsRef.current.some((job) => isResearchSearchJobActive(job.status))) void poll();
     }, 2000);
     return () => {
       disposed = true;
@@ -360,8 +361,6 @@ function formatNestedFact(effective: Record<string, unknown>, path: string[]): s
   return current === undefined ? "Backend defaults" : JSON.stringify(current);
 }
 
-const ACTIVE_JOB_STATUSES = ["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"];
-
 function formatDuration(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds || 0));
   const hours = Math.floor(total / 3600);
@@ -443,7 +442,7 @@ function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job
       </div>
       {jobs.map((job) => {
         const plannedTrials = job.planned_trials || job.preview.generated_trial_count;
-        const active = ACTIVE_JOB_STATUSES.includes(job.status);
+        const active = isResearchSearchJobActive(job.status);
         const activityState = jobActivityState(job);
         const stale = activityState === "STALE";
         const executedTrials = job.executed_trials ?? job.completed_trials;

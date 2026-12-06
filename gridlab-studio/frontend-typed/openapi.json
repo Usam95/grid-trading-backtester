@@ -18410,6 +18410,26 @@
         "title": "ResearchProjectReferences",
         "type": "object"
       },
+      "ResearchProjectResumeStepRequest": {
+        "description": "Update the workflow resume cursor without revising project inputs.",
+        "properties": {
+          "resume_step": {
+            "enum": [
+              "data",
+              "research",
+              "results",
+              "candidates"
+            ],
+            "title": "Resume Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resume_step"
+        ],
+        "title": "ResearchProjectResumeStepRequest",
+        "type": "object"
+      },
       "ResearchProjectUpdateRequest": {
         "description": "Explicit typed mutation guarded by an optimistic concurrency token.\n\n``expected_revision`` must match the project's current revision or the\nmutation is rejected as stale, so two out-of-date browser views cannot\nsilently overwrite newer project state (last-write-wins is refused).",
         "properties": {
@@ -26496,7 +26516,7 @@
         "summary": "Get Research Project"
       },
       "patch": {
-        "description": "Rename, transition, resume-mark, or re-reference a project.\n\nConcurrency is optimistic: a mismatched ``expected_revision`` is rejected\nwith 409 rather than overwriting newer state, and an invalid lifecycle\ntransition is rejected with 400. Neither rejection mutates the record.",
+        "description": "Update revisioned project inputs with an atomic revision check.\n\nConcurrency is optimistic: a mismatched ``expected_revision`` is rejected\nwith 409 rather than overwriting newer state, and an invalid lifecycle\ntransition is rejected with 400. Workflow navigation uses the separate\nresume-step route so it cannot make a binding write stale.",
         "operationId": "update_research_project_api_studio_research_projects__project_id__patch",
         "parameters": [
           {
@@ -26863,7 +26883,7 @@
     },
     "/api/studio/research/projects/{project_id}/candidates/decision": {
       "post": {
-        "description": "Record one backend-eligible candidate from the complete Search family.",
+        "description": "Record one eligible candidate from the exact completed project Search.\n\nThe manually managed project lifecycle is not a substitute for completed,\nidentity-bound Search evidence. The candidate view and atomic revalidation\nbelow establish that the exact requested candidate remains eligible.",
         "operationId": "record_research_candidate_decision_api_studio_research_projects__project_id__candidates_decision_post",
         "parameters": [
           {
@@ -28276,6 +28296,72 @@
           }
         },
         "summary": "Get Research Selected Result Section"
+      }
+    },
+    "/api/studio/research/projects/{project_id}/resume-step": {
+      "patch": {
+        "description": "Persist the last visited workflow destination outside project revision.",
+        "operationId": "update_research_project_resume_step_api_studio_research_projects__project_id__resume_step_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchProjectResumeStepRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchProject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Research Project Resume Step"
       }
     },
     "/api/studio/research/projects/{project_id}/search/jobs": {

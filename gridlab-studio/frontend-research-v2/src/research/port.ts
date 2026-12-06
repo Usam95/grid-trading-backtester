@@ -143,6 +143,7 @@ export interface ResearchProjectPort {
     projectId: string,
     request: ResearchProjectUpdateRequest,
   ): Promise<ResearchProject>;
+  updateProjectResumeStep(projectId: string, resumeStep: ResumeStep): Promise<ResearchProject>;
 }
 
 /**
@@ -197,8 +198,12 @@ export interface ResearchJobVisibilityPort {
   loadDurableJobSummary(projectId: string): Promise<ResearchDurableJobSummaryResponse>;
 }
 
-export interface ResearchResultsPort {
+/** Small read seam for the backend-owned Results availability projection. */
+export interface ResearchResultsCataloguePort {
   loadResultsCatalogue(projectId: string): Promise<ResearchResultsCatalogue>;
+}
+
+export interface ResearchResultsPort extends ResearchResultsCataloguePort {
   getSelectedSearchResult(
     projectId: string,
     jobId: string,
@@ -312,6 +317,11 @@ export function isResearchSearchPort(port: ResearchProjectPort): port is Researc
 export function isResearchJobVisibilityPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchJobVisibilityPort {
   const candidate = port as Partial<ResearchJobVisibilityPort>;
   return typeof candidate.loadDurableJobSummary === "function";
+}
+
+export function isResearchResultsCataloguePort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchResultsCataloguePort {
+  const candidate = port as Partial<ResearchResultsCataloguePort>;
+  return typeof candidate.loadResultsCatalogue === "function";
 }
 
 export function isResearchResultsPort(port: ResearchProjectPort): port is ResearchProjectPort & ResearchResultsPort {

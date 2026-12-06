@@ -24,6 +24,7 @@ from backend.schemas import (
     Ticket16CandidateEvidenceJob,
     ResearchJob,
     ResearchProject,
+    ResearchProjectStep,
     ResearchDataSelection,
     ResearchConfigurationRecord,
     ResearchBenchmarkArtifact,
@@ -2757,9 +2758,13 @@ class SqliteStudioRunStore:
         self._connection.commit()
 
     def update_project_atomic(
-        self, project: ResearchProject, *, expected_revision: int
-    ) -> None:
-        """Replace a project only if its persisted revision still matches."""
+        self,
+        project: ResearchProject,
+        *,
+        expected_revision: int,
+        preserve_resume_step: bool = False,
+    ) -> ResearchProject:
+        """Replace project inputs under revision CAS, optionally retaining cursor."""
         if project.revision != expected_revision + 1:
             raise ValueError("updated project revision must advance exactly once")
 
@@ -2776,6 +2781,8 @@ class SqliteStudioRunStore:
                 raise ProjectRevisionConflictError(
                     expected_revision, current.revision
                 )
+            if preserve_resume_step:
+                project = project.model_copy(update={"resume_step": current.resume_step})
             cursor = self._connection.execute(
                 "UPDATE studio_research_projects "
                 "SET updated_at = ?, payload_json = ? WHERE project_id = ?",
@@ -2788,6 +2795,37 @@ class SqliteStudioRunStore:
             if cursor.rowcount != 1:
                 raise ProjectRevisionConflictError(expected_revision, 0)
             self._connection.commit()
+            return project
+        except Exception:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+            raise
+
+    def update_project_resume_step(
+        self, project_id: str, resume_step: ResearchProjectStep
+    ) -> ResearchProject | None:
+        """Persist navigation state without changing the project's revision."""
+        if not project_id:
+            raise ValueError("project_id is required")
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_projects WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+            if row is None:
+                self._connection.commit()
+                return None
+            current = ResearchProject.model_validate(json.loads(row[0]))
+            updated = current.model_copy(update={"resume_step": resume_step})
+            cursor = self._connection.execute(
+                "UPDATE studio_research_projects SET payload_json = ? WHERE project_id = ?",
+                (updated.model_dump_json(), project_id),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("project resume cursor update did not persist")
+            self._connection.commit()
+            return updated
         except Exception:
             if self._connection.in_transaction:
                 self._connection.rollback()

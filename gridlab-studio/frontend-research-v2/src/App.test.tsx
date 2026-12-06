@@ -7,6 +7,8 @@ import {
   type ResearchProject,
   type ResearchProjectCreateRequest,
   type ResearchProjectPort,
+  type ResearchResultsCatalogue,
+  type ResearchResultsCataloguePort,
   type ResearchProjectUpdateRequest,
 } from "./research/port";
 
@@ -23,7 +25,7 @@ const ALLOWED_TRANSITIONS: Record<string, ReadonlySet<string>> = {
 function fakeBackend() {
   const store = new Map<string, ResearchProject>();
   let counter = 0;
-  const port: ResearchProjectPort = {
+  const port: ResearchProjectPort & ResearchResultsCataloguePort = {
     async checkConnection() {
       return true;
     },
@@ -77,6 +79,23 @@ function fakeBackend() {
       };
       store.set(id, updated);
       return { ...updated };
+    },
+    async updateProjectResumeStep(id: string, resume_step: ResearchProject["resume_step"]) {
+      const project = store.get(id);
+      if (!project) throw new ProjectError("not_found", "Research project not found");
+      const updated = { ...project, resume_step };
+      store.set(id, updated);
+      return { ...updated };
+    },
+    async loadResultsCatalogue(id: string) {
+      const project = store.get(id);
+      if (!project) throw new ProjectError("not_found", "Research project not found");
+      return {
+        project_id: id,
+        project_revision: project.revision,
+        generated_at: project.updated_at,
+        items: [],
+      } as ResearchResultsCatalogue;
     },
   };
   return { store, port };
@@ -199,6 +218,32 @@ describe("Research Studio V2 shell", () => {
     await waitFor(() =>
       expect(within(nav).getByRole("link", { name: /Results/ }).getAttribute("aria-current")).toBe("page"),
     );
+  });
+
+  it("persists the last visited destination without advancing the project revision", async () => {
+    const { store, port } = fakeBackend();
+    const created = await port.createProject({ name: "Resume without churn" });
+    const updateCoreProject = vi.spyOn(port, "updateProject");
+    window.location.hash = `#/projects/${created.id}`;
+    const firstView = render(<App port={port} />);
+
+    const nav = await screen.findByRole("navigation", { name: "Research workflow" });
+    fireEvent.click(within(nav).getByRole("link", { name: /Research/ }));
+
+    await waitFor(() => {
+      expect(store.get(created.id)?.resume_step).toBe("research");
+      expect(store.get(created.id)?.revision).toBe(1);
+    });
+    expect(updateCoreProject).not.toHaveBeenCalled();
+    firstView.unmount();
+
+    window.location.hash = `#/projects/${created.id}`;
+    render(<App port={port} />);
+    const reopenedNav = await screen.findByRole("navigation", { name: "Research workflow" });
+    await waitFor(() => expect(
+      within(reopenedNav).getByRole("link", { name: /Research/ }).getAttribute("aria-current"),
+    ).toBe("page"));
+    expect(store.get(created.id)?.revision).toBe(1);
   });
 
   it("fails closed and surfaces the backend reason on an invalid transition", async () => {

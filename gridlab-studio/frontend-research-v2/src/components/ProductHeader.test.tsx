@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { ProductHeader } from "./ProductHeader";
@@ -59,6 +59,22 @@ function makePort(response: ResearchDurableJobSummaryResponse): ResearchProjectP
     loadDurableJobSummary: vi.fn(async () => response),
   } as unknown as ResearchProjectPort & ResearchJobVisibilityPort;
   return port;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function summaryForProject(
+  id: string,
+  jobs: ResearchDurableJobSummary[],
+): ResearchDurableJobSummaryResponse {
+  return {
+    ...summary(jobs.map((item) => ({ ...item, project_id: id }))),
+    project_id: id,
+  };
 }
 
 describe("ProductHeader durable research visibility", () => {
@@ -130,5 +146,60 @@ describe("ProductHeader durable research visibility", () => {
     fireEvent.click(screen.getByText("No durable research jobs"));
     expect(screen.getByText(/No durable benchmark or parameter-search jobs/)).toBeTruthy();
     expect(window.localStorage.length).toBe(0);
+  });
+
+  it("ignores a durable-job summary that resolves after switching projects", async () => {
+    const oldProjectId = "project-old";
+    const currentProjectId = "project-current";
+    const oldResponse = deferred<ResearchDurableJobSummaryResponse>();
+    const currentResponse = deferred<ResearchDurableJobSummaryResponse>();
+    const port = makePort(summary([]));
+    vi.mocked(port.loadDurableJobSummary).mockImplementation((id) =>
+      id === oldProjectId ? oldResponse.promise : currentResponse.promise,
+    );
+    const rendered = render(
+      <ProductHeader connection="online" port={port} projectId={oldProjectId} />,
+    );
+    rendered.rerender(
+      <ProductHeader connection="online" port={port} projectId={currentProjectId} />,
+    );
+
+    currentResponse.resolve(summaryForProject(currentProjectId, []));
+    expect(await screen.findByText("No durable research jobs")).toBeTruthy();
+    oldResponse.resolve(summaryForProject(oldProjectId, [
+      job("old-search", "search", "RUNNING", { project_id: oldProjectId }),
+    ]));
+
+    await waitFor(() => expect(screen.getByText("No durable research jobs")).toBeTruthy());
+    expect(screen.queryByText("Durable jobs · 1 active")).toBeNull();
+  });
+
+  it("accepts a slow summary response instead of invalidating it on the next poll", async () => {
+    vi.useFakeTimers();
+    const firstResponse = deferred<ResearchDurableJobSummaryResponse>();
+    const nextResponse = deferred<ResearchDurableJobSummaryResponse>();
+    const port = makePort(summary([]));
+    vi.mocked(port.loadDurableJobSummary)
+      .mockImplementationOnce(() => firstResponse.promise)
+      .mockImplementationOnce(() => nextResponse.promise);
+
+    try {
+      render(<ProductHeader connection="online" port={port} projectId={projectId} />);
+      expect(port.loadDurableJobSummary).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+
+      expect(port.loadDurableJobSummary).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        firstResponse.resolve(summaryForProject(projectId, []));
+        await firstResponse.promise;
+      });
+
+      expect(screen.getByText("No durable research jobs")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

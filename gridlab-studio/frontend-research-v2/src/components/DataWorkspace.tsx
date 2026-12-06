@@ -7,6 +7,7 @@ import type {
   ResearchDataWorkspace,
   ResearchProject,
 } from "../research/port";
+import { isArchiveSyncJobActive } from "../research/jobLifecycle";
 
 type DataRole = "descriptive" | "strict_replay";
 type LoadState = "loading" | "ready" | "error";
@@ -31,8 +32,6 @@ type AnalysisRequestIdentity = {
   start: string;
   end: string;
 };
-
-const ACTIVE_JOB_STATUSES = new Set(["QUEUED", "RUNNING", "CANCELLING"]);
 
 function inputDate(value: string): string {
   return value.slice(0, 16);
@@ -251,7 +250,7 @@ export function DataWorkspace({
       validDates,
   );
   const activeJob = currentWorkspace?.acquisitions.find(
-    (job) => (job.symbol === symbol || (job.scope === "all" && !job.symbol)) && ACTIVE_JOB_STATUSES.has(job.status),
+    (job) => (job.symbol === symbol || (job.scope === "all" && !job.symbol)) && isArchiveSyncJobActive(job.status),
   );
   const matchingJob = currentWorkspace?.acquisitions.find((job) => job.symbol === symbol || (job.scope === "all" && !job.symbol));
   const partitionChecksums = selectedDataset?.partition_checksums ?? [];

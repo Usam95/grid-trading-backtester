@@ -77,6 +77,7 @@ from backend.schemas import (
     ResearchJobRequest,
     ResearchProject,
     ResearchProjectCreateRequest,
+    ResearchProjectResumeStepRequest,
     ResearchProjectUpdateRequest,
     ResearchDataSelection,
     ResearchDataSelectionBindRequest,
@@ -2184,11 +2185,12 @@ def update_research_project(
     body: ResearchProjectUpdateRequest,
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchProject:
-    """Rename, transition, or resume-mark a project with an atomic revision check.
+    """Update revisioned project inputs with an atomic revision check.
 
     Concurrency is optimistic: a mismatched ``expected_revision`` is rejected
     with 409 rather than overwriting newer state, and an invalid lifecycle
-    transition is rejected with 400. Neither rejection mutates the record.
+    transition is rejected with 400. Workflow navigation uses the separate
+    resume-step route so it cannot make a binding write stale.
     """
     with _PROJECT_MUTATION_LOCK:
         project = store.get_project(project_id)
@@ -2231,8 +2233,10 @@ def update_research_project(
             updated = apply_project_update(
                 project, body, now=datetime.now(timezone.utc)
             )
-            store.update_project_atomic(
-                updated, expected_revision=body.expected_revision
+            updated = store.update_project_atomic(
+                updated,
+                expected_revision=body.expected_revision,
+                preserve_resume_step=body.resume_step is None,
             )
         except StaleProjectRevisionError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -2241,6 +2245,23 @@ def update_research_project(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     return updated
+
+
+@app.patch(
+    "/api/studio/research/projects/{project_id}/resume-step",
+    response_model=ResearchProject,
+)
+def update_research_project_resume_step(
+    project_id: str,
+    body: ResearchProjectResumeStepRequest,
+    store: SqliteStudioRunStore = Depends(studio_run_store),
+) -> ResearchProject:
+    """Persist the last visited workflow destination outside project revision."""
+    with _PROJECT_MUTATION_LOCK:
+        project = store.update_project_resume_step(project_id, body.resume_step)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Research project not found")
+    return project
 
 
 def _project_or_404(project_id: str, store: SqliteStudioRunStore) -> ResearchProject:

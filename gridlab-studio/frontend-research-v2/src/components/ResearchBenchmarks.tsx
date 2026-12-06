@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   ResearchBenchmarkArtifact,
@@ -10,23 +10,42 @@ import type {
   ResearchProject,
 } from "../research/port";
 import { ProjectError } from "../research/port";
+import { isResearchBenchmarkJobActive } from "../research/jobLifecycle";
 
-const ACTIVE_JOB_STATES = new Set(["QUEUED", "RUNNING", "RESUMABLE", "CANCELLING"]);
 const KIND_ORDER: ResearchBenchmarkKind[] = ["buy_and_hold", "fixed_grid", "legacy_price_drift"];
 
-export function ResearchBenchmarks({
-  port,
-  project,
-  onProjectChange,
-  onContinue,
-  focusJobId,
-}: {
+type ResearchBenchmarksProps = {
   port: ResearchBenchmarkPort;
   project: ResearchProject;
   onProjectChange: (project: ResearchProject) => void;
   onContinue: () => void;
   focusJobId?: string;
-}) {
+};
+
+export function ResearchBenchmarks(props: ResearchBenchmarksProps) {
+  const activeProjectId = useRef(props.project.id);
+  activeProjectId.current = props.project.id;
+  const isProjectCurrent = useCallback(
+    (projectId: string) => activeProjectId.current === projectId,
+    [],
+  );
+  return (
+    <ResearchBenchmarksWorkspace
+      key={props.project.id}
+      {...props}
+      isProjectCurrent={isProjectCurrent}
+    />
+  );
+}
+
+function ResearchBenchmarksWorkspace({
+  port,
+  project,
+  onProjectChange,
+  onContinue,
+  focusJobId,
+  isProjectCurrent,
+}: ResearchBenchmarksProps & { isProjectCurrent: (projectId: string) => boolean }) {
   const [catalogue, setCatalogue] = useState<ResearchBenchmarkCatalogue>();
   const [selectedKinds, setSelectedKinds] = useState<ResearchBenchmarkKind[]>([]);
   const [jobs, setJobs] = useState<ResearchBenchmarkJob[]>([]);
@@ -41,17 +60,26 @@ export function ResearchBenchmarks({
     () => jobs.filter((job) => job.request.project_id === project.id),
     [jobs, project.id],
   );
-  const activeJobs = projectJobs.filter((job) => ACTIVE_JOB_STATES.has(job.status));
+  const activeJobs = projectJobs.filter((job) => isResearchBenchmarkJobActive(job.status));
 
   const load = useCallback(async () => {
+    const requestedProjectId = project.id;
     setLoading(true);
     setError(undefined);
     try {
       const [nextCatalogue, nextJobs, nextComparison] = await Promise.all([
-        port.loadBenchmarkCatalogue(project.id),
-        port.listBenchmarkJobs(project.id),
-        port.compareBenchmarks(project.id),
+        port.loadBenchmarkCatalogue(requestedProjectId),
+        port.listBenchmarkJobs(requestedProjectId),
+        port.compareBenchmarks(requestedProjectId),
       ]);
+      if (!isProjectCurrent(requestedProjectId)) return;
+      if (
+        nextCatalogue.project.id !== requestedProjectId ||
+        nextJobs.some((job) => job.request.project_id !== requestedProjectId)
+      ) {
+        setError("The backend returned benchmark data for a different project. Refresh before continuing.");
+        return;
+      }
       setCatalogue(nextCatalogue);
       setJobs(nextJobs);
       setComparison(nextComparison);
@@ -66,25 +94,36 @@ export function ResearchBenchmarks({
         setMessage(`Reopened durable benchmark job ${focusJobId} from the persistent header.`);
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not load backend benchmark definitions.");
+      if (isProjectCurrent(requestedProjectId)) {
+        setError(reason instanceof Error ? reason.message : "Could not load backend benchmark definitions.");
+      }
     } finally {
-      setLoading(false);
+      if (isProjectCurrent(requestedProjectId)) setLoading(false);
     }
-  }, [focusJobId, port, project.id]);
+  }, [focusJobId, isProjectCurrent, port, project.id]);
 
   useEffect(() => { void load(); }, [load]);
 
   const refreshJobs = useCallback(async () => {
+    const requestedProjectId = project.id;
     setRefreshing(true);
     try {
-      setJobs(await port.listBenchmarkJobs(project.id));
+      const nextJobs = await port.listBenchmarkJobs(requestedProjectId);
+      if (!isProjectCurrent(requestedProjectId)) return;
+      if (nextJobs.some((job) => job.request.project_id !== requestedProjectId)) {
+        setError("The backend returned benchmark jobs for a different project. Refresh before continuing.");
+        return;
+      }
+      setJobs(nextJobs);
       setError(undefined);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not refresh benchmark jobs.");
+      if (isProjectCurrent(requestedProjectId)) {
+        setError(reason instanceof Error ? reason.message : "Could not refresh benchmark jobs.");
+      }
     } finally {
-      setRefreshing(false);
+      if (isProjectCurrent(requestedProjectId)) setRefreshing(false);
     }
-  }, [port]);
+  }, [isProjectCurrent, port, project.id]);
 
   useEffect(() => {
     if (activeJobs.length === 0) return undefined;
@@ -107,18 +146,27 @@ export function ResearchBenchmarks({
 
   const bind = async () => {
     if (selectedKinds.length === 0) return;
+    const requestedProjectId = project.id;
     setBusy(true);
     setError(undefined);
     setMessage(undefined);
     try {
       // This is intentionally the complete browser payload. The backend
       // resolves data, configuration, allocation, costs and all identities.
-      const response = await port.bindBenchmarks(project.id, {
+      const response = await port.bindBenchmarks(requestedProjectId, {
         expected_revision: project.revision,
         benchmarks: KIND_ORDER
           .filter((kind) => selectedKinds.includes(kind))
           .map((kind) => ({ kind, parameters: {} })),
       });
+      if (!isProjectCurrent(requestedProjectId)) return;
+      if (
+        response.project.id !== requestedProjectId ||
+        (response.jobs ?? []).some((job) => job.request.project_id !== requestedProjectId)
+      ) {
+        setError("The backend returned benchmark data for a different project. Refresh before continuing.");
+        return;
+      }
       onProjectChange(response.project);
       setJobs((current) => mergeJobs(current, response.jobs ?? []));
       setCatalogue((current) => current ? {
@@ -130,6 +178,7 @@ export function ResearchBenchmarks({
       setComparison(undefined);
       setMessage("Benchmark choices saved. Missing artifacts continue through the durable backend jobs below.");
     } catch (reason) {
+      if (!isProjectCurrent(requestedProjectId)) return;
       setError(
         reason instanceof ProjectError && reason.kind === "stale"
           ? `${reason.message}. Refresh the project and reapply the benchmark choices.`
@@ -137,27 +186,43 @@ export function ResearchBenchmarks({
       );
       if (reason instanceof ProjectError && reason.kind === "stale") void load();
     } finally {
-      setBusy(false);
+      if (isProjectCurrent(requestedProjectId)) setBusy(false);
     }
   };
 
   const reattach = async (jobId: string) => {
+    const requestedProjectId = project.id;
     try {
-      const job = await port.getBenchmarkJob(jobId, project.id);
+      const job = await port.getBenchmarkJob(jobId, requestedProjectId);
+      if (!isProjectCurrent(requestedProjectId)) return;
+      if (job.request.project_id !== requestedProjectId) {
+        setError("The backend returned a benchmark job for a different project.");
+        return;
+      }
       setJobs((current) => mergeJobs(current, [job]));
       setMessage(`Reattached to durable benchmark job ${job.id}.`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not reattach to this benchmark job.");
+      if (isProjectCurrent(requestedProjectId)) {
+        setError(reason instanceof Error ? reason.message : "Could not reattach to this benchmark job.");
+      }
     }
   };
 
   const cancel = async (jobId: string) => {
+    const requestedProjectId = project.id;
     try {
-      const job = await port.cancelBenchmarkJob(jobId, project.id);
+      const job = await port.cancelBenchmarkJob(jobId, requestedProjectId);
+      if (!isProjectCurrent(requestedProjectId)) return;
+      if (job.request.project_id !== requestedProjectId) {
+        setError("The backend returned a benchmark job for a different project.");
+        return;
+      }
       setJobs((current) => mergeJobs(current, [job]));
       setMessage(`Cancellation requested for benchmark job ${job.id}.`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not cancel this benchmark job.");
+      if (isProjectCurrent(requestedProjectId)) {
+        setError(reason instanceof Error ? reason.message : "Could not cancel this benchmark job.");
+      }
     }
   };
 
@@ -269,7 +334,7 @@ function BenchmarkDefinitionCard({ definition, checked, disabled, onToggle }: { 
 
 function BenchmarkJobRow({ job, onReattach, onCancel }: { job: ResearchBenchmarkJob; onReattach: () => void; onCancel: () => void }) {
   const label = job.request.kind.replaceAll("_", " ");
-  const terminal = !ACTIVE_JOB_STATES.has(job.status);
+  const terminal = !isResearchBenchmarkJobActive(job.status);
   return (
       <article id={`benchmark-job-${job.id}`} className="benchmark-job">
       <div className="benchmark-job__head"><strong>{label}</strong><span className="badge">{job.status}</span></div>

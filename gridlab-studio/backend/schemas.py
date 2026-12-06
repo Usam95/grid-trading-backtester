@@ -639,6 +639,12 @@ class ResearchProjectUpdateRequest(_Block):
         return self
 
 
+class ResearchProjectResumeStepRequest(_Block):
+    """Update the workflow resume cursor without revising project inputs."""
+
+    resume_step: ResearchProjectStep
+
+
 # --- Research data selection binding (Ticket 53) ----------------------------
 
 # A project role for a bound range. Descriptive-only ranges may be analysed but
