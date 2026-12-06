@@ -75,6 +75,7 @@ from backend.research_cache import (
     ImmutableCandle,
     PreparedMarketData,
     RESEARCH_CACHE,
+    estimate_market_cache_bytes,
     freeze_raw_market,
     preprocessing_identity,
     raw_market_identity,
@@ -986,19 +987,6 @@ def _prepared_market_data(
         interval=interval,
         repository_root=root,
     )
-    raw = RESEARCH_CACHE.get_raw(raw_key)
-    if raw is None:
-        snapshot, loaded = _load_snapshot(selection, repository_root)
-        RESEARCH_CACHE.record("archive_loads")
-        RESEARCH_CACHE.record("normalization_passes")
-        raw = freeze_raw_market(
-            raw_key,
-            snapshot,
-            loaded.as_list(),
-            symbol=symbol,
-        )
-        RESEARCH_CACHE.put_raw(raw)
-
     grid_block = getattr(execution_spec, "grid", None)
     if isinstance(grid_block, dict):
         regime = grid_block.get("regime")
@@ -1023,6 +1011,19 @@ def _prepared_market_data(
     prepared = RESEARCH_CACHE.get_indicators(prepared_key)
     if prepared is not None:
         return prepared
+
+    raw = RESEARCH_CACHE.get_raw(raw_key)
+    if raw is None:
+        snapshot, loaded = _load_snapshot(selection, repository_root)
+        RESEARCH_CACHE.record("archive_loads")
+        RESEARCH_CACHE.record("normalization_passes")
+        raw = freeze_raw_market(
+            raw_key,
+            snapshot,
+            loaded.as_list(),
+            symbol=symbol,
+        )
+        RESEARCH_CACHE.put_raw(raw)
 
     if regime is None:
         prepared = PreparedMarketData(
@@ -1080,7 +1081,10 @@ def _prepared_market_data(
         candles=tuple(prepared_candles),
         indicator_snapshots=snapshots,
         byte_size=raw.byte_size
-        + sum(32 + len(candle.extra) * 16 for candle in prepared_candles),
+        + sum(
+            estimate_market_cache_bytes(32 + len(candle.extra) * 16)
+            for candle in prepared_candles
+        ),
     )
     RESEARCH_CACHE.put_indicators(prepared)
     return prepared

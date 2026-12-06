@@ -236,6 +236,22 @@ def _candle_size(candle: ImmutableCandle) -> int:
     return 64 + len(candle.extra) * 32
 
 
+MARKET_CACHE_ESTIMATE_MULTIPLIER = 4
+
+
+def estimate_market_cache_bytes(payload_bytes: int) -> int:
+    """Estimate resident market-cache memory from the measured payload proxy.
+
+    Ticket 156's bounded 80,000-candle fixture measured roughly four times the
+    former estimate in traced Python allocations. Keep the LRU limits active;
+    this multiplier intentionally favors eviction over retaining an
+    under-accounted market entry.
+    """
+    if payload_bytes < 0:
+        raise ValueError("market cache payload size must be non-negative")
+    return payload_bytes * MARKET_CACHE_ESTIMATE_MULTIPLIER
+
+
 def freeze_raw_market(
     key: str,
     snapshot: Mapping[str, Any],
@@ -261,8 +277,9 @@ def freeze_raw_market(
         )
         for index, candle in enumerate(candles)
     )
-    byte_size = len(json.dumps(snapshot, default=str, separators=(",", ":")))
-    byte_size += sum(_candle_size(candle) for candle in frozen_candles)
+    payload_size = len(json.dumps(snapshot, default=str, separators=(",", ":")))
+    payload_size += sum(_candle_size(candle) for candle in frozen_candles)
+    byte_size = estimate_market_cache_bytes(payload_size)
     return RawMarketData(
         key=key,
         symbol=symbol,
