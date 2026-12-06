@@ -23,6 +23,7 @@ from gridlab.indicators.regime import (
     RegimeIndicatorSnapshot,
     classify_regime_snapshots,
 )
+from gridlab.indicators.rolling import rolling_min_max
 from gridlab.strategy.base import StrategyContext
 from gridlab.strategy.policies.base import FilterPolicy, GridPlan, RecenterPolicy
 from gridlab.strategy.regime_transition import (
@@ -62,11 +63,11 @@ class RegimeAwareTransitionPolicy(FilterPolicy, RecenterPolicy):
         self.transition_state = RegimeTransitionState()
         if precomputed_snapshots is not None:
             return
-        closes: list[float] = []
         lookback = max(1, self.regime.range_lookback_bars)
-        for candle, snapshot in zip(candles, self.snapshots):
-            closes.append(float(candle.close))
-            roll_window = closes[-lookback:]
+        extrema = rolling_min_max((candle.close for candle in candles), lookback)
+        for candle, snapshot, (roll_low, roll_high) in zip(
+            candles, self.snapshots, extrema
+        ):
             candle.extra["regime_state"] = snapshot.state  # type: ignore[index]
             candle.extra["regime_reason"] = snapshot.reason  # type: ignore[index]
             candle.extra["regime_warmup"] = snapshot.warmup  # type: ignore[index]
@@ -77,8 +78,8 @@ class RegimeAwareTransitionPolicy(FilterPolicy, RecenterPolicy):
             candle.extra["trend_ema"] = float(snapshot.fast_ema or candle.close)  # type: ignore[index]
             candle.extra["adx"] = float(snapshot.adx or 0.0)  # type: ignore[index]
             candle.extra["rsi"] = float(snapshot.rsi or 0.0)  # type: ignore[index]
-            candle.extra["roll_low"] = min(roll_window) if roll_window else float(candle.close)  # type: ignore[index]
-            candle.extra["roll_high"] = max(roll_window) if roll_window else float(candle.close)  # type: ignore[index]
+            candle.extra["roll_low"] = roll_low  # type: ignore[index]
+            candle.extra["roll_high"] = roll_high  # type: ignore[index]
 
     def snapshot_for(self, bar_index: int) -> RegimeIndicatorSnapshot | None:
         if 0 <= bar_index < len(self.snapshots):
