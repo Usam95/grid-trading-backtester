@@ -24,6 +24,11 @@ _Avoid_: Key backup, runtime recovery, credential rotation
 The workstation area for local historical research, evidence analysis, candidate selection, and preparation of an immutable handoff, with no online trading authority.
 _Avoid_: Backtest mode, paper workspace
 
+## Research project lifecycle state
+
+The operator-maintained workflow progress of a research project. `draft`, `ready`, `running`, and `completed` record workflow progress; they do not prove that a Search job completed or that evidence is eligible. `candidate_selected` and `handed_off` record separately validated candidate-selection and preparation outcomes.
+_Avoid_: Search job status, qualification state, trading authority
+
 ## Frontend generations
 
 ## Classic Studio frontend

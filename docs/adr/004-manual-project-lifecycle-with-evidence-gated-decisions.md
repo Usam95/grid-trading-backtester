@@ -1,0 +1,3 @@
+# Keep project lifecycle manual and candidate decisions evidence-gated
+
+Research project lifecycle records operator-managed workflow progress: `draft`, `ready`, `running`, and `completed` are not derived from Search status because a project can outlive or coordinate multiple executions and a progress marker is not evidence. Candidate decisions still require a completed project, the exact project-bound Search job to be `COMPLETED`, and the requested candidate to remain eligible under current bound evidence; `candidate_selected` and `handed_off` are verified preparation outcomes, not trading authority.

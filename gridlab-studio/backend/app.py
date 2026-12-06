@@ -4688,6 +4688,50 @@ def _ticket60_bound_benchmark(
     return artifacts or None
 
 
+def _require_candidate_decision_search_job(
+    project: ResearchProject,
+    store: SqliteStudioRunStore,
+) -> ResearchSearchJob:
+    """Resolve the exact completed Search job bound to a completed project.
+
+    Project lifecycle is operator-managed workflow bookkeeping; `completed`
+    does not establish that the referenced Search job finished or qualifies.
+    """
+    if project.lifecycle_state != "completed":
+        raise HTTPException(
+            status_code=409,
+            detail="Candidate decisions require project lifecycle state 'completed'.",
+        )
+    search_job_id = project.references.search
+    if not search_job_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Candidate decisions require an exact project-bound Search job ID.",
+        )
+    job = store.get_research_search_job(search_job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=409,
+            detail="The project's bound Search job is unavailable.",
+        )
+    if job.id != search_job_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Resolved Search job does not match the project's bound Search job ID.",
+        )
+    if job.project_id != project.id or job.identity.project != project.id:
+        raise HTTPException(
+            status_code=409,
+            detail="The project's bound Search job must belong to the same project.",
+        )
+    if job.status != "COMPLETED":
+        raise HTTPException(
+            status_code=409,
+            detail="Candidate decisions require the project's bound Search job to be COMPLETED.",
+        )
+    return job
+
+
 @app.post(
     "/api/studio/research/projects/{project_id}/candidates/decision",
     response_model=ResearchCandidateSelectionRecord,
@@ -4700,7 +4744,12 @@ def record_research_candidate_decision(
         studio_production_panel_repository
     ),
 ) -> ResearchCandidateSelectionRecord:
-    """Record one backend-eligible candidate from the complete Search family."""
+    """Record one eligible candidate from the exact completed project Search.
+
+    The manually managed project lifecycle is not a substitute for completed,
+    identity-bound Search evidence. The candidate view and atomic revalidation
+    below establish that the exact requested candidate remains eligible.
+    """
     with _PROJECT_MUTATION_LOCK:
         project = _project_or_404(project_id, store)
         if project.references.candidate:
@@ -4728,6 +4777,12 @@ def record_research_candidate_decision(
             )
         if body.expected_revision != project.revision:
             raise HTTPException(status_code=409, detail="Stale project revision.")
+        bound_search_job = _require_candidate_decision_search_job(project, store)
+        if body.candidate.job_id != bound_search_job.id:
+            raise HTTPException(
+                status_code=409,
+                detail="The candidate must reference the project's exact bound Search job.",
+            )
         view = get_research_candidate_decision_view(
             project_id,
             store=store,
