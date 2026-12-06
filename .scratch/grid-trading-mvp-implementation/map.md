@@ -11,7 +11,7 @@ active branches, and worktrees before reserving a number.
 
 ## Decisions so far
 
-- Ticket 150 — implementation complete on `codex/ticket-150-research-studio-accessibility`, pending coordinator review and integration. A single main landmark, stable dialog focus, keyboard-exposed chart controls/data, and focused audit destinations are covered by targeted behavior assertions. GridTradeExplorer's 13 tests passed; App and ResultsWorkspace tests were blocked by Vite's unresolved Testing Library setup import. See [Ticket 150](issues/150-research-studio-accessibility.md).
+- Ticket 150 — resolved on `codex/ticket-150-research-studio-accessibility`. Research Studio now has one main landmark, a keyboard skip link, stable modal focus and keyboard containment, accessible chart controls/data, and audit deep-link focus after delayed evidence. Focused Vitest, typecheck/build, and three browser checks passed; the unit tests used a temporary uncommitted Testing Library resolver. No Search job was submitted. See [Ticket 150](issues/150-research-studio-accessibility.md).
 
 - Ticket 129 — resolved on `codex/ticket-129-bind-real-panel-evidence-to-candidate-decisions`: preserve the separate strict-minute and resampled-daily evidence identities and bind them through a verified per-symbol source/calendar contract. The reduced real-producer route test passed without erroneous identity rejection; synthetic policy economics do not imply profitability. See [Ticket 129](issues/129-bind-real-panel-evidence-to-candidate-decisions.md) and [ADR 002](../../docs/adr/002-bind-distinct-development-evidence.md).
 

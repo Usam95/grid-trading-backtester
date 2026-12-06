@@ -29,13 +29,16 @@ export function EvidenceAuditRecords({
   selectedKey?: string;
 }) {
   const records = evidence?.robustness.audit_records ?? [];
+  const selectedRecordAvailable = Boolean(
+    selectedKey && records.some((record) => record.key === selectedKey),
+  );
 
   useEffect(() => {
-    if (!selectedKey) return;
+    if (!selectedKey || !selectedRecordAvailable) return;
     const target = document.getElementById(`evidence-artifact-record-${selectedKey}`);
     target?.scrollIntoView?.({ block: "start" });
     target?.focus({ preventScroll: true });
-  }, [selectedKey]);
+  }, [selectedKey, selectedRecordAvailable]);
 
   if (records.length === 0) return null;
   return (

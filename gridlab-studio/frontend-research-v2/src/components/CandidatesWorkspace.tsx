@@ -139,7 +139,7 @@ export function CandidatesWorkspace({
       <header className="workspace-heading">
         <div>
           <p className="eyebrow">Candidates</p>
-        <h2 id="candidates-heading">Review the search family</h2>
+          <h2 id="candidates-heading">Review the search family</h2>
           <p>Review backend-ranked candidates, record one decision, and prepare its immutable handoff manifest.</p>
         </div>
         <button type="button" className="button button--ghost" onClick={() => void load()} disabled={busy}>Refresh review</button>

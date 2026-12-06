@@ -541,6 +541,7 @@ test("reconnects an actual Search candidate to robustness, audit, and comparison
     expect(page.url()).toContain(`audit=${firstRegimeKey}`);
     const selectedAuditRecord = page.locator(`#evidence-artifact-record-${firstRegimeKey}`);
     await expect(selectedAuditRecord.getByRole("heading", { name: firstRegimeRecord!.label })).toBeVisible();
+    await expect(selectedAuditRecord).toBeFocused();
     await expect(selectedAuditRecord.getByText(firstRegimeRecord!.artifact_identity!, { exact: true })).toBeVisible();
     await expect(selectedAuditRecord.getByText(firstRegimeRecord!.artifact_path, { exact: true })).toBeVisible();
     await expect(selectedAuditRecord.getByText(/upstream_identities/)).toBeVisible();

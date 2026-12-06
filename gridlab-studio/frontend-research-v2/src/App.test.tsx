@@ -264,6 +264,7 @@ describe("Research Studio V2 shell", () => {
     expect(screen.queryByLabelText("Lifecycle state")).toBeNull();
 
     const manageButton = screen.getByRole("button", { name: "Manage project" });
+    manageButton.focus();
     fireEvent.click(manageButton);
     const dialog = await screen.findByRole("dialog");
     expect(document.activeElement).toBe(within(dialog).getByLabelText("Rename project"));

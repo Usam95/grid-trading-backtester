@@ -13,12 +13,21 @@ test("creates, navigates, refreshes, and reopens a durable backend project", asy
   const name = `Ticket63 project ${Date.now()}`;
 
   await page.goto("/research-v2/#/projects");
+  const skipLink = page.getByRole("link", { name: "Skip to content" });
+  await page.keyboard.press("Tab");
+  await expect(skipLink).toBeFocused();
+  await expect(skipLink).toBeInViewport();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+  await expect(page).toHaveURL(/#\/projects$/);
   await expect(page.getByRole("heading", { name: "Research projects" })).toBeVisible();
+  await expect(page.getByRole("main")).toHaveCount(1);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
 
   // Research-only shell: header identity and a distinct Classic Operations link.
   const header = page.getByRole("banner");
   await expect(header.getByText("GridLab Research Studio")).toBeVisible();
-  const operations = header.getByRole("link", { name: /Classic Studio Operations/i });
+  const operations = header.getByRole("link", { name: /Operations Studio/i });
   await expect(operations).toHaveAttribute("href", /\/studio\//);
 
   await page.getByLabel("Project name").fill(name);
@@ -27,6 +36,8 @@ test("creates, navigates, refreshes, and reopens a durable backend project", asy
   // Opened project is backend-owned: the URL carries the backend id.
   await expect(page.getByRole("heading", { name })).toBeVisible();
   await expect(page).toHaveURL(/#\/projects\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("main")).toHaveCount(1);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
   const projectId = page.url().split("/").pop() ?? "";
   expect(projectId).not.toEqual("");
 
@@ -59,12 +70,31 @@ test("creates, navigates, refreshes, and reopens a durable backend project", asy
   await expect(page).toHaveURL(new RegExp(`#/projects/${projectId}$`));
 
   // A valid transition through the Manage dialog is accepted and closes it.
-  await page.getByRole("button", { name: "Manage project" }).click();
+  const manageButton = page.getByRole("button", { name: "Manage project" });
+  await manageButton.click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("Rename project")).toBeFocused();
+
+  // Tab remains inside the modal in both directions, and Escape restores the opener.
+  await page.keyboard.press("Shift+Tab");
+  await expect(dialog.getByRole("button", { name: "Close manage project" })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(dialog.getByLabel("Lifecycle state")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("button", { name: "Close manage project" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(manageButton).toBeFocused();
+
+  await manageButton.click();
+  await expect(dialog.getByLabel("Rename project")).toBeFocused();
+  await dialog.getByLabel("Lifecycle state").focus();
   await dialog.getByLabel("Lifecycle state").selectOption("ready");
+  await expect(dialog.getByLabel("Lifecycle state")).toBeFocused();
   await dialog.getByRole("button", { name: "Update state" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(manageButton).toBeFocused();
 
   // Candidate decision/handoff states stay out of manual lifecycle controls.
   await page.getByRole("button", { name: "Manage project" }).click();
@@ -256,6 +286,75 @@ test("reviews and saves one guided regime-aware configuration", async ({ page, r
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
   expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test("focuses a deep-linked audit record when fixture evidence loads", async ({ page, request }) => {
+  // Global setup seeds this completed Search fixture; this test submits no Search work.
+  const projectId = "ticket-57-browser-results";
+  const jobId = "ticket-57-browser-search";
+  const catalogueResponse = await request.get(
+    `/api/studio/research/projects/${projectId}/results/catalogue`,
+  );
+  expect(catalogueResponse.ok()).toBeTruthy();
+  const catalogue = await catalogueResponse.json() as {
+    items: Array<{
+      job_id: string;
+      candidates: Array<{ ordinal: number; result_id: string | null }>;
+    }>;
+  };
+  const resultId = catalogue.items
+    .find((item) => item.job_id === jobId)
+    ?.candidates.find((candidate) => candidate.result_id)?.result_id;
+  expect(resultId).toBeTruthy();
+
+  const auditRecordKey = "ticket150_delayed_fixture_record";
+  const evidencePath =
+    `/api/studio/research/projects/${projectId}/results/search-jobs/${jobId}/trials/0/evidence`;
+  await page.route((url) => url.pathname === evidencePath, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await route.fulfill({
+      json: {
+        project_id: projectId,
+        job_id: jobId,
+        candidate_ordinal: 0,
+        result_id: resultId,
+        binding_status: "unavailable",
+        binding_reason: "Test fixture only.",
+        robustness: {
+          qualification_track: "symbol_specific",
+          cache_hit: false,
+          audit_records: [{
+            key: auditRecordKey,
+            label: "Ticket 150 upstream audit record",
+            artifact_identity: "fixture-artifact:ticket-150",
+            artifact_path: "robustness.audit_records[0]",
+            upstream_identities: { source: "ticket-57-fixture" },
+            evidence_kind: "fixture",
+            provenance: { computed: false, source: "test fixture" },
+            dimensions: {},
+            summary: {},
+            freshness: "fixture",
+            computation_status: "fixture",
+            gates: [],
+            failure_reasons: [],
+          }],
+        },
+      },
+    });
+  });
+
+  await page.goto(
+    `/research-v2/#/projects/${projectId}/results/search/${jobId}/trials/0` +
+      `?result=${encodeURIComponent(resultId!)}&section=evidence_and_audit` +
+      `&audit=${encodeURIComponent(auditRecordKey)}`,
+  );
+
+  const record = page.locator(`#evidence-artifact-record-${auditRecordKey}`);
+  await expect(record).toBeFocused();
+  const recordDetails = record.locator("summary");
+  await expect(recordDetails).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(recordDetails).toBeFocused();
 });
 
 test("selects backend benchmark choices without changing the primary strategy", async ({ page }) => {

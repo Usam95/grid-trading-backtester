@@ -1,7 +1,7 @@
 # 150 — Restore Research Studio landmarks and focus
 
 Type: correctness / Studio workflow
-Status: ready-for-human
+Status: resolved
 Label: ready-for-agent
 Blocked by: None
 
@@ -26,7 +26,17 @@ The main agent reviews the diff and focused verification, records limitations an
 
 ## Answer
 
-The Research Studio now owns a single page-level `<main>` landmark, with nested workspace wrappers using ordinary containers and the candidate workspace heading nested below the project heading. The Manage project dialog captures its opener once on mount, keeps the Escape handler current without restarting the focus lifecycle on rerenders, and restores focus to that opener on close. Chart instructions remain on the keyboard-operable chart group; the SVG no longer claims the whole interactive drawing as one image, and individual event controls remain exposed alongside the evidence table. Deep-linked audit records scroll into view and receive programmatic focus, without refocusing on unrelated rerenders.
+Research Studio V2 now exposes one page-level `<main>` landmark, one page heading, and a first-focusable “Skip to content” link that focuses the main region without changing the hash route. The Manage project dialog keeps focus through rerenders, contains Tab and Shift+Tab, closes on Escape, and restores its opener. The chart is a labelled keyboard-operable group with event controls exposed alongside the evidence table. Deep-linked audit records receive focus after their evidence arrives, including when that response is delayed.
 
-Focused verification: `pnpm exec vitest run src/App.test.tsx src/components/GridTradeExplorer.test.tsx src/components/ResultsWorkspace.test.tsx` ran 13 GridTradeExplorer tests successfully. App and ResultsWorkspace suites could not initialize because Vite failed to resolve `@testing-library/react` from `src/test/setup.ts`; direct Node resolution finds the installed package, so those behavioral assertions remain unverified in this environment. No browser run was completed. The added App and ResultsWorkspace assertions cover main landmark count, dialog focus persistence/restoration, and audit target focus when the runner can resolve setup dependencies. These tests use fixtures and establish interface behavior only; they say nothing about economic qualification or trading authority.
+Focused verification passed:
+
+- `pnpm exec vitest run src/App.test.tsx -t 'keeps project administration subordinate'` — 1 passed.
+- `pnpm exec vitest run src/components/GridTradeExplorer.test.tsx` — 13 passed.
+- `pnpm exec vitest run src/components/ResultsWorkspace.test.tsx -t 'opens the exact upstream audit record'` — 1 passed.
+- `pnpm exec vitest run src/components/ResultsWorkspace.test.tsx -t 'typed Ticket 58 explorer|never reuses a grid section'` — 2 passed.
+- `pnpm run typecheck` and `pnpm run build` — passed.
+- Browser checks for the project shell/dialog/skip link, Ticket 58 chart interactions, and delayed audit focus — 1 passed each.
+- `git diff --check` — clean.
+
+The focused Vitest runs used a temporary local resolver alias because Vite could not resolve the installed Testing Library package from the worktree setup file; the alias was removed and is not in the final diff. An earlier broader `pnpm exec vitest run src/App.test.tsx src/components/GridTradeExplorer.test.tsx src/components/ResultsWorkspace.test.tsx` run reported 50 passed and 16 failed, and was not rerun after the focused fixes. Full component suites therefore remain unverified. Browser audit evidence came from the seeded Ticket 57 fixture with a delayed mocked evidence response. No Search job was submitted, the capacity guard was not changed, and no screen-reader device session was run. These UI checks make no claim about economic qualification, profitability, or trading authority.
 

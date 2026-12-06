@@ -74,6 +74,23 @@ a {
   color: var(--primary);
 }
 
+.skip-link {
+  position: absolute;
+  inset-inline-start: -10000px;
+  top: 8px;
+  z-index: 1000;
+  padding: 8px 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+}
+
+.skip-link:focus {
+  inset-inline-start: 16px;
+}
+
 :focus-visible {
   outline: 3px solid var(--primary);
   outline-offset: 2px;

@@ -15,7 +15,7 @@ async function openGridTrades(page: Page, request: APIRequestContext): Promise<v
   const candidate = search?.candidates.find((item) => item.links.result);
   expect(candidate?.links.result).toBeTruthy();
   await page.goto(`/research-v2/${candidate!.links.result}&section=grid_and_trades`);
-  await expect(page.getByRole("img", { name: /Evidence chart/ })).toBeVisible();
+  await expect(page.getByRole("group", { name: /Price, volume, and grid evidence chart/ })).toBeVisible();
 }
 
 test("drives the canonical grid and trade evidence: pan, zoom, crosshair, layers, aggregate expansion, and drill-down", async ({ page, request }, testInfo) => {
@@ -23,9 +23,9 @@ test("drives the canonical grid and trade evidence: pan, zoom, crosshair, layers
   await page.setViewportSize({ width: 1280, height: 900 });
   await openGridTrades(page, request);
 
-  const chart = page.getByRole("img", { name: /Evidence chart/ });
   const surface = page.getByRole("group", { name: /Price, volume, and grid evidence chart/ });
-  const fillMarkers = chart.getByRole("button", { name: /fill .* of order/ });
+  const chart = surface.locator("svg");
+  const fillMarkers = surface.getByRole("button", { name: /fill .* of order/ });
   await expect(page.getByText(/Showing \d+ points for 5000 source bars/)).toBeVisible();
   await expect(page.getByText("E1", { exact: true })).toBeVisible();
   expect(await fillMarkers.count()).toBeGreaterThan(0);
@@ -60,17 +60,17 @@ test("drives the canonical grid and trade evidence: pan, zoom, crosshair, layers
   await expect(page.getByText("Showing source bars 0 to 4999")).toBeVisible();
 
   await page.getByRole("checkbox", { name: "Fill markers" }).uncheck();
-  await expect(chart.getByRole("button", { name: /fill .* of order/ })).toHaveCount(0);
+  await expect(surface.getByRole("button", { name: /fill .* of order/ })).toHaveCount(0);
   await page.getByRole("checkbox", { name: "Fill markers" }).check();
-  await expect(chart.getByRole("button", { name: /fill .* of order/ })).not.toHaveCount(0);
+  await expect(surface.getByRole("button", { name: /fill .* of order/ })).not.toHaveCount(0);
 
-  const aggregate = chart.getByRole("button", { name: /Aggregate of \d+ source bars/ }).first();
+  const aggregate = surface.getByRole("button", { name: /Aggregate of \d+ source bars/ }).first();
   const aggregateLabel = await aggregate.getAttribute("aria-label");
-  const aggregateCount = await chart.getByRole("button", { name: /Aggregate of \d+ source bars/ }).count();
+  const aggregateCount = await surface.getByRole("button", { name: /Aggregate of \d+ source bars/ }).count();
   await aggregate.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByText(/Exact source bars \d+ to \d+ are shown/)).toBeVisible();
-  expect(await chart.getByRole("button", { name: /Aggregate of \d+ source bars/ }).count()).toBeLessThan(aggregateCount);
+  expect(await surface.getByRole("button", { name: /Aggregate of \d+ source bars/ }).count()).toBeLessThan(aggregateCount);
   expect(aggregateLabel).toContain("Press to expand");
   await page.getByRole("button", { name: "Collapse to aggregate" }).click();
   await expect(page.getByText(/Exact source bars \d+ to \d+ are shown/)).toHaveCount(0);
@@ -86,7 +86,7 @@ test("drives the canonical grid and trade evidence: pan, zoom, crosshair, layers
   await expect(inspector.getByText("Engine fill")).toBeVisible();
   await expect(inspector.getByText("Fee asset", { exact: true })).toBeVisible();
   await expect(inspector.getByText(/BTC \(simulated fee denomination\)/)).toBeVisible();
-  await expect(chart.locator('[aria-pressed="true"]')).toHaveCount(1);
+  await expect(surface.locator('[aria-pressed="true"]')).toHaveCount(1);
 
   await page.screenshot({ path: testInfo.outputPath("ticket-58-desktop.png"), fullPage: true });
   await page.screenshot({ path: testInfo.outputPath("ticket-58-selected-event-inspector.png") });
@@ -119,8 +119,9 @@ test("measures the bounded full-history chart and exact expansion", async ({ pag
 
   const renderStarted = Date.now();
   await page.goto(`/research-v2/${candidate!.links.result}&section=grid_and_trades`);
-  const chart = page.getByRole("img", { name: /Evidence chart/ });
-  await expect(chart).toBeVisible();
+  const surface = page.getByRole("group", { name: /Price, volume, and grid evidence chart/ });
+  await expect(surface).toBeVisible();
+  const chart = surface.locator("svg");
   const renderMs = Date.now() - renderStarted;
   await expect(page.getByText(/Showing \d+ points for 525600 source bars/)).toBeVisible();
 
@@ -134,7 +135,7 @@ test("measures the bounded full-history chart and exact expansion", async ({ pag
   await expect(page.locator("#grid-trade-chart-help")).not.toHaveText(beforeZoom!);
   const zoomMs = Date.now() - zoomStarted;
 
-  const aggregate = chart.getByRole("button", { name: /Aggregate of \d+ source bars/ }).first();
+  const aggregate = surface.getByRole("button", { name: /Aggregate of \d+ source bars/ }).first();
   const expandStarted = Date.now();
   await aggregate.focus();
   await page.keyboard.press("Enter");

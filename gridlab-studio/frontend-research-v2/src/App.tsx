@@ -54,25 +54,37 @@ export function App({ port }: { port: ResearchProjectPort }) {
 
   return (
     <div className="app-frame">
+      <a
+        className="skip-link"
+        href="#main-content"
+        onClick={(event) => {
+          event.preventDefault();
+          const main = document.getElementById("main-content");
+          main?.scrollIntoView({ block: "start" });
+          main?.focus({ preventScroll: true });
+        }}
+      >
+        Skip to content
+      </a>
       <ProductHeader
         connection={connection}
         port={port}
         projectId={route.kind === "project" ? route.projectId : undefined}
       />
-      <main id="main-content" className="app-main">
-      {route.kind === "project" ? (
-        <ProjectWorkspace
-          port={port}
-          projectId={route.projectId}
-          destination={route.destination}
-          result={route.result}
-          section={route.section}
-          auditRecordKey={route.auditRecordKey}
-          research={route.research}
-        />
-      ) : (
-        <ProjectsLanding port={port} />
-      )}
+      <main id="main-content" className="app-main" tabIndex={-1}>
+        {route.kind === "project" ? (
+          <ProjectWorkspace
+            port={port}
+            projectId={route.projectId}
+            destination={route.destination}
+            result={route.result}
+            section={route.section}
+            auditRecordKey={route.auditRecordKey}
+            research={route.research}
+          />
+        ) : (
+          <ProjectsLanding port={port} />
+        )}
       </main>
       <footer className="app-footer">
         <p>

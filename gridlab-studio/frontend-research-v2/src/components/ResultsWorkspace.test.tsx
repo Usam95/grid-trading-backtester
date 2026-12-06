@@ -862,7 +862,10 @@ describe("ResultsWorkspace", () => {
   });
 
   it("opens the exact upstream audit record selected by its deep link", async () => {
-    const evidence = candidateEvidence(completedRobustness());
+    const evidence = candidateEvidence({
+      ...completedRobustness(),
+      qualification_track: "symbol_specific",
+    });
     evidence.robustness.audit_records = [{
       key: "regime_cell_UPTREND_HIGH",
       label: "Regime cell · UPTREND:HIGH",
@@ -878,9 +881,14 @@ describe("ResultsWorkspace", () => {
       gates: [{ name: "positive_regime_cells", label: "Positive regime cells", status: "PASSED", path: "regimes.cells", reason: "ok" }],
       failure_reasons: [],
     }];
+    let resolveEvidence!: (value: ResearchCandidateEvidence) => void;
+    const pendingEvidence = new Promise<ResearchCandidateEvidence>((resolve) => {
+      resolveEvidence = resolve;
+    });
+    const getCandidateEvidence = vi.fn(() => pendingEvidence);
     render(
       <ResultsWorkspace
-        port={resultsPort({ getCandidateEvidence: vi.fn(async () => evidence) })}
+        port={resultsPort({ getCandidateEvidence })}
         project={PROJECT}
         selection={{ kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57" }}
         section="evidence_and_audit"
@@ -888,6 +896,12 @@ describe("ResultsWorkspace", () => {
       />,
     );
 
+    await waitFor(() => expect(getCandidateEvidence).toHaveBeenCalled());
+    expect(screen.queryByRole("heading", { name: "Regime cell · UPTREND:HIGH" })).toBeNull();
+    await act(async () => {
+      resolveEvidence(evidence);
+      await pendingEvidence;
+    });
     const record = await screen.findByRole("heading", { name: "Regime cell · UPTREND:HIGH" });
     expect(record.closest("article")?.querySelector("details")?.open).toBe(true);
     await waitFor(() => expect(document.activeElement).toBe(record.closest("article")));
@@ -1231,8 +1245,9 @@ describe("ResultsWorkspace", () => {
     render(<ResultsWorkspace port={port} project={PROJECT} section="grid_and_trades" selection={{
       kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
     }} />);
-    expect(await screen.findByRole("img", { name: /Evidence chart/ })).toBeTruthy();
-    expect(within(screen.getByRole("img", { name: /Evidence chart/ })).getByRole("button", { name: /Buy fill 1 of order o1/ })).toBeTruthy();
+    const chart = await screen.findByRole("group", { name: /Price, volume, and grid evidence chart/ });
+    expect(chart).toBeTruthy();
+    expect(within(chart).getByRole("button", { name: /Buy fill 1 of order o1/ })).toBeTruthy();
   });
 
   it("never reuses a grid section cached for another project with the same job and result identifiers", async () => {
@@ -1252,7 +1267,7 @@ describe("ResultsWorkspace", () => {
     });
     const selection = { kind: "search_candidate" as const, jobId: "search-57", ordinal: 0, resultId: "research-result:57" };
     const { rerender } = render(<ResultsWorkspace port={port} project={PROJECT} section="grid_and_trades" selection={selection} />);
-    await screen.findByRole("img", { name: /Evidence chart/ });
+    await screen.findByRole("group", { name: /Price, volume, and grid evidence chart/ });
 
     rerender(<ResultsWorkspace port={port} project={otherProject} section="grid_and_trades" selection={selection} />);
     await waitFor(() => expect(port.getSearchResultSection).toHaveBeenCalledTimes(2));
@@ -1274,7 +1289,7 @@ describe("ResultsWorkspace", () => {
       kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
     }} />);
     expect((await screen.findByRole("alert")).textContent).toContain("different immutable result");
-    expect(screen.queryByRole("img", { name: /Evidence chart/ })).toBeNull();
+    expect(screen.queryByRole("group", { name: /Price, volume, and grid evidence chart/ })).toBeNull();
   });
 
   it("rejects a Results port that cannot load detail sections before the workspace mounts", () => {
