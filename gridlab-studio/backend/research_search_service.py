@@ -526,8 +526,8 @@ def _benchmark_admission_errors(
         return [f"benchmark selection cannot be compared: {exc}"]
     return benchmark_registry.benchmark_selection_admission_errors(
         benchmark,
-        artifacts=store.list_benchmark_artifacts(),
-        jobs=store.list_benchmark_jobs(),
+        artifacts=store.list_benchmark_artifacts(project.id),
+        jobs=store.list_benchmark_jobs(project.id),
         expected=expected,
     )
 

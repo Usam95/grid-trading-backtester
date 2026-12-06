@@ -46,6 +46,29 @@ import { explainReason, exactBarsMatchRange } from "../research/gridTradeModel";
 import { GridTradeEvidence, type GridTradeExpansion } from "./GridTradeExplorer";
 
 type LoadState = "loading" | "ready" | "error";
+type CatalogueLoadMode = "initial" | "manual" | "poll";
+type CatalogueLoadOutcome = "loaded" | "failed" | "stale";
+
+type CatalogueFlight = {
+  projectId: string;
+  generation: number;
+  promise: Promise<CatalogueLoadOutcome>;
+};
+
+const RESULTS_POLL_INTERVAL_MS = 4_000;
+const RESULTS_POLL_MAX_DELAY_MS = 30_000;
+
+function hasActiveResultsJobs(
+  catalogue: ResearchResultsCatalogue | undefined,
+  projectId: string,
+): boolean {
+  return catalogue?.project_id === projectId
+    && (catalogue.items ?? []).some((item) => item.lifecycle === "running");
+}
+
+function isDocumentHidden(): boolean {
+  return document.visibilityState === "hidden";
+}
 
 const JOB_LABELS: Record<ResearchResultCatalogueItem["job_type"], string> = {
   selected_configuration_run: "Selected configuration run",
@@ -128,6 +151,14 @@ export function ResultsWorkspace({
   const ticket16LoadGeneration = useRef(0);
   const evidenceRequestGeneration = useRef(0);
   const requestGeneration = useRef(0);
+  const projectIdRef = useRef(project.id);
+  const catalogueRef = useRef<ResearchResultsCatalogue | undefined>(undefined);
+  const catalogueFlightRef = useRef<CatalogueFlight | undefined>(undefined);
+  const queuedCatalogueLoadRef = useRef(false);
+  const loadCatalogueRef = useRef<
+    ((mode?: CatalogueLoadMode) => Promise<CatalogueLoadOutcome>) | undefined
+  >(undefined);
+  const [catalogueRefreshError, setCatalogueRefreshError] = useState<string>();
   const sectionCache = useRef(new Map<string, ResearchResultSectionResponse>());
   // The selected result is compact metadata. Heavy partitions are requested
   // only for the active section and remain cached by immutable result identity.
@@ -140,26 +171,153 @@ export function ResultsWorkspace({
     : undefined;
 
   useEffect(() => {
+    projectIdRef.current = project.id;
+    requestGeneration.current += 1;
+  }, [project.id]);
+
+  useEffect(() => {
+    catalogueRef.current = catalogue;
+  }, [catalogue]);
+
+  useEffect(() => {
     sectionCache.current.clear();
   }, [project.id]);
 
-  const loadCatalogue = useCallback(async () => {
-    const generation = ++requestGeneration.current;
-    setState("loading");
-    setError(undefined);
-    try {
-      const value = await port.loadResultsCatalogue(project.id);
-      if (generation !== requestGeneration.current) return;
-      setCatalogue(value);
-      setSelected(undefined);
-      if (value.items?.length) onResultsAvailable?.(project.id);
-      setState("ready");
-    } catch (reason) {
-      if (generation !== requestGeneration.current) return;
-      setError(errorMessage(reason, "Unable to load this project's Results catalogue."));
-      setState("error");
+  const loadCatalogue = useCallback((mode: CatalogueLoadMode = "initial") => {
+    const requestedProjectId = projectIdRef.current;
+    const hasCurrentCatalogue = catalogueRef.current?.project_id === requestedProjectId;
+    const existing = catalogueFlightRef.current;
+    if (existing) {
+      if (
+        existing.projectId === requestedProjectId
+        && existing.generation === requestGeneration.current
+      ) {
+        if (mode === "manual") setCatalogueRefreshError(undefined);
+        return existing.promise;
+      }
+      queuedCatalogueLoadRef.current = true;
+      if (!hasCurrentCatalogue) {
+        setState("loading");
+        setError(undefined);
+      }
+      return existing.promise;
     }
-  }, [onResultsAvailable, port, project.id]);
+
+    const generation = ++requestGeneration.current;
+    if (mode !== "poll") setCatalogueRefreshError(undefined);
+    if (!hasCurrentCatalogue) {
+      setState("loading");
+      setError(undefined);
+    }
+
+    const request = async (): Promise<CatalogueLoadOutcome> => {
+      try {
+        const value = await port.loadResultsCatalogue(requestedProjectId);
+        if (
+          generation !== requestGeneration.current
+          || projectIdRef.current !== requestedProjectId
+        ) return "stale";
+        if (value.project_id !== requestedProjectId) {
+          throw new Error("The Results catalogue belongs to a different project.");
+        }
+        catalogueRef.current = value;
+        setCatalogue(value);
+        setSelected(undefined);
+        setCatalogueRefreshError(undefined);
+        if (value.items?.length) onResultsAvailable?.(requestedProjectId);
+        setState("ready");
+        return "loaded";
+      } catch (reason) {
+        if (
+          generation !== requestGeneration.current
+          || projectIdRef.current !== requestedProjectId
+        ) return "stale";
+        const message = errorMessage(reason, "Unable to load this project's Results catalogue.");
+        if (hasCurrentCatalogue) {
+          setCatalogueRefreshError(
+            mode === "poll"
+              ? `${message} Showing the last loaded Results; automatic refresh will retry after a delay.`
+              : `${message} Showing the last loaded Results catalogue.`,
+          );
+          setState("ready");
+        } else {
+          setError(message);
+          setState("error");
+        }
+        return "failed";
+      }
+    };
+
+    let trackedPromise: Promise<CatalogueLoadOutcome>;
+    trackedPromise = request().finally(() => {
+      if (catalogueFlightRef.current?.promise === trackedPromise) {
+        catalogueFlightRef.current = undefined;
+      }
+      if (queuedCatalogueLoadRef.current) {
+        queuedCatalogueLoadRef.current = false;
+        void Promise.resolve().then(() => loadCatalogueRef.current?.("initial"));
+      }
+    });
+    catalogueFlightRef.current = { projectId: requestedProjectId, generation, promise: trackedPromise };
+    return trackedPromise;
+  }, [onResultsAvailable, port]);
+
+  useEffect(() => {
+    loadCatalogueRef.current = loadCatalogue;
+  }, [loadCatalogue]);
+
+  const catalogueHasActiveJobs = hasActiveResultsJobs(catalogue, project.id);
+
+  useEffect(() => {
+    if (selection || !catalogueHasActiveJobs) return;
+
+    let stopped = false;
+    let timer: number | undefined;
+    let pollInFlight = false;
+    let delay = RESULTS_POLL_INTERVAL_MS;
+
+    const clearTimer = () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    const schedule = (wait: number) => {
+      clearTimer();
+      if (stopped || isDocumentHidden()) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        void poll();
+      }, wait);
+    };
+    const poll = async () => {
+      if (stopped || isDocumentHidden() || pollInFlight) return;
+      pollInFlight = true;
+      let outcome: CatalogueLoadOutcome = "failed";
+      try {
+        outcome = await loadCatalogue("poll");
+      } finally {
+        pollInFlight = false;
+        if (stopped || isDocumentHidden()) return;
+        delay = outcome === "failed"
+          ? Math.min(delay * 2, RESULTS_POLL_MAX_DELAY_MS)
+          : RESULTS_POLL_INTERVAL_MS;
+        schedule(delay);
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (isDocumentHidden()) clearTimer();
+      else if (!pollInFlight) schedule(0);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    schedule(delay);
+    return () => {
+      stopped = true;
+      clearTimer();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [catalogueHasActiveJobs, loadCatalogue, project.id, selectionKey]);
 
   const loadExactResult = useCallback(async () => {
     if (!selection) return;
@@ -167,6 +325,7 @@ export function ResultsWorkspace({
     setState("loading");
     setError(undefined);
     setCatalogue(undefined);
+    catalogueRef.current = undefined;
     try {
       const value = selection.kind === "search_candidate"
         ? await port.getSelectedSearchResult(
@@ -211,8 +370,8 @@ export function ResultsWorkspace({
 
   useEffect(() => {
     if (selection) void loadExactResult();
-    else void loadCatalogue();
-  }, [selectionKey, loadExactResult, loadCatalogue]);
+    else void loadCatalogue("initial");
+  }, [project.id, selectionKey, loadExactResult, loadCatalogue]);
 
   const activeSection = section ?? "overview";
   const [expansion, setExpansion] = useState<GridTradeExpansion>({ status: "idle" });
@@ -591,7 +750,12 @@ export function ResultsWorkspace({
     }
   }, [port, project.id, searchSelection?.jobId, searchSelection?.ordinal, searchSelection?.resultId, qualificationTrack, evidenceIdentityKey, evidenceMatchesSelection]);
 
-  if (state === "loading") {
+  const currentCatalogue = catalogue?.project_id === project.id ? catalogue : undefined;
+  const currentSelected = selected?.project_id === project.id ? selected : undefined;
+  const projectDataLoading = state === "loading"
+    || (state === "ready" && (selection ? !currentSelected : !currentCatalogue));
+
+  if (projectDataLoading) {
     return (
       <section className="results-screen card" aria-busy="true" aria-labelledby="results-heading">
         <h2 id="results-heading">Results</h2>
@@ -627,12 +791,12 @@ export function ResultsWorkspace({
     );
   }
 
-  if (selected) {
+  if (currentSelected) {
     return (
       <SelectedResultView
         port={port}
         project={project}
-        result={selected}
+        result={currentSelected}
         section={section}
         auditRecordKey={auditRecordKey}
         loadedSection={loadedSection}
@@ -665,10 +829,11 @@ export function ResultsWorkspace({
   return (
     <ResultsCatalogueView
       project={project}
-      catalogue={catalogue as ResearchResultsCatalogue}
+      catalogue={currentCatalogue as ResearchResultsCatalogue}
       query={query}
       onQueryChange={setQuery}
-      onRefresh={loadCatalogue}
+      onRefresh={async () => { await loadCatalogue("manual"); }}
+      refreshError={catalogueRefreshError}
     />
   );
 }
@@ -679,12 +844,14 @@ function ResultsCatalogueView({
   query,
   onQueryChange,
   onRefresh,
+  refreshError,
 }: {
   project: ResearchProject;
   catalogue: ResearchResultsCatalogue;
   query: ResultsQuery;
   onQueryChange: (query: ResultsQuery) => void;
   onRefresh: () => Promise<void>;
+  refreshError?: string;
 }) {
   const catalogueItems = catalogue.items ?? [];
   const supportedJobFamilies = catalogue.supported_job_families ?? [];
@@ -722,6 +889,8 @@ function ResultsCatalogueView({
           Refresh Results
         </button>
       </header>
+
+      {refreshError && <p className="inline-error" role="status">{refreshError}</p>}
 
       <div className="results-controls card" aria-label="Results filters">
         <div className="field">

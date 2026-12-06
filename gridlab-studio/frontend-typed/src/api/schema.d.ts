@@ -13118,7 +13118,10 @@ export interface operations {
     };
     list_research_search_jobs_api_studio_research_projects__project_id__search_jobs_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
             header?: {
                 authorization?: string | null;
             };
