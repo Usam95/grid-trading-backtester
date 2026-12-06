@@ -66,6 +66,19 @@ describe("ResearchConfiguration", () => {
     expect(screen.getAllByRole("checkbox").length).toBeGreaterThanOrEqual(groups.length);
   });
 
+  it("keeps catalogue defaults unavailable when loading the saved configuration fails", async () => {
+    const configPort = port();
+    vi.mocked(configPort.getConfiguration).mockRejectedValue(
+      new ProjectError("unknown", "The configuration service is unavailable."),
+    );
+    render(<ResearchConfiguration port={configPort} project={project} onProjectChange={vi.fn()} />);
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh configuration" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Review effective configuration" })).toBeNull();
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+  });
+
   it("renders backend review errors and preserves accessible controls", async () => {
     const configPort = port();
     vi.mocked(configPort.previewConfiguration).mockResolvedValue(review(false));

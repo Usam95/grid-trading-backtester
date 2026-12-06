@@ -8,6 +8,7 @@ import type {
   ResearchCandidateDecisionView,
   ResearchCandidatesPort,
 } from "../research/candidates";
+import { ProjectError } from "../research/port";
 
 const initialView: ResearchCandidateDecisionView = {
   project_id: "project-60",
@@ -150,6 +151,88 @@ describe("CandidatesWorkspace", () => {
     expect(screen.getAllByText("Multiple-testing credibility gate failed.").length).toBeGreaterThan(0);
     expect(screen.getByText("Authoritative holdout source metadata is unavailable.")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Prepare handoff manifest" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("retains the selected candidate and rationale across a refreshed decision view", async () => {
+    const port = mockPort();
+    render(<CandidatesWorkspace port={port} projectId="project-60" />);
+
+    await screen.findByRole("list", { name: /candidate outcomes/i });
+    fireEvent.click(screen.getByRole("radio", { name: "Select candidate 3, BTCEUR" }));
+    fireEvent.change(screen.getByLabelText("Decision rationale"), {
+      target: { value: "Keep the evidence-linked candidate under review." },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh review" }));
+
+    await screen.findByRole("button", { name: "Record candidate decision" });
+    expect((screen.getByRole("radio", { name: "Select candidate 3, BTCEUR" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText("Decision rationale") as HTMLTextAreaElement).value).toBe(
+      "Keep the evidence-linked candidate under review.",
+    );
+    expect(port.getCandidateDecisionView).toHaveBeenCalledTimes(2);
+  });
+
+  it("reloads a fresh revision after a stale decision and keeps the draft for deliberate retry", async () => {
+    const port = mockPort();
+    port.getCandidateDecisionView = vi.fn()
+      .mockResolvedValueOnce(initialView)
+      .mockResolvedValueOnce({ ...initialView, project_revision: 10 })
+      .mockResolvedValueOnce({ ...initialView, project_revision: 11, selection: selectionRecord() });
+    port.calls.decision.mockRejectedValueOnce(new ProjectError("stale", "stale project revision"));
+    render(<CandidatesWorkspace port={port} projectId="project-60" />);
+
+    await screen.findByRole("list", { name: /candidate outcomes/i });
+    fireEvent.click(screen.getByRole("radio", { name: "Select candidate 3, BTCEUR" }));
+    fireEvent.change(screen.getByLabelText("Decision rationale"), {
+      target: { value: "Retry only after checking the refreshed evidence." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Record candidate decision" }));
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(port.getCandidateDecisionView).toHaveBeenCalledTimes(2);
+    expect((screen.getByRole("radio", { name: "Select candidate 3, BTCEUR" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText("Decision rationale") as HTMLTextAreaElement).value).toBe(
+      "Retry only after checking the refreshed evidence.",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Record candidate decision" }));
+
+    await screen.findByRole("heading", { name: "Recorded candidate decision" });
+    expect(port.calls.decision).toHaveBeenNthCalledWith(2, "project-60", {
+      expected_revision: 10,
+      candidate: { job_id: "search-60", candidate_ordinal: 2, result_id: "result-2" },
+      qualification_track: "symbol_specific",
+      qualification_policy_id: "candidate-qualification-policy/v1",
+      rationale: "Retry only after checking the refreshed evidence.",
+    });
+  });
+
+  it("clears an in-memory decision draft when the workspace switches projects", async () => {
+    const port = mockPort();
+    let resolveNextView!: (value: ResearchCandidateDecisionView) => void;
+    const nextProjectView = new Promise<ResearchCandidateDecisionView>((resolve) => {
+      resolveNextView = resolve;
+    });
+    port.getCandidateDecisionView = vi.fn((projectId: string) =>
+      projectId === "project-60" ? Promise.resolve(initialView) : nextProjectView,
+    );
+    const { rerender } = render(<CandidatesWorkspace port={port} projectId="project-60" />);
+
+    await screen.findByRole("list", { name: /candidate outcomes/i });
+    fireEvent.click(screen.getByRole("radio", { name: "Select candidate 3, BTCEUR" }));
+    fireEvent.change(screen.getByLabelText("Decision rationale"), {
+      target: { value: "This draft belongs to project 60." },
+    });
+    rerender(<CandidatesWorkspace port={port} projectId="project-61" />);
+
+    expect(screen.queryByRole("list", { name: /candidate outcomes/i })).toBeNull();
+    expect(screen.getByText("Loading candidate review…")).toBeTruthy();
+    resolveNextView({ ...initialView, project_id: "project-61" });
+
+    await screen.findByRole("list", { name: /candidate outcomes/i });
+    expect((screen.getByRole("radio", { name: "Select candidate 3, BTCEUR" }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Decision rationale") as HTMLTextAreaElement).value).toBe("");
   });
 
   it("restores the recorded decision and rationale after remount when returned by the backend", async () => {

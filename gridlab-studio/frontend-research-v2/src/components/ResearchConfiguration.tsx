@@ -87,26 +87,27 @@ export function ResearchConfiguration({
   const [current, setCurrent] = useState<ResearchConfigurationReview>();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<string>();
   const [error, setError] = useState<string>();
   const [saveMessage, setSaveMessage] = useState<string>();
 
   const load = useCallback(async () => {
-    setLoading(true); setError(undefined);
+    setLoading(true); setLoadError(undefined); setError(undefined);
     try {
       const result = await port.loadConfigurationCatalogue(project.id);
-      setCatalogue(result);
-      setValues(defaultValues(result));
+      let saved: Awaited<ReturnType<ResearchConfigurationPort["getConfiguration"]>> | undefined;
       try {
-        const saved = await port.getConfiguration(project.id);
-        setCurrent(saved.review);
-        setValues(editableValues(saved.review.effective, result));
+        saved = await port.getConfiguration(project.id);
       } catch (reason) {
         // A project without a bound configuration is the normal first state;
         // transport and server failures must remain visible.
         if (!(reason instanceof ProjectError) || reason.kind !== "not_found") throw reason;
       }
+      setCatalogue(result);
+      setCurrent(saved?.review);
+      setValues(saved ? editableValues(saved.review.effective, result) : defaultValues(result));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not load the configuration catalogue.");
+      setLoadError(reason instanceof Error ? reason.message : "Could not load the configuration catalogue.");
     } finally { setLoading(false); }
   }, [port, project.id]);
 
@@ -157,7 +158,7 @@ export function ResearchConfiguration({
   };
 
   if (loading) return <section className="card research-config" aria-busy="true"><p className="muted" role="status">Loading regime-aware configuration catalogue…</p></section>;
-  if (error && !catalogue) return <section className="card research-config"><h2>Research configuration</h2><p className="inline-error" role="alert">{error}</p><button className="button button--primary" type="button" onClick={() => void load()}>Refresh configuration</button></section>;
+  if (loadError) return <section className="card research-config"><h2>Research configuration</h2><p className="inline-error" role="alert">{loadError}</p><button className="button button--primary" type="button" onClick={() => void load()}>Refresh configuration</button></section>;
   if (!catalogue) return null;
 
   const setValue = (path: string, value: unknown) => {

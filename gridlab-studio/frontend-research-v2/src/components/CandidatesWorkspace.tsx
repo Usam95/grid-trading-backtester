@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type {
   CandidateDecisionCandidate,
@@ -7,6 +7,7 @@ import type {
   ResearchCandidateDecisionView,
   ResearchCandidatesPort,
 } from "../research/candidates";
+import { ProjectError } from "../research/port";
 
 type ViewState = "loading" | "ready" | "error";
 
@@ -42,10 +43,12 @@ export function CandidatesWorkspace({
   const [candidateKey, setCandidateKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [qualificationTrack, setQualificationTrack] = useState<QualificationTrack>("symbol_specific");
+  const draftProjectId = useRef(projectId);
 
   const load = useCallback(async () => {
     setState("loading");
     setLoadError(undefined);
+    setActionError(undefined);
     try {
       const current = await port.getCandidateDecisionView(projectId, qualificationTrack);
       if (current.project_id !== projectId) {
@@ -56,13 +59,21 @@ export function CandidatesWorkspace({
         setQualificationTrack(current.qualification_track);
       }
       setState("ready");
-      setCandidateKey("");
-      setRationale("");
+      return true;
     } catch (reason) {
       setLoadError(errorText(reason));
       setState("error");
+      return false;
     }
   }, [port, projectId, qualificationTrack]);
+
+  useEffect(() => {
+    if (draftProjectId.current === projectId) return;
+    draftProjectId.current = projectId;
+    setCandidateKey("");
+    setRationale("");
+    setActionError(undefined);
+  }, [projectId]);
 
   useEffect(() => {
     void load();
@@ -93,7 +104,14 @@ export function CandidatesWorkspace({
       });
       await load();
     } catch (reason) {
-      setActionError(errorText(reason));
+      if (reason instanceof ProjectError && reason.kind === "stale") {
+        const refreshed = await load();
+        setActionError(refreshed
+          ? "The project changed after this review loaded. The latest candidate evidence is shown; your selection and rationale are preserved. Review it before retrying."
+          : "The project changed after this review loaded, but the latest candidate evidence could not be fetched. Your selection and rationale are preserved. Refresh the review before retrying.");
+      } else {
+        setActionError(errorText(reason));
+      }
     } finally {
       setBusy(false);
     }
@@ -116,16 +134,17 @@ export function CandidatesWorkspace({
     }
   };
 
-  if (state === "loading") {
+  if (state === "loading" || (state === "ready" && view?.project_id !== projectId)) {
     return <div className="workspace" aria-busy="true"><p role="status" className="muted">Loading candidate review…</p></div>;
   }
 
-  if (state === "error" || !view) {
+  if (state === "error" || !view || view.project_id !== projectId) {
     return (
       <div className="workspace" aria-labelledby="candidate-error-heading">
         <section className="card message-card">
           <h2 id="candidate-error-heading">Candidate review unavailable</h2>
           <p role="alert">{loadError ?? "The backend did not return candidate decision evidence."}</p>
+          {actionError && <p className="status-callout tone-blocked" role="alert">{actionError}</p>}
           <button type="button" className="button button--primary" onClick={() => void load()}>Reload review</button>
         </section>
       </div>
