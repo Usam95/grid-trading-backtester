@@ -473,7 +473,6 @@ class SqliteStudioRunStore:
         # idempotent bootstrap below exactly once, then takes this read-only
         # fast path thereafter.
         if self._schema_is_initialized():
-            self._ensure_ticket16_candidate_jobs_schema()
             return
         self._connection.execute(
             """
@@ -1118,6 +1117,24 @@ class SqliteStudioRunStore:
                 _SEARCH_ARTIFACT_IDENTITY_SCHEMA_VERSION,
             ),
         ).fetchone()
+        ticket16_schema_objects = {
+            (str(row[0]), str(row[1]))
+            for row in self._connection.execute(
+                "SELECT type, name FROM sqlite_master "
+                "WHERE name IN (?, ?, ?)",
+                (
+                    "studio_ticket16_candidate_evidence_jobs",
+                    "studio_ticket16_candidate_jobs_scope_idx",
+                    "studio_ticket16_candidate_jobs_cache_idx",
+                ),
+            ).fetchall()
+        }
+        if ticket16_schema_objects != {
+            ("table", "studio_ticket16_candidate_evidence_jobs"),
+            ("index", "studio_ticket16_candidate_jobs_scope_idx"),
+            ("index", "studio_ticket16_candidate_jobs_cache_idx"),
+        }:
+            return False
         return (
             migration is not None
             and artifact_migration is not None
