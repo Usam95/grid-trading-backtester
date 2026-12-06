@@ -244,7 +244,7 @@ function selectedResult(compatible = true): ResearchSelectedResult {
       { key: "grid_and_trades", label: "Grid & trades", status: "available", reason: "Canonical grid and trade evidence is available." },
       { key: "performance", label: "Performance", status: "available", reason: "Backend evidence." },
       { key: "regimes_and_adaptation", label: "Regimes & adaptation", status: "summary_only", reason: "Summary only." },
-      { key: "robustness", label: "Robustness", status: "unavailable", reason: "Available in Ticket 59." },
+      { key: "robustness", label: "Robustness", status: "unavailable", reason: "Review this candidate's robustness evidence in the candidate evidence panel." },
       { key: "evidence_and_audit", label: "Evidence & audit", status: "available", reason: "Backend evidence." },
       { key: "compare", label: "Compare", status: compatible ? "available" : "unavailable", reason: "Backend compatibility." },
     ],
@@ -285,7 +285,7 @@ function candidateEvidence(
     panel_cache_key: binding === "bound" ? "cache-57" : null,
     robustness: {
       status: "not_submitted",
-      reason: "No Ticket 17 evidence exists for this exact candidate yet.",
+      reason: "No robustness evidence exists for this exact candidate yet.",
       qualification_track: "symbol_specific",
       ...robustness,
     },
@@ -454,7 +454,7 @@ function resultsPort(overrides: Partial<ResearchResultsPort> = {}): ResearchResu
     getSearchResultBars: vi.fn(async () => ({ status: "unavailable", bars: [] } as unknown as ResearchGridTradeBarsResponse)),
     getCandidateEvidence: vi.fn(async () => candidateEvidence()),
     submitCandidateRobustnessJob: vi.fn(async () => candidateEvidence(completedRobustness())),
-    getTicket16CandidateEvidenceJob: vi.fn(async () => { throw new ProjectError("not_found", "No Ticket 16 job."); }),
+    getTicket16CandidateEvidenceJob: vi.fn(async () => { throw new ProjectError("not_found", "No walk-forward job."); }),
     createTicket16CandidateEvidenceJob: vi.fn(async () => ticket16CandidateJob()),
     cancelTicket16CandidateEvidenceJob: vi.fn(async () => ticket16CandidateJob({ status: "CANCELLED", phase: "CANCELLED" })),
     compareSearchCandidates: vi.fn(async () => ({
@@ -609,7 +609,7 @@ describe("ResultsWorkspace", () => {
       resultId: "research-result:57",
     }} section="robustness" />);
 
-    expect(await screen.findByRole("heading", { name: "Ticket 17 calendar readiness" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Candidate calendar readiness" })).toBeTruthy();
     expect(screen.getByText(readiness.calendar_identity)).toBeTruthy();
     expect(screen.getByText("2023-04-01T00:00:00Z – 2026-02-01T00:00:00Z")).toBeTruthy();
     expect(screen.getByText(/34 months · 22-month training · 4 × 3-month rolling tests/)).toBeTruthy();
@@ -1419,7 +1419,7 @@ describe("ResultsWorkspace", () => {
       resultId: "research-result:57",
     }} />);
 
-    const submit = await screen.findByRole("button", { name: "Submit durable Ticket 17 evidence" });
+    const submit = await screen.findByRole("button", { name: "Submit robustness job" });
     fireEvent.click(submit);
 
     await waitFor(() => expect(port.submitCandidateRobustnessJob).toHaveBeenCalledWith(
@@ -1460,7 +1460,7 @@ describe("ResultsWorkspace", () => {
       kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
     }} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Resume durable Ticket 17 evidence" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Resume robustness job" }));
 
     await waitFor(() => expect(port.submitCandidateRobustnessJob).toHaveBeenCalledWith(
       PROJECT.id, "search-57", 0, "research-result:57", "symbol_specific",
@@ -1493,7 +1493,7 @@ describe("ResultsWorkspace", () => {
 
     await waitFor(() => expect(getCandidateEvidence).toHaveBeenCalledTimes(2));
     expect(screen.getByText(previousProgress)).toBeTruthy();
-    expect(screen.getByText("Refreshing Ticket 17 evidence…")).toBeTruthy();
+    expect(screen.getByText("Refreshing robustness evidence…")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Robustness" }).getAttribute("aria-busy")).toBe("true");
 
     await act(async () => resolveRefresh(candidateEvidence({
@@ -1501,7 +1501,7 @@ describe("ResultsWorkspace", () => {
       qualification_track: "symbol_specific",
     })));
     expect(await screen.findByRole("list", { name: "Robustness gate matrix" })).toBeTruthy();
-    expect(screen.queryByText("Refreshing Ticket 17 evidence…")).toBeNull();
+    expect(screen.queryByText("Refreshing robustness evidence…")).toBeNull();
   });
 
   it("labels the initial Ticket 17 evidence request as loading", async () => {
@@ -1514,8 +1514,8 @@ describe("ResultsWorkspace", () => {
       kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
     }} />);
 
-    expect(await screen.findByText("Loading the Ticket 17 evidence bound to this candidate…")).toBeTruthy();
-    expect(screen.queryByText("Refreshing Ticket 17 evidence…")).toBeNull();
+    expect(await screen.findByText("Loading robustness evidence bound to this candidate…")).toBeTruthy();
+    expect(screen.queryByText("Refreshing robustness evidence…")).toBeNull();
     await waitFor(() => expect(screen.getByRole("region", { name: "Robustness" }).getAttribute("aria-busy")).toBe("true"));
 
     await act(async () => resolveInitialLoad(candidateEvidence()));
@@ -1575,7 +1575,7 @@ describe("ResultsWorkspace", () => {
     expect(freshness.parentElement?.textContent).toContain("stale");
     expect(screen.getByRole("link", { name: "Return to Research for current candidate inputs" }).getAttribute("href"))
       .toBe("#/projects/project-57/research");
-    fireEvent.click(screen.getByRole("button", { name: "Refresh stale Ticket 17 evidence" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh stale robustness evidence" }));
     await waitFor(() => expect(port.getCandidateEvidence).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole("list", { name: "Robustness gate matrix" })).toBeNull();
   });
@@ -1586,7 +1586,7 @@ describe("ResultsWorkspace", () => {
     const port = resultsPort({
       getTicket16CandidateEvidenceJob: vi.fn(async () => {
         if (submitted) return job;
-        throw new ProjectError("not_found", "Ticket 16 candidate job not found.");
+        throw new ProjectError("not_found", "Walk-forward candidate job not found.");
       }),
       createTicket16CandidateEvidenceJob: vi.fn(async () => {
         submitted = true;
@@ -1597,15 +1597,15 @@ describe("ResultsWorkspace", () => {
       kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
     }} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Run Ticket 16 walk-forward evidence" }));
-    expect(await screen.findByText("Ticket 16 job status: QUEUED · QUEUED · 0%" )).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Run walk-forward analysis" }));
+    expect(await screen.findByText("Walk-forward job status: QUEUED · QUEUED · 0%" )).toBeTruthy();
     await waitFor(() => expect(port.createTicket16CandidateEvidenceJob).toHaveBeenCalledWith(
       PROJECT.id, "search-57", 0, "research-result:57",
     ));
     await waitFor(() => expect(port.getTicket16CandidateEvidenceJob).toHaveBeenCalledWith(
       PROJECT.id, "search-57", 0, "research-result:57",
     ));
-    const ticket16 = screen.getByRole("region", { name: "Ticket 16 walk-forward evidence" });
+    const ticket16 = screen.getByRole("region", { name: "Walk-forward evidence" });
     expect(within(ticket16).getByText("family-57")).toBeTruthy();
     expect(within(ticket16).getByText("range-57")).toBeTruthy();
   });
@@ -1622,16 +1622,16 @@ describe("ResultsWorkspace", () => {
       kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
     }} />);
 
-    expect(await screen.findByText("Ticket 16 job status: RESUMABLE · CHECKPOINTED · 40%" )).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Resume Ticket 16 job" }));
+    expect(await screen.findByText("Walk-forward job status: RESUMABLE · CHECKPOINTED · 40%" )).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resume walk-forward job" }));
     await waitFor(() => expect(port.createTicket16CandidateEvidenceJob).toHaveBeenCalledWith(
       PROJECT.id, "search-57", 0, "research-result:57",
     ));
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel Ticket 16 job" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel walk-forward job" }));
     await waitFor(() => expect(port.cancelTicket16CandidateEvidenceJob).toHaveBeenCalledWith(
       PROJECT.id, "search-57", 0, "research-result:57", "ticket16-job-57",
     ));
-    expect(await screen.findByText("Ticket 16 job status: CANCELLED · CANCELLED · 0%")).toBeTruthy();
+    expect(await screen.findByText("Walk-forward job status: CANCELLED · CANCELLED · 0%")).toBeTruthy();
   });
 
   it("never exposes a persisted Ticket 16 job from a different result identity", async () => {
@@ -1642,10 +1642,10 @@ describe("ResultsWorkspace", () => {
       kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
     }} />);
 
-    expect((await screen.findByRole("alert")).textContent).toContain("does not match the selected Search result");
-    expect(screen.queryByRole("button", { name: "Run Ticket 16 walk-forward evidence" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Cancel Ticket 16 job" })).toBeNull();
-    expect(screen.queryByText("No Ticket 16 job is recorded for this Search result.")).toBeNull();
+    expect((await screen.findByRole("alert")).textContent).toContain("belongs to a different Search result");
+    expect(screen.queryByRole("button", { name: "Run walk-forward analysis" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel walk-forward job" })).toBeNull();
+    expect(screen.queryByText("No walk-forward job is recorded for this Search result.")).toBeNull();
   });
 
   it("clears the previous candidate's Ticket 16 state when the selected result changes", async () => {
@@ -1655,20 +1655,20 @@ describe("ResultsWorkspace", () => {
       })),
       getTicket16CandidateEvidenceJob: vi.fn(async (_projectId, _jobId, _ordinal, resultId) => {
         if (resultId === "research-result:57") return ticket16CandidateJob();
-        throw new ProjectError("not_found", "Ticket 16 candidate job not found.");
+        throw new ProjectError("not_found", "Walk-forward candidate job not found.");
       }),
     });
     const { rerender } = render(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
       kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
     }} />);
-    expect(await screen.findByText("Ticket 16 job status: QUEUED · QUEUED · 0%")).toBeTruthy();
+    expect(await screen.findByText("Walk-forward job status: QUEUED · QUEUED · 0%")).toBeTruthy();
 
     rerender(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
       kind: "search_candidate", jobId: "search-57", ordinal: 1, resultId: "research-result:58",
     }} />);
-    expect(await screen.findByText("No Ticket 16 job is recorded for this Search result.")).toBeTruthy();
+    expect(await screen.findByText("No walk-forward job is recorded for this Search result.")).toBeTruthy();
     expect(screen.queryByText("ticket16-job-57")).toBeNull();
-    expect(screen.getByRole("button", { name: "Run Ticket 16 walk-forward evidence" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run walk-forward analysis" })).toBeTruthy();
   });
 
   it("shows start failures beside the Ticket 16 controls", async () => {
@@ -1678,14 +1678,14 @@ describe("ResultsWorkspace", () => {
     render(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
       kind: "search_candidate", jobId: "search-57", ordinal: 0, resultId: "research-result:57",
     }} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Run Ticket 16 walk-forward evidence" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run walk-forward analysis" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Project data selection changed.");
   });
 
   it("retries Ticket 16 status after a status read fails", async () => {
     const job = ticket16CandidateJob({ status: "RUNNING", phase: "EXECUTING", progress: 35 });
     const getTicket16CandidateEvidenceJob = vi.fn()
-      .mockRejectedValueOnce(new Error("Ticket 16 status is temporarily unavailable."))
+      .mockRejectedValueOnce(new Error("Walk-forward status is temporarily unavailable."))
       .mockResolvedValueOnce(job);
     const port = resultsPort({ getTicket16CandidateEvidenceJob });
     render(<ResultsWorkspace port={port} project={PROJECT} section="evidence_and_audit" selection={{
@@ -1693,10 +1693,10 @@ describe("ResultsWorkspace", () => {
     }} />);
 
     expect((await screen.findByRole("alert")).textContent).toContain("temporarily unavailable");
-    expect(screen.queryByText("No Ticket 16 job is recorded for this Search result.")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Retry Ticket 16 status" }));
+    expect(screen.queryByText("No walk-forward job is recorded for this Search result.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry walk-forward status" }));
 
-    expect(await screen.findByText("Ticket 16 job status: RUNNING · EXECUTING · 35%")).toBeTruthy();
+    expect(await screen.findByText("Walk-forward job status: RUNNING · EXECUTING · 35%")).toBeTruthy();
     expect(getTicket16CandidateEvidenceJob).toHaveBeenCalledTimes(2);
   });
 
@@ -1757,6 +1757,114 @@ describe("ResultsWorkspace", () => {
     expect(screen.queryByText(/Computed, no observations/)).toBeNull();
   });
 
+  it("preserves numeric precision and all four coverage outcomes", async () => {
+    const robustness = completedRobustness();
+    robustness.regime_cells = [{
+      cell: "UPTREND:LOW",
+      status: "VERIFIED",
+      reason: null,
+      calendar_days: 4,
+      required_days: 4,
+      realized_only_flow_adjusted_return: 0.00004,
+      net_flow_adjusted_return: "0.00004000",
+    }];
+    robustness.regime_coverage = {
+      proposed_symbol: {
+        symbol: "BTCEUR",
+        passed: true,
+        trend_classes: [
+          { class: "UPTREND", classified_days: 4, required_days: 4, passed: true },
+          { class: "SIDEWAYS", classified_days: 0, required_days: 4, passed: false },
+          { class: "DOWNTREND", classified_days: 0, required_days: 4, passed: null },
+          { class: "UNSPECIFIED", classified_days: 0, required_days: 4 },
+        ],
+        volatility_classes: [],
+        cells: [
+          { cell: "UPTREND:LOW", classified_days: 4, required_days: 4, passed: true, folds: ["fold-1"] },
+          { cell: "SIDEWAYS:HIGH", classified_days: 0, required_days: 4, passed: false, folds: [] },
+          { cell: "DOWNTREND:LOW", classified_days: 0, required_days: 4, passed: null, folds: [] },
+          { cell: "UNSPECIFIED:LOW", classified_days: 0, required_days: 4, folds: [] },
+        ],
+      },
+      panel: {
+        passed: false,
+        cells: [{
+          cell: "UPTREND:LOW",
+          symbol_days: 4,
+          required_symbol_days: 4,
+          symbol_count: 1,
+          required_symbols: 4,
+          fold_count: 1,
+          required_folds: 4,
+          symbols: ["BTCEUR"],
+          folds: ["fold-1"],
+          passed: false,
+        }],
+      },
+    };
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => candidateEvidence(robustness)),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="regimes_and_adaptation" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    const evidence = await screen.findByRole("region", {
+      name: "Analytical regimes and adaptation states",
+    });
+    const classes = within(evidence).getByRole("table", {
+      name: "Trend and volatility class coverage for the proposed symbol",
+    });
+    expect(within(classes).getByRole("row", { name: /UPTREND/ }).textContent).toContain("Passed");
+    expect(within(classes).getByRole("row", { name: /SIDEWAYS/ }).textContent).toContain("Failed");
+    expect(within(classes).getByRole("row", { name: /DOWNTREND/ }).textContent).toContain("Not evaluated");
+    expect(within(classes).getByRole("row", { name: /UNSPECIFIED/ }).textContent).toContain("Not reported");
+    expect(evidence.textContent).toContain("coverage Passed");
+    expect(evidence.textContent).toContain("Panel coverage ");
+    expect(evidence.textContent).toContain("Failed; breadth is separate from strategy performance.");
+
+    const regimeCells = within(evidence).getByRole("table", {
+      name: "Nine rolling-test analytical regime cells",
+    });
+    const financialRow = within(regimeCells).getByRole("row", { name: /UPTREND:LOW/ });
+    expect(financialRow.textContent).toContain("0.00004");
+    expect(financialRow.textContent).toContain("0.00004000");
+    expect(evidence.textContent).not.toMatch(/Ticket 16|Ticket 17/);
+  });
+
+  it("preserves backend promotion status and distinguishes unreported coverage", async () => {
+    const robustness = completedRobustness();
+    robustness.evidence_scope = {
+      classification: "development_rolling_test_evidence",
+      final_promotion_status: "NOT_EVALUATED",
+    };
+    robustness.regime_coverage = {
+      proposed_symbol: { symbol: "BTCEUR" },
+      panel: { passed: null },
+    };
+    const port = resultsPort({
+      getCandidateEvidence: vi.fn(async () => candidateEvidence(robustness)),
+    });
+    render(<ResultsWorkspace port={port} project={PROJECT} section="robustness" selection={{
+      kind: "search_candidate",
+      jobId: "search-57",
+      ordinal: 0,
+      resultId: "research-result:57",
+    }} />);
+
+    const finalPromotion = await screen.findByText("Final promotion");
+    expect(finalPromotion.parentElement?.textContent).toContain("NOT_EVALUATED");
+    expect(finalPromotion.parentElement?.textContent).not.toContain("Not verified");
+    expect(screen.getByText("Proposed-symbol day coverage").parentElement?.textContent)
+      .toContain("Not reported");
+    expect(screen.getByText("Panel day coverage").parentElement?.textContent)
+      .toContain("Not evaluated");
+    expect(document.body.textContent).not.toMatch(/Ticket 16|Ticket 17/);
+  });
+
   it("renders distinct walk-forward paths, exact identities, and economic attribution", async () => {
     const port = resultsPort({
       getCandidateEvidence: vi.fn(async () => candidateEvidence(completedRobustness())),
@@ -1777,7 +1885,7 @@ describe("ResultsWorkspace", () => {
     expect(screen.getAllByRole("cell").filter((cell) => cell.textContent?.includes("No state carried")))
       .toHaveLength(2);
     expect(screen.getByText("benchmark_only")).toBeTruthy();
-    expect(screen.getByText("21.5000")).toBeTruthy();
+    expect(screen.getByText("21.5")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Cross-symbol panel breadth" })).toBeTruthy();
     expect(screen.getByText("Failure reasons: linked_annualized_return: required 0.03, actual 0.01")).toBeTruthy();
   });
@@ -1861,6 +1969,6 @@ describe("ResultsWorkspace", () => {
     }} />);
 
     expect(await screen.findByText(/Data selection is unavailable\./)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Submit durable Ticket 17 evidence" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Submit robustness job" })).toBeNull();
   });
 });

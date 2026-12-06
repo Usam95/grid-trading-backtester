@@ -339,11 +339,14 @@ describe("FastApiResearchProjectClient Ticket 16 candidate jobs", () => {
     )).rejects.toMatchObject({ kind: "stale" });
   });
 
-  it("explains when the connected backend predates Ticket 16 candidate job routes", async () => {
+  it("reports missing walk-forward job controls from an older backend", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 })));
 
     await expect(new FastApiResearchProjectClient().createTicket16CandidateEvidenceJob(
       "project 61", "search/61", 2, "result:61",
-    )).rejects.toMatchObject({ kind: "outdated" });
+    )).rejects.toMatchObject({
+      kind: "outdated",
+      message: "Walk-forward jobs are unavailable on the connected backend. Contact the workspace owner for help.",
+    });
   });
 });

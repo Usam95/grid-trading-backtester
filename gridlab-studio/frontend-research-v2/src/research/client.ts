@@ -112,7 +112,7 @@ async function readError(response: Response, input: string): Promise<ProjectErro
   if (missingCandidatesRoute) {
     return new ProjectError(
       "outdated",
-      "Research Studio V2 candidate review is unavailable on the connected backend. Restart the backend from the Ticket 60 integration branch, then refresh this page.",
+      "Candidate review is unavailable on the connected backend. Contact the workspace owner for help.",
     );
   }
   const missingTicket16Route = response.status === 404 &&
@@ -121,7 +121,7 @@ async function readError(response: Response, input: string): Promise<ProjectErro
   if (missingTicket16Route) {
     return new ProjectError(
       "outdated",
-      "Ticket 16 candidate evidence jobs are unavailable on the connected backend. Restart the backend from the current integration branch, then refresh this page.",
+      "Walk-forward jobs are unavailable on the connected backend. Contact the workspace owner for help.",
     );
   }
   if (response.status === 404) return new ProjectError("not_found", message);
@@ -548,7 +548,7 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
       resultId,
     ).then((value) => {
       if (value.id !== expectedJobId) {
-        throw new ProjectError("stale", "Ticket 16 cancellation returned a different job than the selected candidate job.");
+        throw new ProjectError("stale", "Walk-forward cancellation returned a different job than the selected candidate.");
       }
       return value;
     });
@@ -573,7 +573,7 @@ export class FastApiResearchProjectClient implements ResearchProjectPort, Resear
       value.identity.candidate_ordinal !== ordinal ||
       value.identity.result_id !== resultId
     ) {
-      throw new ProjectError("stale", "Ticket 16 job identity does not match the selected Search result.");
+      throw new ProjectError("stale", "The walk-forward job belongs to a different Search result.");
     }
     return value;
   }

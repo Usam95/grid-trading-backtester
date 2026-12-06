@@ -598,6 +598,15 @@ def test_selected_candidate_overview_preserves_fixture_metrics_and_gate_state(tm
         "compare",
     ]
 
+    robustness_state = next(
+        state for state in detail.section_states if state.key == "robustness"
+    )
+    assert robustness_state.reason == (
+        "Review this candidate's robustness evidence in the candidate evidence panel."
+    )
+    assert all("later ticket" not in item.lower() for item in detail.limitations)
+    assert all("Ticket 59" not in item for item in detail.limitations)
+
 
 def test_selected_result_projection_is_reused_without_reloading_heavy_job(
     tmp_path: Path, monkeypatch
