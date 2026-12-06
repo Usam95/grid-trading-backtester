@@ -86,7 +86,9 @@ def test_candidate_reference_requires_verified_decision_endpoint(tmp_path: Path)
         app.dependency_overrides.clear()
 
 
-def test_rename_and_non_data_reference_update_increments_revision(tmp_path: Path) -> None:
+def test_rename_and_resume_update_increments_revision_without_binding_references(
+    tmp_path: Path,
+) -> None:
     client = _client(tmp_path)
     try:
         project = client.post(
@@ -106,17 +108,18 @@ def test_rename_and_non_data_reference_update_increments_revision(tmp_path: Path
         assert body["revision"] == 2
         assert body["resume_step"] == "research"
         assert body["references"]["data"] is None
-        # A partial reference patch must not wipe untouched references.
-        again = client.patch(
+        blocked_reference_update = client.patch(
             f"/api/studio/research/projects/{project['id']}",
             json={
                 "expected_revision": 2,
                 "references": {"configuration": "config:v1"},
             },
-        ).json()
-        assert again["references"]["data"] is None
-        assert again["references"]["configuration"] == "config:v1"
-        assert again["revision"] == 3
+        )
+        assert blocked_reference_update.status_code == 400
+        assert "verified binding endpoints" in blocked_reference_update.json()["detail"]
+        current = client.get(f"/api/studio/research/projects/{project['id']}").json()
+        assert current["references"]["configuration"] is None
+        assert current["revision"] == 2
     finally:
         app.dependency_overrides.clear()
 

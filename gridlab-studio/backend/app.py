@@ -2184,7 +2184,7 @@ def update_research_project(
     body: ResearchProjectUpdateRequest,
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchProject:
-    """Rename, transition, resume-mark, or re-reference a project.
+    """Rename, transition, or resume-mark a project with an atomic revision check.
 
     Concurrency is optimistic: a mismatched ``expected_revision`` is rejected
     with 409 rather than overwriting newer state, and an invalid lifecycle
@@ -2194,24 +2194,30 @@ def update_research_project(
         project = store.get_project(project_id)
         if project is None:
             raise HTTPException(status_code=404, detail="Research project not found")
-        if body.references is not None and "data" in body.references.model_fields_set:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "Project data references can only be changed through the "
-                    "verified data-selection binding endpoint."
-                ),
-            )
         if (
             body.references is not None
-            and "candidate" in body.references.model_fields_set
+            and body.references.model_fields_set
         ):
-            raise HTTPException(
-                status_code=400,
-                detail=(
+            reference_fields = body.references.model_fields_set
+            if "data" in reference_fields:
+                detail = (
+                    "Project data references can only be changed through the "
+                    "verified data-selection binding endpoint."
+                )
+            elif "candidate" in reference_fields:
+                detail = (
                     "Project candidate references can only be changed through the "
                     "verified candidate-decision endpoint."
-                ),
+                )
+            else:
+                field = sorted(reference_fields)[0]
+                detail = (
+                    f"Project {field} references can only be changed through "
+                    "verified binding endpoints."
+                )
+            raise HTTPException(
+                status_code=400,
+                detail=detail,
             )
         if body.lifecycle_state in {"candidate_selected", "handed_off"}:
             raise HTTPException(
@@ -2225,11 +2231,15 @@ def update_research_project(
             updated = apply_project_update(
                 project, body, now=datetime.now(timezone.utc)
             )
+            store.update_project_atomic(
+                updated, expected_revision=body.expected_revision
+            )
         except StaleProjectRevisionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProjectRevisionConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        store.save_project(updated)
     return updated
 
 

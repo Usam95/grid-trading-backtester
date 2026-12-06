@@ -476,6 +476,7 @@ active branches, and worktrees before reserving a number.
   [Ticket 99](issues/99-make-search-diagnostics-truthful-and-bounded.md).
 
 - [Ticket 137 — Bind Search projects to returned job IDs](issues/137-bind-search-job-ids.md) — resolved on `codex/ticket-137-bind-search-job-ids`; fresh creation, active reuse, and cache hits now bind the exact durable job ID in the existing SQLite transaction. Focused store and route regressions passed; no production Search worker ran and the capacity guard remains fail-closed.
+- [Ticket 138 — Make project PATCH transactional and protect references](issues/138-transactional-project-patch.md) — resolved on `codex/ticket-138-transactional-project-patch`; store-level `BEGIN IMMEDIATE` compare-and-swap and reference-write guards are covered by 10 focused fixture/store tests. A fixture-backed Search bind route passed; no Search capacity or economic qualification is claimed.
 
 ## Research Studio consolidation continuation — Tickets 52–67
 

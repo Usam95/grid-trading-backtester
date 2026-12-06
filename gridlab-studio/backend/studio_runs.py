@@ -2756,6 +2756,43 @@ class SqliteStudioRunStore:
         )
         self._connection.commit()
 
+    def update_project_atomic(
+        self, project: ResearchProject, *, expected_revision: int
+    ) -> None:
+        """Replace a project only if its persisted revision still matches."""
+        if project.revision != expected_revision + 1:
+            raise ValueError("updated project revision must advance exactly once")
+
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT payload_json FROM studio_research_projects WHERE project_id = ?",
+                (project.id,),
+            ).fetchone()
+            if row is None:
+                raise ProjectRevisionConflictError(expected_revision, 0)
+            current = ResearchProject.model_validate(json.loads(row[0]))
+            if current.revision != expected_revision:
+                raise ProjectRevisionConflictError(
+                    expected_revision, current.revision
+                )
+            cursor = self._connection.execute(
+                "UPDATE studio_research_projects "
+                "SET updated_at = ?, payload_json = ? WHERE project_id = ?",
+                (
+                    project.updated_at.isoformat(),
+                    project.model_dump_json(),
+                    project.id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ProjectRevisionConflictError(expected_revision, 0)
+            self._connection.commit()
+        except Exception:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+            raise
+
     def get_project(self, project_id: str) -> ResearchProject | None:
         row = self._connection.execute(
             "SELECT payload_json FROM studio_research_projects WHERE project_id = ?",
