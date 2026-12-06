@@ -583,5 +583,25 @@ function SelectionSummary({ workspace, dataset, selectedSymbol, symbol, role, ra
 function AnalysisResult({ result }: { result: DatasetAnalysisResponse }) {
   if (result.status === "blocked") return <div className="analysis-result blocker" role="status"><strong>Analysis blocked</strong><p>{result.failure_reasons.join(" ") || "The backend did not admit this analysis."}</p></div>;
   const downsamplingMethod = result.downsampling_method;
-  return <div className="analysis-result" role="status"><strong>Analysis {result.status}</strong><p>{result.returned_points} of {result.source_rows} source rows returned{result.downsampled ? ` after backend downsampling${downsamplingMethod ? ` (${downsamplingMethod})` : ""}` : ""}. Coverage: {result.coverage ? `${formatDate(result.coverage.start)} – ${formatDate(result.coverage.end)}` : "not reported"}.</p></div>;
+  const statistics = result.analysis?.statistics;
+  const formatPrice = (value: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 }).format(value);
+  const outOfOrder = result.quality?.out_of_order;
+  return (
+    <div className="analysis-result" role="status">
+      <strong>Analysis {result.status}</strong>
+      <p>{result.returned_points} of {result.source_rows} source rows returned{result.downsampled ? ` after backend downsampling${downsamplingMethod ? ` (${downsamplingMethod})` : ""}` : ""}. Coverage: {result.coverage ? `${formatDate(result.coverage.start)} – ${formatDate(result.coverage.end)}` : "not reported"}.</p>
+      {statistics && (
+        <section aria-labelledby="data-analysis-summary-heading">
+          <h4 id="data-analysis-summary-heading">Descriptive price summary</h4>
+          <dl className="kv">
+            <div><dt>Latest close</dt><dd>{formatPrice(statistics.close)} {result.dataset.quote_asset}</dd></div>
+            <div><dt>Observed high</dt><dd>{formatPrice(statistics.high)} {result.dataset.quote_asset}</dd></div>
+            <div><dt>Observed low</dt><dd>{formatPrice(statistics.low)} {result.dataset.quote_asset}</dd></div>
+            <div><dt>Observations</dt><dd>{statistics.observations.toLocaleString()}</dd></div>
+          </dl>
+        </section>
+      )}
+      <p>Out-of-order source records: {outOfOrder ?? "Not measured"}</p>
+    </div>
+  );
 }

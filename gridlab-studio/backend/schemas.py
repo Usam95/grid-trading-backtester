@@ -5056,7 +5056,7 @@ class DatasetQuality(_Block):
     rows: int
     gaps: int
     duplicates: int
-    out_of_order: int
+    out_of_order: Optional[int]
     invalid_records: int
 
 

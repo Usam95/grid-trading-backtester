@@ -52,6 +52,43 @@ def _analysis_ranges(item: dict[str, Any]) -> list[dict[str, Any]]:
     return item.get("analysis_ranges") or item.get("verified_ranges", [])
 
 
+def _interval_source_order_count(
+    partitions: list[dict[str, Any]], start: datetime, end: datetime
+) -> int | None:
+    """Sum source-order findings only when full partition scopes cover the interval."""
+    if start >= end or not partitions:
+        return None
+
+    scopes: list[tuple[datetime, datetime, int]] = []
+    for partition in partitions:
+        try:
+            coverage_start = datetime.fromisoformat(partition["coverage_start"])
+            coverage_end = datetime.fromisoformat(partition["coverage_end"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+        quality = partition.get("quality")
+        count = quality.get("out_of_order") if isinstance(quality, dict) else None
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            return None
+        scopes.append((coverage_start, coverage_end, count))
+
+    scopes.sort(key=lambda scope: scope[0])
+    cursor = start
+    total = 0
+    for coverage_start, coverage_end, count in scopes:
+        if (
+            coverage_start != cursor
+            or coverage_end <= coverage_start
+            or coverage_end > end
+        ):
+            return None
+        total += count
+        cursor = coverage_end
+
+    return total if cursor == end else None
+
+
 class DatasetAnalysisService:
     def __init__(self, root: Path, *, max_points: int = MAX_POINTS) -> None:
         self.root = root
@@ -124,6 +161,7 @@ class DatasetAnalysisService:
             return self._blocked(dataset, index, start, end, profile, reasons)
 
         frames: list[pd.DataFrame] = []
+        analysis_partitions: list[dict[str, Any]] = []
         for partition in dataset["partitions"]:
             if (
                 not partition.get("active")
@@ -138,6 +176,7 @@ class DatasetAnalysisService:
             path = self.root / Path(partition["path"])
             if path.is_file():
                 frames.append(pd.read_parquet(path))
+                analysis_partitions.append(partition)
         if not frames:
             return self._blocked(
                 dataset,
@@ -178,7 +217,9 @@ class DatasetAnalysisService:
             "rows": len(frame),
             "gaps": len(expected_timestamps.difference(unique_timestamps)),
             "duplicates": duplicate_count,
-            "out_of_order": 0,
+            "out_of_order": _interval_source_order_count(
+                analysis_partitions, start, end
+            ),
             "invalid_records": len(selected_invalid_open_times),
         }
         close = pd.to_numeric(frame["close"], errors="coerce").astype(float).to_numpy()

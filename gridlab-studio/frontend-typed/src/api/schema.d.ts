@@ -2826,7 +2826,7 @@ export interface components {
             /** Invalid Records */
             invalid_records: number;
             /** Out Of Order */
-            out_of_order: number;
+            out_of_order: number | null;
             /** Rows */
             rows: number;
         };
