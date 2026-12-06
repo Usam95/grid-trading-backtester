@@ -141,6 +141,11 @@ Focused verification passed:
 - Both OpenAPI snapshots and generated TypeScript contracts were regenerated.
 - `git diff --check` passed.
 
-The single candidate-selection API smoke test was stopped after 40 seconds with
-no output; that route was not verified. No full-suite or baseline verification
-was run, per the owner's request to avoid expensive tests.
+The registered candidate-selection route handler was invoked for both
+qualification tracks with the downstream research service stubbed. The focused
+handler test verified that it forwards the selected track and policy identity
+and returns them in the artifact. A stubbed ASGI HTTP request stalled for more
+than 30 seconds; the full engine-backed HTTP smoke had also stalled for more
+than 40 seconds. Both were stopped under the owner's test-cost limit, so
+end-to-end HTTP execution remains unverified. No full-suite or baseline
+verification was run.

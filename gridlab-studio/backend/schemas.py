@@ -29,6 +29,7 @@ from gridlab.research.regime_evidence import (
     REGIME_EVIDENCE_SCHEMA_VERSION,
     build_indicator_series_payload,
 )
+from gridlab.research.qualification_policy import QUALIFICATION_POLICY_ID
 
 
 ApiDecimal = Annotated[
@@ -2298,7 +2299,7 @@ class ResearchCandidateDecisionView(_Block):
     qualification_track: Literal[
         "symbol_specific", "cross_symbol_generalization"
     ] = "symbol_specific"
-    qualification_policy_id: str = "candidate-qualification-policy/v1"
+    qualification_policy_id: str = QUALIFICATION_POLICY_ID
     ranking_policy: dict[str, str]
     evidence_identities: dict[str, str]
     candidates: list[ResearchCandidateDecisionCandidate]
@@ -2314,7 +2315,7 @@ class ResearchCandidateDecisionRequest(_Block):
     ] = "symbol_specific"
     qualification_policy_id: Literal[
         "candidate-qualification-policy/v1"
-    ] = "candidate-qualification-policy/v1"
+    ] = QUALIFICATION_POLICY_ID
     rationale: str = Field(min_length=1, max_length=4000)
 
 
@@ -2472,7 +2473,7 @@ class PanelRobustnessCandidateBinding(_Block):
     ] = "symbol_specific"
     qualification_policy_id: Literal[
         "candidate-qualification-policy/v1"
-    ] = "candidate-qualification-policy/v1"
+    ] = QUALIFICATION_POLICY_ID
     # Optional only for old durable requests. New candidate-bound jobs require
     # this block before they can qualify as independent fold-local evidence.
     fold_selection: Optional[PanelRobustnessFoldSelectionContract] = None
@@ -2486,7 +2487,7 @@ class PanelRobustnessJobRequest(_Block):
     ] = "symbol_specific"
     qualification_policy_id: Literal[
         "candidate-qualification-policy/v1"
-    ] = "candidate-qualification-policy/v1"
+    ] = QUALIFICATION_POLICY_ID
     base: BacktestRequest = Field(default_factory=BacktestRequest)
     dataset_id: str = Field(min_length=1)
     start: datetime
@@ -5126,7 +5127,7 @@ class PanelRobustnessEvidenceBody(_Block):
     ] = "symbol_specific"
     qualification_policy_id: Literal[
         "candidate-qualification-policy/v1"
-    ] = "candidate-qualification-policy/v1"
+    ] = QUALIFICATION_POLICY_ID
 
 
 class CandidateSelectionBody(_Block):
@@ -5138,7 +5139,7 @@ class CandidateSelectionBody(_Block):
     ] = "symbol_specific"
     qualification_policy_id: Literal[
         "candidate-qualification-policy/v1"
-    ] = "candidate-qualification-policy/v1"
+    ] = QUALIFICATION_POLICY_ID
     search_space: dict[str, list[Any]] = Field(default_factory=dict)
     seed: int = 18018
     trial_budget: int = Field(default=32, ge=1, le=512)

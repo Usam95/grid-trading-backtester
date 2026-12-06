@@ -36,6 +36,7 @@ from gridlab.research.development_holdout import (
     split_records,
     window_month_counts,
 )
+from gridlab.research.qualification_policy import QUALIFICATION_POLICY_ID
 
 
 PANEL_ROBUSTNESS_JOB_CODE_IDENTITY = (
@@ -52,7 +53,6 @@ RESAMPLING_CONTRACT_KIND = "production-panel-resampling/v3"
 RESAMPLING_ALGORITHM = "ohlcv_utc_bucket_aggregation"
 RESAMPLING_ALGORITHM_VERSION = "v2"
 CANDIDATE_CALENDAR_POLICY = "latest-maximum-canonical-breadth-analysis-calendar/v3"
-QUALIFICATION_POLICY_ID = "candidate-qualification-policy/v1"
 
 
 @dataclass(frozen=True)

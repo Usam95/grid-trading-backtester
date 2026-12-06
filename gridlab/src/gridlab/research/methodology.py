@@ -23,6 +23,10 @@ from gridlab.research.development_holdout import (
 from gridlab.research.execution_policy import require_conservative_fill_mode
 from gridlab.research.parameter_space import APPROVED_RESEARCH_PARAMETER_PATHS
 from gridlab.research.panel_constants import PANEL_SYMBOLS, REQUIRED_PANEL_SYMBOLS
+from gridlab.research.qualification_policy import (
+    QUALIFICATION_POLICY_ID,
+    QUALIFICATION_TRACKS,
+)
 
 
 def _canonical(value: Any) -> str:
@@ -666,11 +670,11 @@ def independent_fold_local_evidence(
     if schema != "panel-regime-adverse-evidence/v3":
         return False, "unsupported evidence schema for independent fold-local qualification"
     if qualification_track is not None:
-        if qualification_track not in {"symbol_specific", "cross_symbol_generalization"}:
+        if qualification_track not in QUALIFICATION_TRACKS:
             return False, "unsupported qualification track"
         if evidence.get("qualification_track") != qualification_track:
             return False, "Ticket 17 qualification track is missing or mismatched"
-        if evidence.get("qualification_policy_id") != "candidate-qualification-policy/v1":
+        if evidence.get("qualification_policy_id") != QUALIFICATION_POLICY_ID:
             return False, "Ticket 17 qualification policy identity is missing or mismatched"
 
     identity_ok, identity_reason = _artifact_identity_valid(evidence)
@@ -981,7 +985,7 @@ def independent_fold_local_evidence(
         symbol_claim = qualification.get("symbol_specific")
         symbol_claim = symbol_claim if isinstance(symbol_claim, dict) else {}
         claim_identity_matches = (
-            qualification.get("policy_id") == "candidate-qualification-policy/v1"
+            qualification.get("policy_id") == QUALIFICATION_POLICY_ID
             and qualification.get("selected_track") == qualification_track
             and symbol_claim.get("proposed_symbol") == proposed
             and symbol_claim.get("independent_fold_local") is proposed_eligible

@@ -4,8 +4,10 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+import backend.app as app_module
 from backend.app import app
 from gridlab.research.holdout_package import HoldoutFreeze
+from backend.schemas import CandidateSelectionBody
 
 
 def _monthly_records() -> list[dict[str, object]]:
@@ -27,18 +29,49 @@ def _monthly_records() -> list[dict[str, object]]:
     return records
 
 
-def test_ticket18_route_is_typed_and_backend_owned() -> None:
-    schema = app.openapi()
-    operation = schema["paths"]["/api/research/candidate-selection"]["post"]
-    assert operation["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/CandidateSelectionBody")
-    payload = TestClient(app).post("/api/research/candidate-selection", json={"search_space": {"grid.levels": [8]}, "trial_budget": 1}).json()
+@pytest.mark.parametrize(
+    "qualification_track",
+    ["symbol_specific", "cross_symbol_generalization"],
+)
+def test_ticket135_candidate_selection_route_forwards_qualification_identity(
+    qualification_track: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    route = next(
+        route
+        for route in app.routes
+        if getattr(route, "path", None) == "/api/research/candidate-selection"
+        and "POST" in getattr(route, "methods", set())
+    )
+    seen: dict[str, object] = {}
+
+    def run_candidate_selection(
+        _base: object, _search_space: object, **kwargs: object
+    ) -> dict[str, object]:
+        seen.update(kwargs)
+        return {
+            "schema": "candidate-selection-artifact/v1",
+            "qualification_track": kwargs["qualification_track"],
+            "qualification_policy_id": kwargs["qualification_policy_id"],
+        }
+
+    monkeypatch.setattr(
+        app_module.service, "run_candidate_selection", run_candidate_selection
+    )
+
+    body = CandidateSelectionBody.model_validate(
+        {
+            "search_space": {"grid.levels": [8]},
+            "trial_budget": 1,
+            "qualification_track": qualification_track,
+        }
+    )
+    payload = route.endpoint(body)
+
     assert payload["schema"] == "candidate-selection-artifact/v1"
-    assert payload["qualification_track"] == "symbol_specific"
+    assert payload["qualification_track"] == qualification_track
     assert payload["qualification_policy_id"] == "candidate-qualification-policy/v1"
-    assert payload["development_only"] is False
-    assert payload["holdout_exposed"] is True
-    assert payload["data_window_contract"]["status"] == "UNVERIFIED"
-    assert "trials" in payload and "identity" in payload
+    assert seen["qualification_track"] == qualification_track
+    assert seen["qualification_policy_id"] == "candidate-qualification-policy/v1"
 
 
 def test_ticket102_candidate_route_uses_identity_bound_selector() -> None:

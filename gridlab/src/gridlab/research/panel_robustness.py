@@ -58,6 +58,10 @@ from gridlab.research.development_holdout import (
 )
 from gridlab.research.methodology import stable_identity
 from gridlab.research.panel_constants import PANEL_SYMBOLS, REQUIRED_PANEL_SYMBOLS
+from gridlab.research.qualification_policy import (
+    QUALIFICATION_POLICY_ID,
+    QUALIFICATION_TRACKS,
+)
 from gridlab.research.regime_classifiers import (
     TrendParameters,
     VolatilityParameters,
@@ -82,8 +86,6 @@ TICKET17_CONCENTRATION_GATE_ID = "ticket17-positive-regime-cell-net-result-share
 TICKET17_METHODOLOGY_SCHEMA = "ticket118-panel-methodology/v3"
 TICKET17_ROLLING_ATTRIBUTION_SCHEMA = "ticket17-rolling-test-attribution/v1"
 TICKET17_REGIME_DAY_COVERAGE_SCHEMA = "ticket17-regime-day-coverage/v1"
-QUALIFICATION_POLICY_ID = "candidate-qualification-policy/v1"
-QUALIFICATION_TRACKS = ("symbol_specific", "cross_symbol_generalization")
 MIN_PROPOSED_TREND_DAYS = 60
 MIN_PROPOSED_VOLATILITY_DAYS = 60
 MIN_PROPOSED_CELL_DAYS = 20

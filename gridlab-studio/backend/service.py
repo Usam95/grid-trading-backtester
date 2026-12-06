@@ -117,6 +117,7 @@ from gridlab.research.panel_robustness import panel_regime_adverse_evidence
 from gridlab.research.candidate_selection import select_candidates
 from gridlab.research.monte_carlo import monte_carlo
 from gridlab.research.robustness import robustness_report
+from gridlab.research.qualification_policy import QUALIFICATION_POLICY_ID
 from gridlab.results.benchmarks import buy_and_hold, dca_benchmark
 from gridlab.results.metrics import compute_metrics
 from gridlab.results.report import render_html_report
@@ -2145,7 +2146,7 @@ def run_candidate_selection(
     dataset_identities: list[str],
     fixed_assumptions: dict,
     qualification_track: str = "symbol_specific",
-    qualification_policy_id: str = "candidate-qualification-policy/v1",
+    qualification_policy_id: str = QUALIFICATION_POLICY_ID,
 ) -> dict:
     """Run Ticket 18 with canonical backtest evaluation and stable accounting."""
     if not ticket16_artifact:

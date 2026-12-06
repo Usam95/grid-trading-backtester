@@ -43,6 +43,7 @@ from gridlab.api.facade import BacktestSpec
 from gridlab.canonical._identity import content_identity
 from gridlab.research.execution_identity import execution_configuration_identity
 from gridlab.research.parameter_space import APPROVED_RESEARCH_PARAMETER_PATHS
+from gridlab.research.qualification_policy import QUALIFICATION_POLICY_ID
 
 
 class CandidateBindingError(ValueError):
@@ -341,7 +342,7 @@ def bind_candidate_panel_job(
     search_job: ResearchSearchJob | None = None,
     selected_trial: Any | None = None,
     qualification_track: str = "symbol_specific",
-    qualification_policy_id: str = "candidate-qualification-policy/v1",
+    qualification_policy_id: str = QUALIFICATION_POLICY_ID,
 ) -> CandidatePanelBinding:
     """Derive the exact Ticket 17 request and identity for one Search candidate."""
     if (

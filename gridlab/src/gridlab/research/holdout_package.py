@@ -39,6 +39,10 @@ from gridlab.research.methodology import (
     independent_fold_local_evidence,
 )
 from gridlab.research.panel_robustness import TICKET17_EVIDENCE_SCHEMA
+from gridlab.research.qualification_policy import (
+    QUALIFICATION_POLICY_ID,
+    QUALIFICATION_TRACKS,
+)
 from gridlab.research.holdout_exposure import (
     ExposureSnapshot,
     assess_holdout_exposure,
@@ -95,10 +99,6 @@ _HANDOFF_DERIVED_IDENTITIES = frozenset(
 _EXECUTION_IDENTITIES = REQUIRED_FREEZE_IDENTITIES - _HANDOFF_DERIVED_IDENTITIES
 TICKET113_HANDOFF_VERIFICATION_VERSION = "ticket113-independent-fold-local/v1"
 TICKET118_HANDOFF_VERIFICATION_VERSION = "ticket118-independent-fold-local/v2"
-QUALIFICATION_TRACKS = frozenset({"symbol_specific", "cross_symbol_generalization"})
-QUALIFICATION_POLICY_ID = "candidate-qualification-policy/v1"
-
-
 def _identity(schema: str, value: object) -> str:
     raw = json.dumps(
         {"schema": schema, "value": value},
