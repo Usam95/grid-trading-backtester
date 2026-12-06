@@ -12781,6 +12781,67 @@
         "title": "RegimeSpec",
         "type": "object"
       },
+      "ResearchApiErrorDetail": {
+        "description": "Stable, safe error fields returned by selected Research API routes.",
+        "properties": {
+          "code": {
+            "enum": [
+              "stale_project_revision",
+              "project_not_found",
+              "invalid_search_plan",
+              "research_temporarily_unavailable",
+              "search_job_retryable_failure",
+              "search_job_not_found",
+              "search_execution_failed",
+              "search_retry_budget_exhausted",
+              "trial_execution_failed",
+              "benchmark_execution_failed",
+              "invalid_result_range",
+              "result_not_found",
+              "candidate_not_found",
+              "result_identity_mismatch",
+              "stale_result",
+              "result_integrity_failure"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "guidance": {
+            "minLength": 1,
+            "title": "Guidance",
+            "type": "string"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "retryable": {
+            "title": "Retryable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "retryable",
+          "guidance"
+        ],
+        "title": "ResearchApiErrorDetail",
+        "type": "object"
+      },
+      "ResearchApiErrorResponse": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/ResearchApiErrorDetail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ResearchApiErrorResponse",
+        "type": "object"
+      },
       "ResearchBenchmarkAllocation": {
         "additionalProperties": true,
         "description": "The common quote allocation used by the primary run and benchmarks.",
@@ -17283,6 +17344,16 @@
             "title": "Elapsed Seconds",
             "type": "integer"
           },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchApiErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "family": {
             "enum": [
               "benchmark",
@@ -20254,6 +20325,16 @@
             "title": "Failed Trials",
             "type": "integer"
           },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchApiErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "failure_kind": {
             "anyOf": [
               {
@@ -21032,6 +21113,16 @@
             ],
             "title": "Execution State",
             "type": "string"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchApiErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "finalist": {
             "default": false,
@@ -27610,6 +27701,16 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -27690,6 +27791,36 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -27744,6 +27875,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
           },
           "422": {
             "content": {
@@ -27809,6 +27950,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
           },
           "422": {
             "content": {
@@ -27899,6 +28050,36 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -27908,6 +28089,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
           }
         },
         "summary": "Get Research Selected Result"
@@ -28002,6 +28193,36 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -28011,6 +28232,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
           }
         },
         "summary": "Get Research Candidate Evidence"
@@ -28229,15 +28460,55 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
           "422": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
           }
         },
         "summary": "Get Research Grid Trade Bars"
@@ -28347,6 +28618,36 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -28356,6 +28657,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
           }
         },
         "summary": "Get Research Selected Result Section"
@@ -28472,6 +28783,16 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -28535,15 +28856,55 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
           "422": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
           }
         },
         "summary": "Create Research Search Job"
@@ -28598,6 +28959,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
           },
           "422": {
             "content": {
@@ -28662,6 +29033,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
           },
           "422": {
             "content": {
@@ -29046,15 +29427,55 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
           "422": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Stable, safe Research API error with recovery guidance."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stable, safe Research API error with recovery guidance."
           }
         },
         "summary": "Preview Research Search"

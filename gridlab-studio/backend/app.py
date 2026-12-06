@@ -8,6 +8,7 @@ config) is surfaced as a clean HTTP 400 so the UI can show a friendly message.
 from __future__ import annotations
 
 import io
+import logging
 import os
 import sqlite3
 import threading
@@ -19,9 +20,12 @@ from pathlib import Path
 from typing import Any, Callable, Literal, cast
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
+    JSONResponse,
     RedirectResponse,
     StreamingResponse,
 )
@@ -79,6 +83,7 @@ from backend.schemas import (
     ResearchProjectCreateRequest,
     ResearchProjectResumeStepRequest,
     ResearchProjectUpdateRequest,
+    ResearchApiErrorCode,
     ResearchDataSelection,
     ResearchDataSelectionBindRequest,
     ResearchDataSelectionBindResponse,
@@ -257,17 +262,39 @@ from backend.gridlab_runs import (
 )
 from backend.research_search import (
     build_search_plan,
-    materialize_job as materialize_research_search_job,
+    materialize_public_job as materialize_research_search_job,
 )
 from backend.research_search_service import (
+    ResearchSearchTransientServiceError,
     execute_research_search_job,
     research_search_service,
 )
+from backend.research_api_errors import (
+    research_api_error_responses,
+    research_api_http_error,
+)
+from backend.research_error_catalog import research_api_error_detail
 from gridlab.research.panel_robustness import EvidenceCancelled
 
 TYPED_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend-typed-dist"
 # Research Studio V2 shares this backend authority and ships as a separate build.
 RESEARCH_V2_DIR = Path(__file__).resolve().parent.parent / "frontend-research-v2-dist"
+logger = logging.getLogger(__name__)
+
+
+def _research_api_error(
+    code: ResearchApiErrorCode, exc: Exception | None = None
+) -> HTTPException:
+    if exc is not None:
+        # Keep the original exception text in backend logs while returning only
+        # the stable, safe catalogue entry to the HTTP caller.
+        logger.info(
+            "Research API failure %s (%s): %s",
+            code,
+            type(exc).__name__,
+            exc,
+        )
+    return research_api_http_error(code)
 
 
 # BE-02: this Studio is designed to run on one operator's own machine
@@ -309,6 +336,23 @@ app = FastAPI(
     description="A beautiful, informative studio for the gridlab grid-trading backtester.",
     dependencies=[Depends(require_operator_token)],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def _safe_research_request_validation_error(
+    request: Request, exc: RequestValidationError
+):
+    path = request.url.path
+    if request.method == "POST" and (
+        path.endswith("/search/preview") or path.endswith("/search/jobs")
+    ):
+        logger.info("Research Search request validation failed: %s", exc)
+        detail = research_api_error_detail("invalid_search_plan")
+        return JSONResponse(
+            status_code=422,
+            content={"detail": detail.model_dump(mode="json")},
+        )
+    return await request_validation_exception_handler(request, exc)
 
 app.add_middleware(
     CORSMiddleware,
@@ -2271,6 +2315,15 @@ def _project_or_404(project_id: str, store: SqliteStudioRunStore) -> ResearchPro
     return project
 
 
+def _research_project_or_404(
+    project_id: str, store: SqliteStudioRunStore
+) -> ResearchProject:
+    project = store.get_project(project_id)
+    if project is None:
+        raise research_api_http_error("project_not_found")
+    return project
+
+
 def _bound_configuration_selection(
     project: ResearchProject, store: SqliteStudioRunStore
 ) -> ResearchDataSelection | None:
@@ -2907,6 +2960,7 @@ def _project_search_dependencies(
 @app.post(
     "/api/studio/research/projects/{project_id}/search/preview",
     response_model=ResearchSearchPreview,
+    responses=research_api_error_responses(400, 404, 409, 422, 503),
 )
 def preview_research_search(
     project_id: str,
@@ -2917,11 +2971,13 @@ def preview_research_search(
     try:
         return research_search_service.preview(project_id, body, store)
     except ProjectRevisionConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _research_api_error("stale_project_revision", exc) from exc
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _research_api_error("project_not_found", exc) from exc
+    except ResearchSearchTransientServiceError as exc:
+        raise _research_api_error("research_temporarily_unavailable", exc) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _research_api_error("invalid_search_plan", exc) from exc
 
 
 def _search_trial_request(
@@ -3214,6 +3270,7 @@ def _execute_research_search_job(
     "/api/studio/research/projects/{project_id}/search/jobs",
     response_model=ResearchSearchJob,
     status_code=202,
+    responses=research_api_error_responses(400, 404, 409, 422, 503),
 )
 def create_research_search_job(
     project_id: str,
@@ -3223,20 +3280,13 @@ def create_research_search_job(
     try:
         job = research_search_service.create(project_id, body, store)
     except ProjectRevisionConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _research_api_error("stale_project_revision", exc) from exc
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _research_api_error("project_not_found", exc) from exc
+    except ResearchSearchTransientServiceError as exc:
+        raise _research_api_error("research_temporarily_unavailable", exc) from exc
     except ValueError as exc:
-        detail = str(exc)
-        if detail.startswith("Invalid research execution plan:"):
-            errors = detail.removeprefix("Invalid research execution plan: ").split(
-                "; "
-            )
-            raise HTTPException(
-                status_code=400,
-                detail={"message": "Invalid research execution plan", "errors": errors},
-            ) from exc
-        raise HTTPException(status_code=400, detail=detail) from exc
+        raise _research_api_error("invalid_search_plan", exc) from exc
     _dispatch_heavy_job("research_search", job.id, store.database)
     return materialize_research_search_job(
         store.attach_heavy_job_capacity(job, "research_search")
@@ -3246,11 +3296,12 @@ def create_research_search_job(
 @app.get(
     "/api/studio/research/projects/{project_id}/search/jobs",
     response_model=list[ResearchSearchJob],
+    responses=research_api_error_responses(404),
 )
 def list_research_search_jobs(
     project_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
 ) -> list[ResearchSearchJob]:
-    _project_or_404(project_id, store)
+    _research_project_or_404(project_id, store)
     return [
         materialize_research_search_job(job)
         for job in store.list_research_search_job_operator_statuses(project_id)
@@ -3260,6 +3311,7 @@ def list_research_search_jobs(
 @app.get(
     "/api/studio/research/projects/{project_id}/durable-jobs/summary",
     response_model=ResearchDurableJobSummaryResponse,
+    responses=research_api_error_responses(404),
 )
 def get_research_durable_job_summary(
     project_id: str, store: SqliteStudioRunStore = Depends(studio_run_store)
@@ -3270,35 +3322,38 @@ def get_research_durable_job_summary(
     identity fields. It intentionally does not load trial ledgers or result
     artifacts, and it never broadens the project scope for compatibility.
     """
-    _project_or_404(project_id, store)
+    _research_project_or_404(project_id, store)
     return store.list_project_durable_job_summaries(project_id)
 
 
 @app.get(
     "/api/studio/research/projects/{project_id}/search/jobs/{job_id}",
     response_model=ResearchSearchJob,
+    responses=research_api_error_responses(404),
 )
 def get_research_search_job(
     project_id: str,
     job_id: str,
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchSearchJob:
-    _project_or_404(project_id, store)
+    _research_project_or_404(project_id, store)
     job = store.get_research_search_job_operator_status(job_id)
     if job is None or job.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Research search job not found")
+        raise research_api_http_error("search_job_not_found")
     return materialize_research_search_job(job)
 
 
 @app.post(
     "/api/studio/research/projects/{project_id}/search/jobs/{job_id}/cancel",
     response_model=ResearchSearchJob,
+    responses=research_api_error_responses(404),
 )
 def cancel_research_search_job(
     project_id: str,
     job_id: str,
     store: SqliteStudioRunStore = Depends(studio_run_store),
 ) -> ResearchSearchJob:
+    _research_project_or_404(project_id, store)
     try:
         research_search_service.cancel(project_id, job_id, store)
         store.cancel_heavy_job(job_id)
@@ -3307,12 +3362,13 @@ def cancel_research_search_job(
             raise KeyError("research search job not found")
         return materialize_research_search_job(updated)
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _research_api_error("search_job_not_found", exc) from exc
 
 
 @app.get(
     "/api/studio/research/projects/{project_id}/results/catalogue",
     response_model=ResearchResultsCatalogue,
+    responses=research_api_error_responses(404),
 )
 def get_research_results_catalogue(
     project_id: str,
@@ -3335,13 +3391,14 @@ def get_research_results_catalogue(
         )
         return catalogue
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _research_api_error("project_not_found", exc) from exc
 
 
 @app.get(
     "/api/studio/research/projects/{project_id}/results/"
     "search-jobs/{job_id}/trials/{ordinal}",
     response_model=ResearchSelectedResult,
+    responses=research_api_error_responses(404, 409, 410, 500),
 )
 def get_research_selected_result(
     project_id: str,
@@ -3359,18 +3416,19 @@ def get_research_selected_result(
             expected_result_id=result_id,
         )
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _research_api_error("result_not_found", exc) from exc
     except ResultIdentityMismatchError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _research_api_error("result_identity_mismatch", exc) from exc
     except ResultArtifactIntegrityError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise _research_api_error("result_integrity_failure", exc) from exc
     except StaleResultError as exc:
-        raise HTTPException(status_code=410, detail=str(exc)) from exc
+        raise _research_api_error("stale_result", exc) from exc
 
 
 @app.post(
     "/api/studio/research/projects/{project_id}/results/compare",
     response_model=ResearchCandidateComparison,
+    responses=research_api_error_responses(404),
 )
 def compare_research_candidate_results(
     project_id: str,
@@ -3380,13 +3438,14 @@ def compare_research_candidate_results(
     try:
         return compare_search_candidates(project_id, body, store)
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _research_api_error("candidate_not_found", exc) from exc
 
 
 @app.get(
     "/api/studio/research/projects/{project_id}/results/"
     "search-jobs/{job_id}/trials/{ordinal}/sections/{section}",
     response_model=ResearchResultSectionAnyResponse,
+    responses=research_api_error_responses(404, 409, 410, 500),
 )
 def get_research_selected_result_section(
     project_id: str,
@@ -3406,13 +3465,13 @@ def get_research_selected_result_section(
             expected_result_id=result_id,
         )
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _research_api_error("result_not_found", exc) from exc
     except ResultIdentityMismatchError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _research_api_error("result_identity_mismatch", exc) from exc
     except ResultArtifactIntegrityError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise _research_api_error("result_integrity_failure", exc) from exc
     except StaleResultError as exc:
-        raise HTTPException(status_code=410, detail=str(exc)) from exc
+        raise _research_api_error("stale_result", exc) from exc
 
 
 def _resolve_candidate_panel_binding(
@@ -3582,6 +3641,7 @@ def _ticket17_candidate_decision_envelope(
     "/api/studio/research/projects/{project_id}/results/"
     "search-jobs/{job_id}/trials/{ordinal}/evidence",
     response_model=ResearchCandidateEvidence,
+    responses=research_api_error_responses(404, 409, 410, 500),
 )
 def get_research_candidate_evidence(
     project_id: str,
@@ -3607,11 +3667,13 @@ def get_research_candidate_evidence(
             qualification_track,
         )
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _research_api_error("result_not_found", exc) from exc
     except ResultIdentityMismatchError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _research_api_error("result_identity_mismatch", exc) from exc
     except StaleResultError as exc:
-        raise HTTPException(status_code=410, detail=str(exc)) from exc
+        raise _research_api_error("stale_result", exc) from exc
+    except ResultArtifactIntegrityError as exc:
+        raise _research_api_error("result_integrity_failure", exc) from exc
     job = None
     if bound is not None:
         existing = store.latest_panel_robustness_job_by_cache_key(
@@ -5323,6 +5385,7 @@ def submit_research_candidate_robustness_job(
     "/api/studio/research/projects/{project_id}/results/"
     "search-jobs/{job_id}/trials/{ordinal}/sections/grid_and_trades/bars",
     response_model=ResearchGridTradeBarsResponse,
+    responses=research_api_error_responses(404, 409, 410, 422, 500),
 )
 def get_research_grid_trade_bars(
     project_id: str,
@@ -5344,20 +5407,21 @@ def get_research_grid_trade_bars(
             expected_result_id=result_id,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise _research_api_error("invalid_result_range", exc) from exc
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _research_api_error("result_not_found", exc) from exc
     except ResultIdentityMismatchError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _research_api_error("result_identity_mismatch", exc) from exc
     except ResultArtifactIntegrityError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise _research_api_error("result_integrity_failure", exc) from exc
     except StaleResultError as exc:
-        raise HTTPException(status_code=410, detail=str(exc)) from exc
+        raise _research_api_error("stale_result", exc) from exc
 
 
 @app.get(
     "/api/studio/research/projects/{project_id}/results/benchmark-jobs/{job_id}",
     response_model=ResearchSelectedResult,
+    responses=research_api_error_responses(404, 409, 410),
 )
 def get_research_benchmark_result(
     project_id: str,
@@ -5373,11 +5437,11 @@ def get_research_benchmark_result(
             expected_artifact_id=artifact_id,
         )
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _research_api_error("result_not_found", exc) from exc
     except ResultIdentityMismatchError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _research_api_error("result_identity_mismatch", exc) from exc
     except StaleResultError as exc:
-        raise HTTPException(status_code=410, detail=str(exc)) from exc
+        raise _research_api_error("stale_result", exc) from exc
 
 
 def _symbol_state(entry: dict[str, Any]) -> str:

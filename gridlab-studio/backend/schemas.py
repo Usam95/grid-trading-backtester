@@ -1096,6 +1096,39 @@ class ResearchStaticFeasibility(_Block):
     deferred_reason: Optional[str] = None
 
 
+ResearchApiErrorCode = Literal[
+    "stale_project_revision",
+    "project_not_found",
+    "invalid_search_plan",
+    "research_temporarily_unavailable",
+    "search_job_retryable_failure",
+    "search_job_not_found",
+    "search_execution_failed",
+    "search_retry_budget_exhausted",
+    "trial_execution_failed",
+    "benchmark_execution_failed",
+    "invalid_result_range",
+    "result_not_found",
+    "candidate_not_found",
+    "result_identity_mismatch",
+    "stale_result",
+    "result_integrity_failure",
+]
+
+
+class ResearchApiErrorDetail(_Block):
+    """Stable, safe error fields returned by selected Research API routes."""
+
+    code: ResearchApiErrorCode
+    message: str = Field(min_length=1)
+    retryable: bool
+    guidance: str = Field(min_length=1)
+
+
+class ResearchApiErrorResponse(_Block):
+    detail: ResearchApiErrorDetail
+
+
 class ResearchSearchTrial(_Block):
     ordinal: int = Field(ge=0)
     parameters: dict[str, Any] = Field(default_factory=dict)
@@ -1154,6 +1187,7 @@ class ResearchSearchTrial(_Block):
     # Operational timings are durable status diagnostics, never evidence.
     diagnostics: dict[str, Any] = Field(default_factory=dict)
     error: Optional[str] = None
+    failure: Optional[ResearchApiErrorDetail] = None
 
 
 class ResearchSearchIdentity(_Block):
@@ -1219,6 +1253,7 @@ class ResearchSearchJob(_Block):
     holdout_exposed: Literal[False] = False
     worker_history: list[dict[str, Any]] = Field(default_factory=list)
     error: Optional[str] = None
+    failure: Optional[ResearchApiErrorDetail] = None
     project_id: str
     request: ResearchSearchRequest
     preview: ResearchSearchPreview
@@ -1667,6 +1702,7 @@ class ResearchDurableJobSummary(_Block):
     phase: str
     checkpoint: Optional[str] = None
     reason: str
+    failure: Optional[ResearchApiErrorDetail] = None
     work_completed: Optional[int] = Field(default=None, ge=0)
     work_total: Optional[int] = Field(default=None, ge=0)
     work_unit: Optional[str] = None

@@ -42,6 +42,7 @@ from backend.schemas import (
     StudioBacktestRun,
     StudioJobCapacity,
 )
+from backend.research_error_catalog import research_api_error_detail
 from backend.research_artifacts import (
     ARTIFACT_IDENTITY_SECTIONS,
     ARTIFACT_SECTIONS,
@@ -3826,6 +3827,15 @@ class SqliteStudioRunStore:
                 ],
                 self._durable_job_state(str(lifecycle_status), phase),
             )
+            failure = (
+                research_api_error_detail(
+                    "search_job_retryable_failure"
+                    if lifecycle_status == "RESUMABLE"
+                    else "search_execution_failed"
+                )
+                if error
+                else None
+            )
             summaries.append(
                 ResearchDurableJobSummary(
                     id=str(job_id),
@@ -3852,7 +3862,12 @@ class SqliteStudioRunStore:
                     progress=int(progress or 0),
                     phase=str(phase),
                     checkpoint=checkpoint,
-                    reason=self._durable_job_reason(state, error, phase, checkpoint),
+                    reason=(
+                        f"{failure.message} {failure.guidance}"
+                        if failure is not None
+                        else self._durable_job_reason(state, None, phase, checkpoint)
+                    ),
+                    failure=failure,
                     work_completed=(
                         int(work_completed) if work_completed is not None else None
                     ),
@@ -3890,6 +3905,15 @@ class SqliteStudioRunStore:
                 ],
                 self._durable_job_state(str(lifecycle_status), phase),
             )
+            failure = (
+                research_api_error_detail(
+                    "research_temporarily_unavailable"
+                    if lifecycle_status == "RESUMABLE"
+                    else "benchmark_execution_failed"
+                )
+                if error
+                else None
+            )
             summaries.append(
                 ResearchDurableJobSummary(
                     id=str(job_id),
@@ -3916,7 +3940,12 @@ class SqliteStudioRunStore:
                     progress=int(progress or 0),
                     phase=str(phase),
                     checkpoint=checkpoint,
-                    reason=self._durable_job_reason(state, error, phase, checkpoint),
+                    reason=(
+                        f"{failure.message} {failure.guidance}"
+                        if failure is not None
+                        else self._durable_job_reason(state, None, phase, checkpoint)
+                    ),
+                    failure=failure,
                     benchmark_kind=benchmark_kind,
                     artifact_id=artifact_id,
                 )

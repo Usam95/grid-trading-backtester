@@ -6007,6 +6007,27 @@ export interface components {
             spacing_atr_multiplier?: number | null;
         };
         /**
+         * ResearchApiErrorDetail
+         * @description Stable, safe error fields returned by selected Research API routes.
+         */
+        ResearchApiErrorDetail: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "stale_project_revision" | "project_not_found" | "invalid_search_plan" | "research_temporarily_unavailable" | "search_job_retryable_failure" | "search_job_not_found" | "search_execution_failed" | "search_retry_budget_exhausted" | "trial_execution_failed" | "benchmark_execution_failed" | "invalid_result_range" | "result_not_found" | "candidate_not_found" | "result_identity_mismatch" | "stale_result" | "result_integrity_failure";
+            /** Guidance */
+            guidance: string;
+            /** Message */
+            message: string;
+            /** Retryable */
+            retryable: boolean;
+        };
+        /** ResearchApiErrorResponse */
+        ResearchApiErrorResponse: {
+            detail: components["schemas"]["ResearchApiErrorDetail"];
+        };
+        /**
          * ResearchBenchmarkAllocation
          * @description The common quote allocation used by the primary run and benchmarks.
          */
@@ -7706,6 +7727,7 @@ export interface components {
              * @default 0
              */
             elapsed_seconds: number;
+            failure?: components["schemas"]["ResearchApiErrorDetail"] | null;
             /**
              * Family
              * @enum {string}
@@ -8787,6 +8809,7 @@ export interface components {
              * @default 0
              */
             failed_trials: number;
+            failure?: components["schemas"]["ResearchApiErrorDetail"] | null;
             /** Failure Kind */
             failure_kind?: ("permanent" | "transient") | null;
             /** Finalist Identities */
@@ -9125,6 +9148,7 @@ export interface components {
              * @enum {string}
              */
             execution_state: "not_attempted" | "executed" | "reused" | "rejected" | "failed" | "duplicate" | "invalid" | "cancelled";
+            failure?: components["schemas"]["ResearchApiErrorDetail"] | null;
             /**
              * Finalist
              * @default false
@@ -12550,6 +12574,15 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchDurableJobSummaryResponse"];
                 };
             };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12586,6 +12619,33 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchSelectedResult"];
                 };
             };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12617,6 +12677,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchResultsCatalogue"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -12656,6 +12725,15 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchCandidateComparison"];
                 };
             };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12693,6 +12771,33 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchSelectedResult"];
                 };
             };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12700,6 +12805,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
                 };
             };
         };
@@ -12731,6 +12845,33 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchCandidateEvidence"];
                 };
             };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12738,6 +12879,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
                 };
             };
         };
@@ -12808,13 +12958,49 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchGridTradeBarsComputed"] | components["schemas"]["ResearchGridTradeBarsUnavailable"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
                 };
             };
         };
@@ -12846,6 +13032,33 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchGridTradeSectionResponse"] | components["schemas"]["ResearchResultSectionResponse"];
                 };
             };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12853,6 +13066,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
                 };
             };
         };
@@ -12916,6 +13138,15 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchSearchJob"][];
                 };
             };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12953,13 +13184,49 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchSearchJob"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Stable, safe Research API error with recovery guidance. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
                 };
             };
         };
@@ -12985,6 +13252,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchSearchJob"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -13019,6 +13295,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchSearchJob"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -13201,13 +13486,49 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchSearchPreview"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Stable, safe Research API error with recovery guidance. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
+                };
+            };
+            /** @description Stable, safe Research API error with recovery guidance. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchApiErrorResponse"];
                 };
             };
         };

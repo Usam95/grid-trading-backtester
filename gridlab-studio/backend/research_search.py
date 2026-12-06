@@ -33,6 +33,7 @@ from backend.gridlab_runs import (
 from backend.research_cache import trial_cache_identity
 from backend import __version__ as STUDIO_VERSION
 from backend.schemas import (
+    ResearchApiErrorDetail,
     ResearchBenchmarkSelection,
     GridLabRunRequest,
     GridLabRunSubmissionSpec,
@@ -52,6 +53,7 @@ from backend.schemas import (
     ResearchSearchTrial,
     ResearchStaticFeasibility,
 )
+from backend.research_error_catalog import research_api_error_detail
 from backend.research_static_feasibility import review_static_grid_feasibility
 from backend.research_capacity import (
     capacity_admission_for_plan,
@@ -1828,3 +1830,54 @@ def materialize_job(job: ResearchSearchJob) -> ResearchSearchJob:
             "activity_state": activity_state,
         }
     )
+
+
+def materialize_public_job(job: ResearchSearchJob) -> ResearchSearchJob:
+    """Return a safe operator projection without rewriting persisted diagnostics."""
+    return _materialize_public_search_errors(materialize_job(job))
+
+
+def _materialize_public_search_errors(job: ResearchSearchJob) -> ResearchSearchJob:
+    """Keep persisted exception diagnostics private in operator responses."""
+    failure: ResearchApiErrorDetail | None = None
+    if job.error:
+        if job.status == "RESUMABLE" and job.failure_kind != "permanent":
+            code = "search_job_retryable_failure"
+        elif job.failure_kind == "transient":
+            code = "search_retry_budget_exhausted"
+        else:
+            code = "search_execution_failed"
+        failure = research_api_error_detail(code)
+
+    trials = []
+    for trial in job.trials:
+        if trial.status == "FAILED" and trial.error:
+            trial_failure = research_api_error_detail("trial_execution_failed")
+            trial_error = f"{trial_failure.message} {trial_failure.guidance}"
+            trials.append(
+                trial.model_copy(
+                    update={"error": trial_error, "failure": trial_failure}
+                )
+            )
+        else:
+            trials.append(trial)
+
+    worker_history = []
+    for entry in job.worker_history:
+        if "error" not in entry:
+            worker_history.append(entry)
+            continue
+        safe_error = failure or research_api_error_detail("trial_execution_failed")
+        worker_history.append(
+            {**entry, "error": f"{safe_error.message} {safe_error.guidance}"}
+        )
+
+    updates: dict[str, object] = {
+        "trials": trials,
+        "worker_history": worker_history,
+    }
+    if failure is not None:
+        updates.update(
+            error=f"{failure.message} {failure.guidance}", failure=failure
+        )
+    return job.model_copy(update=updates)
