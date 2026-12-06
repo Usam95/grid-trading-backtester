@@ -220,6 +220,132 @@ def test_seed_is_a_family_input_and_neighborhoods_are_distinct():
     assert "24" in plateau["reason"]
 
 
+def test_preview_marks_selected_configuration_as_exploratory_only():
+    project, selection, configuration, benchmark = _inputs()
+    preview, _ = build_search_plan(
+        project,
+        selection,
+        configuration,
+        benchmark,
+        ResearchSearchRequest(expected_revision=1, execution_mode="selected_configuration"),
+    )
+
+    assert preview.evidence_scope == "exploratory_only"
+    assert preview.finalist_stage_reachable is False
+    assert any(
+        "selected-configuration" in reason.lower()
+        for reason in preview.finalist_stage_reachability_reasons
+    )
+
+
+def test_small_parameter_search_preview_is_exploratory_without_refinement_budget():
+    project, selection, configuration, benchmark = _inputs()
+    preview, _ = build_search_plan(
+        project,
+        selection,
+        configuration,
+        benchmark,
+        ResearchSearchRequest(
+            expected_revision=1,
+            execution_mode="parameter_search",
+            domains=[
+                ResearchSearchDomain(path="grid.levels", values=[8, 10, 12, 14]),
+                ResearchSearchDomain(
+                    path="grid.spacing", values=["arithmetic", "geometric"]
+                ),
+            ],
+            trial_budget=4,
+        ),
+    )
+
+    assert preview.valid
+    assert preview.evidence_scope == "exploratory_only"
+    assert preview.finalist_stage_reachable is False
+    assert any(
+        "no local-refinement budget" in reason.lower()
+        for reason in preview.finalist_stage_reachability_reasons
+    )
+
+
+def test_finalist_stage_reachability_requires_a_complete_qualifying_neighborhood():
+    domains = [
+        ResearchSearchDomain(path=f"p{index}", values=[80, 90, 100, 110, 120])
+        for index in range(5)
+    ]
+    center = ResearchSearchTrial(
+        ordinal=0,
+        parameters={domain.path: 100 for domain in domains},
+        configuration_identity="reachability-center",
+        status="PENDING",
+    )
+    budgets = {
+        "neighborhood_selection": 1,
+        "local_refinement": 50,
+        "finalist_replay": 1,
+    }
+
+    reachable, reasons = search_module.assess_finalist_stage_reachability(
+        "parameter_search", [center], domains, budgets
+    )
+    assert reachable is True
+    assert reasons == []
+
+    incomplete, incomplete_reasons = search_module.assess_finalist_stage_reachability(
+        "parameter_search",
+        [center],
+        domains,
+        {**budgets, "local_refinement": 49},
+    )
+    assert incomplete is False
+    assert any("complete qualifying neighborhood" in reason for reason in incomplete_reasons)
+
+    narrow, narrow_reasons = search_module.assess_finalist_stage_reachability(
+        "parameter_search",
+        [center],
+        domains[:3],
+        budgets,
+    )
+    assert narrow is False
+    assert any("24 distinct neighbors" in reason for reason in narrow_reasons)
+
+
+def test_parameter_search_preview_reports_a_structurally_reachable_finalist_stage(monkeypatch):
+    project, selection, configuration, benchmark = _inputs()
+    monkeypatch.setattr(
+        search_module,
+        "capacity_admission_for_plan",
+        lambda **_kwargs: {"admitted": True, "reasons": [], "warnings": []},
+    )
+    domains = [
+        ResearchSearchDomain(path=path, values=values)
+        for path, values in (
+            ("grid.levels", [4, 5, 6, 7, 8]),
+            ("sizing.value", [10, 20, 30, 40, 50]),
+            ("grid.regime.indicators.rsi_period", [2, 3, 4, 5, 6]),
+            ("grid.regime.indicators.atr_period", [2, 3, 4, 5, 6]),
+            ("grid.regime.indicators.volatility_window", [2, 3, 4, 5, 6]),
+        )
+    ]
+    preview, trials = build_search_plan(
+        project,
+        selection,
+        configuration,
+        benchmark,
+        ResearchSearchRequest(
+            expected_revision=1,
+            execution_mode="parameter_search",
+            domains=domains,
+            trial_budget=256,
+        ),
+    )
+
+    assert preview.valid
+    assert len(trials) == 256
+    assert preview.finalist_stage_reachable is True
+    assert preview.evidence_scope == "finalist_stage_reachable"
+    assert preview.finalist_stage_reachability_reasons == []
+
+
 def test_holdout_metrics_cannot_change_development_ranking():
     def outcome(ordinal: int, development_return: str, holdout_return: str):
         return ResearchSearchTrial(

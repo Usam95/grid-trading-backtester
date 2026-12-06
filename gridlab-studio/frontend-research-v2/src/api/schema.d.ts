@@ -8964,12 +8964,25 @@ export interface components {
             /** Evaluated Trial Budget */
             evaluated_trial_budget: number;
             /**
+             * Evidence Scope
+             * @default exploratory_only
+             * @enum {string}
+             */
+            evidence_scope: "exploratory_only" | "finalist_stage_reachable";
+            /**
              * Execution Mode
              * @enum {string}
              */
             execution_mode: "selected_configuration" | "parameter_search";
             /** Family Identity */
             family_identity?: string | null;
+            /** Finalist Stage Reachability Reasons */
+            finalist_stage_reachability_reasons?: string[];
+            /**
+             * Finalist Stage Reachable
+             * @default false
+             */
+            finalist_stage_reachable: boolean;
             /** Fixed Parameters */
             fixed_parameters?: {
                 [key: string]: unknown;

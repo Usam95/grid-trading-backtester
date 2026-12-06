@@ -1029,6 +1029,20 @@ class ResearchSearchPreview(_Block):
     dataset_identity: str
     range_identity: str
     configuration_identity: str
+    evidence_scope: Literal[
+        "exploratory_only", "finalist_stage_reachable"
+    ] = "exploratory_only"
+    finalist_stage_reachable: bool = Field(
+        default=False,
+        description=(
+            "Whether the declared stages and planned neighborhoods make finalist "
+            "replay structurally possible; this does not predict execution outcomes."
+        ),
+    )
+    finalist_stage_reachability_reasons: list[str] = Field(
+        default_factory=list,
+        description="Reasons the submitted plan cannot structurally reach finalist replay.",
+    )
     benchmark_identity: Optional[str] = None
     family_identity: Optional[str] = None
     effective: dict[str, Any] = Field(default_factory=dict)

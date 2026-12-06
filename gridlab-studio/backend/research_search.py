@@ -45,6 +45,7 @@ from backend.schemas import (
     ResearchSearchIdentity,
     ResearchSearchJob,
     ResearchSearchPreview,
+    ResearchExecutionMode,
     ResearchSearchRequest,
     ResearchSearchStage,
     ResearchSearchEvidenceLevel,
@@ -414,6 +415,84 @@ def build_local_refinement_parameters(
                         }
                     )
     return candidates[:MAX_LOCAL_NEIGHBORHOOD_SIZE]
+
+
+def assess_finalist_stage_reachability(
+    execution_mode: ResearchExecutionMode,
+    trials: list[ResearchSearchTrial],
+    domains: list[ResearchSearchDomain],
+    stage_budgets: dict[str, int],
+) -> tuple[bool, list[str]]:
+    """Assess structural finalist-stage reachability without predicting outcomes.
+
+    A reachable plan has a declared neighborhood-selection slot, enough local
+    budget to evaluate one complete neighborhood that meets the plateau's
+    structural requirements, and at least one finalist replay slot. Passing
+    these checks does not imply that any trial will pass its development gates.
+    """
+    if execution_mode == "selected_configuration":
+        return False, [
+            "Selected-configuration runs execute one saved configuration and are exploratory only."
+        ]
+    if not domains:
+        return False, [
+            "Parameter search requires declared dimensions before it can reach finalist evidence."
+        ]
+
+    missing_stages = [
+        name
+        for name in ("neighborhood_selection", "finalist_replay")
+        if stage_budgets.get(name, 0) <= 0
+    ]
+    if missing_stages:
+        return False, [
+            "The plan must allocate work to "
+            + " and ".join(missing_stages)
+            + " before it can reach finalist evidence."
+        ]
+
+    local_budget = stage_budgets.get("local_refinement", 0)
+    if local_budget <= 0:
+        return False, [
+            "The plan has no local-refinement budget for a complete qualifying neighborhood."
+        ]
+
+    pending_centers = [trial for trial in trials if trial.status == "PENDING"]
+    if not pending_centers:
+        return False, [
+            "The plan has no pending broad trial that could seed neighborhood selection."
+        ]
+
+    qualifying_neighborhood_sizes: list[int] = []
+    for center in pending_centers:
+        neighborhood = build_local_refinement_parameters(center, domains)
+        if len(neighborhood) < MIN_PLATEAU_SUCCESSFUL_NEIGHBORS:
+            continue
+        dimension_support: set[str] = set()
+        for parameters in neighborhood:
+            changed = [
+                domain.path
+                for domain in domains
+                if parameters.get(domain.path) != center.parameters.get(domain.path)
+            ]
+            if len(changed) == 1:
+                dimension_support.add(changed[0])
+        if all(domain.path in dimension_support for domain in domains):
+            qualifying_neighborhood_sizes.append(len(neighborhood))
+
+    if not qualifying_neighborhood_sizes:
+        return False, [
+            "No pending broad trial can form 24 distinct neighbors with one-dimensional support for every search dimension."
+        ]
+
+    minimum_complete_neighborhood = min(qualifying_neighborhood_sizes)
+    if local_budget < minimum_complete_neighborhood:
+        return False, [
+            "The local-refinement budget is "
+            f"{local_budget}; a complete qualifying neighborhood needs "
+            f"{minimum_complete_neighborhood} trials."
+        ]
+    return True, []
 
 
 def _parameter_distance(
@@ -1495,6 +1574,29 @@ def build_search_plan(
             *planner_warnings,
             *capacity_boundary["warnings"],
         ]
+    finalist_stage_reachable, finalist_stage_reachability_reasons = (
+        assess_finalist_stage_reachability(
+            request.execution_mode,
+            trials,
+            normalized,
+            stage_budgets,
+        )
+    )
+    if errors:
+        finalist_stage_reachable = False
+        finalist_stage_reachability_reasons.append(
+            "Blocking preview validation errors prevent this plan from reaching finalist evidence."
+        )
+    if not capacity_boundary["admitted"]:
+        finalist_stage_reachable = False
+        finalist_stage_reachability_reasons.append(
+            "The capacity boundary rejects this workload, so it cannot reach finalist evidence."
+        )
+    evidence_scope = (
+        "finalist_stage_reachable"
+        if finalist_stage_reachable
+        else "exploratory_only"
+    )
     if not build_provenance.portable_reuse:
         capacity_calibration = capacity_calibration.model_copy(
             update={
@@ -1529,6 +1631,9 @@ def build_search_plan(
         dataset_identity=selection.dataset_identity,
         range_identity=selection.range_identity,
         configuration_identity=configuration.configuration_id,
+        evidence_scope=evidence_scope,
+        finalist_stage_reachable=finalist_stage_reachable,
+        finalist_stage_reachability_reasons=finalist_stage_reachability_reasons,
         benchmark_identity=benchmark_identity,
         family_identity=family_identity,
         effective=configuration.effective,

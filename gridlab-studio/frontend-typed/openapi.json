@@ -20627,6 +20627,15 @@
             "title": "Evaluated Trial Budget",
             "type": "integer"
           },
+          "evidence_scope": {
+            "default": "exploratory_only",
+            "enum": [
+              "exploratory_only",
+              "finalist_stage_reachable"
+            ],
+            "title": "Evidence Scope",
+            "type": "string"
+          },
           "execution_mode": {
             "enum": [
               "selected_configuration",
@@ -20645,6 +20654,18 @@
               }
             ],
             "title": "Family Identity"
+          },
+          "finalist_stage_reachability_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Finalist Stage Reachability Reasons",
+            "type": "array"
+          },
+          "finalist_stage_reachable": {
+            "default": false,
+            "title": "Finalist Stage Reachable",
+            "type": "boolean"
           },
           "fixed_parameters": {
             "additionalProperties": true,

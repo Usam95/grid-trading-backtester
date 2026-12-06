@@ -86,7 +86,11 @@ export function ResearchExecution({
   const [jobs, setJobs] = useState<ResearchSearchJob[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [jobsError, setJobsError] = useState<string>();
+  const [statusMessage, setStatusMessage] = useState<string>();
+  const [cancellingJobs, setCancellingJobs] = useState<Set<string>>(() => new Set());
   const jobsRef = useRef<ResearchSearchJob[]>([]);
+  const cancellationInFlight = useRef<Set<string>>(new Set());
   jobsRef.current = jobs;
 
   useEffect(() => {
@@ -108,8 +112,9 @@ export function ResearchExecution({
       const next = await port.listSearchJobs(project.id);
       jobsRef.current = next;
       setJobs(next);
+      setJobsError(undefined);
     } catch (reason) {
-      setError(formatError(reason));
+      setJobsError(formatError(reason));
     }
   }, [port, project.id]);
   useEffect(() => {
@@ -120,8 +125,9 @@ export function ResearchExecution({
         if (disposed) return;
         jobsRef.current = next;
         setJobs(next);
+        setJobsError(undefined);
       } catch (reason) {
-        if (!disposed) setError(formatError(reason));
+        if (!disposed) setJobsError(formatError(reason));
       }
     };
     void poll();
@@ -184,6 +190,7 @@ export function ResearchExecution({
   const start = async () => {
     setBusy(true);
     setError(undefined);
+    setStatusMessage(undefined);
     try {
       if (!preview?.valid || !preview.family_identity) return;
       const request = {
@@ -191,22 +198,37 @@ export function ResearchExecution({
         reviewed_plan_identity: preview.family_identity,
         ...requestFor(),
       };
-      const job = await port.startSearch(project.id, request);
+      let job: ResearchSearchJob;
+      try {
+        job = await port.startSearch(project.id, request);
+      } catch (reason) {
+        setError(`Could not start the research run: ${formatError(reason)}`);
+        return;
+      }
       setJobs((current) => {
         const next = [job, ...current.filter((item) => item.id !== job.id)];
         jobsRef.current = next;
         return next;
       });
-      const refreshed = await port.getProject(project.id);
-      onProjectChange(refreshed);
-    } catch (reason) {
-      setError(formatError(reason));
+      setStatusMessage(`Research run ${job.id} started and is listed below.`);
+      try {
+        const refreshed = await port.getProject(project.id);
+        onProjectChange(refreshed);
+      } catch (reason) {
+        setError(
+          `Research run ${job.id} started, but project refresh failed: ${formatError(reason)}`,
+        );
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const cancel = async (job: ResearchSearchJob) => {
+    if (job.status === "CANCELLING" || cancellationInFlight.current.has(job.id)) return;
+    cancellationInFlight.current.add(job.id);
+    setCancellingJobs((current) => new Set(current).add(job.id));
+    setError(undefined);
     try {
       const updated = await port.cancelSearchJob(project.id, job.id);
       setJobs((current) => {
@@ -216,6 +238,13 @@ export function ResearchExecution({
       });
     } catch (reason) {
       setError(formatError(reason));
+    } finally {
+      cancellationInFlight.current.delete(job.id);
+      setCancellingJobs((current) => {
+        const next = new Set(current);
+        next.delete(job.id);
+        return next;
+      });
     }
   };
 
@@ -294,13 +323,19 @@ export function ResearchExecution({
       )}
 
       {error && <div className="inline-error" role="alert">{error}</div>}
+      {jobsError && <div className="inline-error" role="alert">Could not refresh research runs: {jobsError}</div>}
+      {statusMessage && <p className="benchmark-message" role="status">{statusMessage}</p>}
       <div className="execution-actions">
         <button type="button" className="button button--primary" onClick={() => void review()} disabled={busy}>{busy ? "Reviewing…" : "Review execution plan"}</button>
         {preview?.valid && <button type="button" className="button button--primary" onClick={() => void start()} disabled={busy}>Start research run</button>}
       </div>
 
       {preview && <PlanReview preview={preview} />}
-      <JobList jobs={jobs} onCancel={(job) => void cancel(job)} />
+      <JobList
+        jobs={jobs}
+        cancellingJobs={cancellingJobs}
+        onCancel={(job) => void cancel(job)}
+      />
     </section>
   );
 }
@@ -312,9 +347,16 @@ function PlanReview({ preview }: { preview: ResearchSearchPreview }) {
   const capacityLabel = capacity
     ? `${capacity.status.replaceAll("_", " ")} · ${capacity.eta_confidence.replaceAll("_", " ")} ETA confidence`
     : "Not qualified on this workstation";
+  const finalistReachable = preview.finalist_stage_reachable === true;
   return (
     <div className={`execution-plan${preview.valid ? " is-valid" : " is-invalid"}`} aria-live="polite">
       <div className="section-heading section-heading--compact"><div><h4>{preview.valid ? "Plan ready" : "Plan needs attention"}</h4><p>{preview.errors?.length ? preview.errors.join(" ") : "All inputs are backend-validated before execution."}</p></div><span className="badge">{preview.execution_mode === "selected_configuration" ? "1 selected trial" : `${preview.evaluated_trial_budget} trials`}</span></div>
+      <div className="execution-plan__reachability">
+        <strong>{finalistReachable ? "Finalist replay is structurally reachable" : "Exploratory only"}</strong>
+        <p>{finalistReachable
+          ? "Development outcomes still need to pass hard gates and the complete-neighborhood plateau checks; this preview does not predict those results."
+          : (preview.finalist_stage_reachability_reasons ?? []).join(" ") || "This plan does not include a complete route to finalist replay."}</p>
+      </div>
       {preview.rejected_trials > 0 && <div className="execution-plan__rejections" role="status">
         <strong>{rejectedLabel}</strong>
         {rejectionReasons.length > 0 && <ul>{rejectionReasons.map(([reason, count]) => <li key={reason}>{count}× {reason}</li>)}</ul>}
@@ -432,7 +474,15 @@ function workUnitLabel(unit: string | null | undefined): string {
   return unit || "work units";
 }
 
-function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job: ResearchSearchJob) => void }) {
+function JobList({
+  jobs,
+  cancellingJobs,
+  onCancel,
+}: {
+  jobs: ResearchSearchJob[];
+  cancellingJobs: ReadonlySet<string>;
+  onCancel: (job: ResearchSearchJob) => void;
+}) {
   if (!jobs.length) return <p className="muted">No research runs started for this project yet.</p>;
   return (
     <div className="execution-jobs">
@@ -443,6 +493,7 @@ function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job
       {jobs.map((job) => {
         const plannedTrials = job.planned_trials || job.preview.generated_trial_count;
         const active = isResearchSearchJobActive(job.status);
+        const cancelling = job.status === "CANCELLING" || cancellingJobs.has(job.id);
         const activityState = jobActivityState(job);
         const stale = activityState === "STALE";
         const executedTrials = job.executed_trials ?? job.completed_trials;
@@ -488,7 +539,7 @@ function JobList({ jobs, onCancel }: { jobs: ResearchSearchJob[]; onCancel: (job
               {job.error && <p className="inline-error">{job.error}</p>}
               {finalistRationale.length > 0 && <details><summary>Finalist rationale</summary><ul>{finalistRationale.map((reason) => <li key={reason}>{reason}</li>)}</ul></details>}
             </div>
-            {active && <button type="button" className="button button--ghost" onClick={() => onCancel(job)}>Cancel</button>}
+            {active && <button type="button" className="button button--ghost" onClick={() => onCancel(job)} disabled={cancelling}>{cancelling ? "Cancelling…" : "Cancel"}</button>}
           </article>
         );
       })}

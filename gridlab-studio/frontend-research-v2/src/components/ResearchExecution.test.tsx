@@ -21,6 +21,9 @@ const validPreview = {
   dataset_identity: "d".repeat(64),
   range_identity: "r".repeat(64),
   configuration_identity: "c".repeat(64),
+  evidence_scope: "exploratory_only",
+  finalist_stage_reachable: false,
+  finalist_stage_reachability_reasons: ["Selected-configuration runs execute one saved configuration and are exploratory only."],
   family_identity: "f".repeat(64),
   raw_combination_count: 1,
   evaluated_trial_budget: 1,
@@ -79,6 +82,33 @@ function makePort(listSearchJobs: ResearchSearchPort["listSearchJobs"], catalogu
 }
 
 describe("ResearchExecution", () => {
+  it("labels selected-configuration evidence as exploratory only", async () => {
+    const port = makePort(vi.fn(async () => []));
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Review execution plan" }));
+
+    expect(await screen.findByText("Exploratory only")).toBeTruthy();
+    expect(screen.getByText(/Selected-configuration runs execute one saved configuration/)).toBeTruthy();
+  });
+
+  it("separates structural finalist reachability from economic gates", async () => {
+    const preview = {
+      ...validPreview,
+      execution_mode: "parameter_search",
+      evidence_scope: "finalist_stage_reachable",
+      finalist_stage_reachable: true,
+      finalist_stage_reachability_reasons: [],
+    } as unknown as ResearchSearchPreview;
+    const port = makePort(vi.fn(async () => []), undefined, preview);
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole("radio", { name: /Run parameter search/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Review execution plan" }));
+
+    expect(await screen.findByText("Finalist replay is structurally reachable")).toBeTruthy();
+    expect(screen.getByText(/need to pass hard gates and the complete-neighborhood plateau checks/)).toBeTruthy();
+  });
+
   it("shows backend-owned replay work, elapsed time, and a qualified ETA", async () => {
     const port = makePort(vi.fn(async () => [activeHeartbeatJob]));
     render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
@@ -165,6 +195,58 @@ describe("ResearchExecution", () => {
     expect((screen.getByRole("button", { name: "Start research run" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.change(screen.getByLabelText("Trial budget"), { target: { value: "9" } });
     expect(screen.queryByRole("button", { name: "Start research run" })).toBeNull();
+  });
+
+  it("reports a started run separately when refreshing its project fails", async () => {
+    const port = makePort(vi.fn(async () => []));
+    port.getProject = vi.fn(async () => {
+      throw new Error("project refresh unavailable");
+    });
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Review execution plan" }));
+    await screen.findByText("Plan ready");
+    fireEvent.click(screen.getByRole("button", { name: "Start research run" }));
+
+    expect((await screen.findByText(/started and is listed below/)).textContent).toContain("Research run job-64 started");
+    expect(screen.getByRole("alert").textContent).toContain("started, but project refresh failed");
+    expect(screen.getByText(/RUNNING · 10%/)).toBeTruthy();
+  });
+
+  it("clears a recovered job-list polling error", async () => {
+    const list = vi.fn()
+      .mockRejectedValueOnce(new Error("temporary job-list failure"))
+      .mockResolvedValueOnce([]);
+    const port = makePort(list);
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+
+    expect((await screen.findByRole("alert")).textContent).toContain("temporary job-list failure");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh jobs" }));
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.queryByText("temporary job-list failure")).toBeNull();
+  });
+
+  it("submits cancellation once and disables the control while pending", async () => {
+    let resolveCancellation: (job: ResearchSearchJob) => void = () => undefined;
+    const cancellation = new Promise<ResearchSearchJob>((resolve) => {
+      resolveCancellation = resolve;
+    });
+    const port = makePort(vi.fn(async () => [runningJob]));
+    port.cancelSearchJob = vi.fn(async () => cancellation);
+    render(<ResearchExecution port={port} project={project} onProjectChange={vi.fn()} />);
+
+    const cancelButton = await screen.findByRole("button", { name: "Cancel" });
+    fireEvent.click(cancelButton);
+    fireEvent.click(cancelButton);
+
+    expect(port.cancelSearchJob).toHaveBeenCalledTimes(1);
+    expect((screen.getByRole("button", { name: "Cancelling…" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      resolveCancellation({ ...runningJob, status: "CANCELLING" } as ResearchSearchJob);
+      await cancellation;
+    });
+    expect((screen.getByRole("button", { name: "Cancelling…" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("shows static rejection counts and reasons before replay", async () => {

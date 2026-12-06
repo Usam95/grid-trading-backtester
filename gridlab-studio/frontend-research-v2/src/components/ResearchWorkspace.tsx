@@ -16,6 +16,18 @@ import type { ResearchContextRoute } from "../routing";
 
 type ResearchStage = "strategy" | "benchmarks" | "search" | "review";
 
+export function resolveResearchStage(
+  requested: ResearchStage,
+  strategySaved: boolean,
+  benchmarkSaved: boolean,
+): ResearchStage {
+  if (requested !== "strategy" && !strategySaved) return "strategy";
+  if ((requested === "search" || requested === "review") && !benchmarkSaved) {
+    return "benchmarks";
+  }
+  return requested;
+}
+
 const STAGES: Array<{ id: ResearchStage; label: string; description: string }> = [
   { id: "strategy", label: "Strategy", description: "Edit the regime-aware primary configuration." },
   { id: "benchmarks", label: "Benchmarks", description: "Select backend-owned comparison evidence." },
@@ -37,28 +49,26 @@ export function ResearchWorkspace({
   const canConfigure = isResearchConfigurationPort(port);
   const canBenchmark = isResearchBenchmarkPort(port);
   const canSearch = isResearchSearchPort(port);
-  const [stage, setStage] = useState<ResearchStage>(() => context?.stage ?? (project.references?.search ? "search" : project.references?.benchmark ? "benchmarks" : "strategy"));
-
-  useEffect(() => {
-    if (!project.references?.configuration) setStage("strategy");
-  }, [project.references?.configuration]);
-
-  useEffect(() => {
-    if (context?.stage) setStage(context.stage);
-  }, [context?.stage, context?.jobId]);
-
   const strategySaved = Boolean(project.references?.configuration);
   const benchmarkSaved = Boolean(project.references?.benchmark);
+  const [stage, setStage] = useState<ResearchStage>(() => resolveResearchStage(
+    context?.stage ?? (project.references?.search ? "search" : project.references?.benchmark ? "benchmarks" : "strategy"),
+    strategySaved,
+    benchmarkSaved,
+  ));
+
+  useEffect(() => {
+    setStage((current) => resolveResearchStage(current, strategySaved, benchmarkSaved));
+  }, [strategySaved, benchmarkSaved]);
+
+  useEffect(() => {
+    if (context?.stage) {
+      setStage(resolveResearchStage(context.stage, strategySaved, benchmarkSaved));
+    }
+  }, [context?.stage, context?.jobId, strategySaved, benchmarkSaved]);
+
   const selectStage = (next: ResearchStage) => {
-    if (next === "benchmarks" && !strategySaved) {
-      setStage("strategy");
-      return;
-    }
-    if ((next === "search" || next === "review") && !benchmarkSaved) {
-      setStage("benchmarks");
-      return;
-    }
-    setStage(next);
+    setStage(resolveResearchStage(next, strategySaved, benchmarkSaved));
   };
 
   return (
@@ -86,8 +96,7 @@ export function ResearchWorkspace({
           {STAGES.map((item, index) => {
             const active = stage === item.id;
             const complete = item.id === "strategy" ? strategySaved : item.id === "benchmarks" ? benchmarkSaved : item.id === "search" ? Boolean(project.references?.search) : false;
-            const locked = (item.id === "benchmarks" && !strategySaved) ||
-              ((item.id === "search" || item.id === "review") && !benchmarkSaved);
+            const locked = resolveResearchStage(item.id, strategySaved, benchmarkSaved) !== item.id;
             return (
               <li key={item.id}>
                 <button
@@ -123,7 +132,7 @@ export function ResearchWorkspace({
           port={port as ResearchProjectPort & ResearchBenchmarkPort}
           project={project}
           onProjectChange={onProjectChange}
-          onContinue={() => setStage("search")}
+          onContinue={() => selectStage("search")}
           focusJobId={context?.stage === "benchmarks" ? context.jobId : undefined}
         />
       ) : stage === "strategy" ? (
