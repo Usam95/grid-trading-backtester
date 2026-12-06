@@ -317,6 +317,32 @@ def test_search_preview_start_get_cancel_and_reattach_are_project_scoped(
         job = started.json()
         assert job["status"] == "QUEUED"
         assert job["project_id"] == project["id"]
+        assert job["identity"]["family"] != job["id"]
+        with SqliteStudioRunStore(database) as store:
+            bound_project = store.get_project(project["id"])
+            assert bound_project is not None
+            assert bound_project.references.search == job["id"]
+            referenced_job = store.get_research_search_job(
+                bound_project.references.search
+            )
+            assert referenced_job is not None
+            assert referenced_job.id == job["id"]
+            assert referenced_job.identity.family == job["identity"]["family"]
+
+        candidates = client.get(
+            f"/api/studio/research/projects/{project['id']}/candidates"
+        )
+        assert candidates.status_code == 200, candidates.text
+        assert candidates.json()["search_family_identity"] == job["identity"]["family"]
+
+        ticket16 = client.post(
+            f"/api/studio/research/projects/{project['id']}/search/jobs/"
+            f"{job['id']}/trials/0/ticket16-job"
+        )
+        assert ticket16.status_code == 409
+        assert ticket16.json()["detail"] == (
+            "A completed Search job and strict development selection are required."
+        )
 
         listed = client.get(
             f"/api/studio/research/projects/{project['id']}/search/jobs"

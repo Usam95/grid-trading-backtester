@@ -580,11 +580,29 @@ class ResearchSearchApplicationService:
                     "reviewed plan identity does not match the current immutable execution plan"
                 )
             identity = build_search_identity(preview, body)
+
+            def bind_job_to_project(job: ResearchSearchJob) -> ResearchSearchJob:
+                now = datetime.now(timezone.utc)
+                updated_project = project.model_copy(
+                    update={
+                        "revision": project.revision + 1,
+                        "updated_at": now,
+                        "resume_step": "results",
+                        "references": project.references.model_copy(
+                            update={"search": job.id}
+                        ),
+                    }
+                )
+                store.bind_research_search_job_atomic(
+                    job, updated_project, expected_revision=body.expected_revision
+                )
+                return job
+
             existing = store.latest_research_search_job_status_by_cache_key(
                 identity.cache_key, project_id
             )
             if existing is not None and existing.status in ACTIVE_SEARCH_STATUSES:
-                return materialize_job(existing)
+                return bind_job_to_project(materialize_job(existing))
             if (
                 existing is not None
                 and existing.status == "COMPLETED"
@@ -648,8 +666,7 @@ class ResearchSearchApplicationService:
                         },
                     }
                 )
-                store.save_research_search_job(cached)
-                return cached
+                return bind_job_to_project(cached)
             job = ResearchSearchJob(
                 id=str(uuid4()),
                 status="QUEUED",
@@ -680,20 +697,7 @@ class ResearchSearchApplicationService:
                 duplicate_trials=sum(trial.status == "DUPLICATE" for trial in trials),
                 rejected_trials=sum(trial.status == "REJECTED" for trial in trials),
             )
-            updated = project.model_copy(
-                update={
-                    "revision": project.revision + 1,
-                    "updated_at": now,
-                    "resume_step": "results",
-                    "references": project.references.model_copy(
-                        update={"search": identity.family}
-                    ),
-                }
-            )
-            store.bind_research_search_job_atomic(
-                job, updated, expected_revision=body.expected_revision
-            )
-            return job
+            return bind_job_to_project(job)
 
     def cancel(
         self, project_id: str, job_id: str, store: SqliteStudioRunStore

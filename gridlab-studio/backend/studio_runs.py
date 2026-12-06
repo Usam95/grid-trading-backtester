@@ -7296,6 +7296,10 @@ class SqliteStudioRunStore:
         """Persist a search job and its project reference in one transaction."""
         try:
             self._connection.execute("BEGIN IMMEDIATE")
+            if project.revision != expected_revision + 1:
+                raise ValueError("bound project revision must advance exactly once")
+            if project.references.search != job.id:
+                raise ValueError("project Search reference must identify the bound job")
             row = self._connection.execute(
                 "SELECT payload_json FROM studio_research_projects WHERE project_id = ?",
                 (project.id,),
@@ -7307,22 +7311,37 @@ class SqliteStudioRunStore:
                 raise ProjectRevisionConflictError(expected_revision, current.revision)
             if job.project_id != project.id:
                 raise ValueError("research search job does not belong to project")
-            job = self._prepare_research_artifact_job_in_transaction(job)
-            self._connection.execute(
-                "INSERT OR REPLACE INTO studio_research_search_jobs "
-                "(job_id, project_id, updated_at, status, cache_key, payload_json) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    job.id,
-                    job.project_id,
-                    job.updated_at.isoformat(),
-                    job.status,
-                    job.identity.cache_key,
-                    job.model_dump_json(),
-                ),
-            )
-            self._upsert_summary("studio_research_search_job_summaries", job)
-            self._write_search_lifecycle_in_transaction(self._lifecycle_from_job(job))
+            existing_job = self._connection.execute(
+                "SELECT project_id, cache_key FROM studio_research_search_jobs "
+                "WHERE job_id = ?",
+                (job.id,),
+            ).fetchone()
+            if existing_job is None:
+                job = self._prepare_research_artifact_job_in_transaction(job)
+                self._connection.execute(
+                    "INSERT INTO studio_research_search_jobs "
+                    "(job_id, project_id, updated_at, status, cache_key, payload_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        job.id,
+                        job.project_id,
+                        job.updated_at.isoformat(),
+                        job.status,
+                        job.identity.cache_key,
+                        job.model_dump_json(),
+                    ),
+                )
+                self._upsert_summary("studio_research_search_job_summaries", job)
+                self._write_search_lifecycle_in_transaction(
+                    self._lifecycle_from_job(job)
+                )
+            elif (
+                str(existing_job[0]) != project.id
+                or str(existing_job[1]) != job.identity.cache_key
+            ):
+                raise ValueError(
+                    "existing research Search job does not match the project and cache identity"
+                )
             self._connection.execute(
                 "UPDATE studio_research_projects SET updated_at = ?, payload_json = ? "
                 "WHERE project_id = ?",

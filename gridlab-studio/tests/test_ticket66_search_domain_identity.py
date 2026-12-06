@@ -27,7 +27,7 @@ from backend.schemas import (
     ResearchSearchDomain,
     ResearchSearchRequest,
 )
-from backend.studio_runs import SqliteStudioRunStore
+from backend.studio_runs import ProjectRevisionConflictError, SqliteStudioRunStore
 from gridlab.api.facade import run_backtest
 from test_ticket56_parameter_search import _inputs
 from test_ticket64_research_job_lifecycle import _job
@@ -35,6 +35,20 @@ from test_ticket64_research_job_lifecycle import _job
 
 def _field(selection, path: str):
     return next(field for field in build_catalogue(selection).fields if field.path == path)
+
+
+def _isolate_identity_search_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate identity binding from capacity; these tests never dispatch Search."""
+    monkeypatch.setattr(
+        search_module,
+        "capacity_admission_for_plan",
+        lambda **_kwargs: {
+            "admitted": True,
+            "status": "QUALIFIED",
+            "warnings": [],
+            "reasons": [],
+        },
+    )
 
 
 def test_catalogue_declares_type_units_resolution_scale_and_mapping_capabilities():
@@ -546,6 +560,7 @@ def test_ineligible_completed_cache_entry_is_not_reused(tmp_path: Path, monkeypa
 def test_completed_search_cache_survives_an_admission_revision_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    _isolate_identity_search_admission(monkeypatch)
     database, job = _job(tmp_path)
     project, selection, configuration, benchmark = _inputs()
     completed_trial = job.trials[0].model_copy(
@@ -581,6 +596,97 @@ def test_completed_search_cache_survives_an_admission_revision_change(
     assert cached.cache_hit is True
     assert cached.cached_from_job_id == job.id
     assert cached.identity.cache_key == job.identity.cache_key
+    assert cached.identity.family != cached.id
+    with SqliteStudioRunStore(database) as store:
+        bound_project = store.get_project(project.id)
+        persisted_cache_hit = store.get_research_search_job(cached.id)
+    assert bound_project is not None
+    assert bound_project.references.search == cached.id
+    assert persisted_cache_hit is not None
+    assert persisted_cache_hit.id == cached.id
+    assert persisted_cache_hit.identity.family == cached.identity.family
+
+
+def test_active_search_reuse_binds_exact_job_without_overwriting_newer_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _isolate_identity_search_admission(monkeypatch)
+    database, template = _job(tmp_path)
+    project, selection, configuration, benchmark = _inputs()
+    active = template.model_copy(update={"status": "RUNNING", "progress": 10})
+    request = active.request.model_copy(update={"expected_revision": project.revision})
+    monkeypatch.setattr(
+        service_module,
+        "_dependencies",
+        lambda _project_id, _store: (project, selection, configuration, benchmark),
+    )
+
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(project)
+        store.save_research_search_job(active)
+        original_lookup = store.latest_research_search_job_status_by_cache_key
+
+        def lookup_then_advance(cache_key: str, project_id: str | None = None):
+            observed = original_lookup(cache_key, project_id)
+            assert observed is not None
+            store.save_research_search_job(
+                active.model_copy(update={"progress": 42})
+            )
+            return observed
+
+        monkeypatch.setattr(
+            store, "latest_research_search_job_status_by_cache_key", lookup_then_advance
+        )
+        reused = service_module.research_search_service.create(
+            project.id, request, store
+        )
+        bound_project = store.get_project(project.id)
+        persisted_job = store.get_research_search_job_status(active.id)
+
+    assert reused.id == active.id
+    assert reused.identity.family != reused.id
+    assert bound_project is not None
+    assert bound_project.references.search == reused.id
+    assert persisted_job is not None
+    assert persisted_job.progress == 42
+
+
+def test_stale_search_binding_does_not_insert_job_or_change_project_reference(
+    tmp_path: Path,
+):
+    database, template = _job(tmp_path)
+    project, _selection, _configuration, _benchmark = _inputs()
+    current_project = project.model_copy(
+        update={
+            "revision": project.revision + 1,
+            "references": project.references.model_copy(
+                update={"search": template.id}
+            ),
+        }
+    )
+    unbound_job = template.model_copy(update={"id": "stale-search-rebind"})
+    proposed_project = project.model_copy(
+        update={
+            "revision": project.revision + 1,
+            "references": project.references.model_copy(
+                update={"search": unbound_job.id}
+            ),
+        }
+    )
+
+    with SqliteStudioRunStore(database) as store:
+        store.save_project(current_project)
+        with pytest.raises(ProjectRevisionConflictError):
+            store.bind_research_search_job_atomic(
+                unbound_job, proposed_project, expected_revision=project.revision
+            )
+        unchanged_project = store.get_project(project.id)
+        stale_job = store.get_research_search_job(unbound_job.id)
+
+    assert unchanged_project == current_project
+    assert unchanged_project is not None
+    assert unchanged_project.references.search == template.id
+    assert stale_job is None
 
 
 def test_two_valid_search_configs_change_canonical_engine_economic_evidence():
