@@ -70,6 +70,7 @@ from gridlab.indicators.regime import (
     REGIME_CLASSIFIER_VERSION,
     classify_regime_snapshots,
 )
+from gridlab.indicators.rolling import rolling_min_max
 from backend.research_cache import (
     ImmutableCandle,
     PreparedMarketData,
@@ -1038,11 +1039,11 @@ def _prepared_market_data(
     snapshots = tuple(classify_regime_snapshots(raw.candles, regime.indicators))
     RESEARCH_CACHE.record("indicator_calculations")
     prepared_candles: list[ImmutableCandle] = []
-    closes: list[float] = []
     lookback = max(1, int(regime.range_lookback_bars))
-    for candle, snapshot in zip(raw.candles, snapshots):
-        closes.append(float(candle.close))
-        window = closes[-lookback:]
+    extrema = rolling_min_max((candle.close for candle in raw.candles), lookback)
+    for candle, snapshot, (roll_low, roll_high) in zip(
+        raw.candles, snapshots, extrema
+    ):
         extra = dict(candle.extra)
         extra.update(
             {
@@ -1056,8 +1057,8 @@ def _prepared_market_data(
                 "trend_ema": float(snapshot.fast_ema or candle.close),
                 "adx": float(snapshot.adx or 0.0),
                 "rsi": float(snapshot.rsi or 0.0),
-                "roll_low": min(window) if window else float(candle.close),
-                "roll_high": max(window) if window else float(candle.close),
+                "roll_low": roll_low,
+                "roll_high": roll_high,
             }
         )
         prepared_candles.append(
